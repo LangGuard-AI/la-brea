@@ -1,0 +1,64 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>La Brea status</title>
+<link rel="stylesheet" href="style.css">
+<script src="app.js" defer></script>
+</head>
+<body>
+<header>
+  <h1>La Brea <span id="persona"></span></h1>
+  <p id="health" class="status" role="status"></p>
+  <form id="logout" method="post" action="/logout" hidden><button>Sign out</button></form>
+</header>
+<main>
+  <form id="login" method="post" action="/login" hidden>
+    <label for="token">Admin token</label>
+    <input id="token" name="token" type="password" autocomplete="current-password" required>
+    <button>Sign in</button>
+    <p id="bad" class="status critical" hidden><span aria-hidden="true">✕</span> Wrong token</p>
+  </form>
+  <div id="status" hidden>
+    <section class="tiles" aria-label="Summary">
+      <div class="tile"><div class="label">Active adversaries</div><div class="value" id="t-active"></div></div>
+      <div class="tile"><div class="label">Tracked adversaries</div><div class="value" id="t-adv"></div></div>
+      <div class="tile"><div class="label">Requests in flight</div><div class="value" id="t-inflight"></div></div>
+      <div class="tile"><div class="label">Events logged</div><div class="value" id="t-events"></div></div>
+      <div class="tile"><div class="label">Model calls</div><div class="value" id="t-model"></div></div>
+      <div class="tile"><div class="label">Uptime</div><div class="value" id="t-uptime"></div></div>
+    </section>
+    <section>
+      <h2>Adversaries</h2>
+      <p class="note">Stage 0 is first contact; 5 is the deepest. Active means seen in the last 15 minutes.</p>
+      <div class="scroll"><table>
+        <thead><tr><th>ID</th><th>Status</th><th class="num">Stage</th><th class="num">Steps</th><th>First contact</th><th>Since</th><th>Last seen</th><th class="num">Held</th><th class="num">Issued secrets</th><th class="num">Model calls</th></tr></thead>
+        <tbody id="adv"></tbody>
+      </table></div>
+    </section>
+    <div class="cols">
+      <section>
+        <h2>Listeners</h2>
+        <table><thead><tr><th>Service</th><th>Address</th></tr></thead><tbody id="listeners"></tbody></table>
+        <h2>Plug-ins serving</h2>
+        <p id="plugins"></p>
+        <h2>Outbound</h2>
+        <table><thead><tr><th>Sink</th><th>Host</th><th>Status</th><th class="num">Queued</th><th class="num">Dropped</th><th class="num">Spooled</th></tr></thead><tbody id="sinks"></tbody></table>
+      </section>
+      <section>
+        <h2>Events by type</h2>
+        <table><thead><tr><th>Event</th><th class="num">Count</th></tr></thead><tbody id="counts"></tbody></table>
+      </section>
+    </div>
+    <section>
+      <h2>Recent events</h2>
+      <div class="scroll tall"><table>
+        <thead><tr><th>Time</th><th>Event</th><th>Adversary</th><th>Details</th></tr></thead>
+        <tbody id="events"></tbody>
+      </table></div>
+    </section>
+  </div>
+</main>
+</body>
+</html>

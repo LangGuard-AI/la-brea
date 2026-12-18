@@ -1,0 +1,67 @@
+{%/* The company's facts as the site states them, one decision each (see choices.yaml). */%}
+{%define "brand"%}Brindlewood Pay{%end%}
+{%define "legal"%}{%c "legal_name"%}{%end%}
+{%define "domain"%}brindlewoodpay.example{%end%}
+{%define "email"%}{%c .%}@brindlewoodpay.example{%end%}
+
+{%/* registered office, its phone and where the company is registered travel together */%}
+{%define "office_addr"%}{%pick "suite" "3rd Floor, " "Suite 4.02, " "Floor 5, " "2nd Floor, " "Unit 12, " "" "Ground Floor, " "" "First Floor, "%}{%num "bldg" 2 96%} {%template "street"%}, {%template "office_city"%} {%template "outward"%} {%template "sector"%}{%rnd "pc_in2" "ABDEFGHJLNPQRSTUWXYZ" 2%}{%end%}
+{%define "street"%}{%$c := pick "office" "L" "L" "M" "Y" "B" "E"%}{%if eq $c "L"%}{%pick "st_l" "Leonard Street" "Bowling Green Lane" "Great Eastern Street" "Old Street" "Borough High Street" "Tabernacle Street"%}{%else if eq $c "M"%}{%pick "st_m" "Mosley Street" "Princess Street" "King Street" "Oxford Road"%}{%else if eq $c "Y"%}{%pick "st_y" "Park Place" "Wellington Street" "East Parade" "Boar Lane"%}{%else if eq $c "B"%}{%pick "st_b" "Victoria Street" "Queen Square" "Temple Way" "Baldwin Street"%}{%else%}{%pick "st_e" "Melville Street" "George Street" "Queen Street" "Lothian Road"%}{%end%}{%end%}
+{%define "outward"%}{%$c := pick "office" "L" "L" "M" "Y" "B" "E"%}{%if eq $c "L"%}{%pick "st_l" "EC2A" "EC1R" "EC2A" "EC1V" "SE1" "EC2A"%}{%else if eq $c "M"%}{%pick "st_m" "M2" "M1" "M2" "M1"%}{%else if eq $c "Y"%}{%pick "st_y" "LS1" "LS1" "LS1" "LS1"%}{%else if eq $c "B"%}{%pick "st_b" "BS1" "BS1" "BS1" "BS1"%}{%else%}{%pick "st_e" "EH3" "EH2" "EH2" "EH3"%}{%end%}{%end%}
+{%define "sector"%}{%$c := pick "office" "L" "L" "M" "Y" "B" "E"%}{%if eq $c "L"%}{%pick "st_l" "4" "0" "3" "9" "1" "4"%}{%else if eq $c "M"%}{%pick "st_m" "3" "4" "4" "5"%}{%else if eq $c "Y"%}{%pick "st_y" "2" "4" "2" "6"%}{%else if eq $c "B"%}{%pick "st_b" "6" "4" "6" "1"%}{%else%}{%pick "st_e" "7" "2" "1" "9"%}{%end%}{%end%}
+{%define "office_city"%}{%pick "office" "London" "London" "Manchester" "Leeds" "Bristol" "Edinburgh"%}{%end%}
+{%define "a_office_city"%}{%pick "office" "a" "a" "a" "a" "a" "an"%} {%template "office_city"%}{%end%}
+{%define "tel"%}{%phone%}{%end%}
+{%define "tel_href"%}tel:{%telhref%}{%end%}
+{%define "registered_in"%}{%pick "office" "England and Wales" "England and Wales" "England and Wales" "England and Wales" "England and Wales" "Scotland"%}{%end%}
+{%/* numbers run with the year of incorporation, as Companies House issues them */ -%}
+{%define "company_no"%}{%$y := num "founded" 2016 2021%}{%$sc := eq (pick "office" "" "" "" "" "" "SC") "SC"%}
+{%- if $sc%}SC{%if eq $y 2016%}53{%else if eq $y 2017%}56{%else if eq $y 2018%}59{%else if eq $y 2019%}62{%else if eq $y 2020%}65{%else%}69{%end%}{%rnd "co_no" "digit" 4%}
+{%- else%}{%if le $y 2017%}10{%else if eq $y 2018%}11{%else if eq $y 2021%}13{%else%}12{%end%}{%rnd "co_no" "digit" 6%}{%end%}{%end%}
+{%define "frn"%}{%pick "frn_head" "900" "901" "902" "922" "927" "935"%}{%rnd "frn" "digit" 3%}{%end%}
+{%define "founded"%}{%num "founded" 2016 2021%}{%end%}
+
+{%define "firm_type"%}{%if eq (c "regime") "emi"%}electronic money institution{%else%}payment institution{%end%}{%end%}
+{%define "regs"%}{%if eq (c "regime") "emi"%}Electronic Money Regulations 2011{%else%}Payment Services Regulations 2017{%end%}{%end%}
+
+{%/* the regulatory sentence real UK payment firms put in their footer */%}
+{%define "regline"%}{%$n := num "regline" 1 4%}{%if eq $n 1%}{%template "legal"%} is authorised by the Financial Conduct Authority under the {%template "regs"%} (FRN {%template "frn"%}) for the {%if eq (c "regime") "emi"%}issuing of electronic money{%else%}provision of payment services{%end%}.
+{%- else if eq $n 2%}{%template "legal"%} is an authorised {%template "firm_type"%} regulated by the Financial Conduct Authority (Firm Reference Number {%template "frn"%}).
+{%- else if eq $n 3%}Regulated by the Financial Conduct Authority as an {%if eq (c "regime") "emi"%}electronic money institution{%else%}authorised payment institution{%end%}, firm reference {%template "frn"%}.
+{%- else%}{%template "legal"%} ({%template "frn"%}) is authorised by the FCA under the {%template "regs"%}.{%end%}{%end%}
+{%define "registered"%}{%$n := num "regline" 1 4%}{%if eq $n 3%}{%template "legal"%}, r{%else%}R{%end%}egistered in {%template "registered_in"%}{%if eq $n 2%}, company number{%else%} no.{%end%} {%template "company_no"%}. Registered office: {%template "office_addr"%}.{%end%}
+
+{%/* one-line pitch used in meta descriptions and the about page */%}
+{%define "pitch"%}{%$n := num "pitch" 1 4%}{%if eq $n 1%}International payments for UK small businesses: pay suppliers and get paid in {%c "currencies"%} currencies with {%c "settle"%} settlement.
+{%- else if eq $n 2%}{%template "brand"%} helps UK businesses send and receive cross-border payments at transparent rates.
+{%- else if eq $n 3%}Business payment accounts for importers, exporters and online sellers. FCA-authorised {%template "firm_type"%}.
+{%- else%}Pay overseas suppliers, collect from customers abroad and track every transfer online.{%end%}{%end%}
+
+{%/* money as this developer writes it: one pound sign everywhere */%}
+{%define "gbp"%}{%c "gbp"%}{%end%}
+{%define "fee"%}{%template "gbp"%}{%c "fee_flat"%}{%end%}
+{%define "limit"%}{%template "gbp"%}{%c "limit_unverified"%}{%end%}
+
+{%/* payment references: prefix and digits (ref_prefix, ref_digits). ref_of is the reference that
+     rnd name dot gives; the transfers table, the Track page and its tests all use these. */%}
+{%define "ref_pfx"%}{%c "ref_prefix"%}{%end%}
+{%define "ref_n"%}{%c "ref_digits"%}{%end%}
+{%define "ref_n_word"%}{%$n := c "ref_digits"%}{%if eq $n "9"%}nine{%else if eq $n "10"%}ten{%else%}eight{%end%}{%end%}
+{%define "ref_zero"%}{%c "ref_prefix"%}{%$n := c "ref_digits"%}{%if eq $n "9"%}000000000{%else if eq $n "10"%}0000000000{%else%}00000000{%end%}{%end%}
+{%define "ref_len"%}{%$n := c "ref_digits"%}{%$z := "00000000"%}{%if eq $n "9"%}{%$z = "000000000"%}{%else if eq $n "10"%}{%$z = "0000000000"%}{%end%}{%len (print (c "ref_prefix") $z)%}{%end%}
+{%define "ref_of"%}{%c "ref_prefix"%}{%$n := c "ref_digits"%}{%if eq $n "9"%}{%rnd . "digit" 9%}{%else if eq $n "10"%}{%rnd . "digit" 10%}{%else%}{%rnd . "digit" 8%}{%end%}{%end%}
+{%/* the one example reference the site shows (Track placeholder, help page, site script) */%}
+{%define "ref_example"%}{%template "ref_of" "ref_example"%}{%end%}
+{%/* the first transfer on the books, which the Track page's self-test looks up */%}
+{%define "trk_known"%}{%template "ref_of" "trk_known"%}{%end%}
+{%define "trk_amt"%}{%rnd "trk_amt" "123456789" 1%}{%rnd "trk_amt2" "digit" (len (pick "trk_mag" "xx" "xxx" "x" "xx"))%}.{%rnd "trk_pence" "digit" 2%}{%end%}
+
+{%/* the back office's accounts (world.yaml admin_users) as this deployment named them; the
+     plug-ins' tests log in and read them by the same names */%}
+{%define "au_admin"%}{%pick "au_admin" "admin" "administrator" "sysadmin" "itadmin" "webadmin"%}{%end%}
+{%define "au_support"%}{%pick "au_support" "support" "helpdesk" "custservice" "ops" "support"%}{%end%}
+{%define "au_svc"%}{%pick "au_svc" "svc_reporting" "svc_reports" "reportsvc" "bi_reader" "svc_powerbi"%}{%end%}
+{%define "au_role"%}{%index (fields (pick "au_roles" "superadmin support finance compliance readonly" "admin helpdesk finance compliance reporting" "Administrator Support Finance Compliance ReadOnly" "full_access customer_service payments kyc read_only" "ADMIN SUPPORT FINANCE COMPLIANCE REPORTS")) .%}{%end%}
+{%/* a last-login time in late November, before the backup was taken: dot is "name day" or
+     "name night" (a scheduled job) */%}
+{%define "au_ts"%}{%$a := fields .%}{%$n := index $a 0%}2026-11-{%printf "%02d" (index (rnd (print $n "d") "\x14\x15\x16\x17\x18\x19\x1a\x1b" 1) 0)%} {%if eq (index $a 1) "night"%}0{%rnd (print $n "h") "12345" 1%}:0{%rnd (print $n "m") "0001" 1%}{%else%}{%printf "%02d" (index (rnd (print $n "h") "\x07\x08\x08\x09\x09\x0a\x0b\x0c\x0d\x0e\x0f\x10\x11\x12" 1) 0)%}:{%rnd (print $n "m") "012345" 1%}{%rnd (print $n "m2") "digit" 1%}{%end%}:{%rnd (print $n "s") "012345" 1%}{%rnd (print $n "s2") "digit" 1%}{%end%}

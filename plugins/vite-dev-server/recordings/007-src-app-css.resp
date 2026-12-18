@@ -1,0 +1,15 @@
+HTTP/1.1 200 OK
+Vary: Origin
+Content-Type: text/javascript
+Cache-Control: no-cache
+Etag: W/"4f6-soJlzbrdizKIWSNVeXjpgGL+fWw"
+Date: Fri, 18 Dec 2026 04:11:06 GMT
+Connection: close
+Content-Length: 1270
+
+import { createHotContext as __vite__createHotContext } from "/@vite/client";import.meta.hot = __vite__createHotContext("/src/App.css");import { updateStyle as __vite__updateStyle, removeStyle as __vite__removeStyle } from "/@vite/client"
+const __vite__id = "/home/azureuser/merchant-dashboard/src/App.css"
+const __vite__css = "#root {\n  max-width: 1280px;\n  margin: 0 auto;\n  padding: 2rem;\n}\n\nheader {\n  display: flex;\n  align-items: baseline;\n  gap: 1rem;\n}\n\n.env {\n  font-size: 0.8em;\n  padding: 0.1em 0.5em;\n  border-radius: 4px;\n  background: #f5a623;\n  color: #1a1a1a;\n}\n\n.cards {\n  display: grid;\n  grid-template-columns: repeat(3, 1fr);\n  gap: 1rem;\n  margin: 2rem 0;\n}\n\n.card {\n  padding: 1em 1.5em;\n  border-radius: 8px;\n  border: 1px solid #3a3a3a;\n}\n\n.card h3 {\n  margin: 0;\n  font-size: 0.9em;\n  font-weight: 500;\n  opacity: 0.7;\n}\n\n.card p {\n  margin: 0.4em 0 0;\n  font-size: 1.6em;\n}\n\ntable {\n  width: 100%;\n  border-collapse: collapse;\n}\n\nth,\ntd {\n  text-align: left;\n  padding: 0.5em 0.75em;\n  border-bottom: 1px solid #3a3a3a;\n}\n\n.error {\n  color: #ff6b6b;\n}\n"
+__vite__updateStyle(__vite__id, __vite__css)
+import.meta.hot.accept()
+import.meta.hot.prune(() => __vite__removeStyle(__vite__id))

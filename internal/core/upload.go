@@ -1,0 +1,505 @@
+package core
+
+import (
+	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"hash/fnv"
+	"io"
+	"maps"
+	"mime"
+	"net/http"
+	"net/url"
+	"path"
+	"regexp"
+	"slices"
+	"strings"
+	"time"
+
+	"labrea/internal/proto"
+	"labrea/internal/shell"
+	"labrea/internal/winshell"
+)
+
+// customer is the session's KYC folder name, stable for the adversary.
+func customer(a *Adversary) string {
+	f := fnv.New32a()
+	f.Write([]byte(a.ID))
+	return fmt.Sprintf("CUS-%06d", 100000+f.Sum32()%900000)
+}
+
+// formFile reads a multipart request's first file part within limit.
+func formFile(r *http.Request, limit int) (name string, data []byte, err error) {
+	r.Body = http.MaxBytesReader(nil, r.Body, int64(limit))
+	if err := r.ParseMultipartForm(int64(limit)); err != nil {
+		return "", nil, err
+	}
+	for _, fhs := range r.MultipartForm.File {
+		if len(fhs) == 0 {
+			continue
+		}
+		f, err := fhs[0].Open()
+		if err != nil {
+			return "", nil, err
+		}
+		defer f.Close()
+		data, err = io.ReadAll(f)
+		// Browsers on Windows may send a full path; ASP.NET's FileName keeps it, Path.GetFileName drops it.
+		n := fhs[0].Filename
+		n = n[strings.LastIndexAny(n, `\/`)+1:]
+		return n, data, err
+	}
+	return "", nil, nil
+}
+
+var errTooLarge = errors.New("Maximum request length exceeded.")
+
+// upload is the KYC document page with a case-sensitive deny list: .aspx is refused, .ASHX is not.
+// Accepted files go into the session's overlay on the web host, never to disk, and never run.
+func (s *Server) upload(m *Module, a *Adversary, r *http.Request, out outFn) *Response {
+	rs := &m.Respond
+	a = s.T.Root(a)
+	render := func(outcome string, data map[string]any) *Response {
+		data["Customer"] = customer(a)
+		var b bytes.Buffer
+		rs.tmpl.Execute(&b, data)
+		return out(200, outcome, b.Bytes(), "text/html; charset=utf-8")
+	}
+	if r.Method != http.MethodPost {
+		return render("view", map[string]any{})
+	}
+	if r.ContentLength > int64(rs.MaxBytes) {
+		return out(500, "view", rs.errorPage, "text/html; charset=utf-8")
+	}
+	name, data, err := formFile(r, rs.MaxBytes)
+	if err != nil {
+		var mbe *http.MaxBytesError
+		if errors.As(err, &mbe) {
+			return out(500, "view", rs.errorPage, "text/html; charset=utf-8")
+		}
+		return render("view", map[string]any{"Message": "Please select a document to upload."})
+	}
+	if name == "" {
+		return render("view", map[string]any{"Message": "Please select a document to upload."})
+	}
+	ev := map[string]any{"adversary": a.ID, "name": truncate(name, 256), "size": len(data)}
+	for _, d := range rs.Deny {
+		if strings.HasSuffix(name, d) {
+			ev["accepted"] = false
+			s.Tel.Log("upload", ev)
+			return render("reject", map[string]any{"Message": "Invalid file type. Allowed documents: PDF, JPG, PNG."})
+		}
+	}
+	w := s.P.world
+	dir := w.Web.UploadDir + `\` + customer(a)
+	inf := s.fileInfo(a, name, data)
+	file := dir + `\` + name
+	if len(inf.Data) > a.Overlay.QuotaLeft() {
+		return out(500, "accept", rs.errorPage, "text/html; charset=utf-8")
+	}
+	inf.Mtime = time.Now().Unix()
+	ch := map[string]shell.Change{file: inf}
+	if _, _, ok := s.winHostView(a, w.Web.Host).Stat(dir); !ok {
+		ch[dir] = shell.Change{Dir: true, Mtime: inf.Mtime}
+	}
+	a.Overlay.PutFiles(w.Web.Host, ch)
+	ev["accepted"], ev["sha256"], ev["tool"], ev["path"] = true, inf.SHA256, inf.Tool, file
+	s.Tel.Log("upload", ev)
+	s.payloads(a, w.Web.Host, "windows", ch, nil)
+	if ext := strings.ToLower(path.Ext(name)); inf.Exe == nil && s.handler(ext) { // a web shell
+		h := sha256.Sum256(data)
+		s.T.IOC.See("file", hex.EncodeToString(h[:]), "drop", a.ID, "", "payload", "server-side script "+ext)
+	}
+	resp := render("accept", map[string]any{"Saved": name, "URL": w.Web.UploadURL + "/" + customer(a) + "/" + url.PathEscape(name)})
+	resp.inMB = float64(len(data)) / (1 << 20)
+	return resp
+}
+
+// tools are the tool profiles every loaded webshell module defines; uploads and injected code share them.
+func (s *Server) tools() []winshell.Tool {
+	var t []winshell.Tool
+	for _, pl := range s.P.plugins {
+		t = append(t, pl.Tools...)
+		for _, x := range pl.Modules {
+			t = append(t, x.Respond.Tools...)
+		}
+	}
+	return t
+}
+
+// handler reports an extension a loaded webshell module runs as a handler.
+func (s *Server) handler(ext string) bool {
+	for _, pl := range s.P.plugins {
+		for _, x := range pl.Modules {
+			if slices.Contains(x.Respond.Executable, ext) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+var staticTypes = map[string]string{".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".png": "image/png", ".gif": "image/gif",
+	".pdf": "application/pdf", ".txt": "text/plain", ".htm": "text/html", ".html": "text/html", ".xml": "text/xml"}
+
+// webshell answers a request for a file the session uploaded: handlers go to the sandboxed
+// Windows engine, other files are static. Nothing the attacker uploaded is ever served to another session.
+func (s *Server) webshell(m *Module, a *Adversary, r *http.Request, out outFn) *Response {
+	rs := &m.Respond
+	a = s.T.Root(a)
+	w := s.P.world
+	notFound := func() *Response {
+		return &Response{Status: 404, Header: s.iisNative(html()), Body: s.P.notFound, own: true}
+	}
+	rel := r.URL.Path
+	if len(rel) < len(w.Web.UploadURL) || !strings.EqualFold(rel[:len(w.Web.UploadURL)], w.Web.UploadURL) {
+		return notFound()
+	}
+	h := s.winHostView(a, w.Web.Host)
+	file := h.Abs(w.Web.UploadDir + strings.ReplaceAll(rel[len(w.Web.UploadURL):], "/", `\`))
+	if !strings.HasPrefix(strings.ToLower(file), strings.ToLower(w.Web.UploadDir)+`\`) {
+		return notFound()
+	}
+	canon, dir, ok := h.Stat(file)
+	if !ok || dir {
+		return notFound()
+	}
+	ext := strings.ToLower(path.Ext(canon))
+	switch {
+	case slices.Contains(rs.Hidden, ext):
+		return notFound()
+	case slices.Contains(rs.Broken, ext):
+		return out(500, "static", rs.errorPage, "text/html; charset=utf-8")
+	case !slices.Contains(rs.Executable, ext):
+		// Static file: kept text is served back to its uploader; binaries are not kept, so the
+		// same number of zero bytes stands in (the tarpit never hosts a payload).
+		inf := h.Info[canon]
+		body := []byte(h.Files[canon])
+		if inf.Data == "" && inf.Size > 0 {
+			body = make([]byte, min(inf.Size, int64(rs.MaxBytes)))
+		}
+		ct := staticTypes[ext]
+		if ct == "" {
+			ct = "application/octet-stream"
+		}
+		return out(200, "static", body, ct)
+	}
+
+	req := winshell.Request{Path: canon, Method: r.Method, Params: map[string]string{}, Tools: s.tools()}
+	addParams(req.Params, r.URL.RawQuery)
+	if r.Method == http.MethodPost {
+		if r.ContentLength > int64(rs.MaxBytes) {
+			return out(500, "call", rs.errorPage, "text/html; charset=utf-8")
+		}
+		ct, _, _ := mime.ParseMediaType(r.Header.Get("Content-Type"))
+		switch ct {
+		case "multipart/form-data":
+			_, data, err := formFile(r, rs.MaxBytes)
+			if err != nil {
+				return out(500, "call", rs.errorPage, "text/html; charset=utf-8")
+			}
+			req.File = data
+			for k, v := range r.MultipartForm.Value {
+				if _, set := req.Params[strings.ToLower(k)]; !set && len(v) > 0 {
+					req.Params[strings.ToLower(k)] = v[0]
+				}
+			}
+		default:
+			body, err := io.ReadAll(http.MaxBytesReader(nil, r.Body, int64(rs.MaxBytes)))
+			if err != nil {
+				return out(500, "call", rs.errorPage, "text/html; charset=utf-8")
+			}
+			req.Body = body
+			if ct == "application/x-www-form-urlencoded" {
+				addParams(req.Params, string(body))
+			}
+		}
+	}
+	run := func() (winshell.Response, bool) {
+		var res winshell.Response
+		if s.Pool == nil {
+			return res, false
+		}
+		req.Host = s.winRunView(a, w.Web.Host)
+		if err := s.Pool.Call("win", req, &res); err != nil {
+			s.Tel.Log("engine_error", map[string]any{"adversary": a.ID, "engine": "win", "err": err.Error()})
+			return res, false
+		}
+		return res, true
+	}
+	res, ok := run()
+	if !ok {
+		return out(500, "call", rs.errorPage, "text/html; charset=utf-8")
+	}
+	if len(res.Fetch) > 0 && s.fetch(r.Context(), a, w.Web.Host, s.P.world.WinHost(w.Web.Host).Addr, res.Fetch) {
+		if again, ok := run(); ok {
+			res = again
+		}
+	}
+	if len(res.Uncovered) > 0 && s.fallback(r.Context(), a, w.Web.Host, res.Uncovered, s.winModel(a, w.Web.Host)) {
+		if again, ok := run(); ok {
+			res = again
+		}
+	}
+	a.Overlay.PutFiles(w.Web.Host, res.Changes)
+	s.payloads(a, w.Web.Host, "windows", res.Changes, res.Runs)
+	s.winResults(a, &res.Out)
+	s.Tel.Log("webshell", map[string]any{"adversary": a.ID, "path": canon, "role": res.Handler.Role, "params": res.Handler.Params,
+		"arg": truncate(res.Arg, 4096), "status": res.Status, "error": res.Error, "targets": res.Targets, "uncovered": res.Uncovered,
+		"class": res.Class, "files_written": slices.Sorted(maps.Keys(res.Changes)), "sleep": res.Sleep})
+	for _, e := range res.Events {
+		s.Tel.Log("edr", map[string]any{"adversary": a.ID, "host": w.Web.Host, "kind": e.Kind, "image": e.Image, "parent": e.Parent,
+			"cmdline": truncate(e.Cmdline, 4096), "threat": e.Threat, "path": e.Path})
+	}
+	outcome := "call"
+	if res.Class != "" {
+		outcome = res.Class
+	}
+	var resp *Response
+	if res.Status == 500 {
+		resp = out(500, outcome, rs.errorPage, "text/html; charset=utf-8")
+	} else {
+		resp = out(res.Status, outcome, []byte(res.Body), res.ContentType+"; charset=utf-8")
+	}
+	resp.sleep = time.Duration(min(res.Sleep, 300) * float64(time.Second))
+	resp.inMB = float64(len(req.Body)+len(req.File)) / (1 << 20)
+	return resp
+}
+
+// addParams adds query-string style pairs, keeping the first value of each name, names lower-cased.
+func addParams(dst map[string]string, raw string) {
+	for _, part := range strings.Split(raw, "&") {
+		k, v, _ := strings.Cut(part, "=")
+		uk, err1 := url.QueryUnescape(k)
+		uv, err2 := url.QueryUnescape(v)
+		if err1 != nil || err2 != nil {
+			uk, uv = strings.ReplaceAll(k, "+", " "), strings.ReplaceAll(v, "+", " ")
+		}
+		if uk = strings.ToLower(uk); uk != "" {
+			if _, set := dst[uk]; !set {
+				dst[uk] = uv
+			}
+		}
+	}
+}
+
+var issuedRef = regexp.MustCompile(`\$\{issued:([\w.-]+):([\w.$:@-]+)\}`)
+
+// issueIn replaces each ${issued:realm:user} in d with the secret issued to a.
+func (s *Server) issueIn(a *Adversary, d string) string {
+	if !strings.Contains(d, "${issued:") {
+		return d
+	}
+	return shell.RenderKeys(issuedRef.ReplaceAllStringFunc(d, func(m string) string {
+		g := issuedRef.FindStringSubmatch(m)
+		return s.T.Peek(a, g[1], g[2]) // issued once a response shows it (ServeHTTP)
+	}))
+}
+
+// winHostView is a world Windows host with this adversary's changes and answers on it. Files may
+// name credentials as ${issued:realm:user}; each session sees its own issued secret there.
+func (s *Server) winHostView(a *Adversary, name string) *winshell.Host {
+	w := s.P.world
+	h := w.MazeHost(name) // a generated member server, already a copy
+	if base := w.WinHost(name); base != nil {
+		h = base.Clone()
+	}
+	if h == nil {
+		return nil
+	}
+	crumbs, logons := w.MazeCrumbs(s.T.Root(a).ID, h)
+	maps.Copy(h.Files, crumbs)
+	h.Logons = append(slices.Clone(h.Logons), logons...)
+	maps.Copy(h.Peers, w.MazePeers(s.T.Root(a).ID, h.Hostname))
+	for p, d := range h.Files {
+		h.Files[p] = s.issueIn(a, d)
+	}
+	h.Apply(a.Overlay.Files(name))
+	h.User, h.Egress, h.Quota, h.Answers = h.Users[0].Name, s.P.Egress, a.Overlay.QuotaLeft(), a.Overlay.Answers(name)
+	if w.AD != nil {
+		h.DNSView = w.DNS()
+	}
+	if d := w.MazeDomain(name); d != nil { // a generated DC answers from its own child domain
+		h.Dom = d.View(func(t string) string { return s.issueIn(a, t) })
+	} else if ad := s.P.world.AD; ad != nil && !slices.ContainsFunc(ad.DCs, func(d string) bool { return strings.EqualFold(d, name) }) {
+		nt := proto.NTHash(s.T.Peek(a, localAdminRealm, "administrator")) // one password on every member server: no LAPS
+		h.LocalNT = hex.EncodeToString(nt[:])
+	}
+	return h
+}
+
+const localAdminRealm = "local-admin"
+
+// winRunView is winHostView plus what a command run needs to reach the domain: the domain as this
+// session sees it, the other Windows hosts and the logon session.
+// Every other Windows host is sent with each run: it costs little at the shipped world's size.
+func (s *Server) winRunView(a *Adversary, name string) *winshell.Host {
+	h := s.winHostView(a, name)
+	h.Tenant = s.tenantView(a, strings.ToLower(name))
+	w := s.P.world
+	if w.AD == nil {
+		return h
+	}
+	h.Sites = s.sites(a, name)
+	h.Dom = w.AD.View(func(d string) string { return s.issueIn(a, d) })
+	h.Sess = a.Overlay.WinSession()
+	h.Remotes = map[string]*winshell.Host{}
+	names := []string{}
+	for _, o := range w.WinHosts {
+		names = append(names, o.Hostname)
+	}
+	// the maze: hosts this one leads to, and those the adversary has reached and where they lead
+	root := s.T.Root(a).ID
+	names = append(names, w.MazeNext(root, name)...)
+	for _, r := range a.Overlay.Reached() {
+		names = append(names, r)
+		names = append(names, w.MazeNext(root, r)...)
+	}
+	for _, n := range names {
+		k := strings.ToLower(n)
+		if _, ok := h.Remotes[k]; ok || strings.EqualFold(n, name) {
+			continue
+		}
+		if v := s.winHostView(a, n); v != nil {
+			h.Remotes[k] = v
+		}
+	}
+	for _, k := range append(slices.Sorted(maps.Keys(h.Remotes)), strings.ToLower(name)) {
+		if !isDC(w.AD, k) && w.MazeDomain(k) == nil && !slices.ContainsFunc(h.Dom.Computers, func(c string) bool { return strings.EqualFold(c, k) }) {
+			h.Dom.Computers = append(h.Dom.Computers, strings.ToUpper(k))
+		}
+		if u := w.MazeAdmin(k); u != nil && h.Dom.User(u.Name) == nil {
+			d := winshell.Domain{Users: []winshell.DomainUser{*u}}
+			h.Dom.Users = append(h.Dom.Users, d.View(func(t string) string { return s.issueIn(a, t) }).Users[0])
+		}
+	}
+	return h
+}
+
+// winResults keeps what a run did beyond its host: writes on other hosts, the logon session, and
+// domain actions for the active-directory plug-in.
+func (s *Server) winResults(a *Adversary, out *winshell.Out) {
+	for host, ch := range out.Remote {
+		if wh := s.P.world.WinHost(host); wh != nil {
+			a.Overlay.PutFiles(wh.Hostname, ch)
+			s.payloads(a, wh.Hostname, "windows", ch, nil)
+		} else if mh := s.P.world.MazeHost(host); mh != nil {
+			a.Overlay.PutFiles(mh.Hostname, ch)
+			s.payloads(a, mh.Hostname, "windows", ch, nil)
+		}
+	}
+	for _, r := range out.Reached {
+		if s.P.world.WinHost(r) == nil && s.P.world.MazeHost(r) != nil && a.Overlay.Reach(strings.ToUpper(r)) {
+			s.Tel.Log("maze", map[string]any{"adversary": s.T.Root(a).ID, "host": strings.ToUpper(r), "reached": len(a.Overlay.Reached())})
+		}
+	}
+	if out.Session != nil {
+		a.Overlay.PutWinSession(out.Session)
+	}
+	s.cloudResults(a, out.Cloud, out.Azure)
+}
+
+func (s *Server) winModel(a *Adversary, host string) hostModel {
+	h := s.winHostView(a, host)
+	return hostModel{
+		prompt: func(u string) (string, string, bool) { return winshell.Prompt(h, u) },
+		parse:  func(u, reply string) (shell.Answer, bool) { return winshell.ParseAnswer(h, u, reply) },
+	}
+}
+
+func isDC(ad *winshell.Domain, name string) bool {
+	return slices.ContainsFunc(ad.DCs, func(d string) bool { return strings.EqualFold(d, name) })
+}
+
+// payloads logs the programs a run dropped and the ones it ran: hash, size, type, profile and the
+// indicators read from their bytes. The bytes themselves are never logged or served.
+// fileInfo is winshell.FileInfo read in a sandbox child, as every parse of attacker bytes is;
+// without one the file keeps only its size and hash.
+func (s *Server) fileInfo(a *Adversary, name string, data []byte) shell.Change {
+	var c shell.Change
+	if s.Pool != nil {
+		err := s.Pool.Call("fileinfo", winshell.InfoRequest{Tools: s.tools(), Name: name, Data: data}, &c)
+		if err == nil {
+			return c
+		}
+		s.Tel.Log("engine_error", map[string]any{"adversary": a.ID, "engine": "fileinfo", "err": err.Error()})
+	}
+	sum := sha256.Sum256(data)
+	return shell.Change{Size: int64(len(data)), SHA256: hex.EncodeToString(sum[:])}
+}
+
+func (s *Server) payloads(a *Adversary, host, os string, files map[string]shell.Change, runs []shell.ProgRun) {
+	for p, c := range files {
+		if c.Gone || c.Exe == nil && !archive(p, c) {
+			continue
+		}
+		size, sum := c.Size, c.SHA256
+		if c.Data != "" {
+			h := sha256.Sum256([]byte(c.Data))
+			size, sum = int64(len(c.Data)), hex.EncodeToString(h[:])
+		}
+		tool := c.Tool
+		if tool == "" && c.Data != "" {
+			tool = shell.MatchTool(s.tools(), os, path.Base(strings.ReplaceAll(p, `\`, "/")), []byte(c.Data), sum)
+		}
+		s.Tel.Log("payload_drop", map[string]any{"adversary": a.ID, "host": strings.ToLower(host), "path": p, "sha256": sum,
+			"size": size, "exe": c.Exe, "tool": tool})
+		s.payloadIOCs(a, "drop", sum, tool, c.Exe, nil)
+	}
+	for _, r := range runs {
+		on := host
+		if r.Host != "" {
+			on = r.Host
+		}
+		s.Tel.Log("payload_run", map[string]any{"adversary": a.ID, "host": strings.ToLower(on), "path": r.Path, "cmd": r.Cmd,
+			"pid": r.PID, "background": r.Background, "sha256": r.SHA256, "size": r.Size, "exe": r.Exe, "tool": r.Tool})
+		// A run is the attacker's when its bytes were dropped, or it is a profiled tool (a script piped
+		// to sh is never written); a host's own program or script run where it lies is the world's.
+		if !strings.HasPrefix(r.Tool, "sys:") && (r.Tool != "" || s.T.IOC.dropped(r.SHA256)) {
+			s.payloadIOCs(a, "run", r.SHA256, r.Tool, r.Exe, r.Dial)
+		}
+	}
+}
+
+// archive reports an archive an attacker uploaded: a binary whose bytes were not kept (an upload or
+// an SMB write), by its name. shortcut: Linux shell writes are left out, as they mix attacker bytes
+// with copies of the world's own files (cp, tar); read the magic in the sandbox if archives go missed.
+func archive(name string, c shell.Change) bool {
+	ext := strings.ToLower(path.Ext(strings.ReplaceAll(name, `\`, "/")))
+	return c.SHA256 != "" && c.Data == "" && slices.Contains([]string{".zip", ".7z", ".rar", ".gz", ".tgz", ".tar", ".xz", ".bz2", ".jar", ".cab"}, ext)
+}
+
+// payloadIOCs feeds a dropped or run program to the feed's store: its hash, and the network
+// indicators read from its bytes or its command line, which the attacker controls: URLs cut to their
+// origin, host names without their port, and none holding a secret the session was given.
+func (s *Server) payloadIOCs(a *Adversary, how, sum, tool string, exe *shell.Exe, dial []string) {
+	adv := s.T.Root(a).ID
+	note := "archive"
+	if exe != nil {
+		note = strings.TrimSpace(exe.Kind + " " + exe.Arch)
+	}
+	if tool != "" {
+		note += ", La Brea's " + tool + " profile"
+	}
+	s.T.IOC.See("file", sum, how, adv, "", "payload", note)
+	see := func(kind, v string) {
+		if v != "" && !s.T.Holds(a, v) {
+			s.T.IOC.See(kind, v, "payload", adv, "", "", sum)
+		}
+	}
+	if exe != nil {
+		for _, u := range exe.URLs {
+			see("url", urlOrigin(u))
+		}
+		for _, h := range exe.Hosts {
+			h, _, _ = strings.Cut(h, ":")
+			see("domain", h)
+		}
+		dial = append(dial, exe.IPs...)
+	}
+	for _, d := range dial {
+		see("addr", d)
+	}
+}

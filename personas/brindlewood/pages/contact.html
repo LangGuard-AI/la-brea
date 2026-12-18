@@ -1,0 +1,60 @@
+{%define "content"%}{%$m := c "site_master"%}
+    <p>{%if not phone%}{%pick "contact_intro_m" "Our customer team is based in our office and answers emails during UK business hours." "We&#39;re here to help. Email us and a member of our team will get back to you." (print "Existing customers: please quote your customer number or a " (c "ref_prefix") " payment reference so we can find your account quickly.")%}{%else%}{%pick "contact_intro" "Our customer team is based in our office and answers calls and emails during UK business hours." "We&#39;re here to help. Call or email us and a member of our team will get back to you." (print "Existing customers: please quote your customer number or a " (c "ref_prefix") " payment reference so we can find your account quickly.")%}{%end%}</p>
+{%- if eq (pick "contact_markup" "dl" "p" "address" "table") "dl"%}
+    <dl class="{%c "cls_contact"%}">
+{%- if phone%}
+        <dt>Phone</dt>
+        <dd>{%template "tel"%} ({%c "hours"%})</dd>{%end%}
+        <dt>Email</dt>
+        <dd><a href="mailto:{%template "email" "email_support"%}">{%template "email" "email_support"%}</a></dd>
+        <dt>{%pick "contact_addr_h" "Registered office" "Address" "Write to us"%}</dt>
+        <dd>{%template "office_addr"%}</dd>
+    </dl>
+{%- else if eq (pick "contact_markup" "dl" "p" "address" "table") "table"%}
+    <table class="{%c "cls_contact"%}">
+{%- if phone%}
+        <tr>
+            <th>Telephone</th>
+            <td>{%template "tel"%}<br />{%c "hours"%}</td>
+        </tr>{%end%}
+        <tr>
+            <th>Email</th>
+            <td><a href="mailto:{%template "email" "email_support"%}">{%template "email" "email_support"%}</a></td>
+        </tr>
+        <tr>
+            <th>Post</th>
+            <td>{%template "legal"%}<br />{%template "office_addr"%}</td>
+        </tr>
+    </table>
+{%- else if eq (pick "contact_markup" "dl" "p" "address" "table") "address"%}
+    <address class="{%c "cls_contact"%}">
+        {%template "legal"%}<br />
+        {%template "office_addr"%}<br />
+{%- if phone%}
+        Tel: {%template "tel"%}<br />{%end%}
+        Email: <a href="mailto:{%template "email" "email_support"%}">{%template "email" "email_support"%}</a>
+    </address>
+    <p>{%if phone%}{%pick "contact_hours_p" "Our lines are open" "We are open" "Phone lines are open"%}{%else%}We are open{%end%} {%c "hours"%}, excluding bank holidays.</p>
+{%- else%}
+    <div class="{%c "cls_contact"%}">
+{%- if phone%}
+        <p><strong>Call us</strong><br />
+        {%template "tel"%}, {%c "hours"%}</p>{%end%}
+        <p><strong>Email</strong><br />
+        <a href="mailto:{%template "email" "email_support"%}">{%template "email" "email_support"%}</a></p>
+        <p><strong>{%pick "contact_addr_h" "Registered office" "Address" "Write to us"%}</strong><br />
+        {%template "office_addr"%}</p>
+    </div>
+{%- end%}{%template "lo" "contact contact_map"%}
+{%- if eq (num "contact_extra" 0 2) 1%}
+
+    <h2>{%pick "contact_more_h" "Other enquiries" "Specific teams" "Other ways to reach us"%}</h2>
+    <ul>
+        <li>{%pick "contact_new" "New business" "Sales" "Opening an account"%}: <a href="mailto:{%pick "contact_sales" "sales" "newbusiness" "partnerships"%}@brindlewoodpay.example">{%pick "contact_sales" "sales" "newbusiness" "partnerships"%}@brindlewoodpay.example</a></li>
+        <li>Press: <a href="mailto:press@brindlewoodpay.example">press@brindlewoodpay.example</a></li>{%if ne (c "pg_complaints") "no"%}
+        <li>Complaints: see our <a href="/{%c "path_complaints"%}.aspx">{%pick "contact_compl" "complaints procedure" "complaints page"%}</a></li>{%end%}
+    </ul>
+{%- else if and phone (eq (num "contact_extra" 0 2) 2)%}
+
+    <p>{%pick "contact_fraud" "If you think someone has tried to make a payment from your account without your permission, call us straight away." "To report suspected fraud, call us immediately on the number above." "Lost access to your account or noticed a payment you don&#39;t recognise? Call us now."%}</p>
+{%- end%}{%template "lo" "contact contact_xmas"%}{%end%}{%if ne (c "pg_contact") "no"%}{%template "site" "contact"%}{%end%}

@@ -1,0 +1,145 @@
+{%/* ASP.NET's detailed error page (customErrors Off) for an unhandled Npgsql error on the Track
+     page: markup and framework frames are the runtime's own and do not vary; only the app's frames,
+     the temporary-files path and the version do. {{ }} is filled in on each request and every value
+     goes through html (text/template keeps the closing comments the runtime writes). */ -%}
+{%- define "ysod_app"%}{%if eq (pick "ysod_flow" "load" "helper") "load"%}BrindlewoodPay.Web.Track.Page_Load(Object sender, EventArgs e) +{%num "ysod_off" 180 420%}{%else%}BrindlewoodPay.Web.Track.{%pick "ysod_helper" "LoadPayment" "FindTransfer" "GetPayment"%}(String reference) +{%num "ysod_off" 180 420%}
+   BrindlewoodPay.Web.Track.Page_Load(Object sender, EventArgs e) +{%num "ysod_off2" 40 90%}{%end%}{%end -%}
+{%- define "ysod_app_at"%}{%if eq (pick "ysod_flow" "load" "helper") "load"%}   at BrindlewoodPay.Web.Track.Page_Load(Object sender, EventArgs e){%else%}   at BrindlewoodPay.Web.Track.{%pick "ysod_helper" "LoadPayment" "FindTransfer" "GetPayment"%}(String reference)
+   at BrindlewoodPay.Web.Track.Page_Load(Object sender, EventArgs e){%end%}{%end -%}
+<!DOCTYPE html>
+<html>
+    <head>
+        <title>{{html .Message}}</title>
+        <meta name="viewport" content="width=device-width" />
+        <style>
+         body {font-family:"Verdana";font-weight:normal;font-size: .7em;color:black;} 
+         p {font-family:"Verdana";font-weight:normal;color:black;margin-top: -5px}
+         b {font-family:"Verdana";font-weight:bold;color:black;margin-top: -5px}
+         H1 { font-family:"Verdana";font-weight:normal;font-size:18pt;color:red }
+         H2 { font-family:"Verdana";font-weight:normal;font-size:14pt;color:maroon }
+         pre {font-family:"Consolas","Lucida Console",Monospace;font-size:11pt;margin:0;padding:0.5em;line-height:14pt}
+         .marker {font-weight: bold; color: black;text-decoration: none;}
+         .version {color: gray;}
+         .error {margin-bottom: 10px;}
+         .expandable { text-decoration:underline; font-weight:bold; color:navy; cursor:pointer; }
+         @media screen and (max-width: 639px) {
+          pre { width: 440px; overflow: auto; white-space: pre-wrap; word-wrap: break-word; }
+         }
+         @media screen and (max-width: 479px) {
+          pre { width: 280px; }
+         }
+        </style>
+    </head>
+
+    <body bgcolor="white">
+
+            <span><H1>Server Error in '/' Application.<hr width=100% size=1 color=silver></H1>
+
+            <h2> <i>{{html .Message}}</i> </h2></span>
+
+            <font face="Arial, Helvetica, Geneva, SunSans-Regular, sans-serif ">
+
+            <b> Description: </b>An unhandled exception occurred during the execution of the current web request. Please review the stack trace for more information about the error and where it originated in the code.
+
+            <br><br>
+
+            <b> Exception Details: </b>Npgsql.PostgresException: {{html .Message}}<br><br>
+
+            <b>Source Error:</b> <br><br>
+
+            <table width=100% bgcolor="#ffffcc">
+               <tr>
+                  <td>
+                      <code>
+
+An unhandled exception was generated during the execution of the current web request. Information regarding the origin and location of the exception can be identified using the exception stack trace below.</code>
+
+                  </td>
+               </tr>
+            </table>
+
+            <br>
+
+            <b>Stack Trace:</b> <br><br>
+
+            <table width=100% bgcolor="#ffffcc">
+               <tr>
+                  <td>
+                      <code><pre>
+
+[PostgresException (0x80004005): {{html .Message}}]
+   Npgsql.NpgsqlConnector+&lt;&gt;c__DisplayClass160_0+&lt;&lt;DoReadMessage&gt;g__ReadMessageLong|0&gt;d.MoveNext() +1032
+   System.Runtime.ExceptionServices.ExceptionDispatchInfo.Throw() +32
+   System.Runtime.CompilerServices.TaskAwaiter.HandleNonSuccessAndDebuggerNotification(Task task) +64
+   System.Threading.Tasks.ValueTask`1.get_Result() +90
+   Npgsql.NpgsqlDataReader+&lt;NextResult&gt;d__46.MoveNext() +1137
+   System.Runtime.ExceptionServices.ExceptionDispatchInfo.Throw() +32
+   System.Runtime.CompilerServices.TaskAwaiter.HandleNonSuccessAndDebuggerNotification(Task task) +64
+   Npgsql.NpgsqlDataReader.NextResult() +101
+   Npgsql.NpgsqlCommand+&lt;ExecuteDbDataReader&gt;d__100.MoveNext() +1050
+   System.Runtime.ExceptionServices.ExceptionDispatchInfo.Throw() +32
+   System.Runtime.CompilerServices.TaskAwaiter.HandleNonSuccessAndDebuggerNotification(Task task) +64
+   System.Threading.Tasks.ValueTask`1.get_Result() +90
+   Npgsql.NpgsqlCommand.ExecuteReader(CommandBehavior behavior) +103
+   {%template "ysod_app"%}
+   System.Web.UI.Control.OnLoad(EventArgs e) +106
+   System.Web.UI.Control.LoadRecursive() +68
+   System.Web.UI.Page.ProcessRequestMain(Boolean includeStagesBeforeAsyncPoint, Boolean includeStagesAfterAsyncPoint) +3785
+
+[HttpUnhandledException (0x80004005): Exception of type 'System.Web.HttpUnhandledException' was thrown.]
+   System.Web.UI.Page.HandleError(Exception e) +9973285
+   System.Web.UI.Page.ProcessRequestMain(Boolean includeStagesBeforeAsyncPoint, Boolean includeStagesAfterAsyncPoint) +9437
+   System.Web.UI.Page.ProcessRequest(Boolean includeStagesBeforeAsyncPoint, Boolean includeStagesAfterAsyncPoint) +252
+   System.Web.UI.Page.ProcessRequest() +142
+   System.Web.UI.Page.ProcessRequest(HttpContext context) +99
+   ASP.track_aspx.ProcessRequest(HttpContext context) in c:\Windows\Microsoft.NET\Framework64\v4.0.30319\Temporary ASP.NET Files\root\{%rnd "ysod_r1" "hex" 8%}\{%rnd "ysod_r2" "hex" 8%}\App_Web_{%rnd "ysod_r3" "abcdefghijklmnopqrstuvwxyz0123456789" 8%}.0.cs:0
+   System.Web.CallHandlerExecutionStep.System.Web.HttpApplication.IExecutionStep.Execute() +195
+   System.Web.HttpApplication.ExecuteStepImpl(IExecutionStep step) +88
+   System.Web.HttpApplication.ExecuteStep(IExecutionStep step, Boolean&amp; completedSynchronously) +58
+</pre></code>
+
+                  </td>
+               </tr>
+            </table>
+
+            <br>
+
+            <hr width=100% size=1 color=silver>
+
+            <b>Version Information:</b>&nbsp;Microsoft .NET Framework Version:4.0.30319; ASP.NET Version:{%pick "aspnet_ver" "4.8.4718.0" "4.8.4739.0" "4.8.4762.0"%}
+
+            </font>
+
+    </body>
+</html>
+<!-- 
+[PostgresException]: {{html .Message}}
+   at Npgsql.NpgsqlConnector+&lt;&gt;c__DisplayClass160_0+&lt;&lt;DoReadMessage&gt;g__ReadMessageLong|0&gt;d.MoveNext()
+   at System.Runtime.ExceptionServices.ExceptionDispatchInfo.Throw()
+   at System.Runtime.CompilerServices.TaskAwaiter.HandleNonSuccessAndDebuggerNotification(Task task)
+   at System.Threading.Tasks.ValueTask`1.get_Result()
+   at Npgsql.NpgsqlDataReader+&lt;NextResult&gt;d__46.MoveNext()
+   at System.Runtime.ExceptionServices.ExceptionDispatchInfo.Throw()
+   at System.Runtime.CompilerServices.TaskAwaiter.HandleNonSuccessAndDebuggerNotification(Task task)
+   at Npgsql.NpgsqlDataReader.NextResult()
+   at Npgsql.NpgsqlCommand+&lt;ExecuteDbDataReader&gt;d__100.MoveNext()
+   at System.Runtime.ExceptionServices.ExceptionDispatchInfo.Throw()
+   at System.Runtime.CompilerServices.TaskAwaiter.HandleNonSuccessAndDebuggerNotification(Task task)
+   at System.Threading.Tasks.ValueTask`1.get_Result()
+   at Npgsql.NpgsqlCommand.ExecuteReader(CommandBehavior behavior)
+{%template "ysod_app_at"%}
+   at System.Web.UI.Control.OnLoad(EventArgs e)
+   at System.Web.UI.Control.LoadRecursive()
+   at System.Web.UI.Page.ProcessRequestMain(Boolean includeStagesBeforeAsyncPoint, Boolean includeStagesAfterAsyncPoint)
+[HttpUnhandledException]: Exception of type 'System.Web.HttpUnhandledException' was thrown.
+   at System.Web.UI.Page.HandleError(Exception e)
+   at System.Web.UI.Page.ProcessRequestMain(Boolean includeStagesBeforeAsyncPoint, Boolean includeStagesAfterAsyncPoint)
+   at System.Web.UI.Page.ProcessRequest(Boolean includeStagesBeforeAsyncPoint, Boolean includeStagesAfterAsyncPoint)
+   at System.Web.UI.Page.ProcessRequest()
+   at System.Web.UI.Page.ProcessRequest(HttpContext context)
+   at ASP.track_aspx.ProcessRequest(HttpContext context) in c:\Windows\Microsoft.NET\Framework64\v4.0.30319\Temporary ASP.NET Files\root\{%rnd "ysod_r1" "hex" 8%}\{%rnd "ysod_r2" "hex" 8%}\App_Web_{%rnd "ysod_r3" "abcdefghijklmnopqrstuvwxyz0123456789" 8%}.0.cs:0
+   at System.Web.CallHandlerExecutionStep.System.Web.HttpApplication.IExecutionStep.Execute()
+   at System.Web.HttpApplication.ExecuteStepImpl(IExecutionStep step)
+   at System.Web.HttpApplication.ExecuteStep(IExecutionStep step, Boolean&amp; completedSynchronously)
+--><!-- 
+This error page might contain sensitive information because ASP.NET is configured to show verbose error messages using &lt;customErrors mode="Off"/&gt;. Consider using &lt;customErrors mode="On"/&gt; or &lt;customErrors mode="RemoteOnly"/&gt; in production environments.-->

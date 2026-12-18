@@ -1,0 +1,148 @@
+#!/bin/sh
+# Installs La Brea from this unpacked package (deploy/package.sh) as a systemd service, with the
+# no-egress firewall. Run as root in the package folder: sudo ./install.sh (Ubuntu or Amazon Linux).
+# Running it again upgrades the program and keeps /etc/labrea, /var/lib/labrea (the deployment's
+# seed: the same company, the same host keys) and the firewall file as you left it.
+# First install only (after that the addresses are read from /etc/labrea/labrea.conf):
+#   LABREA_PUBLIC_IP  the tarpit interface's address; LABREA_ADMIN_IP the management interface's, for
+#                     the status page. Both are required on a host with two network cards (aws.md).
+#                     With one card, the tarpit takes its address and the status page stays on loopback.
+#   LABREA_SSH=1      also serve SSH on the tarpit address; the host's own sshd moves to LABREA_ADMIN_IP
+#   LABREA_DOMAIN_TLD the TLD of a domain you registered for the company (-domain-tld, e.g. co.uk);
+#                     unset, the deployment picks one, and the name it makes may be someone else's
+#   LABREA_DNS_ADDR   the public address the internet reaches the tarpit on, which DNS gives for the DC:
+#                     on EC2 the Elastic IP. Default LABREA_PUBLIC_IP when that is public; with neither
+#                     public, the DNS listener stays off (a private address would break the delegation)
+#   LABREA_DNS_ZONE   the AD zone you delegate to it, as labels under the company's domain (-dns-zone,
+#                     e.g. ad for ad.<domain>; default corp)
+set -eu
+cd "$(dirname "$0")"
+[ "$(id -u)" = 0 ] || { echo "run as root" >&2; exit 1; }
+command -v nft >/dev/null || { echo "needs nftables: apt-get install nftables, or dnf install nftables" >&2; exit 1; }
+die() { echo "$*" >&2; exit 1; }
+conf=/etc/labrea/labrea.conf
+
+# every check before anything changes
+if [ -f "$conf" ]; then # an upgrade: the addresses chosen at the first install
+	pub=$(sed -n 's/.*["[:space:]]-listen=\([^:" ]*\):.*/\1/p' "$conf" | head -n 1)
+	adm=$(sed -n 's/.*-admin-listen=\([^:" ]*\):.*/\1/p' "$conf" | head -n 1)
+	ssh=$(grep -c -- '-ssh-listen=' "$conf" || true)
+else
+	nics=$(ls -d /sys/class/net/*/device 2>/dev/null | wc -l) # network cards: not lo, docker0 or bridges
+	if [ "$nics" -gt 1 ] && { [ -z "${LABREA_PUBLIC_IP:-}" ] || [ -z "${LABREA_ADMIN_IP:-}" ]; }; then
+		die "this host has $nics network cards: name the tarpit's and the management one's addresses with LABREA_PUBLIC_IP and LABREA_ADMIN_IP"
+	fi
+	pub=${LABREA_PUBLIC_IP:-$(ip -4 route get 192.0.2.1 | sed -n 's/.* src \([0-9.]*\).*/\1/p')} # route lookup only, nothing is sent
+	adm=${LABREA_ADMIN_IP:-127.0.0.1}
+	ssh=$([ "${LABREA_SSH:-}" = 1 ] && echo 1 || echo 0)
+	[ -n "$pub" ] && [ "$pub" != "$adm" ] || die "need two addresses: the tarpit's ($pub) and the status page's ($adm)"
+	for a in "$pub" "$adm"; do
+		[ "$a" = 127.0.0.1 ] || ip -4 -o addr show | grep -q " $a/" || die "$a is not an address of this host"
+	done
+fi
+if [ "$ssh" != 0 ] && { [ -z "$adm" ] || [ "$adm" = 127.0.0.1 ]; }; then
+	die "the tarpit's SSH needs a management interface for the host's own sshd (LABREA_ADMIN_IP)"
+fi
+
+id labrea >/dev/null 2>&1 || useradd --system --no-create-home --home-dir /var/lib/labrea --shell /usr/sbin/nologin labrea
+install -d -m 0755 /opt/labrea /etc/labrea
+rm -rf /opt/labrea/bin /opt/labrea/personas /opt/labrea/plugins
+cp -R bin personas plugins /opt/labrea/
+chmod -R a+rX,go-w /opt/labrea
+
+if [ ! -f "$conf" ]; then
+	f="-listen=$pub:80 -smb-listen=$pub:445 -kerberos-listen=$pub:88 -ldap-listen=$pub:389 -rdp-listen=$pub:3389"
+	f="$f -winrm-listen=$pub:5985 -k8s-api-listen=$pub:6443 -kubelet-listen=$pub:10250"
+	[ "$ssh" = 1 ] && f="$f -ssh-listen=$pub:22"
+	dns=${LABREA_DNS_ADDR:-$pub}
+	case $dns in # RFC 1918 and CGNAT: resolvers on the internet cannot reach the DC there
+	10.* | 192.168.* | 172.1[6-9].* | 172.2[0-9].* | 172.3[01].* | 100.6[4-9].* | 100.[7-9][0-9].* | 100.1[01][0-9].* | 100.12[0-7].*)
+		echo "DNS listener off: $dns is private; install with LABREA_DNS_ADDR=<public address> (on EC2 the Elastic IP) to serve the AD zone"
+		;;
+	*) f="$f -dns-listen=$pub:53 -dns-dc-addr=$dns" ;;
+	esac
+	[ -n "${LABREA_DOMAIN_TLD:-}" ] && f="$f -domain-tld=$LABREA_DOMAIN_TLD"
+	[ -n "${LABREA_DNS_ZONE:-}" ] && f="$f -dns-zone=$LABREA_DNS_ZONE"
+	s=/var/lib/labrea
+	cat >"$conf" <<EOF
+# La Brea's flags; systemctl restart labrea after a change. Every tarpit listener on the tarpit
+# address, the status page on the management address. Keys and tokens go in secrets.env, never here.
+LABREA_FLAGS="$f -admin-listen=$adm:9090 -seed-file=$s/deploy_seed -ssh-key=$s/ssh_host_seed -telemetry-spool=$s/spool -crash-dir=$s/crashes"
+EOF
+fi
+if [ ! -f /etc/labrea/secrets.env ]; then
+	(
+		umask 077
+		cat >/etc/labrea/secrets.env <<EOF
+# Read by the service only. Optional: LABREA_MODEL_KEY, LABREA_EXPORT_TOKEN, LABREA_WEBHOOK_TOKEN, LABREA_WEBHOOK_SECRET,
+# LABREA_FEED_TOKEN (16 characters or more: serves the threat intelligence feed on the status page's address)
+LABREA_ADMIN_TOKEN=$(od -An -tx1 -N24 /dev/urandom | tr -d ' \n')
+# signs the lures you place in your own apps (labrea -lure); keep it to make lures that stay valid
+LABREA_LURE_KEY=$(od -An -tx1 -N32 /dev/urandom | tr -d ' \n')
+EOF
+	)
+fi
+install -m 0644 labrea.service /etc/systemd/system/labrea.service
+
+# the firewall goes where this system's nftables service reads it (Ubuntu: /etc/nftables.conf,
+# Amazon Linux: /etc/sysconfig/nftables.conf). Once it is La Brea's, an upgrade leaves it as the
+# operator edited it (their collector, webhook and gateway rules) and puts a changed one beside it.
+fw=$(systemctl cat nftables.service 2>/dev/null | sed -n 's/^ExecStart=.* -f *\([^ ]*\).*/\1/p' | head -n 1)
+fw=${fw:-/etc/nftables.conf}
+if ! grep -qs 'table inet labrea' "$fw"; then
+	[ -f "$fw" ] && cp "$fw" "$fw.labrea-orig"
+	install -m 0644 nftables.conf "$fw"
+elif ! cmp -s nftables.conf "$fw"; then
+	install -m 0644 nftables.conf "$fw.labrea-new"
+	echo "kept your $fw; this version's rules are in $fw.labrea-new (diff them)"
+fi
+nft -f "$fw"
+
+# on EC2 the firewall lets the clock reach only AWS's time service: point the time daemon at it
+if grep -qs 'Amazon EC2' /sys/devices/virtual/dmi/id/sys_vendor; then
+	if systemctl is-active -q systemd-timesyncd 2>/dev/null; then
+		mkdir -p /etc/systemd/timesyncd.conf.d
+		printf '[Time]\nNTP=169.254.169.123\n' >/etc/systemd/timesyncd.conf.d/labrea.conf
+		systemctl restart systemd-timesyncd
+	elif [ -d /etc/chrony/sources.d ] && ! grep -rqs 169.254.169.123 /etc/chrony; then
+		echo 'server 169.254.169.123 prefer iburst minpoll 4 maxpoll 4' >/etc/chrony/sources.d/labrea.sources
+		chronyc reload sources >/dev/null 2>&1 || true
+	fi
+fi
+
+# the tarpit's SSH and the host's own can't share port 22 on every address: the host's moves to the
+# management one, and at boot waits for that address (or binds it before it is up)
+if [ "$ssh" != 0 ]; then
+	printf '# La Brea serves port 22 on the tarpit address\nListenAddress %s\n' "$adm" >/etc/ssh/sshd_config.d/10-labrea.conf
+	for u in ssh.service sshd.service; do
+		mkdir -p "/etc/systemd/system/$u.d"
+		printf '[Unit]\nWants=network-online.target\nAfter=network-online.target\n' >"/etc/systemd/system/$u.d/labrea.conf"
+	done
+	mkdir -p /etc/systemd/system/ssh.socket.d
+	printf '[Socket]\nFreeBind=yes\n' >/etc/systemd/system/ssh.socket.d/labrea.conf
+	systemctl daemon-reload
+	if systemctl is-enabled ssh.socket >/dev/null 2>&1; then # Ubuntu 24.04: socket activated
+		systemctl restart ssh.socket
+	else
+		systemctl restart ssh 2>/dev/null || systemctl restart sshd
+	fi
+fi
+
+# the company this deployment is, made (with its seed) as the service's user, so the seed stays its own
+install -d -o labrea -g labrea -m 0700 /var/lib/labrea
+. "$conf"
+identity=$(cd /opt/labrea && runuser -u labrea -- /opt/labrea/bin/labrea $LABREA_FLAGS -identity) ||
+	die "labrea -identity failed (above): correct $conf, then run install.sh again"
+
+systemctl daemon-reload
+systemctl enable nftables labrea >/dev/null 2>&1
+systemctl restart labrea
+printf '%s\n' "$identity" | grep -E '^(domain|warning)' || true
+cat <<EOF
+La Brea installed: tarpit on $pub, status page on http://$adm:9090/
+  DNS:       what to publish for the domain (aws.md, DNS):
+             sudo sh -c '. $conf; cd /opt/labrea && runuser -u labrea -- bin/labrea \$LABREA_FLAGS -dns-records -public-ip <public IP>'
+  token:     sudo grep ADMIN_TOKEN /etc/labrea/secrets.env
+  telemetry: journalctl -u labrea -o cat -f
+  flags:     $conf (then systemctl restart labrea)
+EOF

@@ -1,0 +1,38 @@
+{%/* The cookies this deployment's site really sets: the session cookie, the notice's own cookie
+     and the analytics it loads. */ -%}
+{%define "content"%}{%$a := c "analytics"%}{%template "lo" "cookies legal_top"%}
+    <p>{%pick "cookie_intro" "Cookies are small text files that a website stores on your device. We use them to make our site work and, with your consent, to understand how people use it." "This policy explains which cookies we use and why." "Like most websites, we use cookies. This page lists them."%}</p>
+    <table class="{%c "cls_ctable"%}">
+        <tr>
+            <th>Cookie</th>
+            <th>{%pick "cookie_col" "Purpose" "What it does" "Used for"%}</th>
+            <th>{%pick "cookie_exp" "Expires" "Duration" "Lasts"%}</th>
+        </tr>
+        <tr>
+            <td>ASP.NET_SessionId</td>
+            <td>{%pick "cookie_sess" "Keeps your session while you use the site. Essential." "Essential: remembers your session between pages." "Strictly necessary session cookie."%}</td>
+            <td>{%pick "cookie_sess_exp" "End of session" "When you close your browser" "Session"%}</td>
+        </tr>{%if and (eq (c "cookie_banner") "yes") (ne (c "script_path") "none")%}
+        <tr>
+            <td>{%template "consent_cookie"%}</td>
+            <td>{%pick "cookie_cons" "Remembers that you have seen our cookie notice." "Stores your cookie preference." "Records that you accepted cookies."%}</td>
+            <td>{%pick "cookie_age" "1 year" "6 months" "30 days"%}</td>
+        </tr>{%end%}{%if ne $a "none"%}
+        <tr>
+            <td>_ga</td>
+            <td>{%pick "ck_ga" "Google Analytics: distinguishes users." "Google Analytics. Used to tell visitors apart." "Set by Google Analytics to recognise returning visitors." "Analytics (Google): a random ID for your browser."%}</td>
+            <td>{%pick "ck_2y" "2 years" "2 years" "24 months"%}</td>
+        </tr>{%if eq $a "ua"%}
+        <tr>
+            <td>_gid</td>
+            <td>{%pick "ck_gid" "Google Analytics: distinguishes users." "Google Analytics. Groups your visits in a day." "Set by Google Analytics to count daily visitors."%}</td>
+            <td>{%pick "ck_gid_e" "24 hours" "1 day" "24 hours"%}</td>
+        </tr>{%end%}
+        <tr>
+            <td>{%if eq (num "ck_star" 0 1) 1%}_ga_{%rnd "ga4" "alnum" 10%}{%else%}_ga_*{%end%}</td>
+            <td>{%pick "ck_gas" "Google Analytics: keeps session state." "Google Analytics. Remembers your current visit." "Set by Google Analytics to keep track of a visit." "Analytics (Google): session information."%}</td>
+            <td>{%pick "ck_2y" "2 years" "2 years" "24 months"%}</td>
+        </tr>{%end%}
+{%- template "lo" "cookies cookies_old"%}
+    </table>
+    <p>{%pick "cookie_manage" "You can block or delete cookies in your browser settings. If you block essential cookies, parts of the site may not work." "Most browsers let you refuse or delete cookies; see your browser&#39;s help pages." "To control cookies, change your browser settings. Blocking some cookies may affect how the site works."%}</p>{%template "lo" "cookies cookies_banner"%}{%end%}{%if ne (c "pg_cookies") "no"%}{%template "site" "cookies"%}{%end%}

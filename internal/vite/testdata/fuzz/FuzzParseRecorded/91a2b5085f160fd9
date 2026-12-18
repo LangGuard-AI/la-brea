@@ -1,0 +1,2 @@
+go test fuzz v1
+[]byte("\r\nTrAnsfer-EnCoding: Chunked\r\n\r\n2\r\n000")

@@ -1,0 +1,35 @@
+### REQUEST
+GET /user/logout/confirm HTTP/1.1
+Host: newsroom.brindlewoodpay.example
+User-Agent: Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0 Safari/537.36
+Connection: close
+
+### RESPONSE
+HTTP/1.1 302 Found
+Server: nginx/1.18.0 (Ubuntu)
+Content-Type: text/html; charset=utf-8
+Content-Length: 402
+Connection: close
+Cache-Control: must-revalidate, no-cache, private
+Date: Fri, 18 Dec 2026 06:33:36 GMT
+Location: http://newsroom.brindlewoodpay.example/
+X-Drupal-Dynamic-Cache: UNCACHEABLE (302)
+Content-language: en
+X-Content-Type-Options: nosniff
+X-Frame-Options: SAMEORIGIN
+Expires: Sun, 19 Nov 1978 05:00:00 GMT
+X-Generator: Drupal 11 (https://www.drupal.org)
+X-Drupal-Cache: HIT
+
+<!DOCTYPE html>
+<html>
+    <head>
+        <meta charset="UTF-8" />
+        <meta http-equiv="refresh" content="0;url='http://newsroom.brindlewoodpay.example/'" />
+
+        <title>Redirecting to http://newsroom.brindlewoodpay.example/</title>
+    </head>
+    <body>
+        Redirecting to <a href="http://newsroom.brindlewoodpay.example/">http://newsroom.brindlewoodpay.example/</a>.
+    </body>
+</html>

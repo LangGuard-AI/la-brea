@@ -1,0 +1,52 @@
+# Well-known infrastructure that programs name for reasons of their own (code and package hosts,
+# connectivity and address checks, public resolvers, time): the threat intelligence feed never reports
+# these from a program's strings, as a host alone they are no indicator. Domain suffixes, addresses
+# and CIDRs, one per line.
+github.com
+githubusercontent.com
+gitlab.com
+bitbucket.org
+google.com
+googleapis.com
+gstatic.com
+microsoft.com
+windows.com
+windowsupdate.com
+live.com
+office.com
+apple.com
+cloudflare.com
+akamai.net
+akamaihd.net
+ubuntu.com
+debian.org
+python.org
+pypi.org
+pythonhosted.org
+npmjs.com
+npmjs.org
+docker.com
+docker.io
+golang.org
+ntp.org
+pastebin.com
+telegram.org
+discord.com
+discordapp.com
+ipify.org
+ifconfig.me
+icanhazip.com
+ipinfo.io
+checkip.amazonaws.com
+8.8.8.8
+8.8.4.4
+1.1.1.1
+1.0.0.1
+9.9.9.9
+149.112.112.112
+208.67.222.222
+208.67.220.220
+2001:4860:4860::8888
+2001:4860:4860::8844
+2606:4700:4700::1111
+2606:4700:4700::1001

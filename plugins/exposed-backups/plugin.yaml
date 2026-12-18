@@ -1,0 +1,38 @@
+# Exposed backup files.
+name: exposed-backups
+category: attack-type
+delay:
+  base: {3: 0.4}
+  growth: {3: 0.3}
+stage_map:
+  backup.download: 3
+  config.denied: 0
+modules:
+  # shortcut: always served, though stock IIS 10 may refuse .sql without a mimeMap (404.3); record IIS 10 to decide whether the persona's web.config needs one.
+  - name: backup-sql
+    match: {methods: [GET, HEAD], path: "/backups/${backup_file}"}
+    respond: {kind: dump, tables: [admin_users, customers, transfers]}
+    trigger: backup.download
+    cost_per_mb: 4
+  - name: config-denied
+    match: {path_regex: '(?i)^/(web\.config|trace\.axd)$'}
+    respond: {kind: static, status: 403, body_file: 403.html}
+    trigger: config.denied
+tests:
+  - name: backup served twice with the same content
+    steps:
+      - request: {path: "/backups/${backup_file}"}
+        expect: {status: 200, contains: ["PostgreSQL database dump", "COPY public.admin_users"], stage: 3}
+        capture: {first: '(?s)^.*$'}
+      - request: {path: "/backups/${backup_file}"}
+        expect: {status: 200, body_equals: "${first}"}
+  - name: paths are case-insensitive like IIS
+    steps:
+      - request: {path: "/BACKUPS/${backup_file}"}
+        expect: {status: 200}
+  - name: config probes are refused
+    steps:
+      - request: {path: /web.config}
+        expect: {status: 403, stage: 0}
+      - request: {path: /trace.axd}
+        expect: {status: 403}

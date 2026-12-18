@@ -1,0 +1,36 @@
+### REQUEST
+POST /user/login HTTP/1.1
+Host: newsroom.brindlewoodpay.example
+User-Agent: Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0 Safari/537.36
+Content-Type: application/x-www-form-urlencoded
+Content-Length: 131
+Connection: close
+
+name=k.haddad&pass=Lab-Only-Pass-3&form_build_id=form-Bnr8CjYM07OMzDn6G51zeLQ2JOr1btqS62pOs_OJWYs&form_id=user_login_form&op=Log+in### RESPONSE
+HTTP/1.1 303 See Other
+Server: nginx/1.18.0 (Ubuntu)
+Content-Type: text/html; charset=utf-8
+Content-Length: 498
+Connection: close
+Set-Cookie: SESS26fcb0930763d5451bf64a18dc176280=4b281evokfhht1obtp8ke14ri5; expires=Sun, 10 Jan 2027 10:08:54 GMT; Max-Age=2000000; path=/; domain=.newsroom.brindlewoodpay.example; HttpOnly; SameSite=Lax
+Cache-Control: must-revalidate, no-cache, private
+Date: Fri, 18 Dec 2026 06:35:34 GMT
+Location: http://newsroom.brindlewoodpay.example/user/3?check_logged_in=1
+Content-language: en
+X-Content-Type-Options: nosniff
+X-Frame-Options: SAMEORIGIN
+Expires: Sun, 19 Nov 1978 05:00:00 GMT
+X-Generator: Drupal 11 (https://www.drupal.org)
+
+<!DOCTYPE html>
+<html>
+    <head>
+        <meta charset="UTF-8" />
+        <meta http-equiv="refresh" content="0;url='http://newsroom.brindlewoodpay.example/user/3?check_logged_in=1'" />
+
+        <title>Redirecting to http://newsroom.brindlewoodpay.example/user/3?check_logged_in=1</title>
+    </head>
+    <body>
+        Redirecting to <a href="http://newsroom.brindlewoodpay.example/user/3?check_logged_in=1">http://newsroom.brindlewoodpay.example/user/3?check_logged_in=1</a>.
+    </body>
+</html>

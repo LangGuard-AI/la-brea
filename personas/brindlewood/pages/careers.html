@@ -1,0 +1,13 @@
+{%define "content"%}{%$n := num "jobs" 0 3%}
+    <p{%template "lead" "careers"%}>{%pick "careers_intro" "We are a small team building the payments service we always wanted to use. If that sounds like you, we would like to hear from you." "Join a growing fintech where your work reaches thousands of businesses from day one." "We are always interested in talented people in engineering, compliance and customer operations."%}</p>
+{%- if eq $n 0%}
+    <p>{%pick "no_jobs" "We don&#39;t have any open roles at the moment, but you are welcome to send us your CV." "There are no vacancies right now. Check back soon, or send a speculative application." "All our current roles are filled. We still read every speculative application."%}</p>
+{%- else%}
+    <h2>{%pick "jobs_h" "Current vacancies" "Open roles" "We&#39;re hiring"%}</h2>
+    <ul>
+        <li><strong>{%pick "job1" "Senior .NET Developer" "C# / ASP.NET Developer" "Software Engineer (.NET)"%}</strong> &ndash; {%template "office_city"%}{%pick "job1_where" ", hybrid" " or remote (UK)" ", three days in the office"%}. C#, ASP.NET, PostgreSQL, Azure.</li>{%if ge $n 2%}
+        <li><strong>{%pick "job2" "Compliance Analyst" "KYC Analyst" "Financial Crime Analyst"%}</strong> &ndash; {%template "office_city"%}. Onboarding reviews, transaction monitoring, sanctions screening.</li>{%end%}{%if ge $n 3%}
+        <li><strong>{%pick "job3" "Customer Support Executive" "Payments Operations Associate" "Account Manager"%}</strong> &ndash; {%template "office_city"%}, full time.</li>{%end%}{%template "lo" "careers careers_role"%}
+    </ul>
+{%- end%}
+    <p>{%pick "apply" "To apply, email your CV and a short covering note to" "Send your CV to" "Apply by email to"%} <a href="mailto:{%template "email" "email_careers"%}">{%template "email" "email_careers"%}</a>.{%if eq (num "careers_eq" 0 1) 1%} {%template "brand"%} is an equal opportunities employer.{%end%}</p>{%template "lo" "careers careers_perks"%}{%end%}{%if ne (c "pg_careers") "no"%}{%template "site" "careers"%}{%end%}

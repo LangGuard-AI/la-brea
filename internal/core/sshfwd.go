@@ -1,0 +1,328 @@
+package core
+
+import (
+	"context"
+	"crypto/rand"
+	"crypto/tls"
+	"errors"
+	"fmt"
+	"net"
+	"net/http"
+	"os"
+	"slices"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+
+	"golang.org/x/crypto/ssh"
+
+	"labrea/internal/shell"
+)
+
+// SSH jumps and port forwarding through the maze. A direct-tcpip channel (ssh -J, -L, -D) never
+// dials anything: its target is looked up among the hosts the session can reach from the host it
+// is logged on to, and the tarpit answers as that host. Port 22 on a Linux host is a nested SSH
+// server with that host's own key; SMB and WinRM on a Windows host are the own-address listeners
+// posing as it (the KDC and LDAP too on the persona's DCs, RDP with the host's own certificate); an internal web tool is served on port 80, and a generated database on 5432. Other listening ports accept and say
+// nothing; anything else is refused, or times out for the internet.
+
+// sshMaxDepth bounds jumps inside jumps: each is a nested SSH connection on its own goroutines.
+const sshMaxDepth = 12
+
+// fwdConn is a forwarded channel as a connection: the client's address, and the host it reached.
+type fwdConn struct {
+	ssh.Channel
+	remote net.Addr
+	host   string
+	depth  int
+}
+
+func (c *fwdConn) LocalAddr() net.Addr                { return &net.TCPAddr{} }
+func (c *fwdConn) RemoteAddr() net.Addr               { return c.remote }
+func (c *fwdConn) SetDeadline(t time.Time) error      { return nil } // the outer connection's idle timeout covers it
+func (c *fwdConn) SetReadDeadline(t time.Time) error  { return nil }
+func (c *fwdConn) SetWriteDeadline(t time.Time) error { return nil }
+
+// SSHKeyFile makes every host key come from the 32-byte seed in path, created on first use, so
+// known_hosts stays quiet across restarts. Without it the seed is new each start.
+func SSHKeyFile(path string) error {
+	b, err := os.ReadFile(path)
+	if errors.Is(err, os.ErrNotExist) {
+		b = make([]byte, 32)
+		rand.Read(b)
+		err = os.WriteFile(path, b, 0o600)
+	}
+	if err != nil {
+		return err
+	}
+	if len(b) != 32 {
+		return fmt.Errorf("ssh key seed %s: want 32 bytes, have %d", path, len(b))
+	}
+	shell.SetHostKeySeed([32]byte(b))
+	return nil
+}
+
+// sshSigner is host's SSH host key: its own for every host, stable for the seed's life.
+func sshSigner(host string) (ssh.Signer, error) {
+	return ssh.NewSignerFromKey(shell.HostKey(host))
+}
+
+// fwdTarget is a forwarding target as the session sees it from host: a reachable host's name and
+// whether it runs Windows; ok is false for anything the maze does not know.
+func (s *Server) fwdTarget(a *Adversary, from, target string) (name string, win bool, ok bool) {
+	w, root := s.P.world, s.T.Root(a).ID
+	t := strings.ToLower(strings.TrimSuffix(target, "."))
+	names := []string{}
+	for _, h := range w.Hosts {
+		if !s.isPodHost(h.Hostname) {
+			names = append(names, h.Hostname)
+		}
+	}
+	for _, h := range w.WinHosts {
+		names = append(names, h.Hostname)
+	}
+	names = append(names, w.MazeNext(root, from)...)
+	for _, r := range a.Overlay.Reached() {
+		names = append(names, r)
+		names = append(names, w.MazeNext(root, r)...)
+	}
+	for _, n := range names {
+		addr, dns, isWin := "", "", false
+		if h := w.WinHost(n); h != nil {
+			addr, dns, isWin = h.Addr, h.DNSDomain, true
+		} else if h := w.MazeHost(n); h != nil {
+			addr, dns, isWin = h.Addr, h.DNSDomain, true
+		} else if h := w.Host(n); h != nil {
+			addr = h.Addr
+		} else if h := w.MazeLinux(n); h != nil {
+			addr = h.Addr
+		} else {
+			continue
+		}
+		low := strings.ToLower(n)
+		if t == low || t == addr || dns != "" && t == low+"."+strings.ToLower(dns) || w.AD != nil && t == low+"."+strings.ToLower(w.AD.DNS) {
+			if isWin {
+				if h := w.WinHost(n); h != nil {
+					return h.Hostname, true, true
+				}
+				return strings.ToUpper(n), true, true
+			}
+			return low, false, true
+		}
+	}
+	return "", false, false
+}
+
+// sshForward answers a direct-tcpip channel opened on a session logged on to from.
+func (s *Server) sshForward(nc ssh.NewChannel, a *Adversary, from string, remote net.Addr, depth int) {
+	var req struct {
+		Host     string
+		Port     uint32
+		OrigHost string
+		OrigPort uint32
+	}
+	if ssh.Unmarshal(nc.ExtraData(), &req) != nil {
+		nc.Reject(ssh.ConnectionFailed, "bad request")
+		return
+	}
+	a = s.T.Root(a)
+	host, win, ok := s.fwdTarget(a, from, req.Host)
+	if l := strings.ToLower(req.Host); l == "localhost" || l == "::1" || strings.HasPrefix(l, "127.") { // the host the session is on
+		host, win, ok = strings.ToLower(from), false, true
+	}
+	ev := map[string]any{"adversary": a.ID, "from": strings.ToLower(from), "target": truncate(req.Host, 256), "port": req.Port, "depth": depth}
+	refuse := func(why string) {
+		ev["result"] = why
+		s.Tel.Log("ssh_forward", ev)
+		if why == "timeout" {
+			s.pause(a) // the internet: no answer, then the client gives up
+			nc.Reject(ssh.ConnectionFailed, "Connection timed out")
+			return
+		}
+		nc.Reject(ssh.ConnectionFailed, "Connection refused")
+	}
+	if !ok {
+		if ip := net.ParseIP(req.Host); ip != nil && !ip.IsPrivate() && !ip.IsLoopback() || ip == nil && strings.Contains(req.Host, ".") && (s.P.world.AD == nil || !strings.HasSuffix(strings.ToLower(req.Host), strings.ToLower(s.P.world.AD.DNS))) {
+			refuse("timeout")
+		} else {
+			refuse("refused")
+		}
+		return
+	}
+	ev["host"] = host
+	port := int(req.Port)
+	var serve func(c *fwdConn)
+	switch {
+	case !win && port == 22:
+		if depth >= sshMaxDepth {
+			refuse("depth")
+			return
+		}
+		signer, err := sshSigner(host)
+		if err != nil {
+			refuse("refused")
+			return
+		}
+		serve = func(c *fwdConn) { s.sshConn(c, host, signer) }
+	case !win && port == 5432 && s.P.world.MazeDB(host) != nil:
+		pg := s.P.world.MazeDB(host)
+		pg.Password = s.issueIn(a, pg.Password)
+		serve = func(c *fwdConn) { s.pgConn(c, a, host, s.pgMaze(a, host, pg)) }
+	case !win && port == 5432 && strings.EqualFold(host, s.P.world.DB.Host):
+		serve = func(c *fwdConn) { s.pgConn(c, a, host, s.pgPersona(a)) }
+	case win && (port == 88 || port == 389) && s.ADEnabled() && slices.ContainsFunc(s.P.world.AD.DCs, func(d string) bool { return strings.EqualFold(d, host) }):
+		serve = func(c *fwdConn) { // the forest root's DCs: the KDC and LDAP listeners answer as them
+			if port == 88 {
+				s.krbConn(c)
+			} else {
+				s.ldapConn(c)
+			}
+		}
+	case win && port == 3389 && s.ADEnabled():
+		cert, err := s.P.rdpCert(host)
+		if err != nil {
+			refuse("refused")
+			return
+		}
+		serve = func(c *fwdConn) {
+			s.rdpConn(c, &tls.Config{Certificates: []tls.Certificate{cert}, MaxVersion: tls.VersionTLS12})
+		}
+	case win && port == 445 && s.ADEnabled():
+		serve = func(c *fwdConn) { s.smbConn(c) }
+	case win && port == 5985 && s.ADEnabled():
+		serve = func(c *fwdConn) { s.serveOne(c, s.Listener("winrm"), host) }
+	case s.serviceAt(host, port) != nil: // a plug-in's service, reached through the tunnel
+		sv := s.serviceAt(host, port)
+		wrap := func(c *fwdConn) net.Conn { return c }
+		if cfg := s.serviceTLS(sv); sv.TLS && cfg != nil {
+			wrap = func(c *fwdConn) net.Conn { return tls.Server(c, cfg) }
+		}
+		if sv.Engine == "http" {
+			serve = func(c *fwdConn) { s.serveOne(wrap(c), s.Listener(sv.Name), host) }
+			break
+		}
+		src := strings.ToLower(from) // the tunnel's far end: the host it leaves from
+		if h := s.P.world.Host(from); h != nil {
+			src = h.Addr
+		}
+		serve = func(c *fwdConn) { s.serviceConn(wrap(c), a, src, sv) }
+	case win && port == 80:
+		if _, site := s.P.world.MazeSite(host); site {
+			serve = func(c *fwdConn) {
+				s.serveOne(c, http.HandlerFunc(func(rw http.ResponseWriter, r *http.Request) {
+					resp := s.mazeWeb(a, strings.ToLower(host), r)
+					for k, v := range resp.Header {
+						rw.Header()[k] = v
+					}
+					rw.WriteHeader(resp.Status)
+					rw.Write(resp.Body)
+				}), host)
+			}
+		}
+	}
+	if serve == nil {
+		if !s.listens(a, host, win, port) {
+			refuse("refused")
+			return
+		}
+		serve = func(c *fwdConn) { // a service we do not speak: it takes the connection and says nothing
+			buf := make([]byte, 4096)
+			for {
+				if _, err := c.Read(buf); err != nil {
+					return
+				}
+			}
+		}
+	}
+	ch, reqs, err := nc.Accept()
+	if err != nil {
+		return
+	}
+	go ssh.DiscardRequests(reqs)
+	ev["result"] = "open"
+	s.Tel.Log("ssh_forward", ev)
+	c := &fwdConn{Channel: ch, remote: remote, host: host, depth: depth + 1}
+	defer c.Close()
+	serve(c)
+}
+
+// listens reports whether host has a listening socket on port.
+func (s *Server) listens(a *Adversary, host string, win bool, port int) bool {
+	suffix := ":" + strconv.Itoa(port)
+	if win {
+		if h := s.winHostView(a, host); h != nil {
+			for _, l := range h.Listen {
+				if strings.HasSuffix(l.Local, suffix) {
+					return true
+				}
+			}
+		}
+		return false
+	}
+	if h := s.hostView(a, host); h != nil {
+		for _, l := range h.Listen {
+			if strings.HasSuffix(l.Local, suffix) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// serveOne serves HTTP on one forwarded connection, as host (the WinRM logon takes it from the request).
+func (s *Server) serveOne(c net.Conn, h http.Handler, host string) {
+	ln := &oneListener{c: make(chan net.Conn, 1), done: make(chan struct{})}
+	ln.c <- &closeNotify{Conn: c, done: ln.done}
+	srv := &http.Server{Handler: http.HandlerFunc(func(rw http.ResponseWriter, r *http.Request) {
+		h.ServeHTTP(rw, r.WithContext(context.WithValue(r.Context(), fwdHostKey{}, host)))
+	}), ReadHeaderTimeout: sshIdle}
+	go srv.Serve(ln)
+	<-ln.done
+	srv.Close()
+}
+
+type fwdHostKey struct{}
+
+// fwdHost is the maze host a forwarded request reached, "" for any other request.
+func fwdHost(r *http.Request) string {
+	h, _ := r.Context().Value(fwdHostKey{}).(string)
+	return h
+}
+
+// oneListener hands out one connection, then blocks until it closes.
+type oneListener struct {
+	c    chan net.Conn
+	done chan struct{}
+	once sync.Once
+}
+
+func (l *oneListener) Accept() (net.Conn, error) {
+	select {
+	case c := <-l.c:
+		return c, nil
+	case <-l.done:
+		return nil, net.ErrClosed
+	}
+}
+func (l *oneListener) Close() error   { return nil }
+func (l *oneListener) Addr() net.Addr { return &net.TCPAddr{} }
+
+type closeNotify struct {
+	net.Conn
+	done chan struct{}
+	once sync.Once
+}
+
+func (c *closeNotify) Read(b []byte) (int, error) {
+	n, err := c.Conn.Read(b)
+	if err != nil {
+		c.once.Do(func() { close(c.done) })
+	}
+	return n, err
+}
+
+func (c *closeNotify) Close() error {
+	c.once.Do(func() { close(c.done) })
+	return c.Conn.Close()
+}

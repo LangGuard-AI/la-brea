@@ -1,0 +1,7 @@
+.git
+*.jsonl
+*.ndjson
+/labrea
+**/testdata/fuzz
+dist
+assets

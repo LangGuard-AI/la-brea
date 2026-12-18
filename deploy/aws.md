@@ -1,0 +1,175 @@
+# La Brea on AWS: the admin page on its own IP
+
+One EC2 instance with two network interfaces (ENIs) in the same Availability Zone. Attackers reach
+only the first one. The admin page listens only on the second one, which has no public address. Three
+layers keep the two apart, and each works without the others:
+
+1. **Routing.** The management ENI is in a private subnet, so nothing on the internet can route to it.
+2. **Security groups.** They apply per ENI, so each interface gets its own rules.
+3. **La Brea.** It refuses to start if `-admin-listen` uses an IP a tarpit listener uses, or a host name
+   instead of an IP.
+
+| | Tarpit ENI (device index 0) | Management ENI (device index 1) |
+|---|---|---|
+| Subnet | public, route to an internet gateway | private, no internet gateway route |
+| Address | Elastic IP, mapped to private IP `10.0.1.10` | private IP `10.0.2.10` only |
+| Security group | `labrea-tarpit` | `labrea-admin` |
+| Inbound | the tarpit ports (80, 445, 88 tcp+udp, 389, 3389, 5985, 6443, 10250, 53 tcp+udp, and 22 if served) from `0.0.0.0/0` and `::/0` | tcp 9090 (and 22 for the operator's SSH) from the VPN or bastion only, ideally as a reference to its security group |
+| Outbound | none: delete the default allow-all rule (security groups are stateful, so replies still leave) | none, as for the tarpit ENI |
+
+Example addresses: `10.0.1.10` and `10.0.2.10`. Use your own.
+
+## Setup
+
+- Attach both ENIs when you launch the instance, so the image sets up routing for both at first boot.
+  - Replies from `10.0.2.10` have to leave through the management ENI. AWS drops them if they leave
+    through the other ENI.
+  - Amazon Linux 2023 sets this up with `amazon-ec2-net-utils`; recent Ubuntu images do it with cloud-init.
+  - To check, run `ip rule`: there should be a rule `from 10.0.2.10` pointing to its own routing table.
+- Turn off "auto-assign public IP" on the management subnet.
+  - Associate the Elastic IP with the tarpit ENI's private IP.
+  - The instance never sees the public address: AWS translates it to `10.0.1.10`.
+- Require IMDSv2 with hop limit 1, so a container can't reach the instance metadata service.
+  Installed from the package, the firewall lets only root's boot tools reach it, never the tarpit's user.
+  - Give the instance no IAM role. The tarpit doesn't need one.
+- Reach the admin page over the VPN (or AWS Client VPN), or through a bastion:
+  `ssh -L 9090:10.0.2.10:9090 bastion`, then open `http://127.0.0.1:9090`.
+  - SSM port forwarding would need outbound access to the SSM endpoints, which the no-egress rules
+    block. Leave it out unless you add VPC endpoints for it and allow them in the egress rules.
+
+## Installing it from a package (no Docker)
+
+The tarpit is one static binary, so the instance needs nothing installed and nothing downloaded.
+`deploy/package.sh` builds one archive per architecture in `dist/` (amd64, and arm64 for Graviton
+such as t4g.small; 2 GiB of memory is plenty). Each holds the binary, the personas and plug-ins,
+`install.sh`, the systemd unit and the firewall. `install.sh` then:
+
+- adds a `labrea` system user and copies the program to `/opt/labrea`;
+- writes `/etc/labrea/labrea.conf` (the flags: every tarpit listener on the tarpit ENI's IP, the
+  status page on the management ENI's IP) and `/etc/labrea/secrets.env` (root only, with a new
+  `LABREA_ADMIN_TOKEN` and `LABREA_LURE_KEY`; add the other keys there, such as `LABREA_FEED_TOKEN`
+  for the threat intelligence feed; installed without `LABREA_DNS_ADDR`, also add
+  `-feed-ignore=<Elastic IP>` to the flags, so the feed never names your own sensor);
+- loads the no-egress firewall (`nftables.conf`) and enables it at boot;
+- starts `labrea.service`: the same confinement as the container (its own user, read-only system,
+  no capabilities but binding low ports, no new privileges), state in `/var/lib/labrea`.
+
+It finds the two addresses itself: the default route's source address is the tarpit ENI's, and the
+other network card's is the management ENI's. Give them as `LABREA_PUBLIC_IP` and `LABREA_ADMIN_IP`
+to be sure. With `LABREA_SSH=1` it also serves SSH on the tarpit address and moves the host's own
+sshd to the management address. Ubuntu 22.04 and 24.04 have nftables; on Amazon Linux 2023 install
+it first if it is missing (`dnf install nftables`).
+
+Copy it in over the management ENI, from the VPN or through a bastion:
+
+```
+deploy/package.sh
+scp -J bastion dist/labrea-*-linux-amd64.tar.gz ubuntu@10.0.2.10:
+ssh -J bastion ubuntu@10.0.2.10 'tar -xzf labrea-*-linux-amd64.tar.gz &&
+  sudo LABREA_PUBLIC_IP=10.0.1.10 LABREA_ADMIN_IP=10.0.2.10 LABREA_DNS_ADDR=<Elastic IP> labrea-*-linux-amd64/install.sh'
+```
+
+Or let the instance fetch it at first boot, with this as its user data. The bucket must be in the
+instance's region and reached through an S3 gateway endpoint on the tarpit subnet's route table;
+allow outbound 443 to the S3 prefix list in `labrea-tarpit` for the first boot, then delete that rule.
+
+```
+#!/bin/sh
+set -eu
+cd /root
+curl -fsS -o labrea.tar.gz '<aws s3 presign s3://BUCKET/labrea-...-linux-amd64.tar.gz --expires-in 3600>'
+tar -xzf labrea.tar.gz
+LABREA_PUBLIC_IP=10.0.1.10 LABREA_ADMIN_IP=10.0.2.10 LABREA_DNS_ADDR=<Elastic IP> labrea-*/install.sh
+```
+
+`LABREA_DNS_ADDR` is the address DNS gives the DC's name; without it, the DNS listener stays off,
+since the ENI's own address is private (see DNS, below).
+
+To upgrade, run a newer package's `install.sh`: it replaces the program and keeps `/etc/labrea` and
+`/var/lib/labrea`, so the deployment stays the same company with the same host keys. Telemetry goes to
+the journal: `journalctl -u labrea -o cat -f`.
+
+## Running it with Docker instead
+
+With Docker:
+
+```
+export LABREA_PUBLIC_IP=10.0.1.10 LABREA_ADMIN_IP=10.0.2.10
+export LABREA_ADMIN_TOKEN=$(openssl rand -hex 24)   # keep it in your secret store, not shell history
+export LABREA_FEED_TOKEN=$(openssl rand -hex 24)    # optional: the threat intelligence feed's token
+# in compose.yaml, uncomment -admin-listen=:9090 and the ${LABREA_ADMIN_IP}:9090:9090 port line
+docker compose up -d --build
+sudo deploy/docker-egress.sh
+```
+
+- Docker publishes each port on the IP you give it.
+  - The tarpit ports are published only on `10.0.1.10`.
+  - Port 9090 is published only on `10.0.2.10`.
+- Inside the container the admin page listens on every address, so La Brea logs a warning about it. In
+  this setup, the published IP is what keeps the page off the tarpit address.
+
+Without Docker, give every listener the tarpit IP and the admin page the management IP:
+
+```
+LABREA_ADMIN_TOKEN=... labrea -listen 10.0.1.10:80 -smb-listen 10.0.1.10:445 ... -admin-listen 10.0.2.10:9090
+```
+
+- Listeners given as bare ports (`:445`) also answer on the management IP. La Brea warns when that
+  happens.
+- Load `deploy/nftables.conf` as on any other host.
+
+## DNS: the company's domain and its AD zone
+
+The company needs real DNS to be believed: a site whose name does not resolve, or a DC whose domain
+nobody answers for, is a tell. La Brea serves the AD zone itself; you publish the rest.
+
+1. **The domain.** This prints the company's domain and its AD domain, from the deployment's seed:
+
+   ```
+   sudo sh -c '. /etc/labrea/labrea.conf; cd /opt/labrea && runuser -u labrea -- bin/labrea $LABREA_FLAGS -identity'
+   ```
+
+   Without `-domain-tld` (`LABREA_DOMAIN_TLD`) the TLD was picked for this deployment and the name may
+   belong to someone else: La Brea runs anyway, but before you publish anything, register the name
+   (Route 53 > Registered domains), or register one of your own and install with `LABREA_DOMAIN_TLD`
+   set. Run the command as written: without the seed file in `$LABREA_FLAGS` it prints a different
+   company every time.
+2. **The records.** The same with `-dns-records -public-ip <Elastic IP>` in place of `-identity` prints,
+   as a zone file, the site's names (apex, www, api, the app portal), MX (fill in your mail provider's
+   host where it says FILL IN), SPF and DMARC, and the delegation of the AD zone (`corp.<domain>`, or
+   `-dns-zone`) to the DC, with its glue: the DC's name at the Elastic IP. Keep the domain's hosted
+   zone at your provider and add those records, e.g. in Route 53: Hosted zones > the domain > Import
+   zone file (paste the output without its comment lines), or one record each with `aws route53
+   change-resource-record-sets`. Publish no DS record for the AD zone: it is unsigned, and a DS
+   would make validating resolvers fail it.
+3. **The listener.** With `LABREA_DNS_ADDR` set to the **Elastic IP** at install, `install.sh` serves
+   DNS on the tarpit address (`-dns-listen=<tarpit IP>:53`) and gives the DC's name that address
+   (`-dns-dc-addr`). Without it the listener stays off, because the ENI's own address is private and
+   resolvers following the delegation could not come back to it. To turn it on in an existing
+   install, add `-dns-listen=10.0.1.10:53 -dns-dc-addr=<Elastic IP>` to `LABREA_FLAGS` in
+   `/etc/labrea/labrea.conf`, then `sudo systemctl restart labrea`. `LABREA_DNS_ZONE` (`-dns-zone`)
+   names the AD zone as labels under the company's domain, e.g. `ad` for `ad.<domain>`, since the
+   domain is not known until the install makes the seed. Allow udp and tcp 53 inbound in
+   `labrea-tarpit`; `deploy/nftables.conf` already lets the replies out (it filters only new outbound
+   traffic). Resolvers then get every persona host, and every generated host once the maze has given
+   it away to anyone (kept in `/var/lib/labrea/dns-hosts`); other names are NXDOMAIN, and names
+   outside the zone REFUSED.
+4. **Reverse DNS.** Set the Elastic IP's reverse DNS to the www name (EC2 > Elastic IPs > Update reverse
+   DNS); AWS checks that the forward record points at the address first, so publish step 2 before.
+
+Risks to weigh:
+
+- A TLS certificate for the site puts its names in Certificate Transparency logs, which scanners watch:
+  they arrive within minutes. That is often the point, but it dates the site to the certificate.
+- The address belongs to Amazon (its ASN in whois, and its default PTR until step 4), while the
+  persona's servers are Azure VMs. A careful attacker can notice; most never look.
+
+## Checks after deploying
+
+- From outside: `curl -m5 http://<Elastic IP>:9090/` times out, and `curl http://<Elastic IP>/` gets the fake
+  site.
+- From the VPN or bastion: `curl http://10.0.2.10:9090/api/status` returns 401 without the token, and the
+  status with `-H "Authorization: Bearer $LABREA_ADMIN_TOKEN"`. With `LABREA_FEED_TOKEN` set,
+  `curl -H "Authorization: Bearer $LABREA_FEED_TOKEN" http://10.0.2.10:9090/stix/bundle.json` returns the
+  feed, and `curl -H "Authorization: Bearer $LABREA_FEED_TOKEN" http://<Elastic IP>/stix/bundle.json` gets the
+  fake site's 404.

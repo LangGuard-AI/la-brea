@@ -1,0 +1,7 @@
+HTTP/1.1 204 No Content
+Vary: Origin, Access-Control-Request-Headers
+Access-Control-Allow-Methods: GET,HEAD,PUT,PATCH,POST,DELETE
+Content-Length: 0
+Date: Fri, 18 Dec 2026 04:11:07 GMT
+Connection: close
+

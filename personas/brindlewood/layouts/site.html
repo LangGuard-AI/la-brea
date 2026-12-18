@@ -1,0 +1,185 @@
+{%/* The public site's master page (Site.Master on the web server), in the style this deployment's
+     developer wrote it: c "site_master". A page defines "content" (and the home page "hero") and
+     runs {%template "site" "<page key>"%}; the master shows it through "body" (layouts/sections.html). Class and ID names come from choices so the same style
+     still differs; pages/site.css styles exactly these. Every master states the firm's FCA
+     authorisation, company number and registered office, as a UK payment firm's site must. */%}
+{%define "site"%}{%$m := c "site_master"%}{%if eq $m "xhtml"%}{%template "m_xhtml" .%}{%else if eq $m "utility"%}{%template "m_utility" .%}{%else if eq $m "navbar"%}{%template "m_navbar" .%}{%else%}{%template "m_html5" .%}{%end%}{%end%}
+
+{%/* names only some masters use */%}
+{%define "x_page"%}{%pick "x_ids" "page" "wrapper" "container" "outer"%}{%end%}
+{%define "x_header"%}{%pick "x_ids" "header" "masthead" "header" "top"%}{%end%}
+{%define "x_logo"%}{%pick "x_ids" "logo" "logo" "branding" "sitename"%}{%end%}
+{%define "x_menu"%}{%pick "x_ids" "menu" "nav" "mainmenu" "navigation"%}{%end%}
+{%define "x_content"%}{%pick "x_ids" "content" "main" "maincontent" "body"%}{%end%}
+{%define "x_footer"%}{%pick "x_ids" "footer" "footer" "foot" "bottom"%}{%end%}
+{%define "cls_pagehead"%}{%pick "cls_pagehead" "page-title" "page-header" "title-band" "subheader"%}{%end%}
+{%define "cls_footcols"%}{%pick "cls_footcols" "footer-grid" "footer-columns" "foot-links" "sitemap"%}{%end%}
+{%define "cls_navbar"%}{%pick "cls_navbar" "navbar" "nav-bar" "header-bar" "navbar"%}{%end%}
+{%define "cls_body"%}{%pick "cls_body" "body-content" "main-content" "page-body" "body-content"%}{%end%}
+{%define "cls_cols"%}{%pick "cls_cols" "row" "columns" "two-col" "layout"%}{%end%}
+{%define "cls_maincol"%}{%pick "cls_cols" "col-main" "main-column" "primary" "content-col"%}{%end%}
+{%define "cls_sidebox"%}{%pick "cls_sidebox" "side-box" "help-box" "contact-box" "widget"%}{%end%}
+
+{%define "toggle"%}{%if and (eq (c "nav_toggle") "yes") (ne (c "script_path") "none")%}
+{%if eq . "1"%}    {%else if eq . "3"%}            {%else if eq . "5"%}                    {%else if eq . "6"%}                        {%else%}                {%end%}<button type="button" class="{%c "cls_toggle"%}" id="{%template "id_toggle"%}" aria-controls="{%template "id_nav"%}" aria-expanded="false">{%pick "toggle_text" "Menu" "&#9776;" "Menu" "Navigation"%}</button>{%end%}{%end%}
+{%define "headscripts"%}{%if eq (c "script_pos") "head"%}{%template "scripts" .%}{%end%}{%end%}
+{%define "endscripts"%}{%if ne (c "script_pos") "head"%}{%template "scripts" .%}{%end%}{%end%}
+{%define "custlogin"%}<a href="{%template "app_url"%}" class="{%c "cls_login"%}">{%template "lbl_login"%}</a>{%end%}
+
+{%/* (a) hand-written HTML5 in the server form: header, nav of inline links, main, footer */%}
+{%define "m_html5"%}
+<!DOCTYPE html>
+<html lang="{%c "lang"%}">
+<head><meta charset="utf-8" />{%if or (eq (c "viewport") "yes") (eq (c "nav_toggle") "yes")%}<meta name="viewport" content="width=device-width, initial-scale=1" />{%end%}<title>
+	{%template "doctitle" .%}
+</title>{%template "analytics"%}
+<link href="/Content/{%c "css_file"%}" rel="stylesheet" />{%template "ie_shim" ""%}{%template "headscripts" "h 0"%}{%template "meta_desc" .%}</head>
+<body>{%template "analytics_body"%}
+{%template "formtag" .%}{%template "aspnet" .%}{%template "hco" "Header 0"%}
+<header>
+    <a href="{%c "home_href"%}" class="{%c "cls_brand"%}">{%template "logo"%}</a>{%template "toggle" "1"%}
+    <nav class="{%c "cls_nav"%}" id="{%template "id_nav"%}">{%template "links" (print . " nav a 2")%}
+    </nav>
+    {%template "custlogin"%}
+</header>{%template "hcc" "- 0"%}{%if eq (num "html5_gap" 0 1) 1%}
+{%end%}{%template "hco" "Content 0"%}
+<main>{%if eq . "home"%}{%template "hero" .%}{%template "body" .%}{%else%}{%template "crumbs" (print . " 1")%}
+    <h1>{%template "ptitle" .%}</h1>{%template "body" .%}{%end%}
+</main>{%template "hcc" "- 0"%}{%if eq (num "html5_gap" 0 1) 1%}
+{%end%}{%template "hco" "Footer 0"%}
+<footer>{%template "links" (print . " footer pipe 1 p")%}
+    <p>{%template "copyline"%}{%template "links" (print . " bottom pre 0")%}</p>
+    <p class="{%c "cls_legal"%}">{%template "regline"%} {%template "registered"%}</p>
+</footer>{%template "hcc" "- 0"%}
+</form>{%template "cookie_notice"%}{%template "endscripts" "h 0"%}
+</body>
+</html>{%end%}
+
+{%/* (b) Web Forms-era XHTML master: server form around the page, div#header, ul#menu, div#content */%}
+{%define "m_xhtml"%}
+
+<!DOCTYPE html PUBLIC "-//W3C//DTD XHTML 1.0 Transitional//EN" "http://www.w3.org/TR/xhtml1/DTD/xhtml1-transitional.dtd">
+
+<html xmlns="http://www.w3.org/1999/xhtml">
+<head><meta http-equiv="Content-Type" content="text/html; charset=utf-8" />{%if eq (c "x_ua") "yes"%}<meta http-equiv="X-UA-Compatible" content="IE=edge" />{%end%}<title>
+	{%template "doctitle" .%}
+</title><link href="/Content/{%c "css_file"%}" rel="stylesheet" type="text/css" />{%template "analytics"%}{%template "scripts" "x 1"%}{%template "meta_desc" .%}
+</head>
+<body>{%template "analytics_body"%}
+    {%template "formtag" .%}{%template "aspnet" .%}
+    <div id="{%template "x_page"%}">{%template "hco" "Header 2 div"%}
+        <div id="{%template "x_header"%}">
+            <div id="{%template "x_logo"%}"><a href="{%c "home_href"%}">{%template "logo"%}</a></div>
+            <div class="{%c "cls_login"%}"><a href="{%template "app_url"%}">{%template "lbl_login"%}</a></div>
+            <ul id="{%template "x_menu"%}">{%template "links" (print . " nav li 4")%}
+            </ul>
+        </div>{%template "hcc" "x_header 2"%}{%template "hco" "Content 2 div"%}
+        <div id="{%template "x_content"%}">{%if eq . "home"%}{%template "hero" .%}{%template "body" .%}{%else%}{%template "crumbs" (print . " 3")%}
+            <h1>{%template "ptitle" .%}</h1>{%template "body" .%}{%end%}
+        </div>{%template "hcc" "x_content 2"%}{%template "hco" "Footer 2 div"%}
+        <div id="{%template "x_footer"%}">{%template "links" (print . " footer pipe 3 p")%}
+            <p>{%template "copyline"%}{%template "links" (print . " bottom pre 0")%}</p>
+            <p class="{%c "cls_legal"%}">{%template "regline"%}<br />
+            {%template "registered"%}</p>
+        </div>{%template "hcc" "x_footer 2"%}
+    </div>
+    </form>{%template "cookie_notice"%}
+</body>
+</html>{%end%}
+
+{%/* (c) utility bar, logo header with list nav, hero band, multi-column footer, all in the server form */%}
+{%define "m_utility"%}
+<!DOCTYPE html>
+<html lang="{%c "lang"%}">
+<head><meta charset="utf-8" /><meta name="viewport" content="width=device-width, initial-scale=1.0" /><title>
+	{%template "doctitle" .%}
+</title>{%template "analytics"%}
+    <link rel="stylesheet" href="/Content/{%c "css_file"%}" />{%template "headscripts" "h 1"%}{%template "meta_desc" .%}
+</head>
+<body>{%template "analytics_body"%}
+    {%template "formtag" .%}{%template "aspnet" .%}{%template "hco" "Topbar 1 div"%}
+    <div class="{%c "cls_topbar"%}">
+        <div class="{%c "cls_wrap"%}">
+            <span>{%if phone%}{%pick "topbar_text" "Questions? Call us on" "Customer support:" "Talk to us:" "Need help? Call"%} <a href="{%template "tel_href"%}">{%template "tel"%}</a>{%if eq (num "topbar_mail" 0 1) 1%} or email <a href="mailto:{%template "email" "email_support"%}">{%template "email" "email_support"%}</a>{%end%}{%else%}{%pick "topbar_text_m" "Questions? Email" "Customer support:" "Talk to us:" "Need help? Email"%} <a href="mailto:{%template "email" "email_support"%}">{%template "email" "email_support"%}</a>{%end%}</span>
+            <span>{%template "links" (print . " top post 0")%}{%template "custlogin"%}</span>
+        </div>
+    </div>{%template "hcc" "cls_topbar 1"%}{%template "hco" "Header 1"%}
+    <header>
+        <div class="{%c "cls_wrap"%}">
+            <a href="{%c "home_href"%}" class="{%c "cls_brand"%}">{%template "logo"%}</a>{%template "toggle" "3"%}
+            <nav id="{%template "id_nav"%}">
+                <ul class="{%c "cls_nav"%}">{%template "links" (print . " nav lia 5")%}
+                </ul>
+            </nav>
+        </div>
+    </header>{%template "hcc" "- 1"%}
+{%if eq . "home"%}{%template "hero" .%}{%else%}
+    <div class="{%template "cls_pagehead"%}">
+        <div class="{%c "cls_wrap"%}">{%template "crumbs" (print . " 3")%}
+            <h1>{%template "ptitle" .%}</h1>
+        </div>
+    </div>
+{%end%}{%template "hco" "Content 1"%}
+    <main class="{%c "cls_wrap"%}">{%template "body" .%}
+    </main>{%template "hcc" "- 1"%}
+{%template "hco" "Footer 1"%}
+    <footer>
+        <div class="{%c "cls_wrap"%}">
+            <div class="{%template "cls_footcols"%}">
+                <div class="{%c "cls_col"%}">
+                    <h4>{%pick "col_contact" "Contact" "Get in touch" "Talk to us"%}</h4>
+                    <p>{%if phone%}{%template "tel"%}<br />
+                    {%end%}<a href="mailto:{%template "email" "email_support"%}">{%template "email" "email_support"%}</a><br />
+                    {%c "hours"%}</p>
+                </div>{%template "links" (print . " company li 4 col")%}{%template "links" (print . " support li 4 col")%}{%template "links" (print . " legal li 4 col")%}
+            </div>
+            <p class="{%c "cls_legal"%}">{%template "regline"%} {%template "registered"%}</p>
+            <p>{%template "copyline"%}{%template "links" (print . " bottom pre 0")%}</p>
+        </div>
+    </footer>{%template "hcc" "- 1"%}
+    </form>{%template "cookie_notice"%}{%template "endscripts" "h 1"%}
+</body>
+</html>{%end%}
+
+{%/* (d) centred container with a navbar, sidebar on inner pages, the server form around it all */%}
+{%define "m_navbar"%}
+<!DOCTYPE html>
+
+<html lang="{%c "lang"%}">
+<head><meta charset="utf-8" />{%if eq (c "x_ua") "yes"%}<meta http-equiv="X-UA-Compatible" content="IE=edge" />{%end%}{%if or (eq (c "viewport") "yes") (eq (c "nav_toggle") "yes")%}<meta name="viewport" content="width=device-width, initial-scale=1.0" />{%end%}<title>
+	{%template "doctitle" .%}
+</title><link href="/Content/{%c "css_file"%}" rel="stylesheet" />{%template "ie_shim" "    "%}{%template "analytics"%}{%template "headscripts" "h 1"%}{%template "meta_desc" .%}
+</head>
+<body>{%template "analytics_body"%}
+    {%template "formtag" .%}{%template "aspnet" .%}
+{%template "hco" "Navigation 2 div"%}
+        <div class="{%template "cls_navbar"%}">
+            <div class="{%c "cls_wrap"%}">
+                <a class="{%c "cls_brand"%}" href="{%c "home_href"%}">{%template "logo"%}</a>{%template "toggle" "4"%}
+                <ul class="{%c "cls_nav"%}" id="{%template "id_nav"%}">{%template "links" (print . " nav li 5")%}
+                </ul>
+                {%template "custlogin"%}
+            </div>
+        </div>{%template "hcc" "cls_navbar 2"%}{%template "hco" "Content 2 div"%}
+        <div class="{%c "cls_wrap"%} {%template "cls_body"%}">
+{%if eq . "home"%}{%template "hero" .%}{%template "body" .%}
+{%else%}            <div class="{%template "cls_cols"%}">
+                <div class="{%template "cls_maincol"%}">{%template "crumbs" (print . " 5")%}
+                    <h1>{%template "ptitle" .%}</h1>{%template "body" .%}
+                </div>
+                <div class="{%c "cls_sidebar"%}">{%if and (eq . "privacy" "terms" "cookies" "complaints") (eq (c "legal_layout") "nested")%}{%template "legal_nav" "                "%}{%else%}{%template "links" (print . " side lia 5 ul")%}{%end%}
+                    <div class="{%template "cls_sidebox"%}">
+                        <h4>{%pick "side_head" "Need help?" "Talk to us" "Questions?"%}</h4>
+                        <p>{%if phone%}{%template "tel"%}{%else%}<a href="mailto:{%template "email" "email_support"%}">{%template "email" "email_support"%}</a>{%end%}<br />{%c "hours"%}</p>
+                    </div>
+                </div>
+            </div>
+{%end%}            <hr />{%template "hco" "Footer 3"%}
+            <footer>
+                <p>{%template "copyline"%}{%template "links" (print . " bottom pre 0")%}</p>{%template "links" (print . " footer dot 4 p")%}
+                <p class="{%c "cls_legal"%}">{%template "regline"%} {%template "registered"%}</p>
+            </footer>{%template "hcc" "- 3"%}
+        </div>{%template "hcc" "cls_body 2"%}
+    </form>{%template "cookie_notice"%}{%template "endscripts" "h 1"%}
+</body>
+</html>{%end%}

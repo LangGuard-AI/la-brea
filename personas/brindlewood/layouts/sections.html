@@ -1,0 +1,267 @@
+{%/* How the site grew after launch, around each page's content: the legal and marketing sections'
+     own layouts, the help page's box, and the hand of whoever added a page later (age_*, later_dev).
+     The masters run "body" (dot is the page key) where they used to run "content"; layouts/source.html
+     has the nested Legal master that serves the legal pages' menu. What a developer left behind in a
+     page is "lo", called where they worked. Choices are in choices.yaml under "how the site grew". */%}
+{%define "body"%}{%$k := .%}{%$ll := c "legal_layout"%}
+{%- $dev := ""%}{%if and (eq (c (print "age_" $k)) "later") (ne (c "site_mess") "tidy")%}{%$dev = c "later_dev"%}{%end%}
+{%- if eq $k "home"%}{%template "content" $k%}
+{%- else if eq $k "privacy" "terms" "cookies" "complaints"%}{%$nest := eq $ll "nested"%}{%$ip := ""%}{%if eq (c "site_master") "navbar"%}{%$ip = "                "%}{%else if $nest%}{%template "legal_nav" ""%}{%end%}{%if $nest%}
+{%$ip%}    <div class="{%c "cls_doc"%}">{%end%}{%template "hand" $dev%}{%if eq $dev "quick"%}{%template "page_style" $k%}{%end%}{%template "updated" $k%}{%template "content" $k%}{%template "dev_end" $dev%}{%if $dev%}{%habits%}{%end%}{%if $nest%}
+{%$ip%}    </div>{%end%}
+{%- else if eq $k "track" "upload"%}{%template "content" $k%}
+{%- else%}{%$mk := eq $k "about" "pricing" "security" "developers" "careers"%}{%template "hand" $dev%}
+{%- if eq $dev "quick"%}{%template "page_style" $k%}{%end%}{%template "content" $k%}
+{%- if and $mk (eq (c "mkt_layout") "cta")%}{%template "band"%}{%end%}
+{%- if and (eq $k "help") (eq (c "help_box") "yes") (ne (c "site_master") "navbar")%}
+    <div class="{%template "cls_sidebox"%}">
+        <h4>{%pick "help_box_h" "Still have a question?" "Can&#39;t find an answer?" "Need more help?"%}</h4>
+        <p>{%pick "help_box_p" "Email our team at" "Write to us at" "Our team is on"%} <a href="mailto:{%template "email" "email_support"%}">{%template "email" "email_support"%}</a>{%if phone%} or call {%template "tel"%}{%end%}, {%c "hours"%}.{%if ne (c "pg_contact") "no"%} <a href="/{%c "path_contact"%}.aspx">{%pick "help_box_more" "More ways to contact us" "Contact us" "All contact details"%}</a>{%end%}</p>
+    </div>{%end%}{%template "dev_end" $dev%}{%if $dev%}{%habits%}{%end%}
+{%- end%}{%end%}
+
+{%/* the hand a later page is in: the quick developer's own indent unit (a tab, or two spaces where
+     the site uses tabs), or what an editor pasted: no indentation, <b>, curly apostrophes */%}
+{%define "hand"%}{%if eq . "quick"%}{%if eq (c "indent") "\t"%}{%habits "  "%}{%else%}{%habits "\t"%}{%end%}
+{%- else if eq . "wysiwyg"%}{%habits "" "<strong>" "<b>" "</strong>" "</b>" "&#39;" (pick "wy_apos" "&rsquo;" "'")%}{%end%}{%end%}
+
+{%/* how a later page ends: an editor's empty paragraph, or a hand-typed break before the footer */%}
+{%define "dev_end"%}{%if eq . "wysiwyg"%}
+    <p>&nbsp;</p>{%else if eq . "quick"%}
+    <br />{%end%}{%end%}
+
+{%/* breadcrumbs above a marketing page's title (mkt_layout crumbs); dot is "page depth" */%}
+{%define "crumbs"%}{%$a := fields .%}{%$k := index $a 0%}{%if and (eq $k "about" "pricing" "security" "developers" "careers") (eq (c "mkt_layout") "crumbs")%}
+{%template "ind" (index $a 1)%}<p class="{%c "cls_crumbs"%}"><a href="{%c "home_href"%}">Home</a>{%pick "crumb_sep" " &gt; " " / " " &raquo; " " &rsaquo; "%}{%template "ptitle" $k%}</p>{%end%}{%end%}
+
+{%/* the class a marketing page's opening paragraph has when the section has a lead (mkt_layout) */%}
+{%define "lead"%}{%if eq (c "mkt_layout") "lead"%} class="{%c "cls_lead"%}"{%end%}{%end%}
+
+{%/* the call to action band the home page has, which the marketing pages repeat (mkt_layout cta) */%}
+{%define "band"%}
+
+    <div class="{%c "cls_band"%}">
+        <h2>{%$v := pick "band_h" "1" "2" "3" "4"%}{%if eq $v "1"%}Ready to get started?{%else if eq $v "2"%}Open your business account today{%else if eq $v "3"%}Start paying suppliers abroad{%else%}Join {%c "clients"%} UK businesses{%end%}</h2>
+        <p>{%pick "band_p" "Verification takes minutes to start. Have your passport and a recent bank statement ready." (print "Most businesses are verified and paying within " (c "review_days") ".") "No setup fee, no monthly fee, no minimum balance." "It takes about ten minutes to apply. All you need is your company number and photo ID."%}</p>
+        <a class="{%c "cls_btn"%}" href="/kyc/Upload.aspx">{%template "cta2" "upload"%}</a>
+    </div>{%end%}
+{%define "cta2"%}{%if eq . "pricing"%}{%pick "cta_pricing" "See our pricing" "View fees" "Compare our rates" "How much does it cost?" "See what it costs" "Our fees"%}{%else if eq . "contact"%}{%if phone%}{%pick "cta_contact" "Talk to our team" "Get in touch" "Speak to sales" "Book a call" "Call us" "Request a callback"%}{%else%}{%pick "cta_contact" "Contact our team" "Get in touch" "Contact sales" "Ask us a question" "Email us" "Send us a message"%}{%end%}{%else%}{%pick "cta_upload" "Get verified" "Verify your business" "Upload your documents" "Open an account" "Get started" "Apply now" "Start your application" "Open a business account"%}{%end%}{%end%}
+
+{%/* the legal pages' menu, in the nested Legal master; dot starts each line (the master's source) */%}
+{%define "legal_nav"%}{%$p := .%}
+{%$p%}    <div class="{%c "cls_subnav"%}">
+{%$p%}        <h4>{%pick "subnav_h" "In this section" "Legal" "Policies" "Legal information"%}</h4>
+{%$p%}        <ul>{%range fields "privacy terms cookies complaints"%}{%if ne (c (print "pg_" .)) "no"%}
+{%$p%}            <li><a href="/{%c (print "path_" .)%}.aspx">{%c (print "lbl_" .)%}</a></li>{%end%}{%end%}
+{%$p%}        </ul>
+{%$p%}    </div>{%end%}
+{%define "legal_master"%}{%pick "legal_master" "Legal" "Policies" "LegalPages"%}.Master{%end%}
+
+{%/* a legal page's date line, in one format across the section; each page has its own date */%}
+{%define "updated"%}{%if ne (c "legal_layout") "plain"%}
+    <p class="{%c "cls_updated"%}">{%$f := num "upd_fmt" 1 4%}{%if eq $f 1%}Last updated: {%else if eq $f 2%}Effective from {%else if eq $f 3%}Version {%num (print "upd_v_" .) 1 4%}, effective {%else%}Last reviewed {%end%}{%template "doc_date" .%}</p>{%end%}{%end%}
+
+{%/* the year the site went live: the year the firm was founded or the next (num with the same name
+     and as many values gives the same index, so "founded" 2017 2022 is the founding year plus one) */%}
+{%define "launch_y"%}{%if eq (num "launch_lag" 0 1) 0%}{%num "founded" 2016 2021%}{%else%}{%num "founded" 2017 2022%}{%end%}{%end%}
+{%/* when a legal page's text last changed (dot is the page key): version 1 went up with the site
+     (no earlier than the 2018 GDPR rewrite), later versions and pages added later after it, each
+     version later than the one before and none after November 2026 */%}
+{%define "doc_date"%}{%$k := .%}{%$v := num (print "upd_v_" $k) 1 4%}{%$y := 0%}
+{%- if and (eq $v 1) (eq (c (print "age_" $k)) "launch")%}{%if eq (num "launch_lag" 0 1) 0%}{%$y = num "founded" 2016 2021%}{%else%}{%$y = num "founded" 2017 2022%}{%end%}{%if lt $y 2018%}{%$y = 2018%}{%end%}
+{%- else if le $v 2%}{%$y = num (print "upd_y_" $k) 2022 2024%}{%else if eq $v 3%}{%$y = num (print "upd_y_" $k) 2023 2025%}{%else%}{%$y = num (print "upd_y_" $k) 2024 2026%}{%end%}
+{%- $m := num (print "upd_m_" $k) 1 12%}{%if eq $y 2026%}{%$m = num (print "upd_m_" $k) 1 11%}{%end%}
+{%- $d := num (print "upd_d_" $k) 1 31%}{%if eq $m 2%}{%$d = num (print "upd_d_" $k) 1 28%}{%else if eq $m 4 6 9 11%}{%$d = num (print "upd_d_" $k) 1 30%}{%end -%}
+{%$d%} {%index (fields "- January February March April May June July August September October November December") $m%} {%$y%}{%end%}
+
+{%/* a later page's own <style>, by someone who styled their page there rather than in the site's
+     stylesheet: rules for what the page has, kept to the page's content area */%}
+{%define "scope"%}{%$m := c "site_master"%}{%if eq $m "xhtml"%}#{%template "x_content"%}{%else if eq $m "navbar"%}.{%template "cls_maincol"%}{%else%}main{%end%}{%end%}
+{%define "page_style"%}{%$k := .%}
+    <style{%if eq (pick "ps_type" "1" "2") "1"%} type="text/css"{%end%}>
+{%- if eq $k "developers"%}
+        {%template "scope"%} pre { background: {%pick "ps_pre" "#f5f5f5" "#f4f4f4" "#eee" "#f7f7f7"%}; padding: {%num "ps_pre_p" 8 16%}px; overflow: auto; }
+        {%template "scope"%} code { font-size: {%num "ps_code" 12 14%}px; }
+{%- else if or (and (eq $k "careers") (ne (num "jobs" 0 3) 0)) (and (eq $k "about") (ne (num "about_team" 0 2) 0))%}
+        {%template "scope"%} ul li { margin-bottom: {%num "ps_li" 4 12%}px; }
+{%- else if eq $k "pricing" "cookies"%}
+        {%template "scope"%} table { width: 100%; }
+        {%template "scope"%} td { padding: {%num "ps_td" 4 10%}px; vertical-align: top; }
+{%- else if eq $k "help"%}{%$f := pick "faq_markup" "h3" "details" "h3" "strong"%}{%if eq (c "site_master") "xhtml"%}{%$f = "dl"%}{%end%}
+{%- if eq $f "details"%}
+        {%template "scope"%} summary { cursor: pointer; font-weight: bold; }
+{%- else if eq $f "dl"%}
+        {%template "scope"%} dt { font-weight: bold; margin-top: {%num "ps_dt" 10 20%}px; }
+{%- else if eq $f "strong"%}
+        {%template "scope"%} p { margin-bottom: {%num "ps_p" 12 20%}px; }
+{%- else%}
+        {%template "scope"%} h3 { margin-bottom: {%num "ps_h3" 2 8%}px; }
+{%- end%}
+{%- else if eq $k "contact"%}{%$cm := pick "contact_markup" "dl" "p" "address" "table"%}
+{%- if eq $cm "dl"%}
+        {%template "scope"%} dt { font-weight: bold; margin-top: {%num "ps_dt" 10 20%}px; }
+{%- else if eq $cm "table"%}
+        {%template "scope"%} th { text-align: left; padding-right: {%num "ps_th" 10 24%}px; }
+{%- else if eq $cm "address"%}
+        {%template "scope"%} address { font-style: normal; line-height: 1.{%num "ps_lh" 4 7%}; }
+{%- else%}
+        {%template "scope"%} p { margin-bottom: {%num "ps_p" 12 20%}px; }
+{%- end%}
+{%- else if eq $k "careers" "about"%}
+        {%template "scope"%} p { line-height: 1.{%num "ps_lh" 4 7%}; }
+{%- else%}
+        {%template "scope"%} h2 { margin-top: {%num "ps_h2" 20 32%}px; }
+{%- end%}
+    </style>{%end%}
+
+{%/* what a developer left in a page where they worked on it: markup commented out rather than
+     deleted, or a note. Dot is "page slot"; a messier site has more, and pages written at launch
+     have collected more than those added later. A note is signed the way this developer signs. */%}
+{%define "lo"%}{%$a := fields .%}{%$k := index $a 0%}{%$s := index $a 1%}{%$ms := c "site_mess"%}
+{%- $cut := 0%}{%if eq $ms "messy"%}{%$cut = 4%}{%else if eq $ms "some"%}{%$cut = 2%}{%end%}
+{%- if eq (c (print "age_" $k)) "later"%}{%if eq $cut 4%}{%$cut = 2%}{%else if eq $cut 2%}{%$cut = 1%}{%end%}{%end%}
+{%- if lt (num (print "lo_n_" $k "_" $s) 0 5) $cut%}
+{%- if eq $s "home_quote"%}{%if eq (c "home_quote") "one"%}
+    <!--<blockquote class="{%c "cls_quote"%}">
+        <p>&ldquo;{%template "quote_short" "2"%}&rdquo;</p>
+        <cite>{%template "quote_who" "2"%}</cite>
+    </blockquote>-->{%else if eq (c "home_quote") "few"%}
+        <!--<blockquote class="{%c "cls_quote"%}">
+            <p>&ldquo;{%template "quote_long"%}&rdquo;</p>
+            <cite>{%template "quote_who" "4"%}</cite>
+        </blockquote>-->{%end%}
+{%- else if eq $s "home_stats"%}
+        <!--<li><strong>{%template "gbp"%}{%num "lo_stat_bn" 1 3%}bn+</strong> {%pick "lo_stat" "sent abroad" "paid out" "transferred"%}</li>-->
+{%- else if eq $s "about_team"%}
+        <!--<li><strong>{%pick "lo_ex_f" "Oliver" "Sarah" "Kwame" "Emma" "Rohan" "Lucy" "Gavin" "Mei"%} {%pick "lo_ex_l" "Barrow" "Quinn" "Mensah" "Hartley" "Verma" "Doherty" "Croft" "Lam"%}</strong>, {%pick "lo_ex_t" "Head of Partnerships" "Commercial Director" "Head of Sales" "Head of Product" "Chief Risk Officer"%}</li>-->
+{%- else if eq $s "about_press"%}
+    <!--<p>{%pick "lo_press" "As featured in" "As seen in" "Featured in"%} {%pick "lo_pub1" "City A.M." "the Evening Standard" "Business Insider" "AltFi" "Finextra"%} and {%pick "lo_pub2" "Startups.co.uk" "Real Business" "the Yorkshire Post" "Fintech Futures"%}.</p>-->
+{%- else if eq $s "pricing_row"%}
+        <!--<tr>
+            <td>{%pick "lo_fee" "Same-day payment surcharge" "Payment by telephone instruction" "Paper statement (per month)" "CHAPS payment"%}</td>
+            <td>{%template "gbp"%}{%pick "lo_fee_v" "5" "10" "2.50" "15" "7.50"%}</td>
+        </tr>-->
+{%- else if eq $s "pricing_offer"%}
+    <!--<p>{%$on := pick "lo_offer_n" "five" "ten" "three"%}{%$o := pick "lo_offer" "1" "2" "3"%}{%if eq $o "1"%}Introductory offer: no transfer fees on your first {%$on%} payments{%else if eq $o "2"%}New customers pay no fee on their first {%$on%} payments{%else%}Launch offer: your first {%$on%} payments free{%end%}{%if eq (num "lo_offer_d" 0 1) 1%} until 31 {%pick "lo_offer_m" "March" "May" "August" "October"%} {%if eq (num "launch_lag" 0 1) 0%}{%num "founded" 2017 2022%}{%else%}{%num "founded" 2018 2023%}{%end%}{%end%}.</p>-->
+{%- else if eq $s "help_app"%}
+        <!--{%template "q_open"%}{%pick "lo_app_q" "Do you have a mobile app?" "Is there an app?" "Can I use Brindlewood Pay on my phone?"%}{%template "q_mid"%}{%pick "lo_app_a" "Not yet, but our app is coming soon." "We are working on one. In the meantime our website works on any phone." "Our iPhone and Android apps are coming later this year."%}{%template "q_close"%}
+        -->
+{%- else if eq $s "help_docs"%}{%if eq (num "faq_docs_time" 0 1) 0%}
+        <!-- TODO: {%pick "lo_ver" "say how long verification takes" "add verification times" "how long do checks take?"%}{%template "lo_sig" $s%} -->{%end%}
+{%- else if eq $s "contact_map"%}
+    <!--<iframe width="{%pick "lo_map_w" "425" "600" "100%" "500"%}" height="{%pick "lo_map_h" "350" "300" "450" "250"%}" frameborder="0" scrolling="no" marginheight="0" marginwidth="0" src="https://maps.google.co.uk/maps?f=q&amp;source=s_q&amp;hl=en&amp;q={%template "outward"%}+{%template "sector"%}{%rnd "pc_in2" "ABDEFGHJLNPQRSTUWXYZ" 2%}&amp;ie=UTF8&amp;z={%num "lo_map_z" 14 16%}&amp;output=embed"></iframe>-->
+{%- else if eq $s "contact_xmas"%}
+    <!--<p><strong>{%pick "lo_xmas_h" "Christmas opening:" "Christmas and New Year:" "Holiday hours:"%}</strong> {%pick "lo_xmas" "we close at 1pm on 24 December and reopen on 2 January." "our office is closed from 25 December to 1 January." "we close at noon on Christmas Eve and are back on 2 January."%}</p>-->
+{%- else if eq $s "careers_role"%}
+        <!--<li><strong>{%pick "lo_role" "Junior Developer" "Front-end Developer" "Compliance Officer" "Office Manager" "Marketing Executive"%}</strong> &ndash; {%template "office_city"%}{%pick "lo_role_t" ", full time." ". Filled." ", part time."%}</li>-->
+{%- else if eq $s "careers_perks"%}
+    <!--<p>{%pick "lo_perks" "We offer" "Benefits include" "You get"%} {%pick "lo_hol" "25" "26" "28"%} days&#39; holiday plus bank holidays, a {%pick "lo_pen" "5" "6" "8"%}% employer pension contribution and {%pick "lo_perk" "private medical cover" "a cycle to work scheme" "life assurance" "an annual training budget"%}.</p>-->
+{%- else if eq $s "dev_docs"%}
+    <!--<p><a href="{%pick "lo_docs" "/docs/" "/api/docs/" "/Developers/Reference.aspx" "https://docs.brindlewoodpay.example/"%}">{%pick "lo_docs_l" "Read the API reference" "API documentation" "Full API docs"%}</a></p>-->
+{%- else if eq $s "dev_sandbox"%}{%if eq (pick "dev_access" "1" "2" "3") "2"%}
+    <!-- TODO: {%pick "lo_sbx" "sandbox sign-up link once it is live" "link to sandbox when ready" "sandbox"%}{%template "lo_sig" $s%} -->{%end%}
+{%- else if eq $s "sec_badge"%}
+    <!--<p><img src="/Content/images/{%pick "lo_ce" "cyber-essentials.png" "CyberEssentials.png" "ce-badge.png" "cyber-essentials-logo.jpg"%}" alt="Cyber Essentials{%pick "lo_ce_a" " certified" "" " Plus"%}" width="{%num "lo_ce_w" 90 140%}" /></p>-->
+{%- else if eq $s "sec_vdp"%}
+    <!-- TODO: {%pick "lo_vdp" "link to the vulnerability disclosure policy" "security.txt" "VDP link"%}{%template "lo_sig" $s%} -->
+{%- else if eq $s "priv_keep"%}
+    <!-- TODO: {%pick "lo_keep" "confirm retention periods with compliance" "check retention with the MLRO" "retention periods - waiting on compliance"%}{%template "lo_sig" $s%} -->
+{%- else if eq $s "legal_top"%}
+    <!-- {%pick (print "lo_top_" $k) "wording from our solicitors, do not edit" "approved by compliance - do not change" "please don't edit without checking with compliance" "text supplied by legal"%}{%template "lo_sig" (print $s $k)%} -->
+{%- else if eq $s "cookies_old"%}{%if ne (c "analytics") "none"%}
+        <!--<tr>
+            <td>__utma</td>
+            <td>{%pick "lo_utma" "Google Analytics: distinguishes users and sessions." "Google Analytics - visitor tracking." "Used by Google Analytics to count visitors."%}</td>
+            <td>2 years</td>
+        </tr>
+        <tr>
+            <td>__utmz</td>
+            <td>{%pick "lo_utmz" "Google Analytics: where you came to our site from." "Google Analytics - traffic source." "Used by Google Analytics to record how you reached the site."%}</td>
+            <td>6 months</td>
+        </tr>-->{%end%}
+{%- else if eq $s "cookies_banner"%}{%if and (eq (c "cookie_banner") "yes") (ne (c "script_path") "none")%}
+    <!-- TODO: {%pick "lo_ckb" "keep in sync with the cookie banner" "update if the banner changes" "add the consent cookie"%}{%template "lo_sig" $s%} -->{%end%}
+{%- else if eq $s "compl_data"%}
+    <!-- TODO: {%pick "lo_cdata" "link to our complaints data once published" "complaints data (FCA) when we have it" "publish complaints figures"%}{%template "lo_sig" $s%} -->
+{%- end%}{%end%}{%end%}
+{%/* how this developer signs a note: not at all, initials, initials and a date, or a date (dot names
+     the note's date) */%}
+{%define "lo_sig"%}{%$v := pick "lo_sig" "0" "1" "2" "3"%}{%if ne $v "0"%}{%if ne $v "3"%}{%if eq $v "2"%} ({%else%} - {%end%}{%pick "lo_ini" "JH" "MK" "dw" "RP" "sb" "AT" "ck" "LM"%}{%end%}{%if ne $v "1"%} {%printf "%02d" (num (print "lo_m_" .) 1 12)%}/{%if eq $v "3"%}20{%end%}{%num (print "lo_y_" .) 23 25%}{%end%}{%if eq $v "2"%}){%end%}{%end%}{%end%}
+
+{%/* the old home page promo strip, its rule still in the stylesheet (css_old promo): the offer of
+     the time, before the site had as many currencies or its upload page */%}
+{%define "promo"%}{%if and (eq (pick "css_old" "" "" "browser" "" "notice" "carousel" "xmas" "promo" "covid" "oldnav") "promo") (ne (c "site_mess") "tidy")%}
+    <!--<div class="{%template "cls_promo"%}">{%pick "lo_promo" "New: pay suppliers in" "Now live: payments to" "Just launched: transfers in"%} {%$c := c "currencies"%}{%if eq $c "30"%}2{%num "lo_ccy" 0 6%}{%else if eq $c "34" "36" "38"%}{%num "lo_ccy" 24 30%}{%else%}{%num "lo_ccy" 28 34%}{%end%} currencies. <a href="{%pick "lo_promo_href" "/Register.aspx" "/SignUp.aspx" "/Apply.aspx"%}">{%pick "lo_promo_cta" "Sign up today" "Register now" "Find out more" "Apply online"%}</a></div>-->{%end%}{%end%}
+{%define "cls_promo"%}{%pick "cls_promo" "promo-strip" "promo-bar" "announcement" "top-promo"%}{%end%}
+
+{%/* the master's comments in its developer's style (html_cmt): "hco" goes at the end of the line
+     before an element (dot is "Name depth", and "div" for a div: a label only names a div, as
+     <header> names itself), "hcc" after its end tag (dot is "selector depth": a key "sel" turns into
+     the div's own #id or .class, or "-" for <header>, <main> and <footer>, which get no end note) */%}
+{%define "ind"%}{%if eq . "1"%}    {%else if eq . "2"%}        {%else if eq . "3"%}            {%else if eq . "4"%}                {%else if eq . "5"%}                    {%else if eq . "6"%}                        {%else if eq . "7"%}                            {%else if eq . "8"%}                                {%end%}{%end%}
+{%define "hco"%}{%$a := fields .%}{%$s := c "html_cmt"%}{%if or (eq $s "region" "banner") (and (eq $s "label") (gt (len $a) 2))%}
+{%template "ind" (index $a 1)%}<!-- {%if eq $s "region"%}#region {%else if eq $s "banner"%}==================== {%end%}{%index $a 0%}{%if eq $s "banner"%} ===================={%end%} -->{%end%}{%end%}
+{%define "hcc"%}{%$a := fields .%}{%$s := c "html_cmt"%}{%if and (eq $s "end") (ne (index $a 0) "-")%}{%pick "hcc_fmt" "<!-- /" " <!-- end " "<!-- END "%}{%template "sel" (index $a 0)%} -->{%else if eq $s "region"%}
+{%template "ind" (index $a 1)%}<!-- #endregion -->{%end%}{%end%}
+{%define "sel"%}{%if eq . "x_header"%}#{%template "x_header"%}{%else if eq . "x_content"%}#{%template "x_content"%}{%else if eq . "x_footer"%}#{%template "x_footer"%}{%else if eq . "cls_navbar"%}.{%template "cls_navbar"%}{%else if eq . "cls_body"%}.{%template "cls_body"%}{%else%}.{%c .%}{%end%}{%end%}
+
+{%/* html5shiv and respond.js for old IE, as the HTML5 masters' templates of the time had them, with
+     the template's own comments; dot starts each line */%}
+{%define "ie_shim"%}{%if and (eq (c "ie_shim") "yes") (eq (c "site_master") "html5" "navbar")%}{%$v := num "ie_shim_v" 1 3%}
+{%- if eq $v 1%}
+{%.%}<!-- HTML5 shim and Respond.js for IE8 support of HTML5 elements and media queries -->
+{%.%}<!-- WARNING: Respond.js doesn't work if you view the page via file:// -->
+{%- else if eq $v 2%}
+{%.%}<!-- HTML5 Shim and Respond.js IE8 support of HTML5 elements and media queries -->
+{%.%}<!-- WARNING: Respond.js doesn't work if you view the page via file:// -->
+{%- end%}
+{%.%}<!--[if lt IE 9]>
+{%- if eq $v 1%}
+{%.%}    <script src="https://oss.maxcdn.com/html5shiv/3.7.3/html5shiv.min.js"></script>
+{%.%}    <script src="https://oss.maxcdn.com/respond/1.4.2/respond.min.js"></script>
+{%- else if eq $v 2%}
+{%.%}    <script src="https://oss.maxcdn.com/libs/html5shiv/3.7.0/html5shiv.js"></script>
+{%.%}    <script src="https://oss.maxcdn.com/libs/respond.js/1.3.0/respond.min.js"></script>
+{%- else%}
+{%.%}    <script src="https://cdnjs.cloudflare.com/ajax/libs/html5shiv/3.7.3/html5shiv.min.js"></script>
+{%- end%}
+{%.%}<![endif]-->{%end%}{%end%}
+
+{%/* the head tags a page has: its description (meta_description, and on any page the SEO pass
+     touched) and the pass's canonical and Open Graph tags (seo_tags), on the pages written by then.
+     Dot is the page key, for the served page's head, or "page contentID" for the head
+     placeholder's content in its source. */%}
+{%define "head_tags"%}{%$a := fields .%}{%$k := index $a 0%}{%$src := gt (len $a) 1%}{%$d := "1"%}{%if $src%}{%$d = "3"%}{%end%}{%$s := c "seo_tags"%}
+{%- if and (eq $k "home" "about" "pricing" "help" "contact" "developers" "security" "careers") (eq (c (print "age_" $k)) "launch") (or (eq (c "meta_description") "yes") (ne $s "none"))%}
+{%- if $src%}
+        <asp:Content ID="{%index $a 1%}" ContentPlaceHolderID="{%template "src_head"%}" runat="server">{%end%}
+{%template "ind" $d%}<meta name="description" content="{%template "desc" $k%}" />
+{%- if eq $s "canonical" "both"%}
+{%template "ind" $d%}<link rel="canonical" href="{%template "page_url" $k%}" />{%end%}
+{%- if eq $s "og" "both"%}
+{%template "ind" $d%}<meta property="og:title" content="{%if eq $k "home"%}{%template "brand"%}{%if not (eq (c "home_title") "Home" "Home Page")%} | {%c "home_title"%}{%end%}{%else%}{%template "ptitle" $k%}{%end%}" />
+{%template "ind" $d%}<meta property="og:description" content="{%template "desc" $k%}" />
+{%template "ind" $d%}<meta property="og:type" content="website" />
+{%template "ind" $d%}<meta property="og:url" content="{%template "page_url" $k%}" />
+{%template "ind" $d%}<meta property="og:site_name" content="{%template "brand"%}" />{%end%}
+{%- if $src%}
+        </asp:Content>{%else%}
+{%end%}
+{%- end%}{%end%}
+{%define "page_url"%}https://www.{%template "domain"%}/{%if ne . "home"%}{%c (print "path_" .)%}.aspx{%end%}{%end%}
+
+{%/* border-radius in the site's stylesheet, with the vendor prefixes an old-school developer still
+     writes (css_vendor; pages/site.css asks the same) */%}
+{%define "css_radius"%}{%if and (eq (pick "css_vendor" "no" "yes" "no" "no") "yes") (ne . "0")%}
+    -webkit-border-radius: {%.%};
+    -moz-border-radius: {%.%};{%end%}
+    border-radius: {%.%};{%end%}
+
+{%/* when each page's file on the web server was last written (world.yaml times): the deploy that
+     moved the site to this server, the SEO pass's edit of the launch pages, then each page added
+     later and the legal section's move to its nested master. Dot is the page key or "legal". */%}
+{%define "mt"%}{%$k := .%}{%$seo := and (eq $k "home" "about" "pricing" "help" "contact" "developers" "security" "careers") (or (eq (c "meta_description") "yes") (ne (c "seo_tags") "none"))%}
+{%- if eq $k "legal"%}2025-{%printf "%02d" (num "mt_legal_m" 2 6)%}-{%printf "%02d" (num "mt_legal_d" 1 28)%} {%num "mt_legal_h" 10 17%}:{%printf "%02d" (num "mt_legal_mm" 0 59)%}
+{%- else if eq (c (print "age_" $k)) "later"%}{%$y := num (print "mt_y_" $k) 2024 2025%}{%$y%}-{%if eq $y 2024%}{%printf "%02d" (num (print "mt_m_" $k) 9 12)%}{%else%}{%printf "%02d" (num (print "mt_m_" $k) 7 12)%}{%end%}-{%printf "%02d" (num (print "mt_d_" $k) 1 28)%} {%num (print "mt_h_" $k) 9 18%}:{%printf "%02d" (num (print "mt_mm_" $k) 0 59)%}
+{%- else if $seo%}2024-{%printf "%02d" (num "mt_seo_m" 5 8)%}-{%printf "%02d" (num "mt_seo_d" 1 28)%} {%num "mt_seo_h" 9 18%}:{%printf "%02d" (num "mt_seo_mm" 0 59)%}
+{%- else%}2024-03-{%num "mt_dep_d" 12 28%} {%num "mt_dep_h" 9 23%}:{%printf "%02d" (num "mt_dep_mm" 0 59)%}{%end%}{%end%}

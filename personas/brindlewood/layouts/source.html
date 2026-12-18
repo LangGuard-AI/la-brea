@@ -1,0 +1,335 @@
+{%/* The site's source on the web server's disk (world.yaml): the master page the live pages are
+     rendered from, and each page as a content page of it. world.yaml holds them as YAML block
+     scalars, so every line here starts with eight spaces, and the shared parts are called with the
+     depth or prefix that keeps them there. Every master has one server form around its body;
+     only the head and the form are server controls among the master's children, which is what
+     the upload page's view state path counts (aspnet in parts.html). Page bodies the code-behind
+     fills (the marketing copy, the results of a search) are Literals. */%}
+{%define "src_master"%}{%$m := c "site_master"%}        <%@ Master Language="C#" AutoEventWireup="true" CodeBehind="{%c "master_file"%}.Master.cs" Inherits="BrindlewoodPay.Web.{%c "master_file"%}Master" %>
+{%if eq $m "xhtml"%}{%template "sm_xhtml"%}{%else if eq $m "utility"%}{%template "sm_utility"%}{%else if eq $m "navbar"%}{%template "sm_navbar"%}{%else%}{%template "sm_html5"%}{%end%}{%end%}
+
+{%/* a server form: one with no ID renders as ctl01 (aspnetForm under a master in .NET 3.5) */%}
+{%define "src_form"%}<form{%if not (eq . "ctl01" "aspnetForm")%} id="{%.%}"{%end%} runat="server">{%end%}
+{%define "src_css"%}{%pick "src_css" "~/Content/" "/Content/" "~/Content/"%}{%c "css_file"%}{%end%}
+{%define "src_feat"%}{%pick "src_feat" "FeaturedContent" "HeroContent" "FeaturedContent" "TitleContent"%}{%end%}
+{%define "src_head"%}{%pick "src_head" "HeadContent" "head" "HeadContent"%}{%end%}
+{%/* the master's breadcrumb trail, which the code-behind fills on the marketing pages (mkt_layout
+     crumbs); dot starts the line */%}
+{%define "src_trail"%}{%if eq (c "mkt_layout") "crumbs"%}
+{%.%}<asp:Literal ID="{%pick "src_trail" "litBreadcrumb" "litTrail" "litCrumbs"%}" runat="server" />{%end%}{%end%}
+{%define "src_ph"%}
+            <asp:ContentPlaceHolder ID="{%template "src_head"%}" runat="server">
+            </asp:ContentPlaceHolder>{%end%}
+
+{%define "sm_html5"%}        <!DOCTYPE html>
+        <html lang="{%c "lang"%}">
+        <head runat="server">
+            <meta charset="utf-8" />{%if or (eq (c "viewport") "yes") (eq (c "nav_toggle") "yes")%}
+            <meta name="viewport" content="width=device-width, initial-scale=1" />{%end%}
+            <title></title>{%template "analytics" "            "%}
+            <link href="{%template "src_css"%}" rel="stylesheet" />{%template "ie_shim" "            "%}{%template "headscripts" "h 3"%}{%template "src_ph"%}
+        </head>
+        <body>{%template "analytics_body" "        "%}
+        {%template "src_form" (c "form_id")%}{%template "hco" "Header 2"%}
+        <header>
+            <a href="{%c "home_href"%}" class="{%c "cls_brand"%}">{%template "logo"%}</a>{%template "toggle" "3"%}
+            <nav class="{%c "cls_nav"%}" id="{%template "id_nav"%}">{%template "links" "src nav a 4"%}
+            </nav>
+            {%template "custlogin"%}
+        </header>{%template "hcc" "- 2"%}{%template "hco" "Content 2"%}
+        <main>
+            <asp:ContentPlaceHolder ID="{%template "src_feat"%}" runat="server">{%template "src_trail" "                "%}
+                <h1><asp:Literal ID="litTitle" runat="server" /></h1>
+            </asp:ContentPlaceHolder>
+            <asp:ContentPlaceHolder ID="{%c "cph"%}" runat="server">
+            </asp:ContentPlaceHolder>
+        </main>{%template "hcc" "- 2"%}{%template "hco" "Footer 2"%}
+        <footer>{%template "links" "src footer pipe 3 p"%}
+            <p>{%template "copyline"%}{%template "links" "src bottom pre 0"%}</p>
+            <p class="{%c "cls_legal"%}">{%template "regline"%} {%template "registered"%}</p>
+        </footer>{%template "hcc" "- 2"%}
+        </form>{%template "cookie_notice" "        "%}{%template "endscripts" "h 2"%}
+        </body>
+        </html>{%end%}
+
+{%define "sm_xhtml"%}
+        <!DOCTYPE html PUBLIC "-//W3C//DTD XHTML 1.0 Transitional//EN" "http://www.w3.org/TR/xhtml1/DTD/xhtml1-transitional.dtd">
+
+        <html xmlns="http://www.w3.org/1999/xhtml">
+        <head runat="server">
+            <meta http-equiv="Content-Type" content="text/html; charset=utf-8" />{%if eq (c "x_ua") "yes"%}
+            <meta http-equiv="X-UA-Compatible" content="IE=edge" />{%end%}
+            <title></title>
+            <link href="{%template "src_css"%}" rel="stylesheet" type="text/css" />{%template "analytics" "            "%}{%template "scripts" "x 3"%}{%template "src_ph"%}
+        </head>
+        <body>{%template "analytics_body" "            "%}
+            {%template "src_form" (c "form_id")%}
+            <div id="{%template "x_page"%}">{%template "hco" "Header 4 div"%}
+                <div id="{%template "x_header"%}">
+                    <div id="{%template "x_logo"%}"><a href="{%c "home_href"%}">{%template "logo"%}</a></div>
+                    <div class="{%c "cls_login"%}"><a href="{%template "app_url"%}">{%template "lbl_login"%}</a></div>
+                    <ul id="{%template "x_menu"%}">{%template "links" "src nav li 6"%}
+                    </ul>
+                </div>{%template "hcc" "x_header 4"%}{%template "hco" "Content 4 div"%}
+                <div id="{%template "x_content"%}">
+                    <asp:ContentPlaceHolder ID="{%template "src_feat"%}" runat="server">{%template "src_trail" "                        "%}
+                        <h1><asp:Literal ID="litTitle" runat="server" /></h1>
+                    </asp:ContentPlaceHolder>
+                    <asp:ContentPlaceHolder ID="{%c "cph"%}" runat="server">
+                    </asp:ContentPlaceHolder>
+                </div>{%template "hcc" "x_content 4"%}{%template "hco" "Footer 4 div"%}
+                <div id="{%template "x_footer"%}">{%template "links" "src footer pipe 5 p"%}
+                    <p>{%template "copyline"%}{%template "links" "src bottom pre 0"%}</p>
+                    <p class="{%c "cls_legal"%}">{%template "regline"%}<br />
+                    {%template "registered"%}</p>
+                </div>{%template "hcc" "x_footer 4"%}
+            </div>
+            </form>{%template "cookie_notice" "            "%}
+        </body>
+        </html>{%end%}
+
+{%define "sm_utility"%}        <!DOCTYPE html>
+        <html lang="{%c "lang"%}">
+        <head runat="server">
+            <meta charset="utf-8" />
+            <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+            <title></title>{%template "analytics" "            "%}
+            <link rel="stylesheet" href="{%template "src_css"%}" />{%template "headscripts" "h 3"%}{%template "src_ph"%}
+        </head>
+        <body>{%template "analytics_body" "            "%}
+            {%template "src_form" (c "form_id")%}{%template "hco" "Topbar 3 div"%}
+            <div class="{%c "cls_topbar"%}">
+                <div class="{%c "cls_wrap"%}">
+                    <span>{%if phone%}{%pick "topbar_text" "Questions? Call us on" "Customer support:" "Talk to us:" "Need help? Call"%} <a href="{%template "tel_href"%}">{%template "tel"%}</a>{%if eq (num "topbar_mail" 0 1) 1%} or email <a href="mailto:{%template "email" "email_support"%}">{%template "email" "email_support"%}</a>{%end%}{%else%}{%pick "topbar_text_m" "Questions? Email" "Customer support:" "Talk to us:" "Need help? Email"%} <a href="mailto:{%template "email" "email_support"%}">{%template "email" "email_support"%}</a>{%end%}</span>
+                    <span>{%template "links" "src top post 0"%}{%template "custlogin"%}</span>
+                </div>
+            </div>{%template "hcc" "cls_topbar 3"%}{%template "hco" "Header 3"%}
+            <header>
+                <div class="{%c "cls_wrap"%}">
+                    <a href="{%c "home_href"%}" class="{%c "cls_brand"%}">{%template "logo"%}</a>{%template "toggle" "5"%}
+                    <nav id="{%template "id_nav"%}">
+                        <ul class="{%c "cls_nav"%}">{%template "links" "src nav lia 7"%}
+                        </ul>
+                    </nav>
+                </div>
+            </header>{%template "hcc" "- 3"%}
+            <asp:ContentPlaceHolder ID="{%template "src_feat"%}" runat="server">
+            <div class="{%template "cls_pagehead"%}">
+                <div class="{%c "cls_wrap"%}">{%template "src_trail" "                    "%}
+                    <h1><asp:Literal ID="litTitle" runat="server" /></h1>
+                </div>
+            </div>
+            </asp:ContentPlaceHolder>{%template "hco" "Content 3"%}
+            <main class="{%c "cls_wrap"%}">
+                <asp:ContentPlaceHolder ID="{%c "cph"%}" runat="server">
+                </asp:ContentPlaceHolder>
+            </main>{%template "hcc" "- 3"%}
+{%template "hco" "Footer 3"%}
+            <footer>
+                <div class="{%c "cls_wrap"%}">
+                    <div class="{%template "cls_footcols"%}">
+                        <div class="{%c "cls_col"%}">
+                            <h4>{%pick "col_contact" "Contact" "Get in touch" "Talk to us"%}</h4>
+                            <p>{%if phone%}{%template "tel"%}<br />
+                            {%end%}<a href="mailto:{%template "email" "email_support"%}">{%template "email" "email_support"%}</a><br />
+                            {%c "hours"%}</p>
+                        </div>{%template "links" "src company li 6 col"%}{%template "links" "src support li 6 col"%}{%template "links" "src legal li 6 col"%}
+                    </div>
+                    <p class="{%c "cls_legal"%}">{%template "regline"%} {%template "registered"%}</p>
+                    <p>{%template "copyline"%}{%template "links" "src bottom pre 0"%}</p>
+                </div>
+            </footer>{%template "hcc" "- 3"%}
+            </form>{%template "cookie_notice" "            "%}{%template "endscripts" "h 3"%}
+        </body>
+        </html>{%end%}
+
+{%define "sm_navbar"%}        <!DOCTYPE html>
+
+        <html lang="{%c "lang"%}">
+        <head runat="server">
+            <meta charset="utf-8" />{%if eq (c "x_ua") "yes"%}
+            <meta http-equiv="X-UA-Compatible" content="IE=edge" />{%end%}{%if or (eq (c "viewport") "yes") (eq (c "nav_toggle") "yes")%}
+            <meta name="viewport" content="width=device-width, initial-scale=1.0" />{%end%}
+            <title></title>
+            <link href="{%template "src_css"%}" rel="stylesheet" />{%template "ie_shim" "            "%}{%template "analytics" "            "%}{%template "headscripts" "h 3"%}{%template "src_ph"%}
+        </head>
+        <body>{%template "analytics_body" "            "%}
+            {%template "src_form" (c "form_id")%}
+{%template "hco" "Navigation 4 div"%}
+                <div class="{%template "cls_navbar"%}">
+                    <div class="{%c "cls_wrap"%}">
+                        <a class="{%c "cls_brand"%}" href="{%c "home_href"%}">{%template "logo"%}</a>{%template "toggle" "6"%}
+                        <ul class="{%c "cls_nav"%}" id="{%template "id_nav"%}">{%template "links" "src nav li 7"%}
+                        </ul>
+                        {%template "custlogin"%}
+                    </div>
+                </div>{%template "hcc" "cls_navbar 4"%}{%template "hco" "Content 4 div"%}
+                <div class="{%c "cls_wrap"%} {%template "cls_body"%}">
+                    <asp:ContentPlaceHolder ID="{%template "src_feat"%}" runat="server">
+                    </asp:ContentPlaceHolder>
+                    <asp:ContentPlaceHolder ID="{%c "cph"%}" runat="server">
+                    </asp:ContentPlaceHolder>
+                    <hr />{%template "hco" "Footer 5"%}
+                    <footer>
+                        <p>{%template "copyline"%}{%template "links" "src bottom pre 0"%}</p>{%template "links" "src footer dot 6 p"%}
+                        <p class="{%c "cls_legal"%}">{%template "regline"%} {%template "registered"%}</p>
+                    </footer>{%template "hcc" "- 5"%}
+                </div>{%template "hcc" "cls_body 4"%}
+            </form>{%template "cookie_notice" "            "%}{%template "endscripts" "h 3"%}
+        </body>
+        </html>{%end%}
+
+{%/* a public page's source: dot is the page key (home, track, upload, or a content page's) */%}
+{%define "src_page"%}{%$k := .%}{%$f := ""%}{%$cls := ""%}
+{%- if eq $k "home"%}{%$f = "Default"%}{%$cls = "Web._Default"%}{%else if eq $k "track"%}{%$f = "Track"%}{%$cls = "Web.Track"%}{%else if eq $k "upload"%}{%$f = "Upload"%}{%$cls = "Web.Kyc.Upload"%}{%else%}{%$f = c (print "path_" $k)%}{%$cls = print "Web." $f%}{%end -%}
+{%- $ids := fields (pick "src_cids" "FeaturedContent BodyContent HeaderContent" "Content2 Content3 Content1" "HeroContent BodyContent HeaderContent" "Content2 Content3 Content1") -%}
+{%- $nb := eq (c "site_master") "navbar"%}{%$lg := and (eq $k "privacy" "terms" "cookies" "complaints") (eq (c "legal_layout") "nested")%}        <%@ Page Title="{%template "ptitle" $k%}" Language="C#" MasterPageFile="~/{%if $lg%}{%template "legal_master"%}{%else%}{%c "master_file"%}.Master{%end%}" AutoEventWireup="true" CodeBehind="{%$f%}.aspx.cs" Inherits="BrindlewoodPay.{%$cls%}" %>
+{%template "head_tags" (print $k " " (index $ids 2))%}{%if eq $k "home"%}
+        <asp:Content ID="{%index $ids 0%}" ContentPlaceHolderID="{%template "src_feat"%}" runat="server">
+            <asp:Literal ID="litHero" runat="server" Mode="PassThrough" />
+        </asp:Content>{%end%}
+        <asp:Content ID="{%index $ids 1%}" ContentPlaceHolderID="{%if $lg%}{%template "legal_cph"%}{%else%}{%c "cph"%}{%end%}" runat="server">{%if and $nb (ne $k "home") (not $lg)%}{%template "src_cols" $k%}{%else%}{%template "src_body" (print $k " 3")%}{%end%}
+        </asp:Content>{%end%}
+
+{%/* the navbar master's two columns, in a page or (dot "legal") in the nested Legal master, whose
+     sidebar is the legal pages' menu */%}
+{%define "src_cols"%}
+            <div class="{%template "cls_cols"%}">
+                <div class="{%template "cls_maincol"%}">{%if eq . "legal"%}
+                    <h1><%: Page.Title %></h1>{%template "src_legal_in" "5"%}{%else%}{%template "crumbs" (print . " 5")%}
+                    <h1>{%template "ptitle" .%}</h1>{%template "src_body" (print . " 5")%}{%end%}
+                </div>
+                <div class="{%c "cls_sidebar"%}">{%if eq . "legal"%}{%template "legal_nav" "                "%}{%else%}{%template "links" (print . " side lia 5 ul")%}{%end%}
+                    <div class="{%template "cls_sidebox"%}">
+                        <h4>{%pick "side_head" "Need help?" "Talk to us" "Questions?"%}</h4>
+                        <p>{%if phone%}{%template "tel"%}{%else%}<a href="mailto:{%template "email" "email_support"%}">{%template "email" "email_support"%}</a>{%end%}<br />{%c "hours"%}</p>
+                    </div>
+                </div>
+            </div>{%end%}
+
+{%/* the nested master the legal pages share (legal_layout nested): their menu, and their text
+     inside its own placeholder. Dot of src_legal_in is the depth (3, or 5 in the navbar's column,
+     whose menu is in the sidebar). */%}
+{%define "legal_cph"%}{%pick "legal_cph" "LegalContent" "PolicyContent" "DocumentContent"%}{%end%}
+{%define "src_legal_master"%}        <%@ Master Language="C#" MasterPageFile="~/{%c "master_file"%}.Master" AutoEventWireup="true" CodeBehind="{%template "legal_master"%}.cs" Inherits="BrindlewoodPay.Web.{%pick "legal_master" "Legal" "Policies" "LegalPages"%}Master" %>
+
+        <asp:Content ID="{%pick "src_lm_cid" "Content1" "BodyContent" "Content2"%}" ContentPlaceHolderID="{%c "cph"%}" runat="server">{%if eq (c "site_master") "navbar"%}{%template "src_cols" "legal"%}{%else%}{%template "src_legal_in" "3"%}{%end%}
+        </asp:Content>{%end%}
+{%define "src_legal_in"%}{%$i := "            "%}{%if eq . "5"%}{%$i = "                    "%}{%else%}{%template "legal_nav" "        "%}{%end%}
+{%$i%}<div class="{%c "cls_doc"%}">
+{%$i%}    <asp:ContentPlaceHolder ID="{%template "legal_cph"%}" runat="server">
+{%$i%}    </asp:ContentPlaceHolder>
+{%$i%}</div>{%end%}
+
+{%/* the inside of a page's main content: dot is "page depth" (3 or 5: the source's indentation).
+     The Track box is plain HTML the code-behind reads with Request[...], query string or form. */%}
+{%define "src_body"%}{%$a := fields .%}{%$k := index $a 0%}{%$i := "            "%}{%if eq (index $a 1) "5"%}{%$i = "                    "%}{%end -%}
+{%- $m := c "site_master"%}
+{%- if eq $k "track"%}
+{%$i%}<p>{%template "track_intro"%}</p>{%if eq $m "xhtml"%}
+{%$i%}<table>
+{%$i%}    <tr>
+{%$i%}        <td><label for="{%template "id_track_input"%}">{%c "track_label"%}</label></td>
+{%$i%}        <td><input type="text" id="{%template "id_track_input"%}" name="{%c "track_param"%}" value="<%: Request["{%c "track_param"%}"] %>" /></td>
+{%$i%}        <td><input type="submit" value="{%c "track_button"%}" /></td>
+{%$i%}    </tr>
+{%$i%}</table>{%else%}
+{%$i%}<div class="{%c "cls_row"%}">
+{%$i%}    <label for="{%template "id_track_input"%}">{%c "track_label"%}</label>
+{%$i%}    <input type="text" id="{%template "id_track_input"%}" name="{%c "track_param"%}" value="<%: Request["{%c "track_param"%}"] %>" placeholder="{%template "track_ph"%}" />
+{%$i%}    <input type="submit" class="{%c "cls_btn"%}" value="{%c "track_button"%}" />
+{%$i%}</div>{%end%}
+{%$i%}<p class="{%c "cls_hint"%}" id="{%template "id_track_hint"%}">{%template "track_hint"%}</p>
+{%$i%}<asp:Literal ID="{%pick "src_trk_lit" "litResults" "litResult" "ltlResults" "litOutput"%}" runat="server" EnableViewState="false" />
+{%- else if eq $k "upload"%}
+{%$i%}<div class="{%c "cls_page"%}">
+{%$i%}    <p>{%template "upl_intro"%}</p>{%if eq (pick "upl_ref_mode" "type" "after") "type"%}
+{%$i%}    <p>
+{%$i%}        <asp:Label runat="server" AssociatedControlID="{%template "upl_ref_box"%}" Text="{%template "upl_cust"%}" />
+{%$i%}        <asp:TextBox ID="{%template "upl_ref_box"%}" runat="server" MaxLength="10" />
+{%$i%}        <span class="{%c "cls_hint"%}">{%template "upl_ref_hint"%}</span>
+{%$i%}    </p>{%end%}
+{%$i%}    <asp:FileUpload ID="{%c "upload_file_id"%}" runat="server"{%if eq (c "upload_accept") "yes"%} accept=".pdf,.jpg,.jpeg,.png"{%end%} />
+{%$i%}    <asp:Button ID="{%c "upload_btn_id"%}" runat="server" Text="{%c "upload_button"%}"{%if ne $m "xhtml"%} CssClass="{%c "cls_btn"%}"{%end%} OnClick="{%c "upload_btn_id"%}_Click" />
+{%$i%}    <asp:Label ID="{%template "upl_status_id"%}" runat="server" EnableViewState="false" />
+{%$i%}    <p class="{%c "cls_hint"%}">{%template "upl_hint"%}</p>
+{%$i%}</div>
+{%- else if eq $k "home"%}
+{%$i%}<asp:Literal ID="litContent" runat="server" Mode="PassThrough" />
+{%- else%}
+{%$i%}<asp:Literal ID="{%pick "src_lit" "litContent" "litBody" "litPage" "litContent"%}" runat="server" Mode="PassThrough" />
+{%- end%}{%end%}
+
+{%/* copy the Track and upload pages share with their source */%}
+{%define "track_intro"%}{%pick "track_intro" "Enter the reference from your payment confirmation to see where your payment is." "Your payment reference is on the confirmation email we sent when you booked the payment." (print "Check the status of a payment using its " (c "ref_prefix") " reference.")%}{%end%}
+{%define "track_ph"%}{%$ph := num "track_ph" 1 3%}{%if eq $ph 1%}{%template "ref_zero"%}{%else if eq $ph 2%}e.g. {%template "ref_example"%}{%else%}{%template "ref_pfx"%} followed by {%template "ref_n"%} digits{%end%}{%end%}
+{%define "track_hint"%}{%$hn := num "track_hint" 1 3%}{%if eq $hn 1%}Your reference starts with {%template "ref_pfx"%} and is followed by {%template "ref_n"%} digits.{%else if eq $hn 2%}References look like {%template "ref_pfx"%} followed by {%template "ref_n_word"%} numbers.{%else%}You&#39;ll find this on your payment confirmation.{%end%}{%end%}
+{%/* the upload page: the customer types the reference from their email (upl_ref_mode type), or
+     the page gives it once a document is in (after) */%}
+{%define "upl_intro"%}{%pick "upl_intro" "Verify your identity to raise your transfer limits. Upload a passport, national ID or a utility bill dated within three months." "To complete your verification, please upload a clear copy of your passport or photocard driving licence and a proof of address dated within the last three months." "We need to verify every customer before releasing payments. Upload one document at a time: photo ID first, then proof of address." "Upload the documents we asked for in your welcome email. We accept photo ID (passport or driving licence) and proof of address such as a bank statement or council tax bill." "Please send us a copy of photo ID for each director and a recent bank statement in the business name."%} {%if eq (pick "upl_ref_mode" "type" "after") "type"%}{%pick "upl_ref_intro_t" "Enter the reference from the email we sent you, then choose a document." "Your reference is in the email that asked you for documents; we file your documents under it." "Start with the application reference from your welcome email, so we can match your documents to your application."%}{%else%}{%pick "upl_ref_intro_a" "Once a document is uploaded we will give you a reference to quote if you contact us about it." "After each upload you will see the case reference your documents are filed under. Keep a note of it." "When your document is in, we show you the reference it is filed under."%}{%end%}{%if eq (num "upl_limit" 0 1) 1%} {%pick "upl_limit_t" "Until you are verified, you can send up to" "Unverified accounts are limited to" "Until we have checked your documents you can send"%} {%template "limit"%} {%pick "upl_limit_p" "a month." "per month." "in total."%}{%end%}{%end%}
+{%define "upl_cust"%}{%pick "upl_cust" "Application reference" "Your reference" "Verification reference" "Case reference"%}{%end%}
+{%define "upl_ref_box"%}{%pick "upl_ref_box" "txtReference" "txtAppRef" "txtCaseRef" "tbReference"%}{%end%}
+{%define "upl_ref_hint"%}{%pick "upl_ref_hint" "It starts with CUS- and is in the email we sent you." "CUS- followed by six digits, as shown in your email." "You will find it in your welcome email."%}{%end%}
+{%define "upl_hint"%}{%pick "upl_hint" "Accepted formats: PDF, JPG or PNG, up to" "PDF, JPG and PNG files only. Maximum size" "Files must be PDF, JPG or PNG and no larger than" "One file at a time, PDF, JPG or PNG, max."%} {%c "upload_mb"%}{%pick "upl_mb_unit" "MB" " MB" "MB"%}{%if ne (pick "upl_hint" "a" "b" "c" "d") "d"%}.{%end%}{%end%}
+
+{%/* the back office's source: its master (when it has one) and each page. Dot is the page's role
+     (Login, Home to Audit). */%}
+{%define "src_admin_master"%}        <%@ Master Language="C#" AutoEventWireup="true" CodeBehind="{%template "admin_master_file"%}.cs" Inherits="BrindlewoodPay.Web.Admin.AdminMaster" %>
+
+        <!DOCTYPE html>
+        <html xmlns="http://www.w3.org/1999/xhtml">
+        <head runat="server">
+            <title></title>
+            {%template "admin_csslink"%}
+        </head>
+        <body>
+            {%template "src_form" (pick "login_form_id" "form1" "ctl01" "form1")%}
+                <div class="{%template "a_top"%}">
+                    <b>{%template "brand"%}</b> {%c "admin_title"%}
+                    <asp:LoginStatus ID="LoginStatus1" runat="server" LogoutAction="RedirectToLoginPage" />
+                </div>
+                <asp:PlaceHolder ID="phMenu" runat="server">
+                <ul class="{%template "a_nav"%}">{%range fields (c "admin_nav_order")%}{%if or (eq . "Home" "Users" "Transfers" "Export") (and (eq . "Reports") (eq (c "admin_reports") "yes")) (and (eq . "Audit") (eq (c "admin_audit") "yes"))%}
+                    <li><a href="{%template "admin_pg" .%}.aspx">{%template "admin_t" .%}</a></li>{%end%}{%end%}
+                </ul>
+                </asp:PlaceHolder>
+                <div class="{%template "a_main"%}">
+                    <asp:ContentPlaceHolder ID="{%c "admin_cph"%}" runat="server">
+                    </asp:ContentPlaceHolder>
+                </div>
+            </form>
+        </body>
+        </html>{%end%}
+
+{%define "src_admin_page"%}{%$r := .%}{%$mst := eq (c "admin_master") "yes"%}{%$f := "Default"%}{%$cls := "Login"%}{%if ne $r "Login"%}{%$f = c (print "admin_pg_" $r)%}{%$cls = $f%}{%end%}        <%@ Page Title="{%if eq $r "Login"%}{%c "login_heading"%}{%else%}{%template "admin_t" $r%}{%end%}" Language="C#"{%if $mst%} MasterPageFile="~/admin/{%template "admin_master_file"%}"{%end%} AutoEventWireup="true" CodeBehind="{%$f%}.aspx.cs" Inherits="BrindlewoodPay.Web.Admin.{%$cls%}" %>
+{%if $mst%}
+        <asp:Content ID="{%pick "src_a_cid" "Content1" "BodyContent" "Content2"%}" ContentPlaceHolderID="{%c "admin_cph"%}" runat="server">{%template "src_admin_body" (print $r " 3")%}
+        </asp:Content>{%else%}
+        <!DOCTYPE html>
+        <html xmlns="http://www.w3.org/1999/xhtml">
+        <head runat="server">
+            <title></title>
+            {%template "admin_csslink"%}
+        </head>
+        <body>
+            {%template "src_form" (pick "login_form_id" "form1" "ctl01" "form1")%}{%template "src_admin_body" (print $r " 4")%}
+            </form>
+        </body>
+        </html>{%end%}{%end%}
+
+{%define "src_admin_body"%}{%$a := fields .%}{%$r := index $a 0%}{%$i := "            "%}{%if eq (index $a 1) "4"%}{%$i = "                "%}{%end -%}
+{%- $grid := pick "a_gridid" "gvData" "GridView1" "gvResults" "dgList" -%}
+{%- if eq $r "Login"%}
+{%$i%}<div class="{%template "a_box"%}">
+{%$i%}    <h2>{%c "login_heading"%}</h2>
+{%$i%}    <asp:Label ID="{%template "login_lbl"%}" runat="server" CssClass="{%template "a_err"%}" EnableViewState="false" />
+{%$i%}    <asp:Label runat="server" AssociatedControlID="{%c "login_user_id"%}" Text="{%c "login_user_label"%}" />
+{%$i%}    <asp:TextBox ID="{%c "login_user_id"%}" runat="server" />
+{%$i%}    <asp:Label runat="server" AssociatedControlID="{%c "login_pass_id"%}" Text="Password" />
+{%$i%}    <asp:TextBox ID="{%c "login_pass_id"%}" runat="server" TextMode="Password" />
+{%$i%}    <asp:Button ID="{%c "login_btn_id"%}" runat="server" Text="{%c "login_button"%}"{%if eq (c "admin_style") "split"%} CssClass="{%template "a_btn"%}"{%end%} OnClick="{%c "login_btn_id"%}_Click" />
+{%$i%}</div>
+{%- else%}{%$h := "h1"%}{%if eq (c "admin_style") "panel"%}{%$h = "h2"%}{%end%}
+{%$i%}<{%$h%}><%: Page.Title %></{%$h%}>
+{%$i%}<asp:GridView ID="{%$grid%}" runat="server" CssClass="{%template "a_grid"%}" EnableViewState="false" />
+{%- end%}{%end%}

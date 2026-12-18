@@ -1,0 +1,687 @@
+package core
+
+import (
+	"bufio"
+	"bytes"
+	"cmp"
+	"crypto/rand"
+	"crypto/sha1"
+	_ "embed"
+	"encoding/hex"
+	"encoding/json"
+	"fmt"
+	"io"
+	"maps"
+	"net/netip"
+	"net/url"
+	"regexp"
+	"slices"
+	"sort"
+	"strconv"
+	"strings"
+	"time"
+	"unicode/utf8"
+
+	"labrea/internal/salt"
+	"labrea/internal/world"
+)
+
+// The threat intelligence feed as STIX 2.1: an identity for this sensor, the TLP marking, and per
+// reported observable an indicator and its sighting (plus the address and its autonomous system as
+// SCOs), and a grouping per adversary. Which observables are reported, and why, is in reportable.
+
+// stixSCONS is the namespace STIX 2.1 (2.9) gives SCOs' deterministic IDs; labreaNS is La Brea's own,
+// under which each deployment's seed makes the namespace of its indicators, sightings and groupings,
+// so a re-export updates them, and two sensors never share an ID.
+var (
+	stixSCONS = mustUUID("00abedb4-aa42-466c-9c01-fed23315a9b7")
+	labreaNS  = mustUUID("b6fcdce6-7108-4942-b074-8b39ae4247b7")
+)
+
+func mustUUID(s string) (u [16]byte) {
+	b, err := hex.DecodeString(strings.ReplaceAll(s, "-", ""))
+	if err != nil || len(b) != 16 {
+		panic(s)
+	}
+	copy(u[:], b)
+	return u
+}
+
+// uuid5 is RFC 9562's name-based UUID (SHA-1).
+func uuid5(ns [16]byte, name string) (u [16]byte) {
+	h := sha1.New()
+	h.Write(ns[:])
+	h.Write([]byte(name))
+	copy(u[:], h.Sum(nil))
+	u[6] = u[6]&0x0f | 0x50
+	u[8] = u[8]&0x3f | 0x80
+	return u
+}
+
+func fmtUUID(u [16]byte) string {
+	return fmt.Sprintf("%x-%x-%x-%x-%x", u[0:4], u[4:6], u[6:8], u[8:10], u[10:16])
+}
+
+// scoID is an SCO's deterministic ID: UUIDv5 of its ID-contributing properties as canonical JSON
+// (RFC 8785). The only ones here are an address's value and an AS's number, which need no escaping.
+func scoID(typ, canon string) string { return typ + "--" + fmtUUID(uuid5(stixSCONS, canon)) }
+
+// TLP markings. white (or clear), green, amber and red are STIX 2.1's own TLP marking definitions (7.2.1.4):
+// every STIX 2.1 consumer knows their fixed IDs, the OASIS validator checks them, and OpenCTI gives
+// its TLP 2.0 markings the same IDs. amber+strict exists only in TLP 2.0, so it is the OASIS TLP 2.0
+// extension's marking (cti-stix-common-objects), which MISP and OpenCTI also read.
+var tlps = map[string]map[string]any{
+	"white": tlp1("613f2e26-407d-48c7-9eca-b8e91df99dc9", "white"),
+	"clear": tlp1("613f2e26-407d-48c7-9eca-b8e91df99dc9", "white"), // TLP 2.0's name for white
+	"green": tlp1("34098fce-860f-48ae-8e50-ebd3cc5e41da", "green"),
+	"amber": tlp1("f88d31f6-486f-44da-b317-01333bde0b82", "amber"),
+	"red":   tlp1("5e57c739-391a-4eb3-b6be-7d15ca92d5ed", "red"),
+	"amber+strict": {"type": "marking-definition", "spec_version": "2.1", "id": "marking-definition--939a9414-2ddd-4d32-a0cd-375ea402b003",
+		"created": "2022-10-01T00:00:00.000Z", "name": "TLP:AMBER+STRICT", "extensions": map[string]any{
+			"extension-definition--60a3c5c5-0d10-413e-aab3-9e08dde9e88d": map[string]any{"extension_type": "property-extension", "tlp_2_0": "amber+strict"}}},
+}
+
+func tlp1(id, color string) map[string]any {
+	return map[string]any{"type": "marking-definition", "spec_version": "2.1", "id": "marking-definition--" + id, "created": "2017-01-20T00:00:00.000Z",
+		"definition_type": "tlp", "name": "TLP:" + strings.ToUpper(color), "definition": map[string]any{"tlp": color}}
+}
+
+// SetTLP sets the feed's marking: white (clear), green, amber, amber+strict or red.
+func (c *IOCs) SetTLP(s string) error {
+	if tlps[strings.ToLower(s)] == nil {
+		return fmt.Errorf("-feed-tlp %q: use white (or clear), green, amber, amber+strict or red", s)
+	}
+	c.TLP = strings.ToLower(s)
+	if c.TLP == "clear" { // one marking, one settings key: switching names must not re-version the feed
+		c.TLP = "white"
+	}
+	return nil
+}
+
+// SetIgnore reads -feed-ignore: comma-separated addresses or CIDRs, and domain suffixes.
+func (c *IOCs) SetIgnore(s string) error {
+	nets, names, err := hostList(strings.Split(s, ","))
+	if err != nil {
+		return fmt.Errorf("-feed-ignore: %w", err)
+	}
+	c.Ignore, c.IgnoreDN = append(c.Ignore, nets...), append(c.IgnoreDN, names...)
+	return nil
+}
+
+// hostList reads addresses, CIDRs and domain suffixes ("" and # comments aside).
+func hostList(l []string) (nets []netip.Prefix, names []string, err error) {
+	for _, f := range l {
+		f = strings.ToLower(strings.TrimSpace(f))
+		if p, err := netip.ParsePrefix(f); err == nil {
+			nets = append(nets, p.Masked())
+		} else if a, err := netip.ParseAddr(f); err == nil {
+			nets = append(nets, netip.PrefixFrom(a.Unmap(), a.Unmap().BitLen()))
+		} else if f = strings.Trim(strings.TrimPrefix(f, "*"), "."); f != "" && f[0] != '#' {
+			if strings.Trim(f, "abcdefghijklmnopqrstuvwxyz0123456789.-") != "" {
+				return nil, nil, fmt.Errorf("%q: give an address, a CIDR or a domain suffix", f)
+			}
+			names = append(names, f)
+		}
+	}
+	return nets, names, nil
+}
+
+// benignNets and benignNames are well-known infrastructure (feed-benign.txt) that programs name for
+// reasons of their own: never reported from a program's strings.
+//
+//go:embed feed-benign.txt
+var benignFile string
+
+var benignNets, benignNames, _ = hostList(strings.Split(benignFile, "\n"))
+
+// specialNets are the IANA special-purpose blocks netip's own tests (private, loopback, link-local,
+// multicast) leave out: documentation, shared and benchmarking space, translation and relay prefixes,
+// and IPv6's deprecated IPv4-compatible and site-local ones.
+var specialNets = func() (ps []netip.Prefix) {
+	for _, s := range strings.Fields(`0.0.0.0/8 100.64.0.0/10 192.0.0.0/24 192.0.2.0/24 192.31.196.0/24 192.52.193.0/24
+		192.88.99.0/24 192.175.48.0/24 198.18.0.0/15 198.51.100.0/24 203.0.113.0/24 240.0.0.0/4
+		::/96 ::ffff:0:0:0/96 64:ff9b::/96 64:ff9b:1::/48 100::/64 2001::/23 2001:db8::/32 2002::/16 3fff::/20 5f00::/16 fec0::/10`) {
+		ps = append(ps, netip.MustParsePrefix(s))
+	}
+	return ps
+}()
+
+func inAny(a netip.Addr, ps []netip.Prefix) bool {
+	return slices.ContainsFunc(ps, func(p netip.Prefix) bool { return p.Contains(a) })
+}
+
+// reportableIP: a public address, none of the world's own, none the operator ignores.
+func (c *IOCs) reportableIP(a netip.Addr) bool {
+	a = a.Unmap()
+	return a.IsGlobalUnicast() && !a.IsPrivate() && !inAny(a, specialNets) && !inAny(a, c.ownNets) && !inAny(a, c.Ignore)
+}
+
+// reportableHost says whether a host a program names is reported: an address as reportableIP says,
+// a name not reserved, ignored or well known, and neither holding any of the world's names. A name
+// ending in a number is an address in another spelling (127.1, 0x7f.0.0.1): never.
+func (c *IOCs) reportableHost(h string) bool {
+	h = strings.ToLower(strings.TrimRight(h, "."))
+	if a, err := netip.ParseAddr(h); err == nil {
+		return c.reportableIP(a) && !inAny(a.Unmap(), benignNets)
+	}
+	last := h[strings.LastIndexByte(h, '.')+1:]
+	if !strings.Contains(h, ".") || strings.Trim(last, "0123456789") == "" || strings.HasPrefix(last, "0x") || world.Reserved(h) {
+		return false
+	}
+	under := func(l []string) bool {
+		return slices.ContainsFunc(l, func(s string) bool { return h == s || strings.HasSuffix(h, "."+s) })
+	}
+	// shortcut: the world's domains and host names anywhere in the name (an exfiltration label, a
+	// look-alike) and the secrets issued to the session (payloadIOCs) are caught; its other strings,
+	// such as user names, are not. Check against the world's vocabulary if one reaches the feed.
+	labels := "." + h + "."
+	own := slices.ContainsFunc(c.ownNames, func(s string) bool { return strings.Contains(labels, "."+s+".") })
+	return !own && !under(c.IgnoreDN) && !under(benignNames)
+}
+
+//go:embed feed-ua.txt
+var uaTokenFile string
+
+var uaTokens = func() (t [][2]string) {
+	for _, l := range strings.Split(uaTokenFile, "\n") {
+		if cls, tok, ok := strings.Cut(strings.TrimSpace(l), " "); ok && !strings.HasPrefix(cls, "#") {
+			t = append(t, [2]string{cls, strings.ToLower(tok)})
+		}
+	}
+	return t
+}()
+
+// uaClass is "attack" or "client" for a string naming a token of feed-ua.txt, "" for none.
+func uaClass(v string) string {
+	l := strings.ToLower(v)
+	for _, t := range uaTokens {
+		if strings.Contains(l, t[1]) {
+			return t[0]
+		}
+	}
+	return ""
+}
+
+// browserUA is a well-formed mainstream browser's user agent: Chrome, Edge, Opera, Safari, Firefox,
+// Samsung Internet, Yandex and the like on a desktop or phone, whose vendor tokens come in either order
+// around Chrome/ and Safari/. Such a string is never an indicator on its own: scanners spoof them.
+var browserUA = func() *regexp.Regexp {
+	const vendor = `(Version|Chrome|CriOS|FxiOS|EdgiOS|Edg|EdgA|OPR|Vivaldi|YaBrowser|Yowser|SamsungBrowser|UCBrowser|HuaweiBrowser|MiuiBrowser|GSA|DuckDuckGo)/[0-9A-Za-z.]+`
+	return regexp.MustCompile(`^Mozilla/5\.0 \((Windows|Macintosh|X11|Linux|Android|iPhone|iPad)[^()]{0,200}\) ` +
+		`(AppleWebKit/[0-9.]+\+? \(KHTML, like Gecko\)( ` + vendor + `){0,4}( Mobile(/[0-9A-Za-z]+)?)? Safari/[0-9.]+( ` + vendor + `){0,3}` +
+		`|Gecko/[0-9.]+ Firefox/[0-9.]+)$`)
+}()
+
+// sshMainstream is a mainstream OpenSSH or PuTTY build's identification string.
+var sshMainstream = regexp.MustCompile(`^SSH-2\.0-(OpenSSH_(for_Windows_)?[0-9][0-9A-Za-z.]*|PuTTY_[0-9A-Za-z_.-]+)( [ -~]{1,200})?$`)
+
+var sha256Hex = regexp.MustCompile(`^[0-9a-f]{64}$`)
+
+// quote is s as a STIX pattern string literal (STIX 2.1, 9.3): quoted, with ' and \ escaped.
+func quote(s string) string {
+	return "'" + strings.NewReplacer(`\`, `\\`, `'`, `\'`).Replace(s) + "'"
+}
+
+func stixTime(t time.Time) string {
+	return t.UTC().Truncate(time.Millisecond).Format("2006-01-02T15:04:05.000Z")
+}
+
+var stageNames = []string{"recon", "attack attempts", "code execution", "credentials and discovery", "lateral movement", "domain and crown jewels"}
+
+// indicatorTTL is how long an address indicator stays valid after it was last seen; durableTTL is
+// that of a file hash or a client string, which outlive an address. shortcut: fixed decays; score
+// them by stage and recurrence if consumers ask.
+const (
+	indicatorTTL = 30 * 24 * time.Hour
+	durableTTL   = 365 * 24 * time.Hour
+)
+
+// indicator is what the feed says of one observable.
+type indicator struct {
+	name, desc, pattern string
+	types               []string
+	conf                int
+	ttl                 time.Duration // valid_until: last seen plus this
+}
+
+// reportable decides whether a hostile observable is reported, and how. stage and why are its
+// adversaries'; onlyHostile says every adversary that used it is hostile.
+func (c *IOCs) reportable(o *Observable, stage int, why []string, onlyHostile bool) (indicator, bool) {
+	v := o.Value
+	svc := slices.Sorted(slices.Values(o.Services))
+	seen := fmt.Sprintf(" Seen on %s; highest stage reached %d (%s).", strings.Join(svc, ", "), stage, stageNames[min(max(stage, 0), len(stageNames)-1)])
+	if len(why) > 0 {
+		var did []string
+		for _, w := range slices.Sorted(slices.Values(why)) {
+			did = append(did, map[string]string{"login": "login attempts", "lure": "a leaked lure credential", "payload": "payloads dropped"}[w])
+		}
+		seen += " Its sessions showed " + strings.Join(did, ", ") + "."
+	}
+	short := v
+	if len(short) > 96 {
+		short = clean(short, 96) + "..."
+	}
+	switch o.Kind {
+	case "ip":
+		a, err := netip.ParseAddr(v)
+		if err != nil || !c.reportableIP(a) {
+			return indicator{}, false
+		}
+		typ := "ipv4-addr"
+		if a.Is6() {
+			typ = "ipv6-addr"
+		}
+		conf := 60
+		if stage >= 2 {
+			conf = 75
+		}
+		if stage >= 3 || slices.Contains(why, "payload") || slices.Contains(why, "lure") {
+			conf = 85
+		}
+		desc := "Source address of hostile activity at a La Brea sensor (a tarpit: no real service was at risk)." + seen
+		if as, name, cc, ok := c.ASN.Lookup(a); ok {
+			desc += fmt.Sprintf(" AS%d %s", as, name)
+			if cc != "" {
+				desc += " (" + cc + ")"
+			}
+			desc += "."
+		}
+		return indicator{"Attacking address " + v, desc, "[" + typ + ":value = " + quote(v) + "]", []string{"malicious-activity"}, conf, indicatorTTL}, true
+	case "ua":
+		var what string
+		ind := indicator{types: []string{"anomalous-activity"}, ttl: durableTTL}
+		switch cls := uaClass(v); {
+		case cls == "attack":
+			what, ind.types, ind.conf = "an attack tool's", []string{"malicious-activity"}, 70
+		case cls == "client":
+			what, ind.conf = "a scripting client's or library's", 40
+		case v == "" || strings.ContainsRune(v, utf8.RuneError) || len(v) >= iocTextMax:
+			what, ind.conf = "empty or malformed", 35
+		case !browserUA.MatchString(v) && onlyHostile:
+			what, ind.conf = "not a browser's, and used only by hostile clients", 30
+		default:
+			return indicator{}, false
+		}
+		ind.name = "Unusual User-Agent " + strconv.Quote(short)
+		ind.desc = "HTTP User-Agent of hostile clients at a La Brea sensor: " + what + "." + seen
+		ind.pattern = "[network-traffic:extensions.'http-request-ext'.request_header.'User-Agent' = " + quote(v) + "]"
+		return ind, true
+	case "ssh":
+		if sshMainstream.MatchString(v) {
+			return indicator{}, false
+		}
+		ind := indicator{types: []string{"anomalous-activity"}, conf: 50, ttl: durableTTL}
+		if uaClass(v) == "attack" {
+			ind.types, ind.conf = []string{"malicious-activity"}, 70
+		}
+		ind.name = "Unusual SSH client " + strconv.Quote(short)
+		// STIX 2.1 has no SSH object or network-traffic extension; the identification string names
+		// the client's software (RFC 4253, 4.2), so it is a software object's name.
+		ind.desc = "SSH client identification string of login attempts at a La Brea sensor, not a mainstream OpenSSH or PuTTY build; written as software:name, as STIX 2.1 has no SSH object." + seen
+		ind.pattern = "[software:name = " + quote(v) + "]"
+		return ind, true
+	case "file":
+		if !sha256Hex.MatchString(v) {
+			return indicator{}, false
+		}
+		how := map[string]string{"drop": "dropped", "run": "ran"}
+		var did []string
+		for _, s := range svc {
+			did = append(did, how[s])
+		}
+		desc := fmt.Sprintf("SHA-256 of a file (%s) an attacker %s on a La Brea sensor's emulated host; the sensor never executes what it is given.", o.Note, strings.Join(did, " and "))
+		return indicator{"Attacker file " + v[:16], desc, "[file:hashes.'SHA-256' = '" + v + "']", []string{"malicious-activity"}, 80, durableTTL}, true
+	case "url", "domain", "addr":
+		host, port, pattern := v, "", ""
+		switch o.Kind {
+		case "url":
+			u, err := url.Parse(v)
+			if err != nil || urlOrigin(v) != v { // the store keeps origins only; a store from before is cut here too
+				return indicator{}, false
+			}
+			host, pattern = u.Hostname(), "[url:value = "+quote(v)+"]"
+		case "domain":
+			if strings.Contains(v, ":") {
+				return indicator{}, false
+			}
+			pattern = "[domain-name:value = " + quote(v) + "]"
+		case "addr":
+			host, port, _ = strings.Cut(v, ":")
+			a, err := netip.ParseAddr(host)
+			if err != nil || !a.Is4() {
+				return indicator{}, false
+			}
+			pattern = "[ipv4-addr:value = " + quote(host) + "]"
+			if port != "" {
+				n, err := strconv.Atoi(port)
+				if err != nil || n < 1 || n > 65535 {
+					return indicator{}, false
+				}
+				pattern = fmt.Sprintf("[network-traffic:dst_ref.type = 'ipv4-addr' AND network-traffic:dst_ref.value = %s AND network-traffic:dst_port = %d]", quote(host), n)
+			}
+		}
+		if !c.reportableHost(host) {
+			return indicator{}, false
+		}
+		desc := "Network indicator found in the strings of a program an attacker dropped on a La Brea sensor (SHA-256 " + o.Note + "). " +
+			"It is attacker-controlled and unverified: the program never ran, and it may be a decoy or someone else's address. Low confidence."
+		return indicator{"Address in an attacker's program " + strconv.Quote(short), desc, pattern, []string{"unknown"}, 15, indicatorTTL}, true
+	}
+	return indicator{}, false
+}
+
+// urlOrigin is a URL cut to its scheme, host and port, "" for one without a host: its user info,
+// path and query are free text an attacker wrote, which may hold credentials or world data they read.
+func urlOrigin(s string) string {
+	u, err := url.Parse(s)
+	if err != nil || u.Host == "" {
+		return ""
+	}
+	return strings.ToLower(u.Scheme+"://"+u.Host) + "/"
+}
+
+// feedObj is one STIX object as sent, and when it took its current form (TAXII's date_added).
+type feedObj struct {
+	raw            json.RawMessage
+	oid, otyp, ver string
+	added          time.Time
+}
+
+func newObj(m map[string]any, added time.Time) feedObj {
+	b, _ := json.Marshal(m) // strings, numbers and lists of them
+	v, _ := m["modified"].(string)
+	if v == "" {
+		v, _ = m["created"].(string)
+	}
+	return feedObj{b, m["id"].(string), m["type"].(string), v, added}
+}
+
+func (f feedObj) id() string  { return f.oid }
+func (f feedObj) typ() string { return f.otyp }
+
+// version is TAXII's version of the object: modified, else created, else date_added.
+func (f feedObj) version() string {
+	if f.ver != "" {
+		return f.ver
+	}
+	return stixTime(f.added)
+}
+
+// pubRec is an indicator (with its sighting) or a grouping the feed has sent: enough to send it again,
+// revoked, once it leaves the feed (an address now ignored, an observable trimmed, an adversary merged
+// into another). STIX allows no version after a revoked one, so an observable reported again gets a
+// new ID.
+type pubRec struct {
+	Type    string    `json:"t"`
+	Name    string    `json:"n"` // what its ID is made from
+	Pattern string    `json:"p,omitempty"`
+	Refs    string    `json:"s,omitempty"` // a grouping's object_refs, hashed: a member that leaves makes a new version
+	Created time.Time `json:"c"`
+	Changed time.Time `json:"m,omitzero"`
+	Revoked time.Time `json:"r,omitzero"`
+}
+
+// feedFormat changes with what the feed says of an observable, so that each object is sent again as a
+// new version.
+const feedFormat = "2"
+
+// settingsKey is what the export settings make every object say: its marking, its producer, its AS.
+func (c *IOCs) settingsKey() string {
+	return strings.Join([]string{feedFormat, c.TLP, c.Sensor, c.ASN.Sum()}, "\x00")
+}
+
+// ns is this deployment's namespace for the feed's own objects.
+func (c *IOCs) ns() [16]byte {
+	k := salt.Key("stix-feed")
+	return uuid5(labreaNS, hex.EncodeToString(k[:]))
+}
+
+// CollectionID is the TAXII collection's ID: fixed for a deployment's seed.
+func (c *IOCs) CollectionID() string { return fmtUUID(uuid5(c.ns(), "collection")) }
+
+// Feed is the feed's objects, sorted by date_added then ID. It is built from a copy of the store, one
+// build at a time, outside the lock the listeners take; a build is served again until the store
+// changes, and for c.Fresh even then, so that a client paging through the feed does not rebuild it
+// for every page.
+func (c *IOCs) Feed() []feedObj {
+	if c == nil {
+		return nil
+	}
+	c.buildMu.Lock()
+	defer c.buildMu.Unlock()
+	c.mu.Lock()
+	now := c.now().UTC()
+	if k := c.settingsKey(); k != c.settings {
+		if c.settings != "" { // every object now says something else: a new version of each
+			c.epoch = now
+		}
+		c.settings, c.feed = k, nil
+		c.dirty()
+	}
+	if c.feed != nil && (c.feedVer == c.ver || now.Sub(c.feedAt) < c.Fresh) {
+		defer c.mu.Unlock()
+		return c.feed
+	}
+	snap, ver := c.snapshot(), c.ver
+	c.mu.Unlock()
+	out, changed := c.build(snap, now)
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	same := c.ver == ver
+	if changed {
+		c.pub = snap.Published
+		c.dirty()
+	}
+	c.feed, c.feedAt, c.feedVer = out, now, ver
+	if same {
+		c.feedVer = c.ver // the build is of the store as it stands, its records of what it sent included
+	}
+	return out
+}
+
+// build makes the feed's objects from a copy of the store, and brings its records of what the feed
+// sent (s.Published) up to date; changed says they changed.
+func (c *IOCs) build(s iocFile, now time.Time) (out []feedObj, changed bool) {
+	ns := c.ns()
+	id := func(typ, name string) string { return typ + "--" + fmtUUID(uuid5(ns, typ+"\x00"+name)) }
+	pub := s.Published
+	live := func(typ, name string) (string, string) { // name's ID and what it is made from: never a revoked one
+		for n, g := name, 1; ; g++ {
+			if r := pub[id(typ, n)]; r == nil || r.Revoked.IsZero() {
+				return id(typ, n), n
+			}
+			n = name + "\x00" + strconv.Itoa(g)
+		}
+	}
+	at := func(t time.Time) time.Time { return maxTime(t, s.Epoch) } // no version is older than the settings it shows
+	add := func(m map[string]any, added time.Time) { out = append(out, newObj(m, added)) }
+	who := "La Brea sensor"
+	if c.Sensor != "" {
+		who += " " + clean(c.Sensor, 64)
+	}
+	tlp := tlps[c.TLP]
+	if tlp == nil {
+		tlp = tlps["white"]
+	}
+	marks := []string{tlp["id"].(string)}
+	ident := id("identity", who)
+	add(tlp, at(s.Created))
+	add(map[string]any{"type": "identity", "spec_version": "2.1", "id": ident, "created": stixTime(s.Created), "modified": stixTime(at(s.Created)),
+		"name": who, "identity_class": "system", "object_marking_refs": marks}, at(s.Created))
+
+	// An adversary is hostile past recon or once it tried a login, used a lure or dropped a payload.
+	// One seen only from addresses the feed never reports (the operator's ignored scanners, inside
+	// networks, the world's own) is never reported: what it sent is the operator's, or no attacker's.
+	ign, other := map[string]bool{}, map[string]bool{}
+	for _, o := range s.Observables {
+		if a, err := netip.ParseAddr(o.Value); o.Kind == "ip" && err == nil {
+			m := other
+			if !c.reportableIP(a) {
+				m = ign
+			}
+			for _, x := range o.Advs {
+				m[x] = true
+			}
+		}
+	}
+	ignored := func(x string) bool { return ign[x] && !other[x] }
+	hostile := func(x string) bool {
+		a := s.Adversaries[x]
+		return a != nil && (a.Stage >= 1 || len(a.Why) > 0) && !ignored(x)
+	}
+
+	slices.SortFunc(s.Observables, func(a, b *Observable) int { return cmp.Or(cmp.Compare(a.Kind, b.Kind), cmp.Compare(a.Value, b.Value)) })
+	sent := map[string]bool{}       // IDs of the indicators and groupings in this build
+	groups := map[string][]string{} // adversary -> its objects
+	gtime := map[string][2]time.Time{}
+	asAdded := map[string]int{} // autonomous-system ID -> its index in out
+	for _, o := range s.Observables {
+		stage, mod, why := o.Stage, o.Last, []string(nil)
+		some, all, allIgn := false, len(o.Advs) > 0 && !o.More, len(o.Advs) > 0
+		for _, x := range o.Advs {
+			if a := s.Adversaries[x]; a != nil {
+				stage, mod = max(stage, a.Stage), maxTime(mod, a.Last)
+				for _, w := range a.Why {
+					if !slices.Contains(why, w) {
+						why = append(why, w)
+					}
+				}
+			}
+			h := hostile(x)
+			some, all, allIgn = some || h, all && h, allIgn && ignored(x)
+		}
+		if !some && !(o.Hostile && !allIgn) {
+			continue
+		}
+		ind, ok := c.reportable(o, stage, why, all)
+		if !ok {
+			continue
+		}
+		mod = at(mod)
+		iid, name := live("indicator", o.Kind+"\x00"+o.Value)
+		sent[iid] = true
+		if r := pub[iid]; r == nil || r.Pattern != ind.pattern {
+			pub[iid], changed = &pubRec{Type: "indicator", Name: name, Pattern: ind.pattern, Created: o.First}, true
+		}
+		add(map[string]any{"type": "indicator", "spec_version": "2.1", "id": iid, "created": stixTime(o.First), "modified": stixTime(mod),
+			"created_by_ref": ident, "name": ind.name, "description": ind.desc, "indicator_types": ind.types, "pattern": ind.pattern,
+			"pattern_type": "stix", "pattern_version": "2.1", "valid_from": stixTime(o.First), "valid_until": stixTime(o.Last.Add(ind.ttl)),
+			"confidence": ind.conf, "object_marking_refs": marks}, mod)
+		add(map[string]any{"type": "sighting", "spec_version": "2.1", "id": id("sighting", name), "created": stixTime(o.First), "modified": stixTime(mod),
+			"created_by_ref": ident, "first_seen": stixTime(o.First), "last_seen": stixTime(o.Last), "count": min(o.Count, 999999999),
+			"sighting_of_ref": iid, "where_sighted_refs": []string{ident}, "object_marking_refs": marks}, mod)
+		refs := []string{iid}
+		if o.Kind == "ip" {
+			a, _ := netip.ParseAddr(o.Value)
+			typ := map[bool]string{true: "ipv4-addr", false: "ipv6-addr"}[a.Is4()]
+			sco := map[string]any{"type": typ, "spec_version": "2.1", "id": scoID(typ, `{"value":"`+o.Value+`"}`), "value": o.Value, "object_marking_refs": marks}
+			if as, name, _, ok := c.ASN.Lookup(a); ok {
+				asID := scoID("autonomous-system", fmt.Sprintf(`{"number":%d}`, as))
+				sco["belongs_to_refs"] = []string{asID}
+				if i, ok := asAdded[asID]; ok { // sent again with each address that names it
+					out[i].added = maxTime(out[i].added, mod)
+				} else {
+					asAdded[asID] = len(out)
+					add(map[string]any{"type": "autonomous-system", "spec_version": "2.1", "id": asID, "number": as, "name": name, "object_marking_refs": marks}, mod)
+				}
+			}
+			add(sco, mod)
+			refs = append(refs, sco["id"].(string))
+		}
+		for _, x := range o.Advs {
+			if hostile(x) {
+				groups[x] = append(groups[x], refs...)
+				t := gtime[x]
+				if t[0].IsZero() || o.First.Before(t[0]) {
+					t[0] = o.First
+				}
+				gtime[x] = [2]time.Time{t[0], maxTime(t[1], mod)}
+			}
+		}
+	}
+	for x, refs := range groups {
+		gid, name := live("grouping", x)
+		sent[gid] = true
+		t := gtime[x]
+		refs = slices.Compact(slices.Sorted(slices.Values(refs)))
+		h := sha1.Sum([]byte(strings.Join(refs, ",")))
+		r := pub[gid]
+		if r == nil { // created stays what it was first sent as, whatever leaves the grouping since
+			r = &pubRec{Type: "grouping", Name: name, Created: t[0]}
+			pub[gid] = r
+		}
+		if sum := hex.EncodeToString(h[:]); r.Refs != sum {
+			r.Refs, r.Changed, changed = sum, now, true
+		}
+		mod := maxTime(maxTime(t[1], r.Created), at(r.Changed))
+		add(map[string]any{"type": "grouping", "spec_version": "2.1", "id": gid, "created": stixTime(r.Created), "modified": stixTime(mod),
+			"created_by_ref": ident, "name": "Adversary " + gid[len("grouping--"):][:8], "context": "suspicious-activity", "object_refs": refs,
+			"description":         "What one adversary La Brea tracked used: the addresses, clients and programs its sessions, cookies and credentials link.",
+			"object_marking_refs": marks}, mod)
+	}
+
+	// What the feed sent and no longer holds goes out again revoked, so that consumers drop it.
+	var gone []string
+	for x, r := range pub {
+		if !sent[x] {
+			if r.Revoked.IsZero() {
+				r.Revoked, changed = now, true
+			}
+			gone = append(gone, x)
+		}
+	}
+	sort.Slice(gone, func(i, j int) bool { return pub[gone[i]].Revoked.Before(pub[gone[j]].Revoked) })
+	for len(pub) > pubMax && len(gone) > 0 {
+		delete(pub, gone[0])
+		gone, changed = gone[1:], true
+	}
+	for _, x := range gone {
+		r := pub[x]
+		m := map[string]any{"type": r.Type, "spec_version": "2.1", "id": x, "created": stixTime(r.Created), "modified": stixTime(r.Revoked),
+			"created_by_ref": ident, "revoked": true, "object_marking_refs": marks}
+		if r.Type == "indicator" {
+			sm := maps.Clone(m)
+			sm["type"], sm["id"], sm["sighting_of_ref"] = "sighting", id("sighting", r.Name), x
+			m["pattern"], m["pattern_type"], m["pattern_version"], m["valid_from"] = r.Pattern, "stix", "2.1", stixTime(r.Created)
+			m["name"], m["description"] = "Withdrawn indicator", "This La Brea sensor no longer reports this: the operator ignores it now, or it aged out of the sensor's store."
+			add(sm, r.Revoked)
+		} else {
+			m["context"], m["object_refs"] = "suspicious-activity", []string{ident}
+		}
+		add(m, r.Revoked)
+	}
+	for i := range out { // TAXII compares the times it shows, which are to the millisecond
+		out[i].added = out[i].added.UTC().Truncate(time.Millisecond)
+	}
+	sort.Slice(out, func(i, j int) bool {
+		if !out[i].added.Equal(out[j].added) {
+			return out[i].added.Before(out[j].added)
+		}
+		return out[i].id() < out[j].id()
+	})
+	return out, changed
+}
+
+// Bundle is the feed as one STIX 2.1 bundle.
+func (c *IOCs) Bundle() ([]byte, error) {
+	var b bytes.Buffer
+	err := writeBundle(&b, c.Feed())
+	return b.Bytes(), err
+}
+
+// writeBundle writes objs as one STIX 2.1 bundle, an object at a time.
+func writeBundle(w io.Writer, objs []feedObj) error {
+	var u [16]byte
+	rand.Read(u[:])
+	u[6], u[8] = u[6]&0x0f|0x40, u[8]&0x3f|0x80
+	bw := bufio.NewWriter(w)
+	fmt.Fprintf(bw, `{"type":"bundle","id":"bundle--%s","objects":[`, fmtUUID(u))
+	for i, f := range objs {
+		if i > 0 {
+			bw.WriteByte(',')
+		}
+		bw.Write(f.raw)
+	}
+	bw.WriteString("]}")
+	return bw.Flush()
+}

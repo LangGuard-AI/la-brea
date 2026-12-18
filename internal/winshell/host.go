@@ -1,0 +1,564 @@
+// Package winshell answers cmd.exe and basic PowerShell commands on a fake Windows host, and
+// serves requests to web shells uploaded to it. Nothing is ever executed: uploaded code is read
+// to find what it does, commands are parsed and answered from the host's records.
+// It runs inside the parser sandbox (internal/sandbox), never in the server process.
+package winshell
+
+import (
+	"fmt"
+	"hash/fnv"
+	"labrea/internal/azure"
+	"labrea/internal/dnsz"
+	"labrea/internal/salt"
+	"slices"
+	"strconv"
+	"strings"
+	"time"
+
+	"labrea/internal/shell"
+)
+
+// Host is one fake Windows machine as the world store holds it.
+type Host struct {
+	Hostname    string              `yaml:"hostname" json:"hostname"` // NetBIOS name, e.g. BWP-WEB01
+	Addr        string              `yaml:"addr" json:"addr"`
+	Prefix      int                 `yaml:"prefix" json:"prefix"`
+	Gateway     string              `yaml:"gateway" json:"gateway"`
+	DNS         []string            `yaml:"dns" json:"dns"`
+	Domain      string              `yaml:"domain" json:"domain"`         // NetBIOS domain, e.g. BWPAY
+	DNSDomain   string              `yaml:"dns_domain" json:"dns_domain"` // e.g. corp.brindlewoodpay.com
+	OS          string              `yaml:"os" json:"os"`                 // only windows-server-2019 for now
+	InstallDate string              `yaml:"install_date" json:"install_date"`
+	UptimeD     int                 `yaml:"uptime_days" json:"uptime_days"`
+	Users       []User              `yaml:"users" json:"users"` // accounts this host shows; the first is the service identity
+	Local       []string            `yaml:"local_users" json:"local_users"`
+	Admins      []string            `yaml:"admins" json:"admins"` // members of local Administrators
+	Files       map[string]string   `yaml:"files" json:"files"`
+	Times       map[string]string   `yaml:"times" json:"times"` // files written on a known date ("2006-01-02 15:04"): a site's later edits
+	Dirs        []string            `yaml:"dirs" json:"dirs"`
+	Procs       []Proc              `yaml:"procs" json:"procs"`
+	Listen      []Sock              `yaml:"listen" json:"listen"`
+	Env         map[string]string   `yaml:"env" json:"env"`
+	Hotfixes    []string            `yaml:"hotfixes" json:"hotfixes"`
+	Writable    []string            `yaml:"writable" json:"writable"`       // folders the service identity may write under
+	Private     []string            `yaml:"private" json:"private"`         // folders it may not read
+	Sizes       map[string]int64    `yaml:"-" json:"sizes"`                 // binaries: size shown
+	Peers       map[string]string   `yaml:"-" json:"peers"`                 // other world hosts: name -> addr
+	LocalNT     string              `yaml:"-" json:"local_nt"`              // NT hash of the session's local Administrator password; "" on a DC
+	Web         string              `yaml:"-" json:"web"`                   // the web host's lower-case name: requests to it reach the tarpit's own site
+	Sites       map[string]string   `yaml:"-" json:"sites,omitempty"`       // generated hosts' internal sites: lower-case name -> addr, served by the tarpit too
+	DNSView     *dnsz.View          `yaml:"-" json:"dns_view,omitempty"`    // the zones its DNS servers (the DCs) hold, per run
+	Bins        map[string]int64    `yaml:"bins" json:"-"`                  // extra programs: path -> size, e.g. ntdsutil.exe on a DC
+	Shares      map[string]string   `yaml:"shares" json:"shares"`           // share name -> folder, besides C$ and ADMIN$
+	ShareUsers  map[string][]string `yaml:"share_users" json:"share_users"` // upper-case share -> domain groups that may read it
+	Logons      []string            `yaml:"logons" json:"logons"`           // domain users logged on interactively
+	Saved       []SavedCred         `yaml:"saved" json:"saved"`             // stored credentials (cmdkey, DPAPI)
+	AppLocker   bool                `yaml:"applocker" json:"applocker"`     // AppLocker's default executable rules, enforced
+	Started     []shell.Started     `yaml:"-" json:"started,omitempty"`     // programs the session started that still run
+
+	// Per run, set by the caller.
+	User    string                  `yaml:"-" json:"user"`
+	Cwd     string                  `yaml:"-" json:"cwd"`
+	Egress  string                  `yaml:"-" json:"egress"`
+	Quota   int                     `yaml:"-" json:"quota"`
+	Answers map[string]shell.Answer `yaml:"-" json:"answers"`
+	Info    map[string]shell.Change `yaml:"-" json:"info"`              // session-written files: size, hash, tool, mtime
+	Changes map[string]shell.Change `yaml:"-" json:"-"`                 // what this run wrote; the caller stores it
+	Dom     *Domain                 `yaml:"-" json:"dom,omitempty"`     // the domain as this session sees it
+	Tenant  *azure.Tenant           `yaml:"-" json:"tenant,omitempty"`  // the cloud tenant as this session sees it, if the host can reach it
+	Remotes map[string]*Host        `yaml:"-" json:"remotes,omitempty"` // other Windows hosts the command names, lower-case name -> host
+	Sess    *Session                `yaml:"-" json:"sess,omitempty"`
+
+	idx    map[string]string // lower-case path -> path as created
+	isDir  map[string]bool
+	filled bool
+}
+
+type User struct {
+	Name   string   `yaml:"name" json:"name"` // DOMAIN\name as whoami prints it
+	SID    string   `yaml:"sid" json:"sid"`
+	Groups []string `yaml:"groups" json:"groups"`
+	Privs  []string `yaml:"privs" json:"privs"` // "Name State"
+}
+
+type Proc struct {
+	PID  int    `yaml:"pid" json:"pid"`
+	Name string `yaml:"name" json:"name"`
+	User string `yaml:"user" json:"user"`
+	Sess int    `yaml:"session" json:"session"`
+	MemK int    `yaml:"mem_k" json:"mem_k"`
+}
+
+type Sock struct {
+	Proto string `yaml:"proto" json:"proto"`
+	Local string `yaml:"local" json:"local"`
+	PID   int    `yaml:"pid" json:"pid"`
+}
+
+// Fill adds the stock Windows Server 2019 records under the persona's own.
+func (h *Host) Fill() error {
+	if h.filled {
+		return nil
+	}
+	if h.OS != "windows-server-2019" {
+		return fmt.Errorf("host %s: os %q not supported (windows-server-2019 only)", h.Hostname, h.OS)
+	}
+	if len(h.Users) == 0 {
+		return fmt.Errorf("host %s: needs at least the service identity in users", h.Hostname)
+	}
+	h.filled = true
+	if h.Files == nil {
+		h.Files = map[string]string{}
+	}
+	h.Sizes = map[string]int64{}
+	for _, t := range sys32 {
+		p := `C:\Windows\System32\` + t.name
+		if _, ok := h.Files[p]; !ok {
+			h.Files[p] = ""
+			h.Sizes[p] = t.size
+		}
+	}
+	for p, n := range h.Bins {
+		h.Files[p], h.Sizes[p] = "", n
+	}
+	h.Sizes[`C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe`] = 448000
+	h.Files[`C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe`] = ""
+	h.Dirs = append(h.Dirs, baseDirs...)
+	for _, f := range baseFiles {
+		if _, ok := h.Files[f[0]]; !ok {
+			h.Files[f[0]] = f[1]
+		}
+	}
+	base, listen := baseProcs(), slices.Clone(baseListen)
+	if d := 4 * salt.Offset(h.Hostname, 256); d > 0 { // boot order differs per machine; System (4) and Idle (0) do not move
+		for i := range base {
+			if base[i].PID > 4 {
+				base[i].PID += d
+			}
+		}
+		for i := range listen {
+			if listen[i].PID > 4 {
+				listen[i].PID += d
+			}
+		}
+	}
+	h.Procs = append(base, h.Procs...)
+	h.Listen = append(listen, h.Listen...)
+	h.Private = append(h.Private, `C:\Users\Administrator`, `C:\Windows\System32\config`, `C:\Windows\CSC`)
+	h.Writable = append(append(h.Writable, `C:\Windows\Temp`, `C:\Users\Public`), userWritable...)
+	env := map[string]string{
+		"ALLUSERSPROFILE": `C:\ProgramData`, "APPDATA": `C:\Windows\system32\config\systemprofile\AppData\Roaming`,
+		"CommonProgramFiles": `C:\Program Files\Common Files`, "COMPUTERNAME": h.Hostname, "ComSpec": `C:\Windows\system32\cmd.exe`,
+		"NUMBER_OF_PROCESSORS": "4", "OS": "Windows_NT", "PATHEXT": ".COM;.EXE;.BAT;.CMD;.VBS;.VBE;.JS;.JSE;.WSF;.WSH;.MSC",
+		"Path":                   `C:\Windows\system32;C:\Windows;C:\Windows\System32\Wbem;C:\Windows\System32\WindowsPowerShell\v1.0\;C:\Windows\System32\OpenSSH\`,
+		"PROCESSOR_ARCHITECTURE": "AMD64", "ProgramData": `C:\ProgramData`, "ProgramFiles": `C:\Program Files`,
+		"ProgramFiles(x86)": `C:\Program Files (x86)`, "PROMPT": "$P$G", "PUBLIC": `C:\Users\Public`, "SystemDrive": "C:",
+		"SystemRoot": `C:\Windows`, "TEMP": `C:\Windows\TEMP`, "TMP": `C:\Windows\TEMP`, "USERDOMAIN": h.Domain,
+		"USERNAME": strings.ToUpper(h.Hostname) + "$", "USERPROFILE": `C:\Windows\system32\config\systemprofile`, "windir": `C:\Windows`,
+	}
+	if h.Env == nil {
+		h.Env = map[string]string{}
+	}
+	for k, v := range env {
+		if _, ok := h.Env[k]; !ok {
+			h.Env[k] = v
+		}
+	}
+	return nil
+}
+
+// ---- paths ----
+
+// abs resolves p against the working directory the way cmd does: / and \ both separate,
+// "." and ".." fold, trailing dots and spaces on a name are dropped.
+func (h *Host) abs(p string) string {
+	p = strings.ReplaceAll(strings.Trim(p, `"`), "/", `\`)
+	cwd := h.Cwd
+	switch {
+	case len(p) >= 2 && p[1] == ':':
+		d := strings.ToUpper(p[:1]) + ":"
+		rest := p[2:]
+		if !strings.HasPrefix(rest, `\`) {
+			if strings.EqualFold(d, cwd[:2]) {
+				rest = cwd[2:] + `\` + rest
+			} else {
+				rest = `\` + rest
+			}
+		}
+		p = d + rest
+	case strings.HasPrefix(p, `\\`):
+		return p // UNC: the caller decides
+	case strings.HasPrefix(p, `\`):
+		p = cwd[:2] + p
+	default:
+		p = cwd + `\` + p
+	}
+	var out []string
+	for _, c := range strings.Split(p[2:], `\`) {
+		if c != ".." {
+			c = strings.TrimRight(c, ". ") // Windows drops a name's trailing dots and spaces; "." goes entirely
+		}
+		switch c {
+		case "":
+		case "..":
+			if len(out) > 0 {
+				out = out[:len(out)-1]
+			}
+		default:
+			out = append(out, c)
+		}
+	}
+	return p[:2] + `\` + strings.Join(out, `\`)
+}
+
+func parent(p string) string {
+	i := strings.LastIndex(p, `\`)
+	if i <= 2 {
+		return p[:min(3, len(p))] // a drive root, or a bare UNC prefix
+	}
+	return p[:i]
+}
+
+func base(p string) string { return p[strings.LastIndex(p, `\`)+1:] }
+
+// index maps lower-case paths to the path as created; folders are implied by the files under them.
+func (h *Host) index() {
+	if h.idx != nil {
+		return
+	}
+	h.idx, h.isDir = map[string]string{}, map[string]bool{}
+	addDir := func(d string) {
+		for ; len(d) > 3; d = parent(d) {
+			if _, ok := h.idx[strings.ToLower(d)]; ok {
+				break
+			}
+			h.idx[strings.ToLower(d)] = d
+			h.isDir[strings.ToLower(d)] = true
+		}
+	}
+	h.idx[`c:\`], h.isDir[`c:\`] = `C:\`, true
+	for _, d := range h.Dirs {
+		addDir(d)
+	}
+	for f := range h.Files {
+		h.idx[strings.ToLower(f)] = f
+		addDir(parent(f))
+	}
+}
+
+func (h *Host) dirty() { h.idx = nil }
+
+// find returns the stored spelling of p and whether it is a folder; ok is false if it does not exist.
+func (h *Host) find(p string) (canon string, dir, ok bool) {
+	h.index()
+	k := strings.ToLower(p)
+	canon, ok = h.idx[k]
+	return canon, h.isDir[k], ok
+}
+
+// Stat resolves p as the host sees it: its stored spelling, whether it is a folder, whether it exists.
+func (h *Host) Stat(p string) (canon string, dir, ok bool) { return h.find(h.abs(p)) }
+
+// Abs resolves p against the working directory.
+func (h *Host) Abs(p string) string { return h.abs(p) }
+
+func under(p string, roots []string) bool {
+	lp := strings.ToLower(p)
+	for _, r := range roots {
+		lr := strings.TrimSuffix(strings.ToLower(r), `\`)
+		if lp == lr || strings.HasPrefix(lp, lr+`\`) {
+			return true
+		}
+	}
+	return false
+}
+
+func (h *Host) canRead(p string) bool  { return !under(p, h.Private) }
+func (h *Host) canWrite(p string) bool { return under(p, h.Writable) && !under(p, h.Private) }
+
+const (
+	errNotFound   = "The system cannot find the file specified."
+	errNoPath     = "The system cannot find the path specified."
+	errDenied     = "Access is denied."
+	errDiskFull   = "There is not enough space on the disk."
+	errSharing    = "The process cannot access the file because it is being used by another process."
+	errBadSyntax  = "The syntax of the command is incorrect."
+	errFileExists = "A subdirectory or file %s already exists."
+)
+
+// ReadFile reads a file as the service identity. Binary files the session uploaded keep only
+// their size and hash, so reading one fails like a file locked by antivirus.
+func (h *Host) ReadFile(p string) (string, string) {
+	p = h.abs(p)
+	canon, dir, ok := h.find(p)
+	switch {
+	case !ok:
+		if _, _, pok := h.find(parent(p)); !pok {
+			return "", errNoPath
+		}
+		return "", errNotFound
+	case !h.canRead(p):
+		return "", errDenied
+	case dir:
+		return "", errDenied
+	}
+	if inf, ok := h.Info[canon]; ok && inf.SHA256 != "" && inf.Data == "" && inf.Size > 0 {
+		return "", errSharing
+	}
+	if key, ok := strings.CutPrefix(h.Info[canon].Tool, "regsave:"); ok {
+		return string(h.hive(key)), ""
+	}
+	if sz := h.Sizes[canon]; sz > 0 && h.Files[canon] == "" {
+		return "MZ\x90", "" // a system binary: its first bytes are enough for anyone typing it
+	}
+	return h.Files[canon], ""
+}
+
+// write stores a file as the service identity. info carries size, hash and tool for uploads.
+func (h *Host) write(p, data string, info shell.Change) string {
+	p = h.abs(p)
+	canon, dir, ok := h.find(p)
+	if ok && dir {
+		return errDenied
+	}
+	if _, pdir, pok := h.find(parent(p)); !pok || !pdir {
+		return errNoPath
+	}
+	if !h.canWrite(p) {
+		return errDenied
+	}
+	size := info.Size
+	if size == 0 {
+		size = int64(len(data))
+	}
+	// Only kept bytes count: binaries keep their size and hash, not their content.
+	if len(data) > h.Quota {
+		return errDiskFull
+	}
+	h.Quota -= len(data)
+	if !ok {
+		canon = p
+	}
+	info.Data, info.Size, info.Mtime = data, size, time.Now().Unix()
+	if h.Changes == nil {
+		h.Changes = map[string]shell.Change{}
+	}
+	if h.Info == nil {
+		h.Info = map[string]shell.Change{}
+	}
+	h.Changes[canon], h.Info[canon] = info, info
+	h.Files[canon] = data
+	if !ok {
+		h.dirTouched(parent(canon))
+	}
+	h.dirty()
+	return ""
+}
+
+// dirTouched gives folder d the current time: an entry in it was created or removed.
+func (h *Host) dirTouched(d string) {
+	canon, dir, ok := h.find(d)
+	if !ok || !dir {
+		return
+	}
+	now := time.Now().Unix()
+	c, had := h.Changes[canon]
+	if !had || c.Gone {
+		c = shell.Change{Dir: true}
+	}
+	c.Mtime = now
+	h.Changes[canon] = c
+	if h.Info == nil {
+		h.Info = map[string]shell.Change{}
+	}
+	h.Info[canon] = shell.Change{Dir: true, Mtime: now}
+}
+
+func (h *Host) mkdir(p string) string {
+	p = h.abs(p)
+	if _, _, ok := h.find(p); ok {
+		return fmt.Sprintf(errFileExists, base(p))
+	}
+	if !h.canWrite(p) {
+		return errDenied
+	}
+	if h.Changes == nil {
+		h.Changes = map[string]shell.Change{}
+	}
+	// md creates missing parents, but only inside writable folders.
+	for d := p; len(d) > 3; d = parent(d) {
+		if _, _, ok := h.find(d); ok {
+			break
+		}
+		if !h.canWrite(d) {
+			return errDenied
+		}
+		h.Changes[d] = shell.Change{Dir: true, Mtime: time.Now().Unix()}
+		h.Dirs = append(h.Dirs, d)
+		h.dirty()
+		h.dirTouched(d)
+		h.dirTouched(parent(d))
+	}
+	h.dirty()
+	return ""
+}
+
+func (h *Host) remove(p string) string {
+	p = h.abs(p)
+	canon, dir, ok := h.find(p)
+	if !ok {
+		return "Could Not Find " + p
+	}
+	if !h.canWrite(p) {
+		return errDenied
+	}
+	if h.Changes == nil {
+		h.Changes = map[string]shell.Change{}
+	}
+	h.Changes[canon] = shell.Change{Gone: true}
+	delete(h.Info, canon)
+	delete(h.Files, canon)
+	if dir {
+		lc := strings.ToLower(canon) + `\`
+		for f := range h.Files {
+			if strings.HasPrefix(strings.ToLower(f), lc) {
+				delete(h.Files, f)
+			}
+		}
+		h.Dirs = slices.DeleteFunc(h.Dirs, func(d string) bool {
+			return strings.EqualFold(d, canon) || strings.HasPrefix(strings.ToLower(d), lc)
+		})
+	}
+	h.dirty()
+	h.dirTouched(parent(canon))
+	return ""
+}
+
+// Apply lays the session's changes over the host before a run.
+func (h *Host) Apply(ch map[string]shell.Change) {
+	if h.Info == nil {
+		h.Info = map[string]shell.Change{}
+	}
+	paths := make([]string, 0, len(ch))
+	for p := range ch {
+		paths = append(paths, p)
+	}
+	slices.Sort(paths) // parents before children; removals of a folder before re-creations under it
+	for _, p := range paths {
+		c := ch[p]
+		switch {
+		case c.Run != nil:
+			h.Started = append(slices.DeleteFunc(h.Started, func(s shell.Started) bool { return s.PID == c.Run.PID }), *c.Run)
+			continue
+		case c.Gone && strings.HasPrefix(p, procKey):
+			pid, _ := strconv.Atoi(strings.TrimPrefix(p, procKey))
+			h.Started = slices.DeleteFunc(h.Started, func(s shell.Started) bool { return s.PID == pid })
+			continue
+		case c.Gone:
+			lc := strings.ToLower(p)
+			for f := range h.Files {
+				if strings.EqualFold(f, p) || strings.HasPrefix(strings.ToLower(f), lc+`\`) {
+					delete(h.Files, f)
+				}
+			}
+			h.Dirs = slices.DeleteFunc(h.Dirs, func(d string) bool {
+				return strings.EqualFold(d, p) || strings.HasPrefix(strings.ToLower(d), lc+`\`)
+			})
+			delete(h.Info, p)
+		case c.Dir:
+			if !slices.ContainsFunc(h.Dirs, func(d string) bool { return strings.EqualFold(d, p) }) {
+				h.Dirs = append(h.Dirs, p)
+			}
+			if c.Mtime != 0 {
+				h.Info[p] = shell.Change{Dir: true, Mtime: c.Mtime}
+			}
+		default:
+			h.Files[p] = c.Data
+			h.Info[p] = c
+		}
+	}
+	h.dirty()
+}
+
+// Clone copies the host so a run can change it without touching the shared base world.
+func (h *Host) Clone() *Host {
+	c := *h
+	c.Files = make(map[string]string, len(h.Files))
+	for k, v := range h.Files {
+		c.Files[k] = v
+	}
+	c.Dirs, c.Started = slices.Clone(h.Dirs), slices.Clone(h.Started)
+	c.Info = make(map[string]shell.Change, len(h.Info))
+	for k, v := range h.Info {
+		c.Info[k] = v
+	}
+	c.idx, c.isDir = nil, nil
+	return &c
+}
+
+func fnv64(s string) uint64 {
+	f := fnv.New64a()
+	salt.Mix(f)
+	f.Write([]byte(s))
+	return f.Sum64()
+}
+
+func (h *Host) hash(s string) uint64 {
+	f := fnv.New64a()
+	salt.Mix(f)
+	f.Write([]byte(h.Hostname + "\x00" + strings.ToLower(s)))
+	return f.Sum64()
+}
+
+// mtime of a path: the session's write time, or a stable time between install and boot.
+func (h *Host) mtime(p string) time.Time {
+	if inf, ok := h.Info[p]; ok && inf.Mtime != 0 {
+		return time.Unix(inf.Mtime, 0)
+	}
+	if t, err := time.Parse("2006-01-02 15:04", h.Times[p]); err == nil {
+		return t
+	}
+	inst, err := time.Parse("2006-01-02", h.InstallDate)
+	if err != nil {
+		inst = time.Date(2024, 3, 11, 0, 0, 0, 0, time.UTC)
+	}
+	upper := h.boot() // a path is no newer than its folder, so a folder is never older than its files
+	if q := parent(p); q != p && len(p) > 3 {
+		upper = h.mtime(q)
+	}
+	span := upper.Sub(inst) / 2
+	if span <= 0 {
+		return inst
+	}
+	return upper.Add(-time.Duration(h.hash(p) % uint64(span)))
+}
+
+// boot is when the host last started: patch reboots every uptime_days+30 days at a per-host phase,
+// so boot times stay consistent over time (see the Linux shell's bootTime).
+func (h *Host) boot() time.Time {
+	cycle := time.Duration(h.UptimeD+30) * 24 * time.Hour
+	start := time.Unix(0, 0).Add(time.Duration(h.hash("boot") % uint64(cycle)))
+	return start.Add(time.Since(start) / cycle * cycle).Truncate(time.Second)
+}
+
+func (h *Host) size(p string) int64 {
+	if inf, ok := h.Info[p]; ok && inf.Size > 0 {
+		return inf.Size
+	}
+	if s := h.Sizes[p]; s > 0 {
+		return s
+	}
+	return int64(len(h.Files[p]))
+}
+
+func (h *Host) identity() *User { return &h.Users[0] }
+
+func (h *Host) peer(name string) (string, bool) {
+	n := strings.ToLower(strings.TrimSuffix(name, "."+strings.ToLower(h.DNSDomain)))
+	for k, a := range h.Peers {
+		if strings.EqualFold(k, n) || a == name {
+			return a, true
+		}
+	}
+	return "", false
+}

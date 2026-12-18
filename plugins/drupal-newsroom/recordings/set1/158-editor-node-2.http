@@ -1,0 +1,757 @@
+### REQUEST
+GET /node/2 HTTP/1.1
+Host: newsroom.brindlewoodpay.example
+User-Agent: Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0 Safari/537.36
+Cookie: SESS26fcb0930763d5451bf64a18dc176280=4jfit6jlj9hmduoo4utgs0tndg
+Connection: close
+
+### RESPONSE
+HTTP/1.1 200 OK
+Server: nginx/1.18.0 (Ubuntu)
+Content-Type: text/html; charset=utf-8
+Transfer-Encoding: chunked
+Connection: close
+Cache-Control: must-revalidate, no-cache, private
+Date: Fri, 18 Dec 2026 05:53:17 GMT
+X-Drupal-Dynamic-Cache: MISS
+Content-language: en
+X-Content-Type-Options: nosniff
+X-Frame-Options: SAMEORIGIN
+Expires: Sun, 19 Nov 1978 05:00:00 GMT
+X-Generator: Drupal 11 (https://www.drupal.org)
+Surrogate-Control: no-store, content="BigPipe/1.0"
+X-Drupal-Cache: UNCACHEABLE (request policy)
+
+e28
+<!DOCTYPE html>
+<html lang="en" dir="ltr" style="--color--primary-hue:202;--color--primary-saturation:79%;--color--primary-lightness:50">
+  <head>
+    <meta charset="utf-8" />
+<noscript><meta http-equiv="Refresh" content="0; URL=/big_pipe/no-js?destination=/node/2" />
+</noscript><meta name="Generator" content="Drupal 11 (https://www.drupal.org)" />
+<meta name="MobileOptimized" content="width" />
+<meta name="HandheldFriendly" content="true" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<link rel="icon" href="/core/themes/olivero/favicon.ico" type="image/vnd.microsoft.icon" />
+<link rel="canonical" href="http://newsroom.brindlewoodpay.example/node/2" />
+<link rel="shortlink" href="http://newsroom.brindlewoodpay.example/node/2" />
+<link href="/core/modules/navigation/assets/fonts/inter-var.woff2" rel="preload" as="font" type="font/woff2" crossorigin="anonymous" />
+<link href="/core/themes/olivero/fonts/metropolis/Metropolis-Regular.woff2" rel="preload" as="font" type="font/woff2" crossorigin="anonymous" />
+<link href="/core/themes/olivero/fonts/metropolis/Metropolis-SemiBold.woff2" rel="preload" as="font" type="font/woff2" crossorigin="anonymous" />
+<link href="/core/themes/olivero/fonts/metropolis/Metropolis-Bold.woff2" rel="preload" as="font" type="font/woff2" crossorigin="anonymous" />
+<link href="/core/themes/olivero/fonts/lora/lora-v14-latin-regular.woff2" rel="preload" as="font" type="font/woff2" crossorigin="anonymous" />
+
+    <title>Brindlewood Pay joins the Faster Payments scheme | Brindlewood Pay Newsroom</title>
+    <link rel="stylesheet" media="all" href="/sites/default/files/css/css_z67EtZwQautVXkv3_1FWbNS7MPGbAJxkf4ZEOHglGrE.css?delta=0&amp;language=en&amp;theme=olivero&amp;include=eJyFj1EKwyAMQC-k9UxRg8g0kSTt1tvPwdb2Y2xfgfcCeUlMhg9boYUs64C2pIP4VummLrFgSNwHE5LpQrDVAlaZvI-QC_7csGrtzwZziyA-rmZM7lShzhKh2XQyx61uKBwap1kI6QX1oB1VoeAJLoeG1A6yf1OK8-t8le-5GMSZ_6GD7yiYfdx9nAG3QxgUdbqrYQ8RFJ80roYZ" />
+<link rel="stylesheet" media="all" href="/sites/default/files/css/css_uOnv9k1RhBKYGlsjIRyU0SO5sT69iI8RFJ244XyDmEA.css?delta=1&amp;language=en&amp;theme=olivero&amp;include=eJyFj1EKwyAMQC-k9UxRg8g0kSTt1tvPwdb2Y2xfgfcCeUlMhg9boYUs64C2pIP4VummLrFgSNwHE5LpQrDVAlaZvI-QC_7csGrtzwZziyA-rmZM7lShzhKh2XQyx61uKBwap1kI6QX1oB1VoeAJLoeG1A6yf1OK8-t8le-5GMSZ_6GD7yiYfdx9nAG3QxgUdbqrYQ8RFJ80roYZ" />
+
+    <script src="/sites/default/files/js/js_OcsxrB0t_oeMpKFTiK8g8XxF0cKINNLQ54HwNxjN1F4.js?scope=header&amp;delta=0&amp;language=en&amp;theme=olivero&amp;include=eJxFi9EKgCAMRX9I2yfFNJGRbWOp1N8nUfh2OefcQHlV0gThGy4K13TVhgU2a4plmcQX4v0ciaVfYqzU0yscY6eMlYSBxsV4-MmclFGawERejQ60-wHTvTSu"></script>
+
+    <noscript><link rel="stylesheet" href="/core/themes/olivero/css/components/navigation/nav-primary-no-js.css?tq88cl" />
+</noscript>
+  </head>
+  <body class="user-logged-in path-node page-node-type-article">
+        <a href="#main-content" class="visually-hidden focusable skip-link">
+      Skip to main content
+    </a>
+    
+<div class="admin-toolbar-control-bar" data-drupal-admin-styles="">
+  <div class="admin-toolbar-control-bar__content">
+    
+  
+  
+      
+<button  data-drupal-selector="admin-toolbar-mobile-trigger" aria-expanded="false" aria-controls="admin-toolbar" type="button" data-component-id="navigation:toolbar-button" data-index-text="e" data-icon-text="Ex" class="toolbar-button toolbar-button--icon--burger toolbar-button--small-offset admin-toolbar-control-bar__burger">
+
+      <svg
+   fill="none" viewBox="0 0 18 14" class="toolbar-button__icon" width="20" height="20" aria-hidden="true"
+>
+  <path stroke="#55565B" stroke-width="2" d="M0 1h18M0 7h18M0 13
+1000
+h18"/>
+</svg>
+
+  
+              <span class="toolbar-button__label" data-toolbar-text>Expand sidebar</span>
+      
+  
+</button>
+  </div>
+</div>
+
+<aside class="admin-toolbar" id="admin-toolbar" data-drupal-admin-styles role="presentation">
+    <div class="admin-toolbar__displace-placeholder"></div>
+
+    <nav class="admin-toolbar__scroll-wrapper" aria-labelledby="admin-toolbar__scroll-wrapper-518307697">
+    <h2 id="admin-toolbar__scroll-wrapper-518307697" class="visually-hidden">Administrative sidebar</h2>
+            <div id="menu-builder" class="admin-toolbar__content">
+            <div class="admin-toolbar__header">
+                  <a class="admin-toolbar__logo" href="/">
+                          <svg xmlns="http://www.w3.org/2000/svg" width="40" height="40" viewBox="0 0 32 32" role="presentation" aria-hidden="true" focusable="false">
+  <rect fill="#347efe" width="32" height="32" rx="8"/>
+  <path fill="#fff" d="M19,10.3C17.67,9,16.38,7.68,16,6.23,15.62,7.67,14.33,9,13,10.3c-2,2-4.31,4.31-4.31,7.74a7.32,7.32,0,0,0,14.64,0C23.32,14.61,21,12.32,19,10.3Zm-7.22,9.44c-.45,0-2.11-2.87,1-5.91l2,2.22a.18.18,0,0,1,0,.25h0A19.3,19.3,0,0,0,12,19.6C11.92,19.75,11.83,19.74,11.79,19.74ZM16,23.51A2.52,2.52,0,0,1,13.48,21a2.56,2.56,0,0,1,.63-1.66c.45-.56,1.89-2.12,1.89-2.12s1.41,1.59,1.89,2.11A2.5,2.5,0,0,1,18.52,21,2.52,2.52,0,0,1,16,23.51Zm4.82-4.09c-.06.12-.18.32-.35.33s-.32-.14-.55-.47c-.48-.71-4.67-5.09-5.46-5.94s-.09-1.27.18-1.55L16,10.44a35.72,35.72,0,0,1,4.25,4.8A4.5,4.5,0,0,1,20.82,19.42Z"/>
+</svg>
+                        <span class="visually-hidden">Home page</span>
+          </a>
+                
+
+  
+      
+<button  data-toolbar-back-control tabindex="-1" data-component-id="navigation:toolbar-button" data-index-text="b" data-icon-text="Ba" class="toolbar-button toolbar-button--icon--arrow-left admin-toolbar__back-button">
+
+      <svg
+   viewBox="0 0 16 16" class="toolbar-button__icon" width="20" height="20" aria-hidden="true"
+>
+  <path d="M14.2501 7.99994c0 .19892-.079.38968-.2197.53033-.1406.14066-.3314.21967-.5303.21967H4.3126l3.22 3.21936c.1409.1409.22005.332.22005.5313 0 .1992-.07915.3903-.22005.5312-.14089.1409-.33199.2201-.53125.2201-.19925 0-.39035-.0792-.53125-.2201l-4.5-4.49998c-.06992-.06968-.12539-.15247-.16325-.24364-.03785-.09116-.05734-.1889-.05734-.28761 0-.09871.01949-.19645.05734-.28762.03786-.09116.09333-.17395.16325-.24363l4.5-4.5c.06977-.06977.15259-.12511.24374-.16286.09115-.03776.18885-.05719.28751-.05719.09867 0 .19636.01943.28751.05719.09116.03775.17398.09309.24374.16286.06977.06976.12511.15259.16286.24374.03776.09115.05719.18885.05719.28751s-.01943.19636-.05719.28751c-.03775.09115-.09309.17397-.16286.24374l-3.22 3.21812h9.1875c.1989 0 .3897.07902.5303.21967.1407.14066.2197.33142.2197.53033Z"/>
+</svg>
+
+  
+              <span class="toolbar-button__label" data-toolbar-text>Back</span>
+      
+  
+</button>
+                
+
+  
+
+<button  aria-controls="admin-toolbar" type="button" data-component-id="navigation:toolbar-button" class="toolbar-button toolbar-button--icon--cross admin-toolbar__close-button">
+
+      <svg
+   role="img" fill="none" viewbox="0 0 20 20" viewBox="0 0 24 24" class="toolbar-button__icon" width="20" height="20" aria-hidden="true"
+>
+  <path fill="#55565B" d="M16.2883 14.9617c.1761.1762.275.415.275.6641 0 .2491-.0989.4879-.275.6641-.1761.1761-.415.275-.6641.275-.2491 0-.4879-.0989-.664-.275L10 11.3281l-4.96172 4.9602c-.17612.1761-.41499.2751-.66406.2751-.24908 0-.48795-.099-.66407-.2751-.17612-.1761-.27506-.415-.27506-.6641 0-.249.09894-.4879.27506-.664L8.67187 10 3.71172 5.0383c-.17613-.17612-.27507-.41499-.27507-.66407 0-.24907.09894-.48794.27507-.66406.17612-.17612.41499-.27506.66406-.27506.24907 0 .48794.09894.66406.27506L10 8.67189l4.9617-4.9625c.1761-.17612.415-.27506.6641-.27506.249 0 .4879.09894.664.27506.1762.17612.2751.41499.2751.66406 0 .24907-.0989.48794-.2751.66407L11.3281 10l4.9602 4.9617Z">
+  </path>
+</svg>
+
+  
+      <span data-toolbar-action class="visually-hidden">Collapse sidebar</span>
+          
+  
+</button>
+      </div>
+
+      
+      <div class="toolbar-block">
+
+1000
+  
+      <h3 class="visually-hidden focusable">Content</h3>
+    
+      <ul class="toolbar-block__list">
+    
+    
+              
+              
+                      <li id="navigation-link--navigationcontent-1905273656" class="toolbar-block__list-item">
+          
+  
+
+      
+<a  href="/admin/content" data-drupal-tooltip="Content" data-drupal-tooltip-class="admin-toolbar__tooltip" data-component-id="navigation:toolbar-button" data-index-text="c" data-icon-text="Co" class="toolbar-button toolbar-button--icon--navigation-content toolbar-button--collapsible">
+
+      <svg
+   width="20" height="20" viewBox="0 0 24 24" fill="none" class="toolbar-button__icon" aria-hidden="true"
+>
+  <path d="M20.25 3.75H3.75C3.35218 3.75 2.97064 3.90804 2.68934 4.18934C2.40804 4.47064 2.25 4.85218 2.25 5.25V18.75C2.25 19.1478 2.40804 19.5294 2.68934 19.8107C2.97064 20.092 3.35218 20.25 3.75 20.25H20.25C20.6478 20.25 21.0294 20.092 21.3107 19.8107C21.592 19.5294 21.75 19.1478 21.75 18.75V5.25C21.75 4.85218 21.592 4.47064 21.3107 4.18934C21.0294 3.90804 20.6478 3.75 20.25 3.75ZM20.25 18.75H3.75V5.25H20.25V18.75ZM17.25 9C17.25 9.19891 17.171 9.38968 17.0303 9.53033C16.8897 9.67098 16.6989 9.75 16.5 9.75H7.5C7.30109 9.75 7.11032 9.67098 6.96967 9.53033C6.82902 9.38968 6.75 9.19891 6.75 9C6.75 8.80109 6.82902 8.61032 6.96967 8.46967C7.11032 8.32902 7.30109 8.25 7.5 8.25H16.5C16.6989 8.25 16.8897 8.32902 17.0303 8.46967C17.171 8.61032 17.25 8.80109 17.25 9ZM17.25 12C17.25 12.1989 17.171 12.3897 17.0303 12.5303C16.8897 12.671 16.6989 12.75 16.5 12.75H7.5C7.30109 12.75 7.11032 12.671 6.96967 12.5303C6.82902 12.3897 6.75 12.1989 6.75 12C6.75 11.8011 6.82902 11.6103 6.96967 11.4697C7.11032 11.329 7.30109 11.25 7.5 11.25H16.5C16.6989 11.25 16.8897 11.329 17.0303 11.4697C17.171 11.6103 17.25 11.8011 17.25 12ZM17.25 15C17.25 15.1989 17.171 15.3897 17.0303 15.5303C16.8897 15.671 16.6989 15.75 16.5 15.75H7.5C7.30109 15.75 7.11032 15.671 6.96967 15.5303C6.82902 15.3897 6.75 15.1989 6.75 15C6.75 14.8011 6.82902 14.6103 6.96967 14.4697C7.11032 14.329 7.30109 14.25 7.5 14.25H16.5C16.6989 14.25 16.8897 14.329 17.0303 14.4697C17.171 14.6103 17.25 14.8011 17.25 15Z" fill="currentColor"/>
+</svg>
+
+  
+              <span class="toolbar-button__label" data-toolbar-text>Content</span>
+      
+  
+</a>
+        </li>
+      
+      
+    
+              
+              
+                      <li id="navigation-link--navigationfiles-1932055768" class="toolbar-block__list-item">
+          
+  
+
+      
+<a  href="/admin/content/files" data-drupal-tooltip="Files" data-drupal-tooltip-class="admin-toolbar__tooltip" data-component-id="navigation:toolbar-button" data-index-text="f" data-icon-text="Fi" class="toolbar-button toolbar-button--icon--navigation-files toolbar-button--collapsible">
+
+      <svg
+   width="20" height="20" viewBox="0 0 24 24" fill="none" class="toolbar-button__icon" aria-hidden="true"
+>
+  <path d="M20.0306 6.21938L16.2806 2.46938C16.2109 2.39975 16.1282 2.34454 16.0371 2.3069C15.9461 2.26926 15.8485 2.24992 15.75 2.25H8.25C7.85218 2.25 7.47064 2.40804 7.18934 2.68934C6.90804 2.97064 6.75 3.35218 6.75 3.75V5.25H5.25C4.85218 5.25 4.47064 5.40804 4.18934 5.68934C3.90804 5.97064 3.75 6.35218 3.75 6.75V20.25C3.75 20.6478 3.90804 21.0294 4.18934 21.3107C4.47064 21.592 4.85218 21.75 5.25 21.75H15.75C16.1478 21.75 16.5294 21.592 16.8107 21.3107C17.092 21.0294 17.25 20.6478 17.25 20.25V18.75H18.75C19.1478 18.75 19.5294 18.592 19.8107 18.3107C20.092 18.0294 20.25 17.6478 20.25 17.25V6.75C20.2501 6.65148 20.2307 6.55391 20.1931 6.46286C20.1555 6.37182 20.1003 6.28908 20.0306 6.21938ZM15.75 20.25H5.25V6.75H12.4397L15.75 10.0603V17.985C15.75 17.9906 15.75 17.9953 15.75 18C15.75 18.0047 15.75 18.0094 15.75 18.015V20.25ZM18.75 17.25H17.25V9.75C17.2501 9.65148 17.2307 9.55391 17.1931 9.46286C17.1555 9.37182 17.1003 9.28908 17.0306 9.21937L13.2806 5.46938C13.2109 5.39975 13.1282 5.34454 13.0371 5.3069C12.9461 5.26926 12.8485 5.24992 12.75 5.25H8.25V3.75H15.4397L18.75 7.06031V17.25ZM13.5 14.25C13.5 14.4489 13.421 14.6397 13.2803 14.7803C13.1397 14.921 12.9489 15 12.75 15H8.25C8.05109 1
+1000
+5 7.86032 14.921 7.71967 14.7803C7.57902 14.6397 7.5 14.4489 7.5 14.25C7.5 14.0511 7.57902 13.8603 7.71967 13.7197C7.86032 13.579 8.05109 13.5 8.25 13.5H12.75C12.9489 13.5 13.1397 13.579 13.2803 13.7197C13.421 13.8603 13.5 14.0511 13.5 14.25ZM13.5 17.25C13.5 17.4489 13.421 17.6397 13.2803 17.7803C13.1397 17.921 12.9489 18 12.75 18H8.25C8.05109 18 7.86032 17.921 7.71967 17.7803C7.57902 17.6397 7.5 17.4489 7.5 17.25C7.5 17.0511 7.57902 16.8603 7.71967 16.7197C7.86032 16.579 8.05109 16.5 8.25 16.5H12.75C12.9489 16.5 13.1397 16.579 13.2803 16.7197C13.421 16.8603 13.5 17.0511 13.5 17.25Z" fill="currentColor"/>
+</svg>
+
+  
+              <span class="toolbar-button__label" data-toolbar-text>Files</span>
+      
+  
+</a>
+        </li>
+      
+      
+</ul>
+
+
+  </div>
+<div class="toolbar-block">
+  
+      <h3 class="visually-hidden focusable">Administration</h3>
+    
+      <ul class="toolbar-block__list">
+    
+    
+              
+              
+                      <li id="navigation-link--systemadmin-config-1954847935" class="toolbar-block__list-item toolbar-popover" data-toolbar-popover>
+          
+  
+  
+      
+<button  aria-expanded="false" aria-controls="navigation-link--systemadmin-config-1954847935" data-toolbar-popover-control data-has-safe-triangle data-component-id="navigation:toolbar-button" data-index-text="c" data-icon-text="Co" class="toolbar-button toolbar-button--icon--system-admin-config toolbar-button--expand--side toolbar-button--collapsible toolbar-popover__control">
+
+      <svg
+   width="20" height="20" viewBox="0 0 24 24" fill="none" class="toolbar-button__icon" aria-hidden="true"
+>
+  <path d="M6.00002 9.84375V3.75C6.00002 3.55109 5.92101 3.36032 5.78035 3.21967C5.6397 3.07902 5.44894 3 5.25002 3C5.05111 3 4.86035 3.07902 4.71969 3.21967C4.57904 3.36032 4.50002 3.55109 4.50002 3.75V9.84375C3.85471 10.009 3.28274 10.3843 2.87429 10.9105C2.46584 11.4367 2.24414 12.0839 2.24414 12.75C2.24414 13.4161 2.46584 14.0633 2.87429 14.5895C3.28274 15.1157 3.85471 15.491 4.50002 15.6562V20.25C4.50002 20.4489 4.57904 20.6397 4.71969 20.7803C4.86035 20.921 5.05111 21 5.25002 21C5.44894 21 5.6397 20.921 5.78035 20.7803C5.92101 20.6397 6.00002 20.4489 6.00002 20.25V15.6562C6.64533 15.491 7.2173 15.1157 7.62575 14.5895C8.0342 14.0633 8.25591 13.4161 8.25591 12.75C8.25591 12.0839 8.0342 11.4367 7.62575 10.9105C7.2173 10.3843 6.64533 10.009 6.00002 9.84375ZM5.25002 14.25C4.95335 14.25 4.66334 14.162 4.41667 13.9972C4.16999 13.8324 3.97774 13.5981 3.8642 13.324C3.75067 13.0499 3.72097 12.7483 3.77885 12.4574C3.83672 12.1664 3.97958 11.8991 4.18936 11.6893C4.39914 11.4796 4.66642 11.3367 4.95739 11.2788C5.24836 11.2209 5.54996 11.2506 5.82405 11.3642C6.09814 11.4777 6.33241 11.67 6.49723 11.9166C6.66205 12.1633 6.75002 12.4533 6.75002 12.75C6.75002 13.1478 6.59199 13.5294 6.31068 13.8107C6.02938 14.092 5.64785 14.25 5.25002 14.25ZM12.75 5.34375V3.75C12.75 3.55109 12.671 3.36032 12.5304 3.21967C12.3897 3.07902 12.1989 3 12 3C11.8011 3 11.6103 3.07902 11.4697 3.21967C11.329 3.36032 11.25 3.55109 11.25 3.75V5.34375C10.6047 5.50898 10.0327 5.88428 9.62429 6.41048C9.21584 6.93669 8.99414 7.58387 8.99414 8.25C8.99414 8.91613 9.21584 9.56331 9.62429 10.0895C10.0327 10.6157 10.6047 10.991 11.25 11.1562V20.25C11.25 20.4489 11.329 20.6397 11.4697 20.7803C11.6103 20.921 11.8011 21 12 21C12.1989 21 12.3897 20.921 12.5304 20.7803C12.671 20.6397 12.75 20.4489 12.75 20.25V11.1562C13.3953 10.991 13.9673 10.6157 14.3758 10.0895C14.7842 9.56331 15.0059 8.91613 15.0059 8.25C15.0059 7.58387 14.7842 6.93669 14.3758 6.41048C13.9673 5.88428 13.3953 5.50898 12.75 5.34375ZM12 9.75C11.7034 9.75 11.4133 9.66203 11.1667 9.4972C10.92 9.33238 10.7277 9.09811 10.6142 8.82402C10.5007 8.54994 10.471 8.24834 10.5288 7.95736C10.5867 7.66639 10.7296 7.39912 10.9394 7.18934C11.1491 6.97956 11.4164 6.8367 11.7074 6.77882C11.9984 6.72094 12.3 6.75065 12.574 6.86418C12.8481 6.97771 13.0824 7.16997 13.2472 7.41664C13.412 7.66332 13.5 7.95333 13.5 8.25C13.5 8.64782 13.342 9.02936 13.0607 9.31066C12.7794 9.59196 12.3978 9.75 12 9.75ZM21.75 15.75C21.7494 15.0849 21.5282 14.4388 
+1000
+21.121 13.9129C20.7139 13.387 20.1438 13.011 19.5 12.8438V3.75C19.5 3.55109 19.421 3.36032 19.2804 3.21967C19.1397 3.07902 18.9489 3 18.75 3C18.5511 3 18.3603 3.07902 18.2197 3.21967C18.079 3.36032 18 3.55109 18 3.75V12.8438C17.3547 13.009 16.7827 13.3843 16.3743 13.9105C15.9658 14.4367 15.7441 15.0839 15.7441 15.75C15.7441 16.4161 15.9658 17.0633 16.3743 17.5895C16.7827 18.1157 17.3547 18.491 18 18.6562V20.25C18 20.4489 18.079 20.6397 18.2197 20.7803C18.3603 20.921 18.5511 21 18.75 21C18.9489 21 19.1397 20.921 19.2804 20.7803C19.421 20.6397 19.5 20.4489 19.5 20.25V18.6562C20.1438 18.489 20.7139 18.113 21.121 17.5871C21.5282 17.0612 21.7494 16.4151 21.75 15.75ZM18.75 17.25C18.4534 17.25 18.1633 17.162 17.9167 16.9972C17.67 16.8324 17.4777 16.5981 17.3642 16.324C17.2507 16.0499 17.221 15.7483 17.2788 15.4574C17.3367 15.1664 17.4796 14.8991 17.6894 14.6893C17.8991 14.4796 18.1664 14.3367 18.4574 14.2788C18.7484 14.2209 19.05 14.2506 19.324 14.3642C19.5981 14.4777 19.8324 14.67 19.9972 14.9166C20.162 15.1633 20.25 15.4533 20.25 15.75C20.25 16.1478 20.092 16.5294 19.8107 16.8107C19.5294 17.092 19.1478 17.25 18.75 17.25Z" fill="currentColor"/>
+</svg>
+
+  
+      <span data-toolbar-action class="visually-hidden">Extend</span>
+              <span class="toolbar-button__label" data-toolbar-text>Configuration</span>
+      
+      <svg
+   viewBox="0 0 256 256" class="toolbar-button__chevron" width="16" height="16" aria-hidden="true"
+>
+  <path d="M184.49,136.49l-80,80a12,12,0,0,1-17-17L159,128,87.51,56.49a12,12,0,1,1,17-17l80,80A12,12,0,0,1,184.49,136.49Z"/>
+</svg>
+
+  
+</button>
+          <div class="toolbar-popover__wrapper" data-toolbar-popover-wrapper inert>
+                          
+  
+  
+      
+<a  title="Administer settings." href="/admin/config" data-component-id="navigation:toolbar-button" data-index-text="c" data-icon-text="Co" class="toolbar-button toolbar-button--large toolbar-button--dark toolbar-popover__header">
+
+  
+              <span class="toolbar-button__label" data-toolbar-text>Configuration</span>
+      
+  
+</a>
+                        <ul class="toolbar-menu toolbar-popover__menu">
+                
+    
+              
+              
+              <li class="toolbar-menu__item toolbar-menu__item--level-1">
+                  
+  
+
+      
+<button  aria-expanded="false" data-toolbar-menu-trigger="1" data-component-id="navigation:toolbar-button" data-index-text="s" data-icon-text="Se" class="toolbar-button toolbar-button--expand--down">
+
+  
+              <span class="toolbar-button__label" data-toolbar-text>Search and metadata</span>
+      
+      <svg
+   viewBox="0 0 256 256" class="toolbar-button__chevron" width="16" height="16" aria-hidden="true"
+>
+  <path d="M184.49,136.49l-80,80a12,12,0,0,1-17-17L159,128,87.51,56.49a12,12,0,1,1,17-17l80,80A12,12,0,0,1,184.49,136.49Z"/>
+</svg>
+
+  
+</button>
+          <ul class="toolbar-menu toolbar-menu--level-2" inert>
+              
+    
+              
+              
+              <li class="toolbar-menu__item toolbar-menu__item--level-2">
+                  <a href="/admin/config/search/path" title="Add custom URLs to existing paths." class="toolbar-menu__link toolbar-menu__link--2" data-index-text="u" data-drupal-link-system-path="admin/config/search/path">URL aliases</a>
+              </li>
+      
+          </ul>
+              </li>
+      
+            </ul>
+          </div>
+        </li>
+      
+      
+</ul>
+
+
+  </div>
+
+    </div>
+
+        <div id="menu-footer" class="admin-toolbar__footer">
+      <div class="toolbar-block">
+  
+      <h3 class="visually-hidden focusable">User</h3>
+    
+      <ul class="toolbar-block__list">
+    
+    
+              
+              
+                      <li id="navigation-link--navigationuser-linksuserwrapper-931998654" class="toolbar-block__list-item toolbar-popover" data-toolbar-popover>
+          
+  
+  
+      
+<button  aria-expanded="false" aria-controls="navigation-link--navigationuser-linksuserwrapper-931998654" data-toolbar-popover-control data-has-safe-triangle data-component-id="navigation:toolbar-button" data-index-text="t" data-icon-text=
+1000
+"t." class="toolbar-button toolbar-button--icon--navigation-user-links-user-wrapper toolbar-button--expand--side toolbar-button--collapsible toolbar-popover__control">
+
+      <svg
+   width="20" height="20" viewBox="0 0 20 20" fill="none" class="toolbar-button__icon" aria-hidden="true"
+>
+  <path d="M10 1.875C8.39303 1.875 6.82214 2.35152 5.486 3.24431C4.14985 4.1371 3.10844 5.40605 2.49348 6.8907C1.87852 8.37535 1.71762 10.009 2.03112 11.5851C2.34463 13.1612 3.11846 14.6089 4.25476 15.7452C5.39106 16.8815 6.8388 17.6554 8.4149 17.9689C9.99099 18.2824 11.6247 18.1215 13.1093 17.5065C14.594 16.8916 15.8629 15.8502 16.7557 14.514C17.6485 13.1779 18.125 11.607 18.125 10C18.1227 7.84581 17.266 5.78051 15.7427 4.25727C14.2195 2.73403 12.1542 1.87727 10 1.875ZM5.7875 15.4297C6.23964 14.7226 6.86251 14.1406 7.59869 13.7375C8.33488 13.3345 9.16069 13.1232 10 13.1232C10.8393 13.1232 11.6651 13.3345 12.4013 13.7375C13.1375 14.1406 13.7604 14.7226 14.2125 15.4297C13.0081 16.3664 11.5258 16.8749 10 16.8749C8.4742 16.8749 6.99193 16.3664 5.7875 15.4297ZM7.5 9.375C7.5 8.88055 7.64663 8.3972 7.92133 7.98607C8.19603 7.57495 8.58648 7.25452 9.04329 7.0653C9.50011 6.87608 10.0028 6.82657 10.4877 6.92304C10.9727 7.0195 11.4181 7.2576 11.7678 7.60723C12.1174 7.95686 12.3555 8.40232 12.452 8.88727C12.5484 9.37223 12.4989 9.87489 12.3097 10.3317C12.1205 10.7885 11.8001 11.179 11.3889 11.4537C10.9778 11.7284 10.4945 11.875 10 11.875C9.33696 11.875 8.70108 11.6116 8.23224 11.1428C7.7634 10.6739 7.5 10.038 7.5 9.375ZM15.1375 14.5633C14.4404 13.5532 13.4603 12.7717 12.3203 12.3172C12.9327 11.8349 13.3795 11.1737 13.5987 10.4257C13.8179 9.67766 13.7985 8.87992 13.5433 8.1434C13.2881 7.40687 12.8097 6.76819 12.1746 6.31616C11.5396 5.86414 10.7795 5.62123 10 5.62123C9.22052 5.62123 8.4604 5.86414 7.82536 6.31616C7.19033 6.76819 6.71193 7.40687 6.45671 8.1434C6.20149 8.87992 6.18212 9.67766 6.40131 10.4257C6.62049 11.1737 7.06734 11.8349 7.67969 12.3172C6.5397 12.7717 5.55956 13.5532 4.8625 14.5633C3.9817 13.5728 3.406 12.3488 3.20473 11.0387C3.00346 9.72856 3.1852 8.3882 3.72806 7.17898C4.27093 5.96977 5.15178 4.94326 6.26454 4.22308C7.3773 3.50289 8.67452 3.11972 10 3.11972C11.3255 3.11972 12.6227 3.50289 13.7355 4.22308C14.8482 4.94326 15.7291 5.96977 16.2719 7.17898C16.8148 8.3882 16.9966 9.72856 16.7953 11.0387C16.594 12.3488 16.0183 13.5728 15.1375 14.5633Z" fill="currentColor"/>
+</svg>
+
+  
+      <span data-toolbar-action class="visually-hidden">Extend</span>
+              <span class="toolbar-button__label" data-toolbar-text>t.adeyemi</span>
+      
+      <svg
+   viewBox="0 0 256 256" class="toolbar-button__chevron" width="16" height="16" aria-hidden="true"
+>
+  <path d="M184.49,136.49l-80,80a12,12,0,0,1-17-17L159,128,87.51,56.49a12,12,0,1,1,17-17l80,80A12,12,0,0,1,184.49,136.49Z"/>
+</svg>
+
+  
+</button>
+          <div class="toolbar-popover__wrapper" data-toolbar-popover-wrapper inert>
+                          
+  
+  
+      
+<a  href="/user" data-component-id="navigation:toolbar-button" data-index-text="t" data-icon-text="t." class="toolbar-button toolbar-button--large toolbar-button--dark toolbar-popover__header">
+
+  
+              <span class="toolbar-button__label" data-toolbar-text>t.adeyemi</span>
+      
+  
+</a>
+                        <ul class="toolbar-menu toolbar-popover__menu">
+                
+    
+              
+              
+              <li class="toolbar-menu__item toolbar-menu__item--level-1">
+                  
+
+  
+      
+<a  href="/user" data-component-id="navigation:toolbar-button" data-index-text="v" data-icon-text="Vi" class="toolbar-button">
+
+  
+              <span class="toolbar-button__label" data-toolbar-text>View profile</span>
+      
+  
+</a>
+              </li>
+      
+    
+              
+              
+              <li class="toolbar-menu__item toolbar-menu__item--level-1">
+                  
+
+  
+      
+<a  href="/user/edit" data-component-id="navigation:toolbar-button" data-index-text="e" data-icon-text="Ed" class="toolbar-button">
+
+  
+              <span class="toolbar-button__label" data-toolbar-text>Edit profile</
+1000
+span>
+      
+  
+</a>
+              </li>
+      
+    
+              
+              
+              <li class="toolbar-menu__item toolbar-menu__item--level-1">
+                  
+
+  
+      
+<a  href="/user/logout?token=_a-kEZCcbiDt0VAtvLwAK8CR9Xr6XeYseTShWzFDidk" data-component-id="navigation:toolbar-button" data-index-text="l" data-icon-text="Lo" class="toolbar-button">
+
+  
+              <span class="toolbar-button__label" data-toolbar-text>Log out</span>
+      
+  
+</a>
+              </li>
+      
+            </ul>
+          </div>
+        </li>
+      
+      
+</ul>
+
+
+  </div>
+
+      <button aria-controls="admin-toolbar" class="admin-toolbar__expand-button" type="button">
+        <svg
+   viewBox="0 0 256 256" class="admin-toolbar__expand-button-chevron" width="16" height="16" aria-hidden="true"
+>
+  <path d="M184.49,136.49l-80,80a12,12,0,0,1-17-17L159,128,87.51,56.49a12,12,0,1,1,17-17l80,80A12,12,0,0,1,184.49,136.49Z"/>
+</svg>
+
+        <span class="visually-hidden" data-toolbar-text>Collapse sidebar</span>
+      </button>
+    </div>
+  </nav>
+</aside>
+<div class="admin-toolbar-overlay" admin-toolbar-trigger data-drupal-admin-styles></div>
+<script>
+  if (localStorage.getItem('Drupal.navigation.sidebarExpanded') !== 'false' && (window.matchMedia('(min-width: 1024px)').matches)) {
+    document.documentElement.setAttribute('data-admin-toolbar', 'expanded');
+  }
+</script>
+  <aside  class="top-bar" data-drupal-admin-styles="" aria-labelledby="top-bar__title" data-offset-top>
+    <h3 id="top-bar__title" class="visually-hidden">Administrative top bar</h3>
+    <div class="top-bar__content">
+      <div class="top-bar__tools"></div>
+      <div class="top-bar__context">  
+  
+<span data-component-id="navigation:title" class="toolbar-title toolbar-title--ellipsis toolbar-title--xs top-bar__title">
+      <svg
+   width="16" height="16" fill="#000000" viewBox="0 0 256 256" class="toolbar-title__icon" aria-hidden="true"
+>
+  <path d="M128,24C74.17,24,32,48.6,32,80v96c0,31.4,42.17,56,96,56s96-24.6,96-56V80C224,48.6,181.83,24,128,24Zm80,104c0,9.62-7.88,19.43-21.61,26.92C170.93,163.35,150.19,168,128,168s-42.93-4.65-58.39-13.08C55.88,147.43,48,137.62,48,128V111.36c17.06,15,46.23,24.64,80,24.64s62.94-9.68,80-24.64ZM69.61,53.08C85.07,44.65,105.81,40,128,40s42.93,4.65,58.39,13.08C200.12,60.57,208,70.38,208,80s-7.88,19.43-21.61,26.92C170.93,115.35,150.19,120,128,120s-42.93-4.65-58.39-13.08C55.88,99.43,48,89.62,48,80S55.88,60.57,69.61,53.08ZM186.39,202.92C170.93,211.35,150.19,216,128,216s-42.93-4.65-58.39-13.08C55.88,195.43,48,185.62,48,176V159.36c17.06,15,46.23,24.64,80,24.64s62.94-9.68,80-24.64V176C208,185.62,200.12,195.43,186.39,202.92Z"/>
+</svg>
+
+    <span class="toolbar-title__label">
+        Brindlewood Pay joins the Faster Payments scheme
+    </span>
+</span>
+<div data-component-id="navigation:badge" class="toolbar-badge toolbar-badge--success">
+      Published
+  </div>
+</div>
+      <div class="top-bar__actions">
+
+  
+
+
+
+<button  aria-expanded="false" aria-controls="top-bar-page-actions" data-drupal-dropdown="true" data-component-id="navigation:toolbar-button" class="toolbar-button toolbar-button--icon--dots">
+
+      <svg
+   viewBox="0 0 256 256" class="toolbar-button__icon" width="20" height="20" aria-hidden="true"
+>
+  <path d="M140 128a12 12 0 1 1-12-12 12 12 0 0 1 12 12Zm-12-56a12 12 0 1 0-12-12 12 12 0 0 0 12 12Zm0 112a12 12 0 1 0 12 12 12 12 0 0 0-12-12Z"/>
+</svg>
+
+  
+      <span data-toolbar-action class="visually-hidden">More actions</span>
+          
+  
+</button>
+
+  <div class="toolbar-dropdown__menu" id=top-bar-page-actions>
+    <ul class="toolbar-dropdown__list">
+              
+              
+              
+              <li class="toolbar-dropdown__item">
+  <a href="/node/2/revisions" class="toolbar-dropdown__link" data-drupal-link-system-path="node/2/revisions">Revisions</a>
+</li>
+
+          </ul>
+  </div>
+</div>
+    </div>
+  </aside>
+
+      <div class="dialog-off-canvas-main-canvas" data-off-canvas-main-canvas>
+    
+<div id="page-wrapper" class="page-wrapper">
+  <div id="page">
+
+          <header id="header" class="site-header" data-dru
+1000
+pal-selector="site-header">
+
+                <div class="site-header__fixable" data-drupal-selector="site-header-fixable">
+          <div class="site-header__initial">
+            <button class="sticky-header-toggle" data-drupal-selector="sticky-header-toggle" role="switch" aria-controls="site-header__inner" aria-label="Sticky header" aria-checked="false">
+              <span class="sticky-header-toggle__icon">
+                <span></span>
+                <span></span>
+                <span></span>
+              </span>
+            </button>
+          </div>
+
+                    <div id="site-header__inner" class="site-header__inner" data-drupal-selector="site-header-inner">
+            <div class="container site-header__inner__container">
+
+              
+
+
+<div id="block-olivero-site-branding" class="contextual-region site-branding block block-system block-system-branding-block">
+  
+    <div data-contextual-id="block:block=olivero_site_branding:langcode=en" data-contextual-token="erzv8aL3BNo-qsLfo2xb4Rh1ydTG7Jg4ZpvWxucESYs" data-drupal-ajax-container=""></div>
+    <div class="site-branding__inner">
+              <div class="site-branding__text">
+                  <div class="site-branding__name">
+            <a href="/" rel="home" title="Home">Brindlewood Pay Newsroom</a>
+          </div>
+                      </div>
+      </div>
+</div>
+
+<div class="header-nav-overlay" data-drupal-selector="header-nav-overlay"></div>
+
+
+                              <div class="mobile-buttons" data-drupal-selector="mobile-buttons">
+                  <button class="mobile-nav-button" data-drupal-selector="mobile-nav-button" aria-label="Main Menu" aria-controls="header-nav" aria-expanded="false">
+                    <span class="mobile-nav-button__label">Menu</span>
+                    <span class="mobile-nav-button__icon"></span>
+                  </button>
+                </div>
+
+                <div id="header-nav" class="header-nav" data-drupal-selector="header-nav">
+                  
+<nav  id="block-olivero-main-menu" class="contextual-region primary-nav block block-menu navigation menu--main" aria-labelledby="block-olivero-main-menu-menu" role="navigation">
+            
+  <h2 class="visually-hidden block__title" id="block-olivero-main-menu-menu">Main navigation</h2>
+  <div data-contextual-id="block:block=olivero_main_menu:langcode=en|menu:menu=main:langcode=en" data-contextual-token="mWb7Bj8KwJ61dlzi7YKlp1kGKsN5FzCuOMvz2MfWqFk" data-drupal-ajax-container=""></div>
+        
+
+
+          
+        
+    <ul  class="menu primary-nav__menu primary-nav__menu--level-1" data-drupal-selector="primary-nav-menu--level-1">
+            
+                          
+        
+        
+        <li class="primary-nav__menu-item primary-nav__menu-item--link primary-nav__menu-item--level-1">
+                              
+                      <a href="/" class="primary-nav__menu-link primary-nav__menu-link--link primary-nav__menu-link--level-1" data-drupal-selector="primary-nav-menu-link-has-children" data-drupal-link-system-path="&lt;front&gt;">            <span class="primary-nav__menu-link-inner primary-nav__menu-link-inner--level-1">Home</span>
+          </a>
+
+            
+                  </li>
+          </ul>
+  
+
+
+  </nav>
+
+
+                  
+
+  <div class="region region--secondary-menu">
+    <nav  id="block-olivero-account-menu" class="contextual-region block block-menu navigation menu--account secondary-nav" aria-labelledby="block-olivero-account-menu-menu" role="navigation">
+            
+  <span class="visually-hidden" id="block-olivero-account-menu-menu">User account menu</span>
+  <div data-contextual-id="block:block=olivero_account_menu:langcode=en|menu:menu=account:langcode=en" data-contextual-token="uPaU-0LN2h5rd_LxLAwjA2AFdoCd1YfDp0FC_s3_FIg" data-drupal-ajax-container=""></div>
+        
+
+
+          <ul class="menu secondary-nav__menu secondary-nav__menu--level-1">
+            
+                          
+        
+        
+        <li class="secondary-nav__menu-item secondary-nav__menu-item--link secondary-nav__menu-item--level-1">
+      
+1000
+    <a href="/user" class="secondary-nav__menu-link secondary-nav__menu-link--link secondary-nav__menu-link--level-1" data-drupal-link-system-path="user">My account</a>
+
+                  </li>
+      
+                          
+        
+        
+        <li class="secondary-nav__menu-item secondary-nav__menu-item--link secondary-nav__menu-item--level-1">
+          <a href="/user/logout?token=_a-kEZCcbiDt0VAtvLwAK8CR9Xr6XeYseTShWzFDidk" class="secondary-nav__menu-link secondary-nav__menu-link--link secondary-nav__menu-link--level-1" data-drupal-link-system-path="user/logout">Log out</a>
+
+                  </li>
+          </ul>
+  
+
+
+  </nav>
+
+  </div>
+
+                </div>
+                          </div>
+          </div>
+        </div>
+      </header>
+    
+    <div id="main-wrapper" class="layout-main-wrapper layout-container">
+      <div id="main" class="layout-main">
+        <div class="main-content">
+          <a id="main-content" tabindex="-1"></a>
+          
+          <div class="main-content__container container">
+            
+
+  <div class="region region--highlighted grid-full layout--pass--content-medium">
+    <span data-big-pipe-placeholder-id="callback=Drupal%5Cblock%5CBlockViewBuilder%3A%3AlazyBuilder&amp;args%5B0%5D=olivero_primary_admin_actions&amp;args%5B1%5D=full&amp;args%5B2%5D&amp;token=ZrYKXAZ8G7DAbJsZnLnqDBct95lDoOFIeV9W8FNp6iA"><div class="invisible">
+
+<li class="action-links-item"><a href="" class="button button-action">Add</a></li>
+</div>
+
+</span><div data-drupal-messages-fallback class="hidden messages-list"></div>
+
+  </div>
+
+            
+
+  <div class="region region--breadcrumb grid-full layout--pass--content-medium">
+    <span data-big-pipe-placeholder-id="callback=Drupal%5Cblock%5CBlockViewBuilder%3A%3AlazyBuilder&amp;args%5B0%5D=olivero_breadcrumbs&amp;args%5B1%5D=full&amp;args%5B2%5D&amp;token=Zb2fsRlnBGgRhfKNzsIjuOPfrxrtJAT9qhGLIel6sNA">
+</span>
+  </div>
+
+
+                          <main>
+                
+
+  <div class="region region--content-above grid-full layout--pass--content-medium">
+    
+
+<div id="block-olivero-page-title" class="contextual-region block block-core block-page-title-block">
+  
+  
+
+  <h1 class="title page-title">
+<span>Brindlewood Pay joins the Faster Payments scheme</span>
+</h1>
+
+
+  <div data-contextual-id="block:block=olivero_page_title:langcode=en" data-contextual-token="CvR0kkuqZeyASO3XzqDA72yxFMrqA8hk2rMQ6cXs6Vw" data-drupal-ajax-container=""></div>
+</div>
+
+  </div>
+
+                
+
+  <div class="region region--content grid-full layout--pass--content-medium" id="content">
+    
+
+<div id="block-olivero-content" class="block block-system block-system-main-block">
+  
+    
+      <div class="block__content">
+      
+
+<article class="contextual-region node node--type-article grid-full node--promoted node--view-mode-full">
+  <header class="layout--content-narrow">
+    
+          <div data-contextual-id="node:node=2:changed=1742292000&amp;langcode=en" data-contextual-token="b-i9w4ZLCGzYu2xvjXfVg9PZd3EaZGTsdAMnE6K1I7E" data-drupal-ajax-container=""></div>
+          <div class="node__meta">
+              <span>
+          By <span class="node__author">
+<span><span>t.adeyemi</span></span>
+</span>, 18 March 2025
+        </span>
+        
+      </div>
+      </header>
+  <div class="node__content layout--content-narrow">
+        
+            <div class="text-content clearfix field field--name-body field--type-text-with-summary field--label-hidden field__item"><p>Brindlewood Pay is now a directly connected participant in the Faster Payments scheme, so payouts to UK accounts settle in seconds, around the clock.</p></div>
+      
+
+<div class="field field--name-field-tags field--type-entity-reference field--label-above field--tags">
+      <h3 class="field__label field--tags__label">Tags</h3>
+    <ul class="links field__items field--tags__items">
+          <li class="field--tags__item"><a href="/taxonomy/term/1" hreflang="en">Payments</a></li>
+      </ul>
+</div>
+
+  </div>
+  </article>
+
+    </div>
+  </div>
+
+  </div>
+
+              </main>
+                        
+          </div>
+        </
+ea4
+div>
+        <div class="social-bar">
+          
+        </div>
+      </div>
+    </div>
+
+    <footer class="site-footer">
+      <div class="site-footer__inner container">
+        
+        
+
+  <div class="region region--footer-bottom grid-full layout--pass--content-medium">
+    
+
+<div id="block-olivero-powered" class="contextual-region block block-system block-system-powered-by-block">
+  
+    <div data-contextual-id="block:block=olivero_powered:langcode=en" data-contextual-token="tyWyMjbrVyQTpBQ0dIp8LH9R8Y8RqhaU85kBG9jC0RM" data-drupal-ajax-container=""></div>
+    
+  <span>
+    Powered by    <a href="https://www.drupal.org">Drupal</a>
+    <span class="drupal-logo" role="img" aria-label="Drupal Logo">
+      <svg width="14" height="19" viewBox="0 0 42.15 55.08" fill="none" xmlns="http://www.w3.org/2000/svg">
+<path d="M29.75 11.73C25.87 7.86 22.18 4.16 21.08 0 20 4.16 16.28 7.86 12.4 11.73 6.59 17.54 0 24.12 0 34a21.08 21.08 0 1042.15 0c0-9.88-6.59-16.46-12.4-22.27zM10.84 35.92a14.13 14.13 0 00-1.65 2.62.54.54 0 01-.36.3h-.18c-.47 0-1-.92-1-.92-.14-.22-.27-.45-.4-.69l-.09-.19C5.94 34.25 7 30.28 7 30.28a17.42 17.42 0 012.52-5.41 31.53 31.53 0 012.28-3l1 1 4.72 4.82a.54.54 0 010 .72l-4.93 5.47zm10.48 13.81a7.29 7.29 0 01-5.4-12.14c1.54-1.83 3.42-3.63 5.46-6 2.42 2.58 4 4.35 5.55 6.29a3.08 3.08 0 01.32.48 7.15 7.15 0 011.3 4.12 7.23 7.23 0 01-7.23 7.25zM35 38.14a.84.84 0 01-.67.58h-.14a1.22 1.22 0 01-.68-.55 37.77 37.77 0 00-4.28-5.31l-1.93-2-6.41-6.65a54 54 0 01-3.84-3.94 1.3 1.3 0 00-.1-.15 3.84 3.84 0 01-.51-1v-.19a3.4 3.4 0 011-3c1.24-1.24 2.49-2.49 3.67-3.79 1.3 1.44 2.69 2.82 4.06 4.19a57.6 57.6 0 017.55 8.58A16 16 0 0135.65 34a14.55 14.55 0 01-.65 4.14z"/>
+</svg>
+    </span>
+  </span>
+</div>
+
+  </div>
+
+      </div>
+    </footer>
+
+    <div class="overlay" data-drupal-selector="overlay"></div>
+
+  </div>
+</div>
+
+  </div>
+
+    
+    <script type="application/json" data-drupal-selector="drupal-settings-json">{"path":{"baseUrl":"\/","pathPrefix":"","currentPath":"node\/2","currentPathIsAdmin":false,"isFront":false,"currentLanguage":"en"},"pluralDelimiter":"\u0003","suppressDeprecationErrors":true,"ajaxPageState":{"libraries":"eJyFj10OAiEMhC_Ez5FMCw0hspRAWeX2oq67-2D0qc3M13QGY7iUWMjitijHWeguHZL1tRdI5lB0ivnaJlLJOl4KZ8rSTIY1BpDIWWsEH-gnIVHSH4I5IVSNXYTzG92ygJO40iuHOk7ssZoEg7soTpOrbBO7mft5xrnt6ulbqXGBOr5ZjWZ1fza3aQRwdviohW9UyWscGue_624IhKbaaEKLRWj0ACqIjpE","theme":"olivero","theme_token":null},"ajaxTrustedUrl":[],"bigPipePlaceholderIds":{"callback=Drupal%5Cblock%5CBlockViewBuilder%3A%3AlazyBuilder\u0026args%5B0%5D=olivero_breadcrumbs\u0026args%5B1%5D=full\u0026args%5B2%5D\u0026token=Zb2fsRlnBGgRhfKNzsIjuOPfrxrtJAT9qhGLIel6sNA":true,"callback=Drupal%5Cblock%5CBlockViewBuilder%3A%3AlazyBuilder\u0026args%5B0%5D=olivero_primary_admin_actions\u0026args%5B1%5D=full\u0026args%5B2%5D\u0026token=ZrYKXAZ8G7DAbJsZnLnqDBct95lDoOFIeV9W8FNp6iA":true},"contextual":{"theme":"olivero"},"user":{"uid":"2","permissionsHash":"e4a16600037bf7ead98f56ad81b8b398452ce238622144998aa21a112053b070"}}</script>
+<script src="/core/assets/vendor/jquery/jquery.min.js?v=4.0.0"></script>
+<script src="/sites/default/files/js/js_q7V03Fy1Yg3cazjvzjgSRM7bVuY8OhS85EHMaQ4WRXY.js?scope=footer&amp;delta=1&amp;language=en&amp;theme=olivero&amp;include=eJxFi9EKgCAMRX9I2yfFNJGRbWOp1N8nUfh2OefcQHlV0gThGy4K13TVhgU2a4plmcQX4v0ciaVfYqzU0yscY6eMlYSBxsV4-MmclFGawERejQ60-wHTvTSu"></script>
+<script src="/core/assets/vendor/htmx/htmx.min.js?v=2.0.4"></script>
+<script src="/sites/default/files/js/js_zHJLz7pkQOAgafc11u8O75nlpchlYygiIVxcDmbMAw0.js?scope=footer&amp;delta=3&amp;language=en&amp;theme=olivero&amp;include=eJxFi9EKgCAMRX9I2yfFNJGRbWOp1N8nUfh2OefcQHlV0gThGy4K13TVhgU2a4plmcQX4v0ciaVfYqzU0yscY6eMlYSBxsV4-MmclFGawERejQ60-wHTvTSu"></script>
+
+  
+bbf
+
+<script type="application/vnd.drupal-ajax" data-big-pipe-event="start"></script>
+<script type="application/vnd.drupal-ajax" data-big-pipe-replacement-for-placeholder-with-id="callback=Drupal%5Cblock%5CBlockViewBuilder%3A%3AlazyBuilder&amp;args%5B0%5D=olivero_primary_admin_actions&amp;args%5B1%5D=full&amp;args%5B2%5D&amp;token=ZrYKXAZ8G7DAbJsZnLnqDBct95lDoOFIeV9W8FNp6iA">
+[{"command":"insert","method":"replaceWith","selector":"[data-big-pipe-placeholder-id=\u0022callback=Drupal%5Cblock%5CBlockViewBuilder%3A%3AlazyBuilder\u0026args%5B0%5D=olivero_primary_admin_actions\u0026args%5B1%5D=full\u0026args%5B2%5D\u0026token=ZrYKXAZ8G7DAbJsZnLnqDBct95lDoOFIeV9W8FNp6iA\u0022]","data":"","settings":null}]
+</script><script type="application/vnd.drupal-ajax" data-big-pipe-replacement-for-placeholder-with-id="callback=Drupal%5Cblock%5CBlockViewBuilder%3A%3AlazyBuilder&amp;args%5B0%5D=olivero_breadcrumbs&amp;args%5B1%5D=full&amp;args%5B2%5D&amp;token=Zb2fsRlnBGgRhfKNzsIjuOPfrxrtJAT9qhGLIel6sNA">
+[{"command":"settings","settings":{"contextual":{"theme":"olivero"},"pluralDelimiter":"\u0003","ajaxPageState":{"libraries":"eJyFj10OAiEMhC_Ez5FMCw0hspRAWeX2oq67-2D0qc3M13QGY7iUWMjitijHWeguHZL1tRdI5lB0ivnaJlLJOl4KZ8rSTIY1BpDIWWsEH-gnIVHSH4I5IVSNXYTzG92ygJO40iuHOk7ssZoEg7soTpOrbBO7mft5xrnt6ulbqXGBOr5ZjWZ1fza3aQRwdviohW9UyWscGue_624IhKbaaEKLRWj0ACqIjpE"},"user":{"uid":"2","permissionsHash":"e4a16600037bf7ead98f56ad81b8b398452ce238622144998aa21a112053b070"}},"merge":true},{"command":"insert","method":"replaceWith","selector":"[data-big-pipe-placeholder-id=\u0022callback=Drupal%5Cblock%5CBlockViewBuilder%3A%3AlazyBuilder\u0026args%5B0%5D=olivero_breadcrumbs\u0026args%5B1%5D=full\u0026args%5B2%5D\u0026token=Zb2fsRlnBGgRhfKNzsIjuOPfrxrtJAT9qhGLIel6sNA\u0022]","data":"\n\n\u003Cdiv id=\u0022block-olivero-breadcrumbs\u0022 class=\u0022contextual-region block block-system block-system-breadcrumb-block\u0022\u003E\n  \n    \u003Cdiv data-contextual-id=\u0022block:block=olivero_breadcrumbs:langcode=en\u0022 data-contextual-token=\u00229nEiwY-KmAcgmLGyGjpsk_VKVQULDHRGoVeIjSgOEAw\u0022 data-drupal-ajax-container=\u0022\u0022\u003E\u003C\/div\u003E\n      \u003Cdiv class=\u0022block__content\u0022\u003E\n        \u003Cnav class=\u0022breadcrumb\u0022 aria-labelledby=\u0022system-breadcrumb\u0022\u003E\n    \u003Ch2 id=\u0022system-breadcrumb\u0022 class=\u0022visually-hidden\u0022\u003EBreadcrumb\u003C\/h2\u003E\n    \u003Cdiv class=\u0022breadcrumb__content\u0022\u003E\n      \u003Col class=\u0022breadcrumb__list\u0022\u003E\n                  \u003Cli class=\u0022breadcrumb__item\u0022\u003E\n                          \u003Ca href=\u0022\/\u0022 class=\u0022breadcrumb__link\u0022\u003EHome\u003C\/a\u003E\n                      \u003C\/li\u003E\n              \u003C\/ol\u003E\n    \u003C\/div\u003E\n  \u003C\/nav\u003E\n\n    \u003C\/div\u003E\n  \u003C\/div\u003E\n","settings":null}]
+</script>
+<script type="application/vnd.drupal-ajax" data-big-pipe-event="stop"></script>
+</body>
+</html>
+
+0
+

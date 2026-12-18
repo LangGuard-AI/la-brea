@@ -1,0 +1,83 @@
+# User agents (and SSH clients) the threat intelligence feed reports as unusual when hostile
+# clients use them: "attack" for attack and scanning tools, "client" for scripting clients and
+# libraries. One token per line after the class, matched case-insensitively anywhere in the string.
+attack sqlmap
+attack nikto
+attack nuclei
+attack zgrab
+attack masscan
+attack zmap
+attack nmap scripting engine
+attack nmap
+attack gobuster
+attack ffuf
+attack feroxbuster
+attack dirbuster
+attack dirb/
+attack wfuzz
+attack wpscan
+attack joomscan
+attack droopescan
+attack whatweb
+attack hydra
+attack medusa
+attack ncrack
+attack commix
+attack xsstrike
+attack arachni
+attack skipfish
+attack w3af
+attack acunetix
+attack netsparker
+attack openvas
+attack nessus
+attack metasploit
+attack msf/
+attack jaeles
+attack httpx - open-source
+attack interactsh
+attack l9explore
+attack l9tcpid
+attack fuzz faster u fool
+client python-requests
+client python-urllib
+client python-httpx
+client aiohttp
+client urllib3
+client pycurl
+client scrapy
+client go-http-client
+client curl/
+client libcurl
+client wget
+client libwww-perl
+client lwp-trivial
+client lwp::simple
+client java/
+client okhttp
+client apache-httpclient
+client jakarta commons-httpclient
+client axios/
+client node-fetch
+client undici
+client got (https://github.com/sindresorhus/got)
+client ruby
+client faraday
+client httpie
+client windowspowershell
+client powershell/
+client winhttp
+client fasthttp
+client reqwest
+client colly
+client guzzlehttp
+client php/
+client restsharp
+client libssh
+client paramiko
+client asyncssh
+client ssh2js
+client jsch
+client russh
+client sshlib
+client ssh-2.0-go

@@ -1,0 +1,295 @@
+# bwp-vc01's VMware Directory: the root DSE, then dc=vsphere,dc=local as an 8.0 vCenter's
+# installer lays it out (lightwave instance.c and vmdirschema.ldif, Metasploit's
+# vcenter_secrets_dump). Hand-made: not a capture (see plugin.yaml). ${...} values are the session's
+# own secrets, made by the core; nothing here is a usable key. ${vmca-id} is the VMCA root's subject key
+# identifier in hex, the name dir-cli gives its entry.
+
+dn:
+objectClass: vmwDseRoot
+cn: DSE Root
+defaultNamingContext: dc=vsphere,dc=local
+rootDomainNamingContext: dc=vsphere,dc=local
+configurationNamingContext: cn=Configuration,dc=vsphere,dc=local
+schemaNamingContext: cn=schemacontext
+subschemaSubentry: cn=aggregate,cn=schemacontext
+namingContexts: dc=vsphere,dc=local
+namingContexts: cn=Configuration,dc=vsphere,dc=local
+namingContexts: cn=schemacontext
+serverName: cn=bwp-vc01.corp.brindlewoodpay.example,cn=Servers,cn=Default-First-Site,cn=Sites,cn=Configuration,dc=vsphere,dc=local
+vmwDCAccountDN: cn=bwp-vc01.corp.brindlewoodpay.example,ou=Domain Controllers,dc=vsphere,dc=local
+vmwDCAccountUPN: bwp-vc01.corp.brindlewoodpay.example@VSPHERE.LOCAL
+vmwAdministratorDN: cn=Administrator,cn=Users,dc=vsphere,dc=local
+supportedLDAPVersion: 3
+supportedControl: 1.3.6.1.4.1.4203.1.9.1.1
+supportedControl: 1.3.6.1.4.1.4203.1.9.1.2
+supportedControl: 1.3.6.1.4.1.4203.1.9.1.3
+supportedControl: 1.2.840.113556.1.4.417
+supportedControl: 1.2.840.113556.1.4.319
+supportedSASLMechanisms: GSSAPI SRP
+vmwPlatformServicesControllerVersion: 8.0.3.0
+msDS-SiteName: Default-First-Site
+invocationId: {%rnd "vc_invocation" "hex" 8%}-{%rnd "vc_invocation2" "hex" 4%}-4{%rnd "vc_invocation3" "hex" 3%}-a{%rnd "vc_invocation4" "hex" 3%}-{%rnd "vc_invocation5" "hex" 12%}
+vmwMaximumDomainFunctionalLevel: 4
+
+dn: dc=vsphere,dc=local
+objectClass: dcObject
+objectClass: domainDNS
+dc: vsphere
+vmwDomainFunctionalLevel: 4
+vmwPasswordLifetimeDays: 90
+vmwPasswordProhibitedPreviousCount: 5
+vmwLockoutMaxFailedAttempts: 5
+vmwLockoutFailedAttemptIntervalSec: 180
+vmwLockoutAutoUnlockIntervalSec: 300
+
+dn: cn=Users,dc=vsphere,dc=local
+objectClass: container
+cn: Users
+
+dn: cn=Administrator,cn=Users,dc=vsphere,dc=local
+objectClass: user
+cn: Administrator
+sAMAccountName: Administrator
+userPrincipalName: Administrator@VSPHERE.LOCAL
+givenName: Administrator
+sn: vsphere.local
+vmwSRPSecret: ${srp}
+userPassword: ${pwhash}
+krbPrincipalKey: ${krb}
+
+dn: cn=krbtgt/VSPHERE.LOCAL,cn=Users,dc=vsphere,dc=local
+objectClass: user
+cn: krbtgt/VSPHERE.LOCAL
+sAMAccountName: krbtgt/VSPHERE.LOCAL
+userPrincipalName: krbtgt/VSPHERE.LOCAL@VSPHERE.LOCAL
+krbPrincipalKey: ${krb}
+
+dn: cn=K/M,cn=Users,dc=vsphere,dc=local
+objectClass: user
+cn: K/M
+sAMAccountName: K/M
+userPrincipalName: K/M@VSPHERE.LOCAL
+krbPrincipalKey: ${krb}
+
+dn: cn=waiter-{%rnd "vc_waiter" "hex" 8%}-{%rnd "vc_waiter2" "hex" 4%}-4{%rnd "vc_waiter3" "hex" 3%}-9{%rnd "vc_waiter4" "hex" 3%}-{%rnd "vc_waiter5" "hex" 12%},cn=Users,dc=vsphere,dc=local
+objectClass: user
+cn: waiter-{%rnd "vc_waiter" "hex" 8%}-{%rnd "vc_waiter2" "hex" 4%}-4{%rnd "vc_waiter3" "hex" 3%}-9{%rnd "vc_waiter4" "hex" 3%}-{%rnd "vc_waiter5" "hex" 12%}
+sAMAccountName: waiter-{%rnd "vc_waiter" "hex" 8%}-{%rnd "vc_waiter2" "hex" 4%}-4{%rnd "vc_waiter3" "hex" 3%}-9{%rnd "vc_waiter4" "hex" 3%}-{%rnd "vc_waiter5" "hex" 12%}
+userPrincipalName: waiter-{%rnd "vc_waiter" "hex" 8%}-{%rnd "vc_waiter2" "hex" 4%}-4{%rnd "vc_waiter3" "hex" 3%}-9{%rnd "vc_waiter4" "hex" 3%}-{%rnd "vc_waiter5" "hex" 12%}@VSPHERE.LOCAL
+
+dn: cn=Builtin,dc=vsphere,dc=local
+objectClass: builtinDomain
+cn: Builtin
+
+dn: cn=Administrators,cn=Builtin,dc=vsphere,dc=local
+objectClass: group
+cn: Administrators
+sAMAccountName: Administrators
+groupType: -2147483643
+member: cn=Administrator,cn=Users,dc=vsphere,dc=local
+
+dn: cn=Users,cn=Builtin,dc=vsphere,dc=local
+objectClass: group
+cn: Users
+sAMAccountName: Users
+groupType: -2147483643
+member: cn=Administrator,cn=Users,dc=vsphere,dc=local
+member: cn=waiter-{%rnd "vc_waiter" "hex" 8%}-{%rnd "vc_waiter2" "hex" 4%}-4{%rnd "vc_waiter3" "hex" 3%}-9{%rnd "vc_waiter4" "hex" 3%}-{%rnd "vc_waiter5" "hex" 12%},cn=Users,dc=vsphere,dc=local
+
+dn: cn=DCAdmins,cn=Builtin,dc=vsphere,dc=local
+objectClass: group
+cn: DCAdmins
+sAMAccountName: DCAdmins
+groupType: -2147483643
+member: cn=bwp-vc01.corp.brindlewoodpay.example,ou=Domain Controllers,dc=vsphere,dc=local
+
+dn: cn=DCClients,cn=Builtin,dc=vsphere,dc=local
+objectClass: group
+cn: DCClients
+sAMAccountName: DCClients
+groupType: -2147483643
+
+dn: cn=CAAdmins,cn=Builtin,dc=vsphere,dc=local
+objectClass: group
+cn: CAAdmins
+sAMAccountName: CAAdmins
+groupType: -2147483643
+member: cn=Administrator,cn=Users,dc=vsphere,dc=local
+member: cn=machine-{%rnd "vc_machine" "hex" 8%}-{%rnd "vc_machine2" "hex" 4%}-4{%rnd "vc_machine3" "hex" 3%}-8{%rnd "vc_machine4" "hex" 3%}-{%rnd "vc_machine5" "hex" 12%},cn=ServicePrincipals,dc=vsphere,dc=local
+
+dn: cn=SystemConfiguration.Administrators,cn=Builtin,dc=vsphere,dc=local
+objectClass: group
+cn: SystemConfiguration.Administrators
+sAMAccountName: SystemConfiguration.Administrators
+groupType: -2147483643
+member: cn=Administrator,cn=Users,dc=vsphere,dc=local
+
+dn: cn=SystemConfiguration.BashShellAdministrators,cn=Builtin,dc=vsphere,dc=local
+objectClass: group
+cn: SystemConfiguration.BashShellAdministrators
+sAMAccountName: SystemConfiguration.BashShellAdministrators
+groupType: -2147483643
+member: cn=Administrator,cn=Users,dc=vsphere,dc=local
+
+dn: cn=LicenseService.Administrators,cn=Builtin,dc=vsphere,dc=local
+objectClass: group
+cn: LicenseService.Administrators
+sAMAccountName: LicenseService.Administrators
+groupType: -2147483643
+member: cn=Administrator,cn=Users,dc=vsphere,dc=local
+member: cn=vpxd-extension-{%rnd "vc_machine" "hex" 8%}-{%rnd "vc_machine2" "hex" 4%}-4{%rnd "vc_machine3" "hex" 3%}-8{%rnd "vc_machine4" "hex" 3%}-{%rnd "vc_machine5" "hex" 12%},cn=ServicePrincipals,dc=vsphere,dc=local
+
+dn: cn=ComponentManager.Administrators,cn=Builtin,dc=vsphere,dc=local
+objectClass: group
+cn: ComponentManager.Administrators
+sAMAccountName: ComponentManager.Administrators
+groupType: -2147483643
+member: cn=Administrator,cn=Users,dc=vsphere,dc=local
+member: cn=vpxd-{%rnd "vc_machine" "hex" 8%}-{%rnd "vc_machine2" "hex" 4%}-4{%rnd "vc_machine3" "hex" 3%}-8{%rnd "vc_machine4" "hex" 3%}-{%rnd "vc_machine5" "hex" 12%},cn=ServicePrincipals,dc=vsphere,dc=local
+
+dn: cn=SolutionUsers,cn=Builtin,dc=vsphere,dc=local
+objectClass: group
+cn: SolutionUsers
+sAMAccountName: SolutionUsers
+groupType: -2147483643
+member: cn=machine-{%rnd "vc_machine" "hex" 8%}-{%rnd "vc_machine2" "hex" 4%}-4{%rnd "vc_machine3" "hex" 3%}-8{%rnd "vc_machine4" "hex" 3%}-{%rnd "vc_machine5" "hex" 12%},cn=ServicePrincipals,dc=vsphere,dc=local
+member: cn=vsphere-webclient-{%rnd "vc_machine" "hex" 8%}-{%rnd "vc_machine2" "hex" 4%}-4{%rnd "vc_machine3" "hex" 3%}-8{%rnd "vc_machine4" "hex" 3%}-{%rnd "vc_machine5" "hex" 12%},cn=ServicePrincipals,dc=vsphere,dc=local
+member: cn=vpxd-{%rnd "vc_machine" "hex" 8%}-{%rnd "vc_machine2" "hex" 4%}-4{%rnd "vc_machine3" "hex" 3%}-8{%rnd "vc_machine4" "hex" 3%}-{%rnd "vc_machine5" "hex" 12%},cn=ServicePrincipals,dc=vsphere,dc=local
+member: cn=vpxd-extension-{%rnd "vc_machine" "hex" 8%}-{%rnd "vc_machine2" "hex" 4%}-4{%rnd "vc_machine3" "hex" 3%}-8{%rnd "vc_machine4" "hex" 3%}-{%rnd "vc_machine5" "hex" 12%},cn=ServicePrincipals,dc=vsphere,dc=local
+
+dn: cn=ActAsUsers,cn=Builtin,dc=vsphere,dc=local
+objectClass: group
+cn: ActAsUsers
+sAMAccountName: ActAsUsers
+groupType: -2147483643
+member: cn=vsphere-webclient-{%rnd "vc_machine" "hex" 8%}-{%rnd "vc_machine2" "hex" 4%}-4{%rnd "vc_machine3" "hex" 3%}-8{%rnd "vc_machine4" "hex" 3%}-{%rnd "vc_machine5" "hex" 12%},cn=ServicePrincipals,dc=vsphere,dc=local
+member: cn=vpxd-extension-{%rnd "vc_machine" "hex" 8%}-{%rnd "vc_machine2" "hex" 4%}-4{%rnd "vc_machine3" "hex" 3%}-8{%rnd "vc_machine4" "hex" 3%}-{%rnd "vc_machine5" "hex" 12%},cn=ServicePrincipals,dc=vsphere,dc=local
+
+dn: ou=Domain Controllers,dc=vsphere,dc=local
+objectClass: organizationalUnit
+ou: Domain Controllers
+
+dn: cn=bwp-vc01.corp.brindlewoodpay.example,ou=Domain Controllers,dc=vsphere,dc=local
+objectClass: computer
+cn: bwp-vc01.corp.brindlewoodpay.example
+sAMAccountName: bwp-vc01.corp.brindlewoodpay.example
+userPrincipalName: bwp-vc01.corp.brindlewoodpay.example@VSPHERE.LOCAL
+vmwSRPSecret: ${srp}
+krbPrincipalKey: ${krb}
+
+dn: ou=Computers,dc=vsphere,dc=local
+objectClass: organizationalUnit
+ou: Computers
+
+dn: cn=ServicePrincipals,dc=vsphere,dc=local
+objectClass: container
+cn: ServicePrincipals
+
+dn: cn=machine-{%rnd "vc_machine" "hex" 8%}-{%rnd "vc_machine2" "hex" 4%}-4{%rnd "vc_machine3" "hex" 3%}-8{%rnd "vc_machine4" "hex" 3%}-{%rnd "vc_machine5" "hex" 12%},cn=ServicePrincipals,dc=vsphere,dc=local
+objectClass: vmwServicePrincipal
+cn: machine-{%rnd "vc_machine" "hex" 8%}-{%rnd "vc_machine2" "hex" 4%}-4{%rnd "vc_machine3" "hex" 3%}-8{%rnd "vc_machine4" "hex" 3%}-{%rnd "vc_machine5" "hex" 12%}
+userPrincipalName: machine-{%rnd "vc_machine" "hex" 8%}-{%rnd "vc_machine2" "hex" 4%}-4{%rnd "vc_machine3" "hex" 3%}-8{%rnd "vc_machine4" "hex" 3%}-{%rnd "vc_machine5" "hex" 12%}@VSPHERE.LOCAL
+
+dn: cn=vsphere-webclient-{%rnd "vc_machine" "hex" 8%}-{%rnd "vc_machine2" "hex" 4%}-4{%rnd "vc_machine3" "hex" 3%}-8{%rnd "vc_machine4" "hex" 3%}-{%rnd "vc_machine5" "hex" 12%},cn=ServicePrincipals,dc=vsphere,dc=local
+objectClass: vmwServicePrincipal
+cn: vsphere-webclient-{%rnd "vc_machine" "hex" 8%}-{%rnd "vc_machine2" "hex" 4%}-4{%rnd "vc_machine3" "hex" 3%}-8{%rnd "vc_machine4" "hex" 3%}-{%rnd "vc_machine5" "hex" 12%}
+userPrincipalName: vsphere-webclient-{%rnd "vc_machine" "hex" 8%}-{%rnd "vc_machine2" "hex" 4%}-4{%rnd "vc_machine3" "hex" 3%}-8{%rnd "vc_machine4" "hex" 3%}-{%rnd "vc_machine5" "hex" 12%}@VSPHERE.LOCAL
+
+dn: cn=vpxd-{%rnd "vc_machine" "hex" 8%}-{%rnd "vc_machine2" "hex" 4%}-4{%rnd "vc_machine3" "hex" 3%}-8{%rnd "vc_machine4" "hex" 3%}-{%rnd "vc_machine5" "hex" 12%},cn=ServicePrincipals,dc=vsphere,dc=local
+objectClass: vmwServicePrincipal
+cn: vpxd-{%rnd "vc_machine" "hex" 8%}-{%rnd "vc_machine2" "hex" 4%}-4{%rnd "vc_machine3" "hex" 3%}-8{%rnd "vc_machine4" "hex" 3%}-{%rnd "vc_machine5" "hex" 12%}
+userPrincipalName: vpxd-{%rnd "vc_machine" "hex" 8%}-{%rnd "vc_machine2" "hex" 4%}-4{%rnd "vc_machine3" "hex" 3%}-8{%rnd "vc_machine4" "hex" 3%}-{%rnd "vc_machine5" "hex" 12%}@VSPHERE.LOCAL
+
+dn: cn=vpxd-extension-{%rnd "vc_machine" "hex" 8%}-{%rnd "vc_machine2" "hex" 4%}-4{%rnd "vc_machine3" "hex" 3%}-8{%rnd "vc_machine4" "hex" 3%}-{%rnd "vc_machine5" "hex" 12%},cn=ServicePrincipals,dc=vsphere,dc=local
+objectClass: vmwServicePrincipal
+cn: vpxd-extension-{%rnd "vc_machine" "hex" 8%}-{%rnd "vc_machine2" "hex" 4%}-4{%rnd "vc_machine3" "hex" 3%}-8{%rnd "vc_machine4" "hex" 3%}-{%rnd "vc_machine5" "hex" 12%}
+userPrincipalName: vpxd-extension-{%rnd "vc_machine" "hex" 8%}-{%rnd "vc_machine2" "hex" 4%}-4{%rnd "vc_machine3" "hex" 3%}-8{%rnd "vc_machine4" "hex" 3%}-{%rnd "vc_machine5" "hex" 12%}@VSPHERE.LOCAL
+
+dn: cn=Configuration,dc=vsphere,dc=local
+objectClass: container
+cn: Configuration
+
+dn: cn=Sites,cn=Configuration,dc=vsphere,dc=local
+objectClass: container
+cn: Sites
+
+dn: cn=Default-First-Site,cn=Sites,cn=Configuration,dc=vsphere,dc=local
+objectClass: container
+cn: Default-First-Site
+
+dn: cn=Servers,cn=Default-First-Site,cn=Sites,cn=Configuration,dc=vsphere,dc=local
+objectClass: container
+cn: Servers
+
+dn: cn=bwp-vc01.corp.brindlewoodpay.example,cn=Servers,cn=Default-First-Site,cn=Sites,cn=Configuration,dc=vsphere,dc=local
+objectClass: vmwDirServer
+cn: bwp-vc01.corp.brindlewoodpay.example
+
+dn: cn=Certificate-Authorities,cn=Configuration,dc=vsphere,dc=local
+objectClass: container
+cn: Certificate-Authorities
+
+dn: cn=${vmca-id},cn=Certificate-Authorities,cn=Configuration,dc=vsphere,dc=local
+objectClass: vmwCertificationAuthority
+objectClass: pkiCA
+cn: ${vmca-id}
+cACertificate: ${vmca}
+
+dn: cn=Services,dc=vsphere,dc=local
+objectClass: container
+cn: Services
+
+dn: cn=IdentityManager,cn=Services,dc=vsphere,dc=local
+objectClass: container
+cn: IdentityManager
+
+dn: cn=Tenants,cn=IdentityManager,cn=Services,dc=vsphere,dc=local
+objectClass: container
+cn: Tenants
+
+dn: cn=vsphere.local,cn=Tenants,cn=IdentityManager,cn=Services,dc=vsphere,dc=local
+objectClass: vmwSTSTenant
+cn: vsphere.local
+vmwSTSTenantKey: ${tenant-key}
+vmwSTSIssuerName: https://bwp-vc01.corp.brindlewoodpay.example/websso/SAML2/Metadata/vsphere.local
+vmwSTSDefaultIdentityProvider: corp.brindlewoodpay.example
+vmwSTSClockToleranceMilliseconds: 600000
+vmwSTSMaximumBearerTokenLifetime: 300000
+vmwSTSMaximumHoKTokenLifetime: 2592000000
+vmwSTSDelegationCount: 10
+vmwSTSRenewCount: 10
+
+dn: cn=TenantCredential-1,cn=vsphere.local,cn=Tenants,cn=IdentityManager,cn=Services,dc=vsphere,dc=local
+objectClass: vmwSTSTenantCredential
+cn: TenantCredential-1
+vmwSTSPrivateKey: ${sts-key}
+userCertificate: ${sts-chain}
+
+dn: cn=TrustedCertificateChains,cn=vsphere.local,cn=Tenants,cn=IdentityManager,cn=Services,dc=vsphere,dc=local
+objectClass: container
+cn: TrustedCertificateChains
+
+dn: cn=IdentityProviders,cn=vsphere.local,cn=Tenants,cn=IdentityManager,cn=Services,dc=vsphere,dc=local
+objectClass: container
+cn: IdentityProviders
+
+dn: cn=vsphere.local,cn=IdentityProviders,cn=vsphere.local,cn=Tenants,cn=IdentityManager,cn=Services,dc=vsphere,dc=local
+objectClass: vmwSTSIdentityStore
+cn: vsphere.local
+vmwSTSDomainName: vsphere.local
+vmwSTSProviderType: IDENTITY_STORE_TYPE_VMWARE_DIRECTORY
+vmwSTSAuthenticationType: USE_KERBEROS
+
+dn: cn=corp.brindlewoodpay.example,cn=IdentityProviders,cn=vsphere.local,cn=Tenants,cn=IdentityManager,cn=Services,dc=vsphere,dc=local
+objectClass: vmwSTSIdentityStore
+cn: corp.brindlewoodpay.example
+vmwSTSDomainName: corp.brindlewoodpay.example
+vmwSTSDomainAlias: BWPAY
+vmwSTSProviderType: IDENTITY_STORE_TYPE_LDAP_WITH_AD_MAPPING
+vmwSTSAuthenticationType: PASSWORD
+vmwSTSConnectionStrings: ldap://bwp-dc01.corp.brindlewoodpay.example:389
+vmwSTSUserName: CN=svc_vcsso,CN=Users,DC=corp,DC=brindlewoodpay,DC=example
+vmwSTSPassword: ${aes:issued:ad:svc_vcsso}
+vmwSTSUserBaseDN: DC=corp,DC=brindlewoodpay,DC=example
+vmwSTSGroupBaseDN: DC=corp,DC=brindlewoodpay,DC=example
+vmwSTSSearchTimeoutSeconds: 0

@@ -1,0 +1,96 @@
+{%/* The back office after login, in the layout of this deployment's staff pages (admin_style):
+     a Web Form like the login, its menu in the developer's order with the page titles, and the
+     page's GridView as ASP.NET renders it (in a div, tab-indented, view state off). {{ }} is
+     filled in on each request. */%}
+{%- $s := c "admin_style" -%}
+{%- $pre := "" -%}{%- if eq (c "admin_master") "yes"%}{%$pre = print (c "admin_cph") "_"%}{%end -%}
+{%- $grid := print $pre (pick "a_gridid" "gvData" "GridView1" "gvResults" "dgList") -%}
+{%- $hv := num "a_head" 1 4 -%}
+{%- $out := pick "a_logout" "Sign out" "Log out" "Logout" "Sign Out" -%}
+{%- $outurl := pick "a_logout_url" "Default.aspx?logout=1" "Default.aspx" "Default.aspx?action=logout" -%}
+{%- if eq $s "panel"%}
+
+<!DOCTYPE html PUBLIC "-//W3C//DTD XHTML 1.0 Transitional//EN" "http://www.w3.org/TR/xhtml1/DTD/xhtml1-transitional.dtd">
+
+{%else%}<!DOCTYPE html>
+{%end%}<html xmlns="http://www.w3.org/1999/xhtml">
+{%if eq $hv 2%}<head><meta charset="utf-8" /><meta name="robots" content="noindex, nofollow" /><title>
+	{%template "brand"%} {%c "admin_title"%} - {{.Title}}
+</title>{%template "admin_csslink"%}</head>
+{%- else if eq $hv 3%}<head><title>
+	{{.Title}} | {%template "brand"%} {%c "admin_title"%}
+</title>
+    {%template "admin_csslink"%}
+</head>
+{%- else if eq $hv 4%}<head>{%template "admin_csslink"%}<title>
+	{{.Title}} - {%c "admin_title"%}
+</title></head>
+{%- else%}<head><title>
+	{%template "brand"%} {%c "admin_title"%} - {{.Title}}
+</title>{%template "admin_csslink"%}</head>{%end%}
+<body>
+    <form method="post" action="./{{.Page}}.aspx" id="{%pick "login_form_id" "form1" "ctl01" "form1"%}">
+<div class="aspNetHidden">
+<input type="hidden" name="__VIEWSTATE" id="__VIEWSTATE" value="{{if eq .Page "{%template "admin_pg" "Home"%}"}}{%viewstate "admin-Home" ""%}{{else if eq .Page "{%template "admin_pg" "Users"%}"}}{%viewstate "admin-Users" ""%}{{else if eq .Page "{%template "admin_pg" "Transfers"%}"}}{%viewstate "admin-Transfers" ""%}{{else if eq .Page "{%template "admin_pg" "Export"%}"}}{%viewstate "admin-Export" ""%}{{else if eq .Page "{%template "admin_pg" "Reports"%}"}}{%viewstate "admin-Reports" ""%}{{else}}{%viewstate "admin-Audit" ""%}{{end}}" />
+</div>
+
+<div class="aspNetHidden">
+
+	<input type="hidden" name="__VIEWSTATEGENERATOR" id="__VIEWSTATEGENERATOR" value="{{if eq .Page "{%template "admin_pg" "Home"%}"}}{%rnd "vsgen-admin-Home" "HEX" 8%}{{else if eq .Page "{%template "admin_pg" "Users"%}"}}{%rnd "vsgen-admin-Users" "HEX" 8%}{{else if eq .Page "{%template "admin_pg" "Transfers"%}"}}{%rnd "vsgen-admin-Transfers" "HEX" 8%}{{else if eq .Page "{%template "admin_pg" "Export"%}"}}{%rnd "vsgen-admin-Export" "HEX" 8%}{{else if eq .Page "{%template "admin_pg" "Reports"%}"}}{%rnd "vsgen-admin-Reports" "HEX" 8%}{{else}}{%rnd "vsgen-admin-Audit" "HEX" 8%}{{end}}" />
+</div>
+{%- if eq $s "split"%}
+    <div class="{%template "a_top"%}">
+        <strong>{%template "brand"%}</strong> {%c "admin_title"%}
+        <ul class="{%template "a_nav"%}">{%template "admin_nav" "split"%}
+        </ul>
+        <span>{{.User}} &middot; <a href="{%$outurl%}">{%$out%}</a></span>
+    </div>
+    <div class="{%template "a_main"%}">
+        <h1>{{.Title}}</h1>
+{%- else if eq $s "panel"%}
+    <table width="100%" cellpadding="0" cellspacing="0">
+        <tr>
+            <td colspan="2" class="{%template "a_top"%}">{%template "brand"%} {%c "admin_title"%} &nbsp;|&nbsp; {%pick "a_logged" "Logged in as" "User:" "Welcome,"%} {{.User}} &nbsp;|&nbsp; <a href="{%$outurl%}">{%$out%}</a></td>
+        </tr>
+        <tr>
+            <td valign="top" class="{%template "a_nav"%}">{%template "admin_nav" "panel"%}
+            </td>
+            <td valign="top" class="{%template "a_main"%}">
+                <h2>{{.Title}}</h2>
+{%- else%}
+    <div class="{%template "a_top"%}">{%pick "a_signed" "Signed in as" "Logged in as" "User:"%} <b>{{.User}}</b> | <a href="{%$outurl%}">{%$out%}</a></div>
+    <ul class="{%template "a_nav"%}">{%template "admin_nav" "list"%}
+    </ul>
+    <div class="{%template "a_main"%}">
+        <h1>{{.Title}}</h1>
+{%- end%}
+{%- $ind := "        "%}{%if eq $s "panel"%}{%$ind = "                "%}{%end%}
+{{- if eq .Page "{%template "admin_pg" "Home"%}"}}
+{%$ind%}<p>{%pick "a_home_intro" "Transfers booked through the portal." "Latest payments are shown below." "Transfers are listed below." "Welcome back. Recent transfers are below."%}</p>
+{{- else if eq .Page "{%template "admin_pg" "Export"%}"}}
+{%$ind%}<p>{%pick "a_export_intro" "Customer records for the compliance export. Contains personal data: do not email." "All customers. Use your browser to save this page or ask IT for a CSV." "Customer data. Handle in line with the data protection policy."%}</p>
+{{- else if eq .Page "{%template "admin_pg" "Reports"%}"}}
+{%$ind%}<p>{%pick "a_rep_intro" "Customers and their verification status." "Accounts awaiting document checks are marked pending." "KYC status by customer."%}</p>
+{{- end}}
+{%$ind%}<div>
+	<table class="{%template "a_grid"%}" cellspacing="0" rules="all" border="1" id="{%$grid%}" style="border-collapse:collapse;">
+{{if .Rows}}		<tr>
+			{{range .Columns}}<th scope="col">{%if eq (c "admin_headers") "text"%}{{if eq . "id"}}{%pick "a_h_id" "ID" "#" "Id"%}{{else if eq . "reference"}}Reference{{else if eq . "amount"}}{%pick "a_h_amt" "Amount" "Amount (GBP)" "Amount"%}{{else if eq . "created_at"}}{%pick "a_h_created" "Created" "Date" "Booked"%}{{else if eq . "username"}}{%pick "a_h_user" "Username" "User" "Login"%}{{else if eq . "email"}}Email{{else if eq . "role"}}Role{{else if eq . "last_login"}}{%pick "a_h_last" "Last login" "Last logon" "Last seen"%}{{else if eq . "full_name"}}{%pick "a_h_name" "Name" "Customer" "Full name"%}{{else if eq . "phone"}}{%pick "a_h_phone" "Phone" "Telephone" "Mobile"%}{{else if eq . "kyc_status"}}{%pick "a_h_kyc" "KYC status" "KYC" "Status"%}{{else}}{{.}}{{end}}{%else%}{{.}}{%end%}</th>{{end}}
+		</tr>{{range .Rows}}<tr>
+			{{range .}}<td>{{if .}}{{.}}{{else}}&nbsp;{{end}}</td>{{end}}
+		</tr>{{end}}
+{{else}}		<tr>
+			<td>{%pick "a_empty" "No records found." "There is nothing to show." "No data."%}</td>
+		</tr>
+{{end}}	</table>
+</div>
+{%- if eq $s "panel"%}
+            </td>
+        </tr>
+    </table>
+{%- else%}
+    </div>
+{%- end%}
+    </form>
+</body>
+</html>

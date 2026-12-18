@@ -1,0 +1,4 @@
+go test fuzz v1
+string("GET")
+string("/jsonApi/node/ArtiCle?filter[uid.meta]")
+int(0)

@@ -1,0 +1,20 @@
+{%/* The KYC upload page inside this deployment's site master, whose server form ASP.NET gives the
+     FileUpload's enctype. The customer either types the reference from the email that asked for
+     documents (upl_ref_mode type) or is given one once a document is in (after). The code-behind's
+     two messages are reworded as this site words them. {{ }} is filled in on each request.
+     shortcut: the typed reference is neither checked nor echoed back after a postback (the upload
+     handler files under the session's own folder); upgrade when the handler passes form values. */ -%}
+{%define "content"%}{%$cph := c "cph"%}{%$f := c "upload_file_id"%}{%$b := c "upload_btn_id"%}{%$typed := eq (pick "upl_ref_mode" "type" "after") "type"%}
+    <div class="{%c "cls_page"%}">
+        <p>{%template "upl_intro"%}</p>
+{%- if $typed%}
+        <p>
+            <label for="{%template "cid"%}{%template "upl_ref_box"%}">{%template "upl_cust"%}</label>
+            <input name="ctl00${%$cph%}${%template "upl_ref_box"%}" type="text" maxlength="10" id="{%template "cid"%}{%template "upl_ref_box"%}" />
+            <span class="{%c "cls_hint"%}">{%template "upl_ref_hint"%}</span>
+        </p>{%end%}
+        <input type="file" name="ctl00${%$cph%}${%$f%}" id="{%template "cid"%}{%$f%}"{%if eq (c "upload_accept") "yes"%} accept=".pdf,.jpg,.jpeg,.png"{%end%} />
+        <input type="submit" name="ctl00${%$cph%}${%$b%}" value="{%c "upload_button"%}" id="{%template "cid"%}{%$b%}"{%if ne (c "site_master") "xhtml"%} class="{%c "cls_btn"%}"{%end%} />
+        <span id="{%template "id_upl_status"%}" class="{{if .Saved}}{%template "msg_ok"%}{{else}}{%template "msg_err"%}{{end}}">{{if .Saved}}{%pick "upl_done" "Document" "Thank you. Your file" "File" "Thanks, we have received"%} <a href="{{.URL}}">{{.Saved}}</a> {%pick "upl_done2" "uploaded." "has been uploaded." "uploaded successfully." "(uploaded)."%} {%pick "upl_review" "Our team will review it within" "We aim to check documents within" "Our compliance team will review it within" "You will hear from us within"%} {%c "review_days"%}.{%if not $typed%} {%template "upl_cust"%}: {{.Customer}}.{%end%}{{else if eq .Message "Invalid file type. Allowed documents: PDF, JPG, PNG."}}{%template "upl_bad_msg"%}{{else if eq .Message "Please select a document to upload."}}{%template "upl_none_msg"%}{{else}}{{.Message}}{{end}}</span>
+        <p class="{%c "cls_hint"%}">{%template "upl_hint"%}</p>
+    </div>{%end%}{%template "site" "upload"%}

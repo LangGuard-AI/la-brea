@@ -1,0 +1,23 @@
+# La Brea: one static binary on distroless, running as a non-root user with no shell in the image.
+FROM golang:1.24-bookworm AS build
+WORKDIR /src
+COPY go.mod go.sum ./
+RUN go mod download
+COPY . .
+ENV CGO_ENABLED=0 GOTOOLCHAIN=local
+RUN go build -trimpath -ldflags="-s -w" -o /out/labrea ./cmd/labrea && mkdir -p /out/state
+
+FROM gcr.io/distroless/static-debian12:nonroot
+WORKDIR /app
+COPY --from=build /out/labrea /app/labrea
+COPY personas /app/personas
+COPY plugins /app/plugins
+COPY testdata/replay /app/testdata/replay
+# state volume: telemetry spool and engine crash inputs; owned by nonroot so a fresh volume is writable
+COPY --from=build --chown=65532:65532 /out/state /var/lib/labrea
+USER nonroot:nonroot
+# web, SMB, Kerberos, RDP, WinRM, Kubernetes API, kubelet, DNS
+EXPOSE 8080 22 445 88 88/udp 3389 5985 6443 10250 53 53/udp
+# optional: LABREA_DOMAIN_TLD (-domain-tld) and LABREA_DNS_ZONE (-dns-zone), read when the flag is unset
+ENTRYPOINT ["/app/labrea"]
+CMD ["-listen", ":8080"]

@@ -1,0 +1,313 @@
+# What a deployment seed decides about the company's web site, so no two deployments share a site:
+# its master page and markup habits, which pages exist and where they are linked, its copy, theme,
+# class names and scripts. Files use them as {% c "name" %} (see internal/world/choose.go); the first
+# alternative of each is the persona as written, which tests and replays see. Copy that quotes a fact
+# (currencies, settlement, phone) is chosen in place with num/pick in layouts/ and pages/, so the
+# fact is one choice used everywhere. Repeating an alternative weights it.
+
+# --- code style: what replaces each 4 spaces of indentation; one line per CSS rule
+indent: ["    ", "  ", "\t", "    ", "  ", "\t", "    "]
+css_compact: ["no", "no", "yes", "no"]
+
+# --- the public site's master page (layouts/site.html): one of four developer styles
+#   html5    hand-written HTML5: header/nav/main/footer, inline nav links
+#   xhtml    Web Forms-era XHTML 1.0 master: div#header, ul#menu, div#content, div#footer, server form
+#   utility  top utility bar, logo header with list nav, hero band, multi-column footer
+#   navbar   centred container, "navbar" list nav, sidebar on inner pages, server form
+site_master: [html5, xhtml, utility, navbar, html5, utility, navbar, xhtml]
+master_file: [Site, Site, Main, Public, SiteLayout, Site]
+form_id: [ctl01, form1, ctl01, form1, aspnetForm]
+cph: [MainContent, ContentPlaceHolder1, MainContent, BodyContent, cphMain, MainContent]
+title_format: ["brand | page", "page - brand", "page | brand", "brand - page", "page :: brand", "page &ndash; brand"]
+lang: [en, en-GB, en-gb, en]
+viewport: ["yes", "yes", "no", "yes"]
+x_ua: ["no", "yes", "no", "no", "yes"]
+meta_description: ["no", "yes", "yes"]
+css_file: [site.css, Site.css, main.css, style.css, styles.css, site.css]
+admin_css_file: [admin.css, Admin.css, backoffice.css, admin.css, staff.css]
+logo: [text, split, mark, text, split, mark, mark]
+logo_mark: [square, circle, chevron, bars, leaf, diamond, arrows, monogram]
+
+# --- which optional pages exist and where they are linked (no, nav, footer); every link leads to a
+# page that exists, and a page exists only if something links to it. The privacy notice and the
+# complaints procedure are on every site (a regulated firm that collects ID documents must publish
+# both); only their names and places vary.
+nav_home: ["yes", "no", "yes", "yes", "no", "no"]
+# a public link to the staff login is rare: most firms have none, a few a small one in the footer
+staff_link: ["no", "no", footer, "no", "no", "no", "no", bottom, "no", "no"]
+track_place: [nav, nav, footer, nav, top, footer, nav]
+upload_place: [nav, footer, nav, cta, nav, footer, cta]
+pg_about: [nav, nav, footer, nav, "no", footer]
+pg_pricing: ["no", nav, footer, nav, "no", footer]
+pg_help: [nav, nav, footer, "no", "no", nav]
+pg_contact: [nav, footer, nav, footer, nav]
+pg_developers: ["no", "no", nav, footer, "no", footer, "no"]
+pg_security: [footer, footer, "no", "no", footer, "no"]
+pg_careers: ["no", footer, "no", footer, "no", footer]
+pg_privacy: [footer]
+pg_terms: [footer, footer, footer, "no", footer]
+pg_cookies: [footer, footer, "no", footer, "no"]
+pg_complaints: [footer]
+foot_repeat: ["no", "no", "yes"]
+# how many links the developer let the main menu have: it takes the menu pages in nav_order, then
+# fills up from the footer pages (not the legal ones), up to this size or the pages there are
+nav_size: ["5", "3", "7", "4", "8", "6", "4", "6", "3", "7", "5", "8"]
+# the order the developer put the menu and the footer links in (pages a deployment lacks drop out)
+nav_order:
+  - home about pricing track upload help developers security careers contact
+  - home track upload about pricing help contact developers security careers
+  - home about pricing developers security careers help contact track upload
+  - home pricing about track help upload developers contact security careers
+  - home pricing track developers about careers help security contact upload
+  - home about help pricing developers track contact upload careers security
+foot_order:
+  - about careers security developers pricing help contact track upload privacy terms cookies complaints staff
+  - about pricing developers careers contact help track upload terms privacy cookies complaints security staff
+  - track upload help contact about careers security developers pricing complaints privacy cookies terms staff
+  - privacy terms cookies complaints about security careers contact help developers pricing upload track staff
+  - about contact careers help pricing developers security track upload privacy cookies terms complaints staff
+  - help contact upload track about pricing security careers developers terms privacy complaints cookies staff
+
+# page file names (the site's root folder; Track, Upload, kyc and admin are named by the identity)
+path_about: [About, AboutUs, Company, WhoWeAre, About]
+path_pricing: [Pricing, Fees, Rates, Pricing, OurFees]
+path_help: [Help, FAQ, Support, Faqs, HelpCentre]
+path_contact: [Contact, ContactUs, GetInTouch, Contact]
+path_developers: [Developers, API, Integrations, ApiDocs]
+path_security: [Security, Safeguarding, Trust, YourMoney]
+path_careers: [Careers, Jobs, WorkWithUs, Vacancies]
+path_privacy: [Privacy, PrivacyPolicy, PrivacyNotice, Privacy]
+path_terms: [Terms, TermsAndConditions, TermsOfUse, Terms]
+path_cookies: [Cookies, CookiePolicy, Cookies]
+path_complaints: [Complaints, MakeAComplaint, Complaints]
+home_href: [/Default.aspx, /, /, /Default.aspx]
+
+# link text
+lbl_home: [Home, Home, Overview]
+lbl_track: [Track a payment, Track a transfer, Payment tracker, Track payment, "Where&#39;s my payment?", Track]
+lbl_upload: [Verify your identity, Verify your business, Upload documents, Verification, ID check, Get verified]
+lbl_staff: [Staff login, Staff login, Staff sign in]
+lbl_about: [About us, About, Company, Who we are]
+lbl_pricing: [Pricing, Fees, Our fees, Rates &amp; fees, Pricing]
+lbl_help: [Help, FAQs, Support, Help centre, Questions]
+lbl_contact: [Contact us, Contact, Get in touch, Contact]
+lbl_developers: [Developers, API, Integrations, For developers]
+lbl_security: [Security, Safeguarding, How we protect your money, Security &amp; safeguarding]
+lbl_careers: [Careers, Jobs, Work with us, Careers]
+lbl_privacy: [Privacy policy, Privacy, Privacy notice, Privacy &amp; data]
+lbl_terms: [Terms and conditions, Terms, Terms of use, Terms &amp; conditions]
+lbl_cookies: [Cookie policy, Cookies, Cookie settings, Cookie notice]
+lbl_complaints: [Complaints, Making a complaint, Complaints procedure, Complaints]
+
+# --- how the site grew (layouts/sections.html). site_mess: how tidy it was kept (a tidy site has
+# no leftovers and every page in its first developer's habits). Each content page was written at
+# launch or added later by someone else (age_*), after the SEO pass that gave the launch pages their
+# head tags; later_dev is that person's habits. The legal pages share one layout (plain, a dated
+# line, or a nested Legal master with an "In this section" menu), as do the marketing pages
+# (mkt_layout). html_cmt: how the master's developer comments its sections.
+site_mess: [tidy, some, messy, some, tidy, messy, some]
+age_home: [launch]
+age_track: [launch]
+age_upload: [launch]
+age_privacy: [launch]
+age_terms: [launch]
+age_complaints: [launch]
+age_about: [launch, launch, later]
+age_pricing: [launch, later, launch]
+age_help: [launch, launch, later]
+age_contact: [launch, later, launch, launch]
+age_developers: [later, launch, later]
+age_security: [later, later, launch]
+age_careers: [later, launch, later]
+age_cookies: [later, launch, later, later]
+later_dev: [wysiwyg, quick, wysiwyg, quick, quick]
+seo_tags: [none, canonical, both, none, og]
+legal_layout: [plain, dated, nested, dated, plain, nested]
+mkt_layout: [plain, lead, crumbs, cta, plain, lead, crumbs]
+help_box: ["no", "yes", "no", "yes"]
+html_cmt: [none, label, end, region, none, end, banner, label]
+ie_shim: ["no", "yes", "no", "yes", "no"]
+cls_subnav: [section-nav, in-this-section, legal-menu, page-menu, policy-nav]
+cls_doc: [legal-text, policy, legal-content, document, terms-text]
+cls_updated: [updated, last-updated, doc-date, effective, revision]
+cls_crumbs: [breadcrumb, breadcrumbs, crumbs, trail]
+
+# --- the home page
+home_title: [Business Payments, Home Page, International Business Payments, Home, Business payments made simple, Pay suppliers worldwide]
+feat_markup: [cols, list, dl, section, cols, list]
+feat_count: ["3", "4", "3", "4", "3"]
+home_steps: ["no", "yes", "no", "yes", "no"]
+home_stats: ["no", "no", "yes", "yes", "no"]
+home_quote: ["no", "one", "no", "few", "one"]
+home_band: ["no", "yes", "yes", "no"]
+
+# --- theme (pages/site.css, pages/admin.css): header colour, accent, light tint, text colour
+palette:
+  - "#2d3b2a #5b8c3a #f4f7f1 #2b2b2b"
+  - "#0b2545 #13a89e #eef6f6 #1e2a35"
+  - "#1f2a44 #e07a2f #fbf4ee #2a2a2a"
+  - "#3b1f4a #7c4dff #f5f2fb #24202a"
+  - "#102a43 #2f80ed #f0f5fc #243b53"
+  - "#263238 #00897b #eef5f4 #263238"
+  - "#2b2d42 #d62839 #f8f1f2 #2b2d42"
+  - "#14213d #e09f1f #fbf6ec #1b1b1b"
+  - "#123c3a #2a9d8f #eef7f6 #1f2d2c"
+  - "#1d3557 #457b9d #f1f6f9 #1d2b3a"
+  - "#222222 #c8102e #f6f6f6 #333333"
+  - "#06283d #1363df #eef3fb #10202d"
+font:
+  - '"Segoe UI", Tahoma, Geneva, Verdana, sans-serif'
+  - 'Arial, Helvetica, sans-serif'
+  - '"Helvetica Neue", Helvetica, Arial, sans-serif'
+  - 'Verdana, Geneva, Tahoma, sans-serif'
+  - '-apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif'
+  - 'Tahoma, Geneva, Verdana, sans-serif'
+  - '"Trebuchet MS", "Lucida Sans Unicode", "Lucida Grande", sans-serif'
+heading_font:
+  - same
+  - same
+  - 'Georgia, "Times New Roman", Times, serif'
+  - same
+  - '"Trebuchet MS", Helvetica, sans-serif'
+font_size: [13px, 14px, 15px, 16px, 14px, 0.875em, 100%]
+radius: [4px, 0, 3px, 6px, 2px, 8px, 4px]
+max_width: [1140px, 960px, 980px, 1200px, 1080px, 940px, 1024px]
+header_tone: [dark, light, accent, dark, light]
+
+# --- class names, so even the same master differs
+cls_wrap: [container, wrapper, wrap, inner, site-width, page-wrap]
+cls_brand: [brand, logo, site-logo, logotype, brand-name]
+cls_nav: [nav, menu, main-nav, primary-nav, site-nav, topnav]
+cls_active: [active, current, selected, "on", is-active]
+cls_hero: [hero, banner, intro, hero-banner, splash, lead-in]
+cls_lead: [lead, strapline, subtitle, standfirst, intro-text]
+cls_btn: [btn, button, cta, btn-main, action]
+cls_btn2: [btn-secondary, button-alt, ghost, btn-outline, link-btn]
+cls_features: [features, benefits, highlights, usp, services, reasons]
+cls_feature: [feature, card, tile, box, item, block]
+cls_band: [cta-band, signup, callout, promo, get-started]
+cls_stats: [stats, figures, numbers, key-figures]
+cls_quote: [testimonial, quote, review, customer-quote]
+cls_steps: [steps, how-it-works, process, three-steps]
+cls_col: [col, column, footer-col, links, fcol]
+cls_legal: [legal, small-print, regulatory, disclaimer, smallprint]
+cls_notice: [cookie-banner, cookie-notice, cookie-bar, cookies-msg]
+cls_toggle: [nav-toggle, menu-toggle, burger, menu-btn]
+cls_topbar: [topbar, utility, util-bar, top-strip, pre-header]
+cls_sidebar: [sidebar, side, aside-nav, subnav]
+cls_page: [page, content-box, form-box, panel, sheet]
+cls_row: [form-row, field, form-group, row, fieldrow]
+cls_hint: [hint, help-text, note, muted, form-hint]
+# the Track page's results table, and the content pages' tables (fees, cookies)
+cls_table: [results, track-table, results-table, result, grid]
+cls_ctable: [table, data-table, info-table, striped, content-table]
+cls_faq: [faq, questions, qa, faq-list]
+cls_contact: [contact-details, contact-info, details, address-block]
+cls_login: [login-link, sign-in, account-link, btn-login, log-in]
+cls_quotes: [testimonials, quotes, reviews, customer-quotes]
+
+# --- scripts: jQuery from a public CDN or none, the company's own script, analytics, cookie notice
+jquery:
+  - none
+  - https://code.jquery.com/jquery-3.6.0.min.js
+  - https://ajax.aspnetcdn.com/ajax/jQuery/jquery-3.5.1.min.js
+  - https://code.jquery.com/jquery-1.12.4.min.js
+  - none
+  - https://ajax.googleapis.com/ajax/libs/jquery/3.4.1/jquery.min.js
+  - https://cdnjs.cloudflare.com/ajax/libs/jquery/3.7.1/jquery.min.js
+  - https://code.jquery.com/jquery-3.7.1.min.js
+  - https://ajax.aspnetcdn.com/ajax/jQuery/jquery-2.2.4.min.js
+  - none
+  - https://code.jquery.com/jquery-3.3.1.min.js
+  - https://cdnjs.cloudflare.com/ajax/libs/jquery/3.6.4/jquery.min.js
+script_path: [/Scripts/site.js, /js/main.js, /Scripts/app.js, none, /js/site.js, /Scripts/main.js, /Scripts/site.js]
+script_pos: [end, head, end, end]
+# the site script's style: with jQuery loaded the developer may still write plain DOM code
+js_uses_jq: ["yes", "no", "no", "yes", "no"]
+jq_style: [ready, docready, jqfn, ready]
+js_style: [var, modern, onload, modern, var]
+js_comments: [short, none, long, none]
+js_track: ["yes", "yes", "no", "yes"]
+js_year: ["no", "yes", "yes", "no"]
+nav_toggle: ["no", "yes", "yes", "no"]
+cookie_banner: ["no", "yes", "no", "yes"]
+analytics: [none, ga4, none, gtm, ua, ga4]
+upload_accept: ["no", "yes", "yes"]
+
+# --- facts the copy quotes; one answer everywhere
+currencies: ["34", "38", "40", "45", "50", "30", "36"]
+countries: ["120", "90", "150", "180", "70", "110"]
+settle: [same-day, next-day, same-day, same-day, next-working-day]
+clients: ["4,000", "2,500", "6,000", "1,800", "9,000", "3,200"]
+fx_margin: ["0.35%", "0.4%", "0.5%", "0.29%", "0.45%", "0.6%"]
+fee_flat: ["2", "1.50", "3", "0.80", "2.50", "1"]
+# how this developer writes the pound sign, everywhere on the site
+gbp: ["&pound;", "£", "&pound;", "&#163;"]
+# the latest time a payment booked today goes out today; before the acquirer's 16:30 settlement cut-off
+cutoff: ["4.30pm", "3pm", "2pm", "3.30pm", "4pm", "1pm"]
+# the largest document the upload page takes (web.config maxRequestLength, the plug-in's max_bytes)
+upload_mb: ["4", "5", "10", "4", "8"]
+# the customers' online account, on its own host
+app_host: [app, online, portal, my, secure, app]
+review_days: [two business days, one working day, 48 hours, three working days, two working days]
+limit_unverified: ["1,000", "2,500", "500", "1,500"]
+hours: ["Monday to Friday, 8am to 6pm", "Mon&ndash;Fri, 9am&ndash;5.30pm", "Monday to Friday 8.30am&ndash;5.30pm", "weekdays 9am to 6pm", "Monday to Friday, 9am to 5pm"]
+email_support: [support, help, hello, customerservice, service, team]
+email_privacy: [privacy, dpo, dataprotection, privacy]
+email_complaints: [complaints, complaints, customercare, feedback]
+email_careers: [careers, jobs, recruitment, talent]
+legal_name: [Brindlewood Pay Ltd, Brindlewood Pay Limited, Brindlewood Payments Ltd, Brindlewood Pay Ltd, Brindlewood Pay Services Ltd]
+regime: [api, emi, api, api, emi]
+copyright: [year, range, year, range, plain]
+
+# --- payment references: the prefix and the number of digits after it (transfers in world.yaml,
+# the Track page, the help page, the site script and the plug-in's tests)
+ref_prefix: [TRK, PAY, TX, TRF, PMT, REF]
+ref_digits: ["8", "9", "10", "8", "9"]
+
+# --- response headers: whether ASP.NET's version header is on (web.config enableVersionHeader),
+# and the hardening headers web.config's customHeaders add
+hdr_aspnet: ["yes", "no", "yes", "no", "yes"]
+hdr_harden: [none, basic, full, none, frame, basic, full]
+hdr_powered: ["yes", "yes", "no", "yes"]
+
+# --- staff pages (plugins/login-bruteforce)
+admin_style: [box, split, panel, plain]
+admin_master: ["yes", "no", "yes", "no"]
+admin_cph: [MainContent, ContentPlaceHolder1, MainContent, cphBody]
+login_user_id: [txtUsername, UserName, tbUser, txtUser, txtLogin, Username]
+login_pass_id: [txtPassword, Password, tbPass, txtPwd, txtPassword, Password]
+login_btn_id: [btnLogin, LoginButton, btnSignIn, btnSubmit, btnLogin, cmdLogin]
+login_heading: [Staff Login, Staff sign in, Back office, Administration, Sign in, Operations portal]
+login_button: [Sign in, Log in, Login, Sign In, Continue]
+login_user_label: [Username, User name, Username, Login, User ID]
+admin_title: [Admin, Back Office, Admin Portal, Operations, Staff Portal]
+admin_home_title: [Dashboard, Home, Overview, Welcome]
+admin_users_title: [Staff accounts, Users, User accounts, Staff users]
+admin_transfers_title: [Transfers, Payments, Transfer history, Recent transfers]
+admin_export_title: [Customer export, Customers, Export customers, Customer data export]
+# the back office pages' file names (the menu links, the login redirect, the files on disk)
+admin_pg_Home: [Home, Dashboard, Main, Overview, Welcome]
+admin_pg_Users: [Users, StaffUsers, UserAdmin, Accounts, ManageUsers]
+admin_pg_Transfers: [Transfers, Payments, TransferList, Transactions]
+admin_pg_Export: [Export, CustomerExport, Customers, DataExport]
+admin_pg_Reports: [Reports, KycQueue, Verification, PendingKyc]
+admin_pg_Audit: [Audit, AuditLog, Activity, LoginHistory]
+admin_reports: ["no", "yes", "no", "yes", "no"]
+admin_audit: ["no", "no", "yes", "yes"]
+admin_nav_order:
+  - Home Transfers Users Export Reports Audit
+  - Home Transfers Export Reports Users Audit
+  - Home Users Transfers Export Audit Reports
+  - Home Transfers Reports Export Users Audit
+admin_headers: [text, auto, text]
+
+# --- the track and upload pages
+track_param: [ref, ref, reference, ref, trackingRef, paymentRef]
+track_heading: [Track a payment, Track your transfer, "Where is my payment?", Payment tracker, Track a transfer]
+track_button: [Track, Search, Find payment, Check status, Track]
+track_label: [Payment reference, Transfer reference, Your reference, Reference number, Tracking reference]
+upload_title: [Upload documents, Verify your identity, Upload your documents, Identity verification, Document upload]
+upload_file_id: [fileDoc, fuDocument, FileUpload1, fileUpload, uplDocument]
+upload_btn_id: [btnUpload, btnSubmit, UploadButton, btnUpload, btnSend]
+upload_button: [Upload, Upload document, Submit, Send document, Upload]

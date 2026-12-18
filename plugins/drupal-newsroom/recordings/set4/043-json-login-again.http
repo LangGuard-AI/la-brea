@@ -1,0 +1,24 @@
+### REQUEST
+POST /user/login?_format=json HTTP/1.1
+Host: newsroom.brindlewoodpay.example
+User-Agent: Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0 Safari/537.36
+Content-Type: application/json
+Cookie: SESS26fcb0930763d5451bf64a18dc176280=j12k3v4sl7pei73dpqjissa36e
+Content-Length: 44
+Connection: close
+
+{"name":"k.haddad","pass":"Lab-Only-Pass-3"}### RESPONSE
+HTTP/1.1 403 Forbidden
+Server: nginx/1.18.0 (Ubuntu)
+Content-Type: application/json
+Content-Length: 65
+Connection: close
+Cache-Control: must-revalidate, no-cache, private
+Date: Fri, 18 Dec 2026 07:24:19 GMT
+Content-language: en
+X-Content-Type-Options: nosniff
+X-Frame-Options: SAMEORIGIN
+Expires: Sun, 19 Nov 1978 05:00:00 GMT
+X-Generator: Drupal 11 (https://www.drupal.org)
+
+{"message":"This route can only be accessed by anonymous users."}

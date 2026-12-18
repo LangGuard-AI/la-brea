@@ -1,0 +1,82 @@
+# What a deployment seed decides about the persona's Linux hosts (world.yaml hosts:): how bwp-db01's
+# admin wrote the handover, which sessions survive in the shell histories and in what order, which
+# migrations sit in the deploy kit and how they are numbered. The first alternative is the persona as
+# tests and replays see it. Names start db01_ so they never meet the site's (choices.yaml).
+
+# --- /opt/bwpay-deploy/HANDOVER.md: the order its sections were written in (a section left out is
+# folded into another one or was never written)
+db01_ho_order:
+  - "box access deploy backup k8s issues contacts"
+  - "access box backup deploy k8s issues contacts"
+  - "box deploy backup access issues k8s contacts"
+  - "box access backup deploy issues contacts"
+  - "contacts box access deploy backup issues"
+  - "box access deploy k8s backup contacts issues"
+  - "box backup access deploy k8s contacts issues"
+
+# ticket prefixes: the app team's tracker, ops', change records
+db01_devtkt: [PAY, BWPAY, PAYAPI, CORE, PAY]
+db01_opstkt: [OPS, INFRA, IT, PLAT, OPS]
+db01_chg: [CHG-, CHG0, RFC-, CR-, CHG-]
+# the app team's ticket for each kit migration, in the order they ran: three digits (the identity
+# rewrite renumbers four-digit refs at random) and rising
+db01_mig_tk:
+  - "318 335 352 371 389 404"
+  - "141 158 163 187 204 219"
+  - "512 527 549 566 581 603"
+  - "604 619 641 658 672 690"
+  - "233 247 266 281 295 312"
+  - "427 433 461 478 490 515"
+
+# --- HANDOVER.md's open items in the order they were written down: one or two of the security ones
+# (role, ssl, hba) among the day-to-day ones; an item whose fact this deployment lacks (no staged
+# migration, no globals dump, no old-password job) is left out
+db01_ho_iss:
+  - "role num pend reboot mta bak"
+  - "hba pend num vac oldpw mon"
+  - "ssl role pend utc glob num"
+  - "num role pend bak mon"
+  - "pend hba vac num oldpw glob"
+  - "role mta pend num utc reboot"
+  - "ssl pend vac num bak oldpw"
+
+# --- /opt/bwpay-deploy/migrations: which migrations went in from the kit, in the order they ran
+# (pend is staged behind the change freeze and not applied), and how the team numbers them; the
+# first three ids were applied on the old server, before the kit, and are only in .applied
+db01_migs:
+  - "idx kyc pw uniq pend"
+  - "kyc lastlogin pw idx email"
+  - "lastlogin idx uniq pw phone pend"
+  - "phone pw kyc email uniq"
+  - "kyc idx pw lastlogin pend"
+  - "email phone pw uniq idx pend"
+  - "lastlogin kyc pw idx"
+db01_mig_ids:
+  - "0028 0029 0030 0031 0032 0033 0034 0035 0036"
+  - "014 015 016 017 018 019 020 021 022"
+  - "0105 0106 0107 0108 0109 0110 0111 0112 0113"
+  - "2025_10_06 2025_12_01 2026_01_19 2026_03_23 2026_05_11 2026_07_06 2026_08_24 2026_10_12 2026_11_23"
+  - "20251014 20251208 20260126 20260317 20260512 20260707 20260917 20261029 20261124"
+  - "041 042 043 044 045 046 047 048 049"
+db01_mig_old:
+  - "admin_users_role transfers_reference customers_created_at"
+  - "customers_created_at admin_users_role transfers_status"
+  - "transfers_reference customers_phone admin_users_locked"
+  - "admin_users_email transfers_currency customers_created_at"
+
+# --- /home/bwpadmin/.bash_history: after the January build, the jobs in the order they were done
+# (look-around sessions fall between them). The restore test always follows the upgrade and its reboot,
+# as HANDOVER says; the kit is set up before kubectl uses its kubeconfig.
+db01_hist:
+  - "setup kube pgcheck deployA apt backupchk hba disk deployB logs restore perf deployC freeze"
+  - "pgcheck setup net deployA kube conf disk apt rotate backupchk perf logs restore freeze"
+  - "setup pgcheck kube apt deployA hba ssl logs deployB disk restore wal backupchk freeze"
+  - "setup kube pgcheck users backupchk deployA perf apt rotate hba restore disk logs deployC freeze"
+  - "setup deployA pgcheck logs conf apt disk restore kube deployB perf wal backupchk users freeze"
+  - "net setup pgcheck kube deployA backupchk apt logs hba rotate disk deployC restore ssl freeze"
+  - "setup pgcheck deployA disk kube users logs backupchk apt deployB perf restore deployC freeze"
+  - "pgcheck conf setup kube deployA wal apt rotate restore ssl logs disk backupchk perf freeze"
+
+# /var/lib/postgresql/.bash_history and .psql_history: sudo -iu postgres sessions
+db01_pghist: ["a b c d f", "b e a f d", "c a d e b", "f d c b a", "a c e d f", "e b f a c"]
+db01_psqlhist: ["a b c d e", "g c a f b", "b e d a c", "f d g b a", "d a b e c f", "g e c a"]

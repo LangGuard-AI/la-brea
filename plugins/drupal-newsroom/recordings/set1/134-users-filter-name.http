@@ -1,0 +1,24 @@
+### REQUEST
+GET /jsonapi/user/user?filter%5Bname%5D=t.adeyemi HTTP/1.1
+Host: newsroom.brindlewoodpay.example
+User-Agent: Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0 Safari/537.36
+Accept: application/vnd.api+json
+Connection: close
+
+### RESPONSE
+HTTP/1.1 200 OK
+Server: nginx/1.18.0 (Ubuntu)
+Content-Type: application/vnd.api+json
+Content-Length: 230
+Connection: close
+Cache-Control: must-revalidate, no-cache, private
+Date: Fri, 18 Dec 2026 05:53:16 GMT
+X-Drupal-Dynamic-Cache: UNCACHEABLE (poor cacheability)
+Content-language: en
+X-Content-Type-Options: nosniff
+X-Frame-Options: SAMEORIGIN
+Expires: Sun, 19 Nov 1978 05:00:00 GMT
+X-Generator: Drupal 11 (https://www.drupal.org)
+X-Drupal-Cache: MISS
+
+{"jsonapi":{"version":"1.1","meta":{"links":{"self":{"href":"https:\/\/jsonapi.org\/format\/1.1\/"}}}},"data":[],"links":{"self":{"href":"http:\/\/newsroom.brindlewoodpay.example\/jsonapi\/user\/user?filter%5Bname%5D=t.adeyemi"}}}

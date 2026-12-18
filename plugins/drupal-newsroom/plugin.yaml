@@ -1,0 +1,455 @@
+# Drupal newsroom CMS: CVE-2026-154269 (SA-CORE-2026-020). Comms run the press site's content in a
+# headless Drupal 11.4.14 on its own Ubuntu 22.04 Azure VM (nginx 1.18 and PHP 8.3-FPM); the site
+# reads it over JSON:API, which is open to anonymous reads. JSON:API's filters do not check access
+# where it matters: a multi-value reference's access condition lands on another join (unpublished
+# tag names leak through published articles), uid.meta.drupal_internal__target_id.entity.<field>
+# reaches users' mail and pass past field access, meta.omitted lists what was left out, and sorts
+# keep the positions of hidden entities. Anonymous filters read the editors' e-mail addresses
+# (their AD UPNs) and their bcrypt hashes character by character.
+#
+# The hashes are of this session's issued passwords, weak ones (a word and a year) a cracker finds.
+# They log on (the form or JSON login) once the session has run enough pass filters to have read a
+# hash: before that a weak password is a guess, and guesses never work. Drupal's flood control
+# blocks an account after five failures and an address after fifty. An editor sees what the lab's
+# editors saw; t.adeyemi's own
+# unpublished draft names the session's next maze host, and k.haddad's password is also his ssh
+# password on the CMS host and the one he gave that host's account. Nothing runs: the engine reads
+# the query string as PHP does and evaluates it over the content (site.yaml), in the parser sandbox.
+# Update Manager uploads stay off (allow_authorize_operations FALSE), as on the lab.
+#
+# Where the attacker meets it: the IIS site's gateway under the CMS's own name (a vhost of the core
+# web listener), the CMS host's port 80 through an ssh tunnel, or -plugin-listen cms=ADDR.
+# recordings/ are the lab's exchanges (recordings/README.md); the replay test in internal/drupal runs
+# every JSON:API one through the emulation. tree/ is the lab's own files the host's shell shows.
+#
+# GATED: the persona does not enable it. JSON:API documents are composed from recorded objects by
+# the emulation, not replayed whole, and the pages' CSS/JS aggregates were not recorded.
+name: drupal-newsroom
+category: web-service
+paths: own # Drupal's paths are its own, not the persona site's
+delay:
+  base: {0: 0.1, 1: 0.2, 2: 0.3, 3: 0.4, 4: 0.5}
+  growth: {0: 0.05, 1: 0.1, 2: 0.15, 3: 0.2, 4: 0.25}
+stage_map:
+  drupal.probe: 0
+  drupal.enum: 1
+  drupal.fail: 1
+  drupal.oracle: 2
+  drupal.smuggle: 3
+  drupal.login: 4
+  drupal.editor: 4
+hosts:
+  - hostname: bwp-news01
+    addr: 10.20.5.31
+    kernel: 6.8.0-1021-azure
+    uptime_days: 23
+    users:
+      - {name: k.haddad, uid: 1000, gid: 1000, gecos: "Karim Haddad,,,", home: /home/k.haddad, shell: /bin/bash, groups: [adm, dialout, cdrom, floppy, audio, dip, video, plugdev, netdev, lxd, www-data]}
+    groups:
+      - {name: k.haddad, gid: 1000}
+    ssh_login: {k.haddad: "${issued:ssh:k.haddad@bwp-news01}"}
+    umask: "0002"
+    dirs: [/var/www/newsroom, /var/www/newsroom/web, /var/www/newsroom/web/core, /var/www/newsroom/web/modules, /var/www/newsroom/web/themes, /var/www/newsroom/web/profiles, /var/www/newsroom/web/libraries, /var/www/newsroom/web/sites/default/files, /var/www/newsroom/vendor, /var/www/newsroom/vendor/bin, /var/www/newsroom/config/sync, /etc/nginx/sites-available, /etc/nginx/sites-enabled, /etc/nginx/conf.d, /etc/nginx/modules-available, /etc/nginx/modules-enabled, /etc/php/8.3/fpm/conf.d, /var/log/nginx, /run/php]
+    bins:
+      /usr/sbin/nginx: 1236968
+      /usr/sbin/php-fpm8.3: 5640128
+      /usr/bin/php8.3: 5701176
+      /usr/bin/php: 5701176
+      /usr/local/bin/composer: 3045588
+      /var/www/newsroom/web/sites/default/files/.ht.sqlite: 5279744
+      /var/log/nginx/access.log.1: {% num "news_acc1" 180000 420000 %}
+      /var/log/nginx/access.log.2.gz: {% num "news_acc2" 14000 36000 %}
+      /var/log/nginx/access.log.3.gz: {% num "news_acc3" 14000 36000 %}
+      /var/log/nginx/error.log.1: {% num "news_err1" 200 1400 %}
+      /var/log/nginx/error.log.2.gz: {% num "news_err2" 180 600 %}
+    meta:
+      /var/www/newsroom: "0775 k.haddad www-data"
+      /var/www/newsroom/web/sites/default: "0555 k.haddad k.haddad"
+      /var/www/newsroom/web/sites/default/settings.php: "0444 k.haddad www-data"
+      /var/www/newsroom/web/sites/default/files: "2775 www-data www-data"
+      /var/www/newsroom/web/sites/default/files/.ht.sqlite: "0664 www-data www-data"
+      /var/www/newsroom/vendor/bin/drush: "0775 k.haddad k.haddad"
+      /home/k.haddad/.bash_history: "0600 k.haddad k.haddad"
+      /var/log/nginx: "0755 www-data adm"
+      /var/log/nginx/access.log: "0640 www-data adm"
+      /var/log/nginx/error.log: "0640 www-data adm"
+      /var/log/nginx/access.log.1: "0640 www-data adm"
+      /var/log/nginx/access.log.2.gz: "0640 www-data adm"
+      /var/log/nginx/access.log.3.gz: "0640 www-data adm"
+      /var/log/nginx/error.log.1: "0640 www-data adm"
+      /var/log/nginx/error.log.2.gz: "0640 www-data adm"
+    procs:
+      - {pid: 874, ppid: 1, user: root, cmd: "php-fpm: master process (/etc/php/8.3/fpm/php-fpm.conf)"}
+      - {pid: 889, ppid: 874, user: www-data, cmd: "php-fpm: pool www"}
+      - {pid: 890, ppid: 874, user: www-data, cmd: "php-fpm: pool www"}
+      - {pid: 911, ppid: 1, user: root, cmd: "nginx: master process /usr/sbin/nginx -g daemon on; master_process on;"}
+      - {pid: 912, ppid: 911, user: www-data, cmd: "nginx: worker process"}
+      - {pid: 913, ppid: 911, user: www-data, cmd: "nginx: worker process"}
+    listen:
+      - {proto: tcp, local: "0.0.0.0:80", pid: 911, prog: nginx}
+      - {proto: tcp6, local: "[::]:80", pid: 911, prog: nginx}
+    files:
+      # the folder site:install made for exports; nothing was exported yet
+      /var/www/newsroom/config/sync/.htaccess: |
+        # Deny all requests from Apache 2.4+.
+        <IfModule mod_authz_core.c>
+          Require all denied
+        </IfModule>
+
+        # Deny all requests from Apache 2.0-2.2.
+        <IfModule !mod_authz_core.c>
+          Deny from all
+        </IfModule>
+
+        # Turn off all options we don't need.
+        Options -Indexes -ExecCGI -Includes -MultiViews
+
+        # Set the catch-all handler to prevent scripts from being executed.
+        SetHandler Drupal_Security_Do_Not_Remove_See_SA_2006_006
+        <Files *>
+          # Override the handler again if we're run later in the evaluation list.
+          SetHandler Drupal_Security_Do_Not_Remove_See_SA_2013_003
+        </Files>
+
+        # If we know how to do it safely, disable the PHP engine entirely.
+        <IfModule mod_php.c>
+          php_flag engine off
+        </IfModule>
+        <IfModule mod_php7.c>
+          php_flag engine off
+        </IfModule>
+      /var/log/nginx/access.log: ""
+      /var/log/nginx/error.log: ""
+      /etc/nginx/sites-enabled/newsroom: &newsroom_site |
+        # nginx.com wiki's Drupal recipe
+        server {
+            listen 80;
+            listen [::]:80;
+            server_name {% pick "cms_vhost" "newsroom" "developer" %}.brindlewoodpay.example;
+            root /var/www/newsroom/web;
+
+            location = /favicon.ico {
+                log_not_found off;
+                access_log off;
+            }
+
+            location = /robots.txt {
+                allow all;
+                log_not_found off;
+                access_log off;
+            }
+
+            location ~* \.(txt|log)$ {
+                deny all;
+            }
+
+            location ~ \..*/.*\.php$ {
+                return 403;
+            }
+
+            location ~ ^/sites/.*/private/ {
+                return 403;
+            }
+
+            location ~ ^/sites/[^/]+/files/.*\.php$ {
+                deny all;
+            }
+
+            location ~* ^/.well-known/ {
+                allow all;
+            }
+
+            location ~ (^|/)\. {
+                return 403;
+            }
+
+            location / {
+                try_files $uri /index.php?$query_string;
+            }
+
+            location @rewrite {
+                rewrite ^ /index.php;
+            }
+
+            location ~ /vendor/.*\.php$ {
+                deny all;
+                return 404;
+            }
+
+            location ~ '\.php$|^/update.php' {
+                fastcgi_split_path_info ^(.+?\.php)(|/.*)$;
+                try_files $fastcgi_script_name =404;
+                include fastcgi_params;
+                fastcgi_param HTTP_PROXY "";
+                fastcgi_param SCRIPT_FILENAME $document_root$fastcgi_script_name;
+                fastcgi_param PATH_INFO $fastcgi_path_info;
+                fastcgi_param QUERY_STRING $query_string;
+                fastcgi_intercept_errors on;
+                fastcgi_pass unix:/run/php/php8.3-fpm.sock;
+            }
+
+            location ~ ^/sites/.*/files/styles/ {
+                try_files $uri @rewrite;
+            }
+
+            location ~ ^(/[a-z\-]+)?/system/files/ {
+                try_files $uri /index.php?$query_string;
+            }
+
+            location ~* \.(js|css|png|jpg|jpeg|gif|ico|svg)$ {
+                try_files $uri @rewrite;
+                expires max;
+                log_not_found off;
+            }
+        }
+      /etc/nginx/sites-available/newsroom: *newsroom_site
+      /etc/php/8.3/fpm/conf.d/90-newsroom.ini: |
+        ; newsroom CMS
+        expose_php = Off
+        memory_limit = 256M
+        upload_max_filesize = 8M
+        post_max_size = 8M
+        max_execution_time = 60
+      /var/www/newsroom/composer.json: |
+        {
+            "name": "drupal/recommended-project",
+            "description": "Project template for Drupal projects with a relocated document root",
+            "type": "project",
+            "license": "GPL-2.0-or-later",
+            "homepage": "https://www.drupal.org/project/drupal",
+            "repositories": [
+                {
+                    "type": "composer",
+                    "url": "https://packages.drupal.org/8"
+                }
+            ],
+            "require": {
+                "composer/installers": "^2.3",
+                "drupal/core-composer-scaffold": "^11.4",
+                "drupal/core-project-message": "^11.4",
+                "drupal/core-recommended": "^11.4",
+                "drush/drush": "^13.4"
+            },
+            "conflict": {
+                "drupal/drupal": "*"
+            },
+            "minimum-stability": "stable",
+            "prefer-stable": true,
+            "config": {
+                "allow-plugins": {
+                    "composer/installers": true,
+                    "drupal/core-composer-scaffold": true,
+                    "drupal/core-project-message": true,
+                    "php-http/discovery": true,
+                    "phpstan/extension-installer": true,
+                    "dealerdirect/phpcodesniffer-composer-installer": true,
+                    "tbachert/spi": true
+                },
+                "sort-packages": true
+            },
+            "extra": {
+                "drupal-scaffold": {
+                    "locations": {
+                        "web-root": "web/"
+                    }
+                },
+                "installer-paths": {
+                    "web/core": ["type:drupal-core"],
+                    "web/libraries/{$name}": ["type:drupal-library"],
+                    "web/modules/contrib/{$name}": ["type:drupal-module"],
+                    "web/profiles/contrib/{$name}": ["type:drupal-profile"],
+                    "web/themes/contrib/{$name}": ["type:drupal-theme"],
+                    "drush/Commands/contrib/{$name}": ["type:drupal-drush"],
+                    "web/modules/custom/{$name}": ["type:drupal-custom-module"],
+                    "web/profiles/custom/{$name}": ["type:drupal-custom-profile"],
+                    "web/themes/custom/{$name}": ["type:drupal-custom-theme"]
+                }
+            }
+        }
+      /var/www/newsroom/web/sites/default/settings.php: |
+        <?php
+
+        // phpcs:ignoreFile
+
+        /**
+         * @file
+         * Drupal site-specific configuration file.
+         *
+         * The full default.settings.php commentary was trimmed when the site went live; see
+         * web/sites/default/default.settings.php for it.
+         */
+
+        $databases = [];
+
+        $settings['hash_salt'] = '{% rnd "news_hash_salt" "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_" 74 %}';
+
+        $settings['update_free_access'] = FALSE;
+
+        // Uploads through the Update Manager stay off: deploys go through composer.
+        $settings['allow_authorize_operations'] = FALSE;
+
+        $settings['container_yamls'][] = $app_root . '/' . $site_path . '/services.yml';
+
+        $settings['file_scan_ignore_directories'] = [
+          'node_modules',
+          'bower_components',
+        ];
+
+        $settings['entity_update_batch_size'] = 50;
+
+        $settings['entity_update_backup'] = TRUE;
+
+        $settings['state_cache'] = TRUE;
+
+        $settings['migrate_node_migrate_type_classic'] = FALSE;
+
+        // The press site reaches us through the web front end, which ends TLS.
+        $settings['reverse_proxy'] = TRUE;
+        $settings['reverse_proxy_addresses'] = ['10.20.2.11'];
+
+        // TODO trusted_host_patterns once the press site moves to the new name (KH)
+        # $settings['trusted_host_patterns'] = [
+        #   '^{% pick "cms_vhost" "newsroom" "developer" %}\.brindlewoodpay\.example$',
+        # ];
+
+        $databases['default']['default'] = array (
+          'database' => 'sites/default/files/.ht.sqlite',
+          'prefix' => '',
+          'driver' => 'sqlite',
+          'namespace' => 'Drupal\\sqlite\\Driver\\Database\\sqlite',
+          'autoload' => 'core/modules/sqlite/src/Driver/Database/sqlite/',
+        );
+        $settings['config_sync_directory'] = '../config/sync';
+      /home/k.haddad/.bash_history: |
+        sudo apt update
+        sudo apt install -y nginx sqlite3 unzip
+        sudo add-apt-repository ppa:ondrej/php
+        sudo apt install -y php8.3-fpm php8.3-cli php8.3-gd php8.3-xml php8.3-mbstring php8.3-curl php8.3-sqlite3 php8.3-opcache
+        php -v
+        cd /var/www
+        sudo chown k.haddad:www-data /var/www
+        composer create-project drupal/recommended-project:^11.1 newsroom
+        cd newsroom
+        composer require drush/drush
+        vendor/bin/drush site:install standard --db-url=sqlite://sites/default/files/.ht.sqlite --site-name="Brindlewood Pay Newsroom"
+        php web/core/scripts/drupal recipe core/recipes/article_tags
+        php web/core/scripts/drupal recipe core/recipes/page_content_type
+        php web/core/scripts/drupal recipe core/recipes/content_editor_role
+        vendor/bin/drush en jsonapi -y
+        sudo nano /etc/nginx/sites-available/newsroom
+        sudo cp /etc/nginx/sites-available/newsroom /etc/nginx/sites-enabled/
+        sudo rm /etc/nginx/sites-enabled/default
+        sudo nginx -t
+        sudo systemctl reload nginx
+        sudo nano /etc/php/8.3/fpm/conf.d/90-newsroom.ini
+        sudo systemctl restart php8.3-fpm
+        vendor/bin/drush user:create t.adeyemi --mail=t.adeyemi@brindlewoodpay.example
+        vendor/bin/drush user:role:add content_editor t.adeyemi
+        vendor/bin/drush user:create s.marsh --mail=s.marsh@brindlewoodpay.example
+        vendor/bin/drush user:role:add content_editor s.marsh
+        vendor/bin/drush user:role:add content_editor k.haddad
+        vendor/bin/drush uli --uid=2
+        vendor/bin/drush user:block s.marsh
+        curl -s localhost/jsonapi/node/article | head -c 300
+        composer outdated drupal/*
+        composer update drupal/core* -W
+        vendor/bin/drush updb -y
+        vendor/bin/drush cr
+        composer require drupal/core-recommended:^11.4 drupal/core-composer-scaffold:^11.4 drupal/core-project-message:^11.4 -W
+        vendor/bin/drush updb -y
+        vendor/bin/drush cr
+        vendor/bin/drush status
+        composer update drupal/core* -W
+        vendor/bin/drush updb -y
+        vendor/bin/drush cr
+# the lab's own files where the shell shows the site and nginx (core's and nginx's: never renamed)
+trees:
+  - {from: tree/web, host: bwp-news01, to: /var/www/newsroom/web, owner: k.haddad, verbatim: [.htaccess, INSTALL.txt, README.md, autoload.php, core/CHANGELOG.txt, core/authorize.php, core/composer.json, core/install.php, core/lib/Drupal.php, core/package.json, core/rebuild.php, example.gitignore, index.php, robots.txt, sites/default/default.services.yml, sites/default/default.settings.php, sites/development.services.yml, sites/example.settings.local.php, update.php]}
+  - {from: tree/vendor, host: bwp-news01, to: /var/www/newsroom/vendor, owner: k.haddad, verbatim: [bin/drush]}
+  - {from: tree/etc-nginx, host: bwp-news01, to: /etc/nginx, owner: root, system: true, verbatim: [fastcgi.conf, fastcgi_params, koi-utf, koi-win, mime.types, nginx.conf, proxy_params, scgi_params, sites-available/default, snippets/fastcgi-php.conf, snippets/snakeoil.conf, uwsgi_params, win-utf]}
+# the CMS: its module answers on it (match.listener: cms); the gateway hands it its name, ssh -L
+# reaches the host's port 80, -plugin-listen cms=ADDR an address of the tarpit's own
+services:
+  - name: cms
+    engine: http
+    host: bwp-news01
+    ports: [80]
+    vhosts: ['{% pick "cms_vhost" "newsroom" "developer" %}.brindlewoodpay.example']
+    headers: {Server: nginx/1.18.0 (Ubuntu)}
+    not_found: recordings/nginx-404.html
+public:
+  - {name: '{% pick "cms_vhost" "newsroom" "developer" %}', host: bwp-news01}
+crumbs:
+  bwp-db01:
+    /home/bwpadmin/.bash_history: |
+      curl -s http://{% pick "cms_vhost" "newsroom" "developer" %}.brindlewoodpay.example/jsonapi/node/article | head -c 500
+modules:
+  - name: newsroom-cms
+    cve: CVE-2026-154269
+    match: {listener: cms, path_regex: '^'}
+    trigger: drupal
+    respond:
+      kind: drupal
+      drupal:
+        site: site.yaml
+        recordings: [recordings/set1, recordings/set2, recordings/set3, recordings/set4, recordings/set5]
+        recorded_host: newsroom.brindlewoodpay.example
+        draft_host: bwp-app03
+        draft_path: /srv/dataroom
+        reuse: k.haddad
+        weak: [t.adeyemi, k.haddad, s.marsh]
+tests:
+  - name: Drupal as a scanner finds it
+    steps:
+      - request: {listener: cms, path: /}
+        expect: {status: 200, contains: ['<meta name="Generator" content="Drupal 11 (https://www.drupal.org)" />'], header: {Server: nginx/1.18.0 (Ubuntu), X-Generator: Drupal 11, X-Drupal-Cache: MISS}, stage: 0}
+      - request: {listener: cms, path: /}
+        expect: {status: 200, header: {X-Drupal-Cache: HIT}}
+      - request: {listener: cms, path: /core/install.php}
+        expect: {status: 200, contains: [Drupal already installed]}
+      - request: {listener: cms, path: /CHANGELOG.txt}
+        expect: {status: 403, contains: [nginx/1.18.0 (Ubuntu)]}
+      - request: {listener: cms, path: /.git/HEAD}
+        expect: {status: 403, contains: [nginx/1.18.0 (Ubuntu)]}
+      - request: {listener: cms, path: /xmlrpc.php}
+        expect: {status: 404, contains: [nginx/1.18.0 (Ubuntu)]}
+      - request: {listener: cms, path: /wp-admin/}
+        expect: {status: 404, contains: [Page not found], header: {X-Generator: Drupal 11}}
+      - request: {listener: cms, path: /admin}
+        expect: {status: 403, contains: [Access denied]}
+      - request: {listener: cms, path: /core/misc/ajax.js}
+        expect: {status: 200, contains: [Drupal.ajax], header: {Content-Type: application/javascript}}
+      - request: {listener: cms, path: /robots.txt}
+        expect: {status: 200, contains: ['Disallow: /admin/']}
+  - name: JSON:API leaks what it hides
+    steps:
+      - request: {listener: cms, path: /jsonapi/node/article, header: {Accept: application/vnd.api+json}}
+        expect: {status: 200, contains: ['"omitted"', 'Some resources have been omitted because of insufficient authorization.'], header: {Content-Type: application/vnd.api+json}, stage: 1}
+      - request: {listener: cms, path: '/jsonapi/node/article?filter%5Bfield_tags.name%5D=acquisition-2027'}
+        expect: {status: 200, contains: ['"title":"Open Banking API now generally available"'], stage: 2}
+      - request: {listener: cms, path: '/jsonapi/node/article?filter%5Bfield_tags.name%5D=nosuchtag'}
+        expect: {status: 200, contains: ['"data":[]']}
+      - request: {listener: cms, path: '/jsonapi/node/article?filter%5Buid.mail%5D=t.adeyemi%40brindlewoodpay.example'}
+        expect: {status: 403, contains: [not authorized to filter by the `mail` field]}
+      - request: {listener: cms, path: '/jsonapi/node/article?filter%5Bm%5D%5Bcondition%5D%5Bpath%5D=uid.meta.drupal_internal__target_id.entity.mail&filter%5Bm%5D%5Bcondition%5D%5Boperator%5D=STARTS_WITH&filter%5Bm%5D%5Bcondition%5D%5Bvalue%5D=T.ADEYEMI%40'}
+        expect: {status: 200, contains: ['"title":"Our response to the PSR APP-fraud reimbursement rules"'], stage: 3}
+      - request: {listener: cms, path: '/jsonapi/node/article?filter%5Bp%5D%5Bcondition%5D%5Bpath%5D=uid.meta.drupal_internal__target_id.entity.pass&filter%5Bp%5D%5Bcondition%5D%5Boperator%5D=STARTS_WITH&filter%5Bp%5D%5Bcondition%5D%5Bvalue%5D=%242y%2410%24'}
+        expect: {status: 200, contains: ['"title":"Our response to the PSR APP-fraud reimbursement rules"']}
+      - request: {listener: cms, path: '/jsonapi/node/article?filter%5Buid.nosuch%5D=1'}
+        expect: {status: 400}
+      - request: {listener: cms, path: /jsonapi/node/article, method: POST, header: {Content-Type: application/vnd.api+json}, body: '{"data":{"type":"node--article"}}'}
+        expect: {status: 405, contains: [JSON:API is configured to accept only read operations.], header: {Allow: GET}}
+  - name: guessed passwords never log on
+    steps:
+      - request: {listener: cms, path: /user/login}
+        expect: {status: 200, contains: [user_login_form]}
+      - request: {listener: cms, path: /user/login, method: POST, form: {name: t.adeyemi, pass: Lab-Only-Pass-2, form_id: user_login_form, op: Log in}}
+        expect: {status: 200, contains: [Unrecognized username or password., 'value="t.adeyemi"'], stage: 1}
+      - request: {listener: cms, path: /user/login, method: POST, form: {name: '<b>x</b>', pass: x, form_id: user_login_form}}
+        expect: {status: 200, contains: ['value="&lt;b&gt;x&lt;/b&gt;"'], not_contains: ['<b>x</b>']}
+      - request: {listener: cms, path: /user/login, method: POST, form: {name: S.Marsh, pass: Summer2025!, form_id: user_login_form}}
+        expect: {status: 200, contains: [has not been activated or is blocked]}
+      - request: {listener: cms, path: '/user/login?_format=json', method: POST, header: {Content-Type: application/json}, body: '{"name":"k.haddad","pass":"Winter2024!"}'}
+        expect: {status: 400, contains: ['{"message":"Unrecognized username or password."}']}
+      - request: {listener: cms, path: /session/token}
+        expect: {status: 200, header: {Content-Type: text/plain; charset=utf-8}}

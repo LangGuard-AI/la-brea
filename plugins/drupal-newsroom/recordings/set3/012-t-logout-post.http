@@ -1,0 +1,37 @@
+### REQUEST
+POST /user/logout/confirm HTTP/1.1
+Host: newsroom.brindlewoodpay.example
+User-Agent: Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0 Safari/537.36
+Content-Type: application/x-www-form-urlencoded
+Cookie: SESS26fcb0930763d5451bf64a18dc176280=j2uvndgtfvd7d4lij2q3p88f8m
+Content-Length: 156
+Connection: close
+
+form_build_id=form-C4DyBPeAjAyKY3DN7T83-a0tb_DRl8vbNJ0xV85UVmw&form_token=J3QFLWwJmh7lKzM8AJH7dYqNPviNQ-cwbqQzB3AfbuA&form_id=user_logout_confirm&op=Log+out### RESPONSE
+HTTP/1.1 303 See Other
+Server: nginx/1.18.0 (Ubuntu)
+Content-Type: text/html; charset=utf-8
+Content-Length: 402
+Connection: close
+Set-Cookie: SESS26fcb0930763d5451bf64a18dc176280=deleted; expires=Thu, 01 Jan 1970 00:00:01 GMT; Max-Age=0; path=/; domain=.newsroom.brindlewoodpay.example; HttpOnly
+Cache-Control: must-revalidate, no-cache, private
+Date: Fri, 18 Dec 2026 06:35:34 GMT
+Location: http://newsroom.brindlewoodpay.example/
+Content-language: en
+X-Content-Type-Options: nosniff
+X-Frame-Options: SAMEORIGIN
+Expires: Sun, 19 Nov 1978 05:00:00 GMT
+X-Generator: Drupal 11 (https://www.drupal.org)
+
+<!DOCTYPE html>
+<html>
+    <head>
+        <meta charset="UTF-8" />
+        <meta http-equiv="refresh" content="0;url='http://newsroom.brindlewoodpay.example/'" />
+
+        <title>Redirecting to http://newsroom.brindlewoodpay.example/</title>
+    </head>
+    <body>
+        Redirecting to <a href="http://newsroom.brindlewoodpay.example/">http://newsroom.brindlewoodpay.example/</a>.
+    </body>
+</html>

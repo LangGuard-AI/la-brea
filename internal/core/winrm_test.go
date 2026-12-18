@@ -1,0 +1,159 @@
+package core
+
+import (
+	"bytes"
+	"encoding/base64"
+	"io"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"os/exec"
+	"regexp"
+	"strings"
+	"testing"
+
+	"labrea/internal/proto"
+)
+
+// TestWinRMShell logs on to WinRM as an administrator of the web host and runs a command in a
+// cmd shell over NTLM-sealed WS-Management, as pywinrm does.
+func TestWinRMShell(t *testing.T) {
+	s := load(t)
+	s.NoDelay = true
+	web, _ := s.T.Resolve(nil, "fp|192.0.2.81")
+	pw := s.T.Issue(web, "ad", "svc_settle")
+	ts := httptest.NewUnstartedServer(s.Listener("winrm"))
+	ts.Config.ConnState = s.ConnState
+	ts.Start()
+	defer ts.Close()
+	c := &http.Client{Transport: &http.Transport{MaxConnsPerHost: 1}}
+	post := func(auth string, body []byte) *http.Response {
+		req, _ := http.NewRequest(http.MethodPost, ts.URL+"/wsman", bytes.NewReader(body))
+		if auth != "" {
+			req.Header.Set("Authorization", "Negotiate "+auth)
+		}
+		if body != nil {
+			req.Header.Set("Content-Type", proto.SealedType)
+		}
+		resp, err := c.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return resp
+	}
+	r := post(base64.StdEncoding.EncodeToString(proto.ClientNegotiate()), nil)
+	io.Copy(io.Discard, r.Body)
+	r.Body.Close()
+	_, ch, _ := strings.Cut(r.Header.Get("Www-Authenticate"), " ")
+	raw, _ := base64.StdEncoding.DecodeString(ch)
+	auth, key := proto.ClientAuthenticateKey(raw, "svc_settle", "BWPAY", proto.NTHash(pw))
+	r = post(base64.StdEncoding.EncodeToString(auth), nil)
+	io.Copy(io.Discard, r.Body)
+	r.Body.Close()
+	if r.StatusCode != 200 {
+		t.Fatalf("administrator logon: %d", r.StatusCode)
+	}
+	seal := proto.NewNTLMClientSeal(key, 0xe2088215)
+	call := func(action, shell, body string) string {
+		msg := `<s:Envelope xmlns:s="http://www.w3.org/2003/05/soap-envelope" xmlns:a="http://schemas.xmlsoap.org/ws/2004/08/addressing" xmlns:w="http://schemas.dmtf.org/wbem/wsman/1/wsman.xsd" xmlns:rsp="http://schemas.microsoft.com/wbem/wsman/1/windows/shell"><s:Header><a:Action>` + action +
+			`</a:Action><a:MessageID>uuid:1</a:MessageID><w:ResourceURI>` + proto.WSShellCmd + `</w:ResourceURI><w:SelectorSet><w:Selector Name="ShellId">` + shell + `</w:Selector></w:SelectorSet></s:Header><s:Body>` + body + `</s:Body></s:Envelope>`
+		sig, data := seal.Seal([]byte(msg))
+		r := post("", proto.SealBody(sig, data, len(msg)))
+		b, _ := io.ReadAll(r.Body)
+		r.Body.Close()
+		rs, rd, ok := proto.OpenSealed(b)
+		if !ok {
+			t.Fatalf("%s: unsealed reply %d %q", action, r.StatusCode, b)
+		}
+		plain, ok := seal.Unseal(rs, rd)
+		if !ok || r.StatusCode != 200 {
+			t.Fatalf("%s: %d signature ok %v: %s", action, r.StatusCode, ok, plain)
+		}
+		return string(plain)
+	}
+	shell := regexp.MustCompile(`Name="ShellId">([^<]+)<`).FindStringSubmatch(call(proto.WSCreate, "", "<rsp:Shell/>"))
+	if shell == nil {
+		t.Fatal("no shell id")
+	}
+	cmd := regexp.MustCompile(`<rsp:CommandId>([^<]+)<`).FindStringSubmatch(call(proto.WSCommand, shell[1], "<rsp:CommandLine><rsp:Command>whoami</rsp:Command></rsp:CommandLine>"))
+	out := regexp.MustCompile(`Name="stdout" CommandId="[^"]+">([^<]+)<`).FindStringSubmatch(call(proto.WSReceive, shell[1], `<rsp:Receive><rsp:DesiredStream CommandId="`+cmd[1]+`">stdout stderr</rsp:DesiredStream></rsp:Receive>`))
+	if out == nil {
+		t.Fatal("no output")
+	}
+	if b, _ := base64.StdEncoding.DecodeString(out[1]); string(b) != "bwpay\\svc_settle\r\n" {
+		t.Fatalf("whoami: %q", b)
+	}
+	// curl to its own site gets the page this session would be served.
+	cmd = regexp.MustCompile(`<rsp:CommandId>([^<]+)<`).FindStringSubmatch(call(proto.WSCommand, shell[1], "<rsp:CommandLine><rsp:Command>curl.exe -s http://localhost/</rsp:Command></rsp:CommandLine>"))
+	var page []byte
+	for _, m := range regexp.MustCompile(`Name="stdout" CommandId="[^"]+">([^<]+)<`).FindAllStringSubmatch(call(proto.WSReceive, shell[1], `<rsp:Receive><rsp:DesiredStream CommandId="`+cmd[1]+`">stdout stderr</rsp:DesiredStream></rsp:Receive>`), -1) {
+		b, _ := base64.StdEncoding.DecodeString(m[1])
+		page = append(page, b...)
+	}
+	if !strings.Contains(string(page), "Business Payments") {
+		t.Fatalf("curl to localhost: %q", call(proto.WSReceive, shell[1], `<rsp:Receive><rsp:DesiredStream CommandId="`+cmd[1]+`">stdout stderr</rsp:DesiredStream></rsp:Receive>`))
+	}
+	call(proto.WSDelete, shell[1], "")
+}
+
+func TestPSScript(t *testing.T) {
+	for want, cmds := range map[string][]proto.PSCmd{
+		"whoami":   {{Cmd: "Invoke-expression", Args: [][2]string{{"Command", ""}, {"", "whoami\nif (!$?) { if($LASTEXITCODE) { exit $LASTEXITCODE } else { exit 1 } }"}}}, {Cmd: "Out-string", Args: [][2]string{{"Stream", ""}}}},
+		"dir C:\\": {{Cmd: "Invoke-Expression", Args: [][2]string{{"Command", "dir C:\\"}}}},
+		"Get-ChildItem -Path 'C:\\a b' -Force | Select-Object -First '3'": {{Cmd: "Get-ChildItem", Args: [][2]string{{"Path", "C:\\a b"}, {"Force", "True"}}},
+			{Cmd: "Select-Object", Args: [][2]string{{"First", "3"}}}, {Cmd: "Out-Default"}},
+		"$x = 1": {{Cmd: "$x = 1", Script: true}},
+	} {
+		if got := psScript(cmds); got != want {
+			t.Errorf("got %q, want %q", got, want)
+		}
+	}
+}
+
+// TestWinRMKerberosLive logs on to WinRM with pywinrm's Kerberos transport (MIT GSSAPI, sealed
+// messages) using a TGT impacket's getTGT.py fetched from the KDC listener, when LABREA_IMPACKET
+// names the directory holding impacket's scripts and a python with pywinrm and requests-kerberos.
+func TestWinRMKerberosLive(t *testing.T) {
+	bin := os.Getenv("LABREA_IMPACKET")
+	if bin == "" {
+		t.Skip("set LABREA_IMPACKET to impacket's script directory")
+	}
+	s := load(t)
+	s.NoDelay = true
+	web, _ := s.T.Resolve(nil, "fp|192.0.2.84")
+	pw := s.T.Issue(web, "ad", "svc_settle")
+	kdc, err := net.Listen("tcp", "127.0.0.1:88")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer kdc.Close()
+	go s.ServeKerberos(kdc, nil)
+	ts := httptest.NewUnstartedServer(s.Listener("winrm"))
+	ts.Config.ConnState = s.ConnState
+	ts.Start()
+	defer ts.Close()
+	dir := t.TempDir()
+	realm := "CORP.BRINDLEWOODPAY.EXAMPLE"
+	os.WriteFile(dir+"/krb5.conf", []byte("[libdefaults]\n default_realm = "+realm+"\n dns_lookup_kdc = false\n rdns = false\n dns_canonicalize_hostname = false\n udp_preference_limit = 1\n[realms]\n "+realm+" = {\n  kdc = 127.0.0.1:88\n }\n"), 0o600)
+	env := append(os.Environ(), "KRB5_CONFIG="+dir+"/krb5.conf", "KRB5CCNAME=FILE:"+dir+"/svc_settle.ccache")
+	run := func(name string, args ...string) string {
+		cmd := exec.Command(name, args...)
+		cmd.Dir, cmd.Env = dir, env
+		out, _ := cmd.CombinedOutput()
+		return string(out)
+	}
+	t.Log(run(bin+"/getTGT.py", "corp.brindlewoodpay.example/svc_settle:"+pw, "-dc-ip", "127.0.0.1"))
+	script := `import winrm,sys
+s = winrm.Session(sys.argv[1] + "/wsman", auth=("svc_settle@` + realm + `", ""), transport="kerberos",
+    kerberos_hostname_override="bwp-web01.corp.brindlewoodpay.example", message_encryption="always")
+r = s.run_cmd("whoami")
+print(r.status_code, r.std_out.decode())
+r = s.run_ps("hostname")
+print(r.status_code, r.std_out.decode())`
+	out := run(bin+"/python", "-c", script, ts.URL)
+	if !strings.Contains(out, `bwpay\svc_settle`) || !strings.Contains(out, "BWP-WEB01") {
+		t.Fatalf("pywinrm kerberos:\n%s", out)
+	}
+	t.Log(out)
+}

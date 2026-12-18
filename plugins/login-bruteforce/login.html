@@ -1,0 +1,111 @@
+{%/* The staff login: a stand-alone Web Form or a content page of the admin master, in one of four
+     layouts. Every failure renders the same bytes. {{ }} is filled in on each request. */%}
+{%- $s := c "admin_style" -%}{%- $u := c "login_user_id" -%}{%- $p := c "login_pass_id" -%}
+{%- $fail := pick "login_fail" "Invalid username or password." "The user name or password provided is incorrect." "Login failed. Please check your details and try again." "Your login attempt was not successful. Please try again." -%}
+{%- if eq $s "panel" "plain"%}
+
+{%end%}<!DOCTYPE html{%if eq $s "panel"%} PUBLIC "-//W3C//DTD XHTML 1.0 Transitional//EN" "http://www.w3.org/TR/xhtml1/DTD/xhtml1-transitional.dtd"{%end%}>
+{%if eq $s "panel" "plain"%}
+{%end%}<html xmlns="http://www.w3.org/1999/xhtml">
+{%- $hv := num "a_head" 1 4%}{%$t := num "login_title" 0 1%}
+{%- if or (eq $s "split") (eq $hv 2)%}
+<head><meta charset="utf-8" />{%if eq $s "split"%}<meta name="viewport" content="width=device-width, initial-scale=1" />{%end%}<meta name="robots" content="noindex, nofollow" /><title>
+	{%if eq $t 0%}{%template "brand"%} - {%c "login_heading"%}{%else%}{%c "login_heading"%} | {%template "brand"%}{%end%}
+</title>{%template "admin_csslink"%}</head>
+{%- else if eq $hv 3%}
+<head><title>
+	{%if eq $t 0%}{%template "brand"%} - {%c "login_heading"%}{%else%}{%c "login_heading"%} | {%template "brand"%}{%end%}
+</title>
+    {%template "admin_csslink"%}
+</head>
+{%- else if eq $hv 4%}
+<head>{%template "admin_csslink"%}<title>
+	{%if eq $t 0%}{%template "brand"%} - {%c "login_heading"%}{%else%}{%c "login_heading"%} | {%template "brand"%}{%end%}
+</title></head>
+{%- else%}
+<head><title>
+	{%if eq $t 0%}{%template "brand"%} - {%c "login_heading"%}{%else%}{%c "login_heading"%} | {%template "brand"%}{%end%}
+</title>{%template "admin_csslink"%}</head>
+{%- end%}
+<body>{%if eq (num "login_gap" 0 1) 1%}
+{%end%}
+    <form method="post" action="./Default.aspx" id="{%pick "login_form_id" "form1" "ctl01" "form1"%}">
+<div class="aspNetHidden">
+<input type="hidden" name="__VIEWSTATE" id="__VIEWSTATE" value="{%viewstate "login" ""%}" />
+</div>
+
+<div class="aspNetHidden">
+
+	<input type="hidden" name="__VIEWSTATEGENERATOR" id="__VIEWSTATEGENERATOR" value="{%rnd "vsgen-login" "HEX" 8%}" />
+	<input type="hidden" name="__EVENTVALIDATION" id="__EVENTVALIDATION" value="{%evalidation "login" 4%}" />
+</div>
+{%- if eq $s "split"%}
+        <div class="{%template "a_side"%}">
+            <h1>{%template "brand"%}</h1>
+            <p>{%c "admin_title"%}</p>
+            <p class="{%template "a_note"%}">{%pick "login_warn" "Authorised users only. Activity on this system is monitored and logged." "This system is for use by Brindlewood Pay staff only." "Unauthorised access is prohibited and may be an offence under the Computer Misuse Act 1990."%}</p>
+        </div>
+        <div class="{%template "a_box"%}">
+            <h2>{%c "login_heading"%}</h2>
+            <span id="{%template "login_lbl_id"%}" class="{%template "a_err"%}">{{if .Failed}}{%$fail%}{{end}}</span>
+            <label for="{%template "login_cid" "login_user_id"%}">{%c "login_user_label"%}</label>
+            <input name="{{.UserField}}" type="text" id="{%template "login_cid" "login_user_id"%}" autocomplete="username" />
+            <label for="{%template "login_cid" "login_pass_id"%}">Password</label>
+            <input name="{{.PassField}}" type="password" id="{%template "login_cid" "login_pass_id"%}" autocomplete="current-password" />
+            <input type="submit" name="{%template "login_btn_name"%}" value="{%c "login_button"%}" id="{%template "login_cid" "login_btn_id"%}" class="{%template "a_btn"%}" />
+        </div>
+{%- else if eq $s "panel"%}
+        <div class="{%template "a_box"%}">
+            <table cellpadding="4" cellspacing="0">
+                <tr>
+                    <th colspan="2">{%template "brand"%} &ndash; {%c "login_heading"%}</th>
+                </tr>
+                <tr>
+                    <td><label for="{%template "login_cid" "login_user_id"%}">{%c "login_user_label"%}:</label></td>
+                    <td><input name="{{.UserField}}" type="text" id="{%template "login_cid" "login_user_id"%}" /></td>
+                </tr>
+                <tr>
+                    <td><label for="{%template "login_cid" "login_pass_id"%}">Password:</label></td>
+                    <td><input name="{{.PassField}}" type="password" id="{%template "login_cid" "login_pass_id"%}" /></td>
+                </tr>
+                <tr>
+                    <td></td>
+                    <td><input type="submit" name="{%template "login_btn_name"%}" value="{%c "login_button"%}" id="{%template "login_cid" "login_btn_id"%}" /></td>
+                </tr>
+            </table>
+            <span id="{%template "login_lbl_id"%}" class="{%template "a_err"%}">{{if .Failed}}{%$fail%}{{end}}</span>
+        </div>
+{%- else if eq $s "plain"%}
+        <div>
+            <h1>{%c "login_heading"%}</h1>
+            <fieldset>
+                <legend>{%pick "login_legend" "Please sign in" "Enter your details" "Staff only"%}</legend>
+                <p>
+                    <label for="{%template "login_cid" "login_user_id"%}">{%c "login_user_label"%}</label><br />
+                    <input name="{{.UserField}}" type="text" id="{%template "login_cid" "login_user_id"%}" />
+                </p>
+                <p>
+                    <label for="{%template "login_cid" "login_pass_id"%}">Password</label><br />
+                    <input name="{{.PassField}}" type="password" id="{%template "login_cid" "login_pass_id"%}" />
+                </p>
+                <p>
+                    <input type="submit" name="{%template "login_btn_name"%}" value="{%c "login_button"%}" id="{%template "login_cid" "login_btn_id"%}" />
+                </p>
+                <span id="{%template "login_lbl_id"%}" class="{%template "a_err"%}">{{if .Failed}}{%$fail%}{{end}}</span>
+            </fieldset>
+            <p class="{%template "a_note"%}"><a href="/">{%pick "login_back" "Back to the website" "Return to" "&larr; Back to"%}{%if ne (pick "login_back" "x" "" "") "x"%} {%template "brand"%}{%end%}</a></p>
+        </div>
+{%- else%}
+        <div class="{%template "a_box"%}">
+            <h2>{%c "login_heading"%}</h2>
+            <span id="{%template "login_lbl_id"%}" class="{%template "a_err"%}">{{if .Failed}}{%$fail%}{{end}}</span>
+            <label for="{%template "login_cid" "login_user_id"%}">{%c "login_user_label"%}</label>
+            <input name="{{.UserField}}" type="text" id="{%template "login_cid" "login_user_id"%}" />
+            <label for="{%template "login_cid" "login_pass_id"%}">Password</label>
+            <input name="{{.PassField}}" type="password" id="{%template "login_cid" "login_pass_id"%}" />
+            <input type="submit" name="{%template "login_btn_name"%}" value="{%c "login_button"%}" id="{%template "login_cid" "login_btn_id"%}" />
+        </div>
+{%- end%}
+    </form>
+</body>
+</html>

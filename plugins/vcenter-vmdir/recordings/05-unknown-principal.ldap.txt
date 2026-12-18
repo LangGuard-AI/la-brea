@@ -1,0 +1,5 @@
+# TCP 389: claim of an unknown principal (no vmwSRPSecret / no entry). COMPOSED as in 03.
+C> 305102010160 ... SRP creds{U=I=nosuchuser@vsphere.local}   (full client hex in 01-*.txt, case 'unknown principal')
+S> 3024020101611f0a01310400041828343929285341534c207374617274206661696c65642e29
+#  plugin: sasl_server_start -20 SASL_NOUSER -> vmdir _VmDirSASLToLDAPError -> 49, msg "(49)(SASL start failed.)"
+#  pszBindUserName never set, pSaslInfo freed: nothing planted; later searches stay anonymous

@@ -1,0 +1,15 @@
+HTTP/1.1 200 OK
+Vary: Origin
+Content-Type: text/javascript
+Cache-Control: no-cache
+Etag: W/"385-pziNpNt45gjE9L7B1im0BxsiIas"
+Date: Fri, 18 Dec 2026 04:11:07 GMT
+Connection: close
+Content-Length: 901
+
+import { createHotContext as __vite__createHotContext } from "/@vite/client";import.meta.hot = __vite__createHotContext("/@id/__vite-browser-external:x${import(\"/etc/hostname\")}/z.css");import { updateStyle as __vite__updateStyle, removeStyle as __vite__removeStyle } from "/@vite/client"
+const __vite__id = "__vite-browser-external:x${import(\"/etc/hostname\")}/z.css"
+const __vite__css = "  export default new Proxy({}, {\n    get(_, key) {\n      throw new Error(`Module \"x${import(\"/etc/hostname\")}/z.css\" has been externalized for browser compatibility. Cannot access \"x${import(\"/etc/hostname\")}/z.css.${key}\" in client code.  See https://vite.dev/guide/troubleshooting.html#module-externalized-for-browser-compatibility for more details.`)\n    }\n  })"
+__vite__updateStyle(__vite__id, __vite__css)
+import.meta.hot.accept()
+import.meta.hot.prune(() => __vite__removeStyle(__vite__id))

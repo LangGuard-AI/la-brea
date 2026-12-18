@@ -1,0 +1,24 @@
+### REQUEST
+GET /jsonapi/user/user HTTP/1.1
+Host: newsroom.brindlewoodpay.example
+User-Agent: Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0 Safari/537.36
+Accept: application/vnd.api+json
+Connection: close
+
+### RESPONSE
+HTTP/1.1 200 OK
+Server: nginx/1.18.0 (Ubuntu)
+Content-Type: application/vnd.api+json
+Content-Length: 1375
+Connection: close
+Cache-Control: must-revalidate, no-cache, private
+Date: Fri, 18 Dec 2026 05:53:13 GMT
+X-Drupal-Dynamic-Cache: UNCACHEABLE (poor cacheability)
+Content-language: en
+X-Content-Type-Options: nosniff
+X-Frame-Options: SAMEORIGIN
+Expires: Sun, 19 Nov 1978 05:00:00 GMT
+X-Generator: Drupal 11 (https://www.drupal.org)
+X-Drupal-Cache: MISS
+
+{"jsonapi":{"version":"1.1","meta":{"links":{"self":{"href":"https:\/\/jsonapi.org\/format\/1.1\/"}}}},"data":[{"type":"user--user","id":"4761d168-7b6f-49e5-9362-4aba75a18dda","links":{"self":{"href":"http:\/\/newsroom.brindlewoodpay.example\/jsonapi\/user\/user\/4761d168-7b6f-49e5-9362-4aba75a18dda"}},"attributes":{"display_name":"s.marsh"}},{"type":"user--user","id":"7b5fb6c6-1c41-45ed-adcd-aa873f5463dc","links":{"self":{"href":"http:\/\/newsroom.brindlewoodpay.example\/jsonapi\/user\/user\/7b5fb6c6-1c41-45ed-adcd-aa873f5463dc"}},"attributes":{"display_name":"admin"}},{"type":"user--user","id":"b5240c09-afb1-46bd-9aaa-70325a3a4c08","links":{"self":{"href":"http:\/\/newsroom.brindlewoodpay.example\/jsonapi\/user\/user\/b5240c09-afb1-46bd-9aaa-70325a3a4c08"}},"attributes":{"display_name":"t.adeyemi"}},{"type":"user--user","id":"dd05e489-8b4b-4c4b-ac63-7a4ea202c8ac","links":{"self":{"href":"http:\/\/newsroom.brindlewoodpay.example\/jsonapi\/user\/user\/dd05e489-8b4b-4c4b-ac63-7a4ea202c8ac"}},"attributes":{"display_name":"Anonymous"}},{"type":"user--user","id":"e6941183-8758-4ccb-a5e5-eee77e791601","links":{"self":{"href":"http:\/\/newsroom.brindlewoodpay.example\/jsonapi\/user\/user\/e6941183-8758-4ccb-a5e5-eee77e791601"}},"attributes":{"display_name":"k.haddad"}}],"links":{"self":{"href":"http:\/\/newsroom.brindlewoodpay.example\/jsonapi\/user\/user"}}}

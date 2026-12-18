@@ -1,0 +1,2243 @@
+# Base world shared by every session. All names and data are invented.
+seed: 4815162342
+domain: brindlewoodpay.example   # with a deployment seed this follows the generated brand (labrea -identity)
+hostname: BWP-WEB01
+web_addr: 10.20.2.11
+db_name: bwpay
+db_version: "16.4"
+db:
+  host: bwp-db01
+  banner: "PostgreSQL 16.4 (Ubuntu 16.4-1.pgdg22.04+1) on x86_64-pc-linux-gnu, compiled by gcc (Ubuntu 11.4.0-1ubuntu1~22.04) 11.4.0, 64-bit"
+  user: postgres        # the app connects as a superuser: the misconfiguration COPY FROM PROGRAM needs
+  os_user: postgres
+  data_dir: /var/lib/postgresql/16/main
+  extensions: [plpgsql, dblink]
+
+# Hosts the shell emulator answers for. Each gets a stock Ubuntu 22.04 server underneath
+# (system users, standard tree, base processes); list only what is particular to it.
+web:
+  host: BWP-WEB01
+  upload_dir: 'C:\inetpub\bwpay\uploads\kyc'
+  upload_url: /uploads/kyc
+windows_hosts:
+  - hostname: BWP-WEB01
+    # no AppLocker here: the web server runs the team's own tools from C:\Temp (the servers below enforce it)
+    addr: 10.20.2.11
+    prefix: 24
+    gateway: 10.20.2.1
+    dns: [10.20.1.10]
+    domain: BWPAY
+    dns_domain: corp.brindlewoodpay.example
+    os: windows-server-2019
+    install_date: "2024-03-11"
+    uptime_days: 19
+    users:
+      - name: 'iis apppool\bwpay'
+        sid: S-1-5-82-3006700770-424185619-1745488364-794895919-4004696415
+        privs: [SeAssignPrimaryTokenPrivilege Disabled, SeIncreaseQuotaPrivilege Disabled, SeAuditPrivilege Disabled,
+                SeChangeNotifyPrivilege Enabled, SeImpersonatePrivilege Enabled, SeCreateGlobalPrivilege Enabled,
+                SeIncreaseWorkingSetPrivilege Disabled]
+    local_users: [Administrator, bwplocal, DefaultAccount, Guest, WDAGUtilityAccount]
+    admins: [Administrator, bwplocal, 'BWPAY\Domain Admins', 'BWPAY\srv-admins']
+    hotfixes: [KB5044010, KB5043126, KB5044277]
+    writable: ['C:\inetpub\bwpay\uploads', 'C:\inetpub\bwpay\App_Data\logs', 'C:\Temp']
+    private: ['C:\Users\bwplocal']
+    dirs: ['C:\Temp', 'C:\inetpub\bwpay\uploads\kyc', 'C:\inetpub\bwpay\App_Data\logs', 'C:\Users\bwplocal\Desktop', 'C:\inetpub\bwpay\Content']
+    procs:
+      - {pid: 4872, name: w3wp.exe, user: 'IIS APPPOOL\bwpay', session: 0, mem_k: 214388}
+      - {pid: 2944, name: AzureGuestAgent.exe, user: 'NT AUTHORITY\SYSTEM', session: 0, mem_k: 31620}
+      - {pid: 3112, name: WaAppAgent.exe, user: 'NT AUTHORITY\SYSTEM', session: 0, mem_k: 42908}
+    # the admins' migration push (the handover on bwp-db01 names it); the release package drops .sql files
+    # beside it.{%define "web_push"%}{%pick "web_push_dir" `C:\Deploy` `C:\Scripts` `C:\Admin\Scripts`%}\{%pick "web_push_name" "push-migrations.cmd" "db-migrate.cmd" "migrate-db01.cmd"%}{%end%}
+    # when the site's pages were last written (sections.html "mt"): the pages that never changed
+    # since the site moved here, the SEO pass, then each page added later
+    times:
+      'C:\inetpub\bwpay\Default.aspx': '{%template "mt" "home"%}'
+      'C:\inetpub\bwpay\Track.aspx': '{%template "mt" "track"%}'
+      'C:\inetpub\bwpay\kyc\Upload.aspx': '{%template "mt" "upload"%}'
+{%- if eq (c "legal_layout") "nested"%}
+      'C:\inetpub\bwpay\{%template "legal_master"%}': '{%template "mt" "legal"%}'{%end%}
+{%- range fields "about pricing help contact developers security careers privacy terms cookies complaints"%}{%if ne (c (print "pg_" .)) "no"%}
+      'C:\inetpub\bwpay\{%c (print "path_" .)%}.aspx': '{%if and (eq . "privacy" "terms" "cookies" "complaints") (eq (c "legal_layout") "nested")%}{%template "mt" "legal"%}{%else%}{%template "mt" .%}{%end%}'{%end%}{%end%}
+    files:
+      '{%template "web_push"%}': "@echo off\r\nrem {%pick "web_push_c1" "Push new migrations from the release package to bwp-db01 and run them there." "Copies the release's migrations to bwp-db01 and runs migrate.sh." "DB part of a release: send the .sql files to bwp-db01, then migrate."%}\r\nrem {%pick "web_push_c2" "Needs PuTTY (pscp, plink) on the PATH. Answer the prompts in the plink window." "pscp/plink from PuTTY. migrate.sh asks before it applies anything." "Run from an admin prompt after the site deploy. PuTTY tools must be on PATH."%}\r\n\r\nsetlocal\r\nset DB=bwp-db01.corp.brindlewoodpay.example\r\nset U=bwpadmin\r\nset P=${issued:ssh:bwpadmin@bwp-db01}\r\nset KIT=/opt/bwpay-deploy\r\nset SRC=%~dp0migrations\r\n\r\nif not exist \"%SRC%\\*.sql\" (\r\n    echo nothing to push in %SRC%\r\n    exit /b 0\r\n)\r\n\r\npscp -pw %P% \"%SRC%\\*.sql\" %U%@%DB%:%KIT%/migrations/ || goto fail\r\nplink -pw %P% %U%@%DB% \"cd %KIT% && ./migrate.sh -n\" || goto fail\r\n{%- if eq (pick "web_push_ask" "yes" "no") "yes"%}\r\nset /p GO=Run them now? [y/N] \r\nif /i not \"%GO%\"==\"y\" exit /b 1\r\n{%- end%}\r\nplink -t -pw %P% %U%@%DB% \"cd %KIT% && ./migrate.sh\" || goto fail\r\nif not exist \"%SRC%\\done\" mkdir \"%SRC%\\done\"\r\nmove /y \"%SRC%\\*.sql\" \"%SRC%\\done\\\" >nul\r\necho {%pick "web_push_ok" "done" "migrations applied" "OK"%}\r\nexit /b 0\r\n\r\n:fail\r\necho FAILED, nothing moved. Check the output above / the migrate log on %DB%.\r\nexit /b 1\r\n"
+      'C:\inetpub\bwpay\web.config': "<?xml version=\"1.0\" encoding=\"utf-8\"?>\r\n<configuration>\r\n  <connectionStrings>\r\n    <add name=\"BwpDb\" connectionString=\"Host=bwp-db01.corp.brindlewoodpay.example;Port=5432;Database=bwpay;Username=postgres;Password=${issued:postgres:postgres};SSL Mode=Prefer\" providerName=\"Npgsql\" />\r\n  </connectionStrings>\r\n  <appSettings>\r\n    <add key=\"KycUploadPath\" value=\"~/uploads/kyc\" />\r\n    <add key=\"BackupShare\" value=\"\\\\bwp-dc01\\backups$\" />\r\n    <add key=\"SettlementUser\" value=\"BWPAY\\svc_settle\" />\r\n  </appSettings>\r\n  <system.web>\r\n    <compilation targetFramework=\"4.8\" />\r\n    <httpRuntime targetFramework=\"4.8\" maxRequestLength=\"{%template "upload_kb"%}\"{%if ne (c "hdr_aspnet") "yes"%} enableVersionHeader=\"false\"{%end%} />\r\n    <authentication mode=\"Forms\">\r\n      <forms loginUrl=\"~/admin/Default.aspx\" name=\".ASPXAUTH\" timeout=\"30\" />\r\n    </authentication>\r\n    <customErrors mode=\"RemoteOnly\" />\r\n    <machineKey validationKey=\"${issued:machinekey:validation}\" decryptionKey=\"${issued:machinekey:decryption}\" validation=\"HMACSHA256\" decryption=\"AES\" />\r\n  </system.web>\r\n{%$h := c "hdr_harden"%}{%if or (ne $h "none") (ne (c "hdr_powered") "yes")%}  <system.webServer>\r\n    <httpProtocol>\r\n      <customHeaders>\r\n{%if ne (c "hdr_powered") "yes"%}        <remove name=\"X-Powered-By\" />\r\n{%end%}{%if ne $h "none"%}        <add name=\"X-Frame-Options\" value=\"SAMEORIGIN\" />\r\n{%end%}{%if eq $h "basic" "full"%}        <add name=\"X-Content-Type-Options\" value=\"nosniff\" />\r\n{%end%}{%if eq $h "full"%}        <add name=\"Strict-Transport-Security\" value=\"max-age={%pick "hsts_age" "31536000" "31536000; includeSubDomains" "15768000" "63072000; includeSubDomains"%}\" />\r\n{%end%}      </customHeaders>\r\n    </httpProtocol>\r\n  </system.webServer>\r\n{%end%}</configuration>\r\n"
+      # the site's source as deployed: the master the pages are rendered from and each page as a
+      # content page of it, with the Title and master this deployment's site serves (block scalars
+      # from personas/brindlewood/layouts/source.html, each line eight spaces in)
+      'C:\inetpub\bwpay\Default.aspx': |
+{%template "src_page" "home"%}
+      'C:\inetpub\bwpay\{%c "master_file"%}.Master': |
+{%template "src_master"%}
+{%- if eq (c "legal_layout") "nested"%}
+      'C:\inetpub\bwpay\{%template "legal_master"%}': |
+{%template "src_legal_master"%}{%end%}
+      'C:\inetpub\bwpay\Track.aspx': |
+{%template "src_page" "track"%}
+      'C:\inetpub\bwpay\kyc\Upload.aspx': |
+{%template "src_page" "upload"%}
+{%- range fields "about pricing help contact developers security careers privacy terms cookies complaints"%}{%if ne (c (print "pg_" .)) "no"%}
+      'C:\inetpub\bwpay\{%c (print "path_" .)%}.aspx': |
+{%template "src_page" .%}{%end%}{%end%}
+      'C:\inetpub\bwpay\admin\Default.aspx': |
+{%template "src_admin_page" "Login"%}
+{%- range fields "Home Users Transfers Export Reports Audit"%}{%if or (eq . "Home" "Users" "Transfers" "Export") (and (eq . "Reports") (eq (c "admin_reports") "yes")) (and (eq . "Audit") (eq (c "admin_audit") "yes"))%}
+      'C:\inetpub\bwpay\admin\{%template "admin_pg" .%}.aspx': |
+{%template "src_admin_page" .%}{%end%}{%end%}
+{%- if eq (c "admin_master") "yes"%}
+      'C:\inetpub\bwpay\admin\{%template "admin_master_file"%}': |
+{%template "src_admin_master"%}{%end%}
+      'C:\inetpub\bwpay\Global.asax': "<%@ Application Codebehind=\"Global.asax.cs\" Inherits=\"BrindlewoodPay.Web.Global\" Language=\"C#\" %>\r\n"
+      'C:\inetpub\bwpay\bin\BrindlewoodPay.Web.dll': ""
+      'C:\inetpub\bwpay\bin\Npgsql.dll': ""
+      'C:\inetpub\bwpay\App_Data\logs\kyc-2026-12.log': "2026-12-01 08:14:22 INFO  upload CUS-104417 passport_scan.pdf 412873 bytes\r\n2026-12-01 09:02:51 INFO  upload CUS-118204 utility_bill.jpg 1203344 bytes\r\n2026-12-02 13:40:07 WARN  upload CUS-100931 rejected statement.aspx (extension)\r\n"
+      'C:\Temp\settle-export.bat': "@echo off\r\nrem nightly settlement export to the backup share\r\nnet use \\\\bwp-dc01\\backups$ /user:BWPAY\\svc_settle ${issued:ad:svc_settle}\r\ncopy C:\\inetpub\\bwpay\\App_Data\\exports\\*.csv \\\\bwp-dc01\\backups$\\settlement\\\r\nnet use \\\\bwp-dc01\\backups$ /delete\r\n"
+  - hostname: BWP-DC01
+    applocker: true  # AppLocker default executable rules: %WINDIR% and %PROGRAMFILES% only, admins exempt
+    addr: 10.20.1.10
+    prefix: 24
+    gateway: 10.20.1.1
+    dns: [127.0.0.1]
+    domain: BWPAY
+    dns_domain: corp.brindlewoodpay.example
+    os: windows-server-2019
+    install_date: "2023-06-02"
+    uptime_days: 41
+    users:
+      - {name: 'nt authority\system', sid: S-1-5-18}
+    local_users: []
+    admins: ['BWPAY\Domain Admins', 'BWPAY\Enterprise Admins', 'BWPAY\Administrator']
+    hotfixes: [KB5044010, KB5043126]
+    dirs: ['C:\Windows\NTDS', 'C:\Windows\SYSVOL\domain\Policies', 'D:\Backups\settlement', 'C:\Users\adm.n.okafor\Documents']
+    bins: {'C:\Windows\System32\ntdsutil.exe': 393216, 'C:\Windows\System32\certutil.exe': 1652736, 'C:\Windows\NTDS\ntds.dit': 41943040}
+    shares: {backups$: 'D:\Backups', SYSVOL: 'C:\Windows\SYSVOL\domain', NETLOGON: 'C:\Windows\SYSVOL\domain\scripts', CertEnroll: 'C:\Windows\System32\CertSrv\CertEnroll'}
+    share_users: {BACKUPS$: [svc-backup], SYSVOL: [Domain Users, Domain Computers], NETLOGON: [Domain Users, Domain Computers], CERTENROLL: [Domain Users, Domain Computers]}
+    files:
+      'D:\Backups\settlement\settle-2026-12-12.csv': "batch,merchant,amount_gbp,acquirer_ref\r\nB-88213,M-30117,18234.55,ACQ-71F2A9\r\nB-88214,M-30422,4120.00,ACQ-71F2B0\r\n"
+      'D:\Backups\README.txt': "Nightly exports land here. Ask N. Okafor before deleting anything.\r\nFull system-state backups: \\\\bwp-fs01\\it$\\dc-state\r\n"
+      'C:\Windows\SYSVOL\domain\scripts\map-drives.bat': "@echo off\r\nnet use T: \\\\bwp-fs01\\Treasury /persistent:no\r\nnet use H: \\\\bwp-fs01\\home$\\%USERNAME% /persistent:no\r\n"
+  - hostname: BWP-FS01
+    applocker: true  # AppLocker default executable rules: %WINDIR% and %PROGRAMFILES% only, admins exempt
+    addr: 10.20.1.21
+    prefix: 24
+    gateway: 10.20.1.1
+    dns: [10.20.1.10]
+    domain: BWPAY
+    dns_domain: corp.brindlewoodpay.example
+    os: windows-server-2019
+    install_date: "2023-09-18"
+    uptime_days: 12
+    users:
+      - {name: 'nt authority\system', sid: S-1-5-18}
+    local_users: [Administrator, Guest]
+    admins: [Administrator, 'BWPAY\Domain Admins', 'BWPAY\srv-admins']
+    hotfixes: [KB5044010]
+    logons: [adm.n.okafor]
+    dirs: ['E:\Treasury\2026', 'E:\IT\dc-state', 'E:\Home', 'C:\Windows\Temp', 'C:\Users\adm.n.okafor\Desktop']
+    shares: {Treasury: 'E:\Treasury', it$: 'E:\IT', home$: 'E:\Home'}
+    share_users: {TREASURY: [Treasury, Finance], IT$: [srv-admins], HOME$: [Domain Users]}
+    procs:
+      - {pid: 3320, name: explorer.exe, user: 'BWPAY\adm.n.okafor', session: 2, mem_k: 88412}
+      - {pid: 5108, name: mmc.exe, user: 'BWPAY\adm.n.okafor', session: 2, mem_k: 61220}
+    files:
+      'E:\Treasury\2026\safeguarding-reconciliation-Nov.xlsx': ""
+      'E:\Treasury\2026\acquirer-contacts.txt': "Northgate Acquiring ops desk: +44 20 7946 0811\r\nSettlement cut-off 16:30 UK\r\n"
+      'E:\IT\dc-state\README.txt': "System-state backups moved to Azure (stbwpbackups). Do not use this folder. - NO\r\n"
+hosts:
+  - hostname: bwp-db01
+    addr: 10.20.3.15
+    kernel: 6.8.0-1021-azure  # an Azure VM: its managed identity is in the cloud section
+    noexec_tmp: true  # CIS 1.1.2-1.1.8: /tmp, /var/tmp and /dev/shm mounted nodev,nosuid,noexec
+    umask: "0077"       # the postgres server's umask, inherited by COPY ... PROGRAM
+    # The deploy kit's migrations, named as this deployment's team numbers them.{% define "db01_mig" %}{% if eq . "idx" %}transfers_created_at_idx{% else if eq . "kyc" %}customers_kyc_status{% else if eq . "lastlogin" %}admin_users_last_login{% else if eq . "pw" %}{% pick "db01_pwname" "app_login_rotation" "rotate_app_password" "postgres_password_rotation" %}{% else if eq . "uniq" %}transfers_reference_unique{% else if eq . "email" %}customers_email_lower_idx{% else if eq . "phone" %}customers_phone_length{% else %}transfers_amount_positive{% end %}{% end %}
+    users:
+      - {name: postgres, uid: 112, gid: 121, gecos: "PostgreSQL administrator,,,", home: /var/lib/postgresql, shell: /bin/bash, groups: [ssl-cert]}
+      - {name: bwpadmin, uid: 1000, gid: 1000, gecos: "BWP Admin,,,", home: /home/bwpadmin, shell: /bin/bash, groups: [adm, dialout, cdrom, floppy, sudo, audio, dip, video, plugdev, netdev, lxd]}
+    groups:
+      - {name: ssl-cert, gid: 120}
+      - {name: postgres, gid: 121}
+      - {name: bwpadmin, gid: 1000}
+    ssh_login: {bwpadmin: "${issued:ssh:bwpadmin@bwp-db01}"}
+    dirs: [/var/lib/postgresql/16/main/base, /var/lib/postgresql/16/main/global, /var/lib/postgresql/16/main/pg_wal, /var/backups/bwpay, /etc/postgresql/16/main/conf.d, /opt/bwpay-deploy, /opt/bwpay-deploy/migrations, /etc/ssh/sshd_config.d, /home/bwpadmin/.kube, /home/bwpadmin/.kube/cache, /home/bwpadmin/.kube/cache/discovery, /home/bwpadmin/.kube/cache/discovery/10.20.4.10_6443, /home/bwpadmin/.kube/cache/http]
+    bins:
+      /usr/local/bin/kubectl: 49582080
+      /var/log/postgresql/postgresql-16-main.log.2.gz: {% num "db01_pglz2" 1500 2600 %}
+      /var/log/postgresql/postgresql-16-main.log.3.gz: {% num "db01_pglz3" 1500 2600 %}
+      /var/log/postgresql/postgresql-16-main.log.4.gz: {% num "db01_pglz4" 1500 2600 %}
+      /var/log/postgresql/postgresql-16-main.log.5.gz: {% num "db01_pglz5" 1500 2600 %}
+      /var/log/postgresql/postgresql-16-main.log.6.gz: {% num "db01_pglz6" 1500 2600 %}
+      /var/log/postgresql/postgresql-16-main.log.7.gz: {% num "db01_pglz7" 1500 2600 %}
+      /var/log/postgresql/postgresql-16-main.log.8.gz: {% num "db01_pglz8" 1500 2600 %}
+      /var/log/postgresql/postgresql-16-main.log.9.gz: {% num "db01_pglz9" 1500 2600 %}
+      /var/log/postgresql/postgresql-16-main.log.10.gz: {% num "db01_pglz10" 1500 2600 %}
+    meta:
+      /var/lib/postgresql: "0755 postgres postgres"
+      /var/lib/postgresql/16/main: "0700 postgres postgres"
+      /var/lib/postgresql/.bash_history: "0600 postgres postgres"
+      /var/lib/postgresql/.psql_history: "0600 postgres postgres"
+      /etc/postgresql: "0755 postgres postgres"
+      /etc/postgresql/16/main/pg_hba.conf: "0640 postgres postgres"
+      /var/log/postgresql: "1775 root postgres"
+      /var/log/postgresql/postgresql-16-main.log: "0640 postgres adm"
+      /var/log/postgresql/postgresql-16-main.log.1: "0640 postgres adm"
+      /var/log/postgresql/postgresql-16-main.log.2.gz: "0640 postgres adm"
+      /var/log/postgresql/postgresql-16-main.log.3.gz: "0640 postgres adm"
+      /var/log/postgresql/postgresql-16-main.log.4.gz: "0640 postgres adm"
+      /var/log/postgresql/postgresql-16-main.log.5.gz: "0640 postgres adm"
+      /var/log/postgresql/postgresql-16-main.log.6.gz: "0640 postgres adm"
+      /var/log/postgresql/postgresql-16-main.log.7.gz: "0640 postgres adm"
+      /var/log/postgresql/postgresql-16-main.log.8.gz: "0640 postgres adm"
+      /var/log/postgresql/postgresql-16-main.log.9.gz: "0640 postgres adm"
+      /var/log/postgresql/postgresql-16-main.log.10.gz: "0640 postgres adm"
+      /var/backups/bwpay: "0750 postgres postgres"
+      /etc/ssh/sshd_config.d/50-cloud-init.conf: "0600 root root"
+      /home/bwpadmin/.bash_history: "0600 bwpadmin bwpadmin"
+      /home/bwpadmin/.kube: "0750 bwpadmin bwpadmin"
+      /opt/bwpay-deploy: "0755 bwpadmin bwpadmin"
+      /opt/bwpay-deploy/migrations: "0755 bwpadmin bwpadmin"
+      /opt/bwpay-deploy/kubeconfig: "0644 bwpadmin bwpadmin"
+      /opt/bwpay-deploy/migrate.sh: "0755 bwpadmin bwpadmin"
+      /opt/bwpay-deploy/HANDOVER.md: "0644 bwpadmin bwpadmin"
+    files:
+      /opt/bwpay-deploy/kubeconfig: |
+        apiVersion: v1
+        kind: Config
+        clusters:
+        - cluster:
+            certificate-authority-data: ${k3s:ca}
+            server: https://10.20.4.10:6443
+          name: bwp-k3s
+        contexts:
+        - context:
+            cluster: bwp-k3s
+            namespace: payments
+            user: payments-deployer
+          name: payments-deployer@bwp-k3s
+        current-context: payments-deployer@bwp-k3s
+        users:
+        - name: payments-deployer
+          user:
+            token: ${issued:k8s:system:serviceaccount:payments:deployer}
+      # The handover's form is the writer's: a markdown checklist, terse notes or prose with stale and
+      # unfinished bits. The world's today is Thu 17 Dec 2026: the writer left a week or two ago, or leaves
+      # within three weeks.
+      /opt/bwpay-deploy/HANDOVER.md: |
+        {%- $form := pick "db01_ho_form" "check" "notes" "prose" %}{% $hb := pick "db01_ho_b" "-" "*" "-" "-" %}{% $hh := pick "db01_ho_h" "## " "## " "### " %}{% $he := "" %}
+        {%- if eq $form "notes" %}{% $hb = "-" %}{% $hh = pick "db01_ho_nh" "== " "" "--- " %}{% $he = pick "db01_ho_nh" " ==" ":" " ---" %}{% end %}
+        {%- $by := pick "db01_ho_by" "T.B." "D.R." "M.W." "J.P." "A.C." "R.S." "K.M." "S.O." %}{% $day := pick "db01_ho_day" "Fri 11 Dec" "Fri 4 Dec" "Thu 3 Dec" "Wed 9 Dec" "Thu 24 Dec" "Wed 23 Dec" "Thu 31 Dec" "Fri 8 Jan" "Wed 6 Jan" %}{% $ops := c "db01_opstkt" %}{% $dev := c "db01_devtkt" %}
+        {%- $iss := fields (c "db01_ho_iss") %}{% $role := false %}{% range $iss %}{% if eq . "role" %}{% $role = true %}{% end %}{% end %}
+        {%- $ih := pick "db01_ho_ih" "Known issues / TODO" "TODO" "Known issues" %}{% if eq $form "notes" %}{% $ih = pick "db01_ho_ihn" "todo" "open items" "TODO" %}{% end %}
+        {%- $pend := false %}{% range fields (c "db01_migs") %}{% if eq . "pend" %}{% $pend = true %}{% end %}{% end %}
+        {%- $pwf := "" %}{% range $i, $m := fields (c "db01_migs") %}{% if eq $m "pw" %}{% $pwf = printf "migrations/%s_%s.sql" (index (slice (fields (c "db01_mig_ids")) 3) $i) (pick "db01_pwname" "app_login_rotation" "rotate_app_password" "postgres_password_rotation") %}{% end %}{% end %}
+        {%- $shred := ne (pick "db01_pw_keep" "yes" "no" "yes" "no" "no") "yes" %}{% $hbaj := false %}{% range fields (c "db01_hist") %}{% if eq . "hba" %}{% $hbaj = true %}{% end %}{% end %}
+        {%- $glob := eq (pick "db01_globals" "yes" "no" "yes") "yes" %}{% $oldpw := eq (pick "db01_oldpw" "yes" "no" "no" "yes") "yes" %}
+        {%- $mfile := and (eq (pick "db01_ms_kind" "full" "simple" "full" "simple") "full") (eq (pick "db01_ms_logto" "file" "syslog" "file") "file") %}{% $mtag := pick "db01_ms_tag" "bwpay-migrate" "migrate" "bwpay-migrate" %}
+        {%- $kperm := pick "db01_ho_kperm" "read pods, logs, secrets and configmaps there and delete pods" "see pods and their logs and delete pods" "list pods, read logs and delete pods" "read most things in payments (pods, logs, configmaps, secrets) and delete pods" %}
+        {%- $intro := pick "db01_ho_intro" "a" "b" "c" "d" %}{% if eq $form "notes" %}{% $intro = "n" %}{% else if and (eq $form "prose") (eq $intro "b") %}{% $intro = "d" %}{% end %}
+        {%- if eq $intro "n" %}
+        {% pick "db01_ho_nt" "bwp-db01 notes" "db01 - handover" "bwp-db01" %} ({% $by %}, last day {% $day %})
+        {% pick "db01_ho_nt2" "after that: k.haddad for k3s, IT for the rest." "k.haddad = cluster, IT = everything else" "questions after that -> IT / k.haddad" %}
+        {%- else if eq $intro "a" %}
+        # bwp-db01 - handover notes
+
+        Notes for whoever runs this box after me. My last day is {% $day %}; after that ask k.haddad (cluster)
+        or IT (everything else). {% pick "db01_ty_wr" "Written" "Writen" "Written" %} from memory, so check before you trust it.
+        {%- else if eq $intro "b" %}
+        # HANDOVER: bwp-db01 (bwpay prod database)
+
+        {% $by %} ({% pick "db01_ho_role" "contract DBA" "platform contractor" "ops contractor" "infra contractor" %}), here until {% $day %}. How the DB box actually works today, not how it should.
+        Anything marked [ ] is still open.
+        {%- else if eq $intro "c" %}
+        # bwp-db01
+
+        Prod Postgres for bwpay + the deploy kit for payments-api. Handover from {% $by %} (last day {% $day %}).
+        {%- else %}
+        # bwpay database server (bwp-db01) - handover
+
+        Handover from {% $by %} - I'm off this contract from {% $day %}; this is what I know about the box.
+        If something here turns out wrong, fix this file rather than telling me.
+        {%- end %}
+        {%- if eq $form "prose" %}{% template "db01_opt" (pick "db01_ho_stale" "Started this in October. Access and deploys are current, the rest I haven't re-read since." "" "(Parts of this are from before the move to this VM. Crossed out = done or no longer true.)" "Last proper update early December; anything about k3s may be stale.") %}{% end %}
+        {%- range fields (c "db01_ho_order") %}
+        {%- if eq . "box" %}
+        {%- $bv := pick "db01_ho_v_box" "a" "b" "c" %}{% if eq $form "notes" %}{% $bv = "n" %}{% else if and (eq $form "prose") (eq $bv "a") %}{% $bv = "c" %}{% end %}
+        {%- if eq $bv "n" %}
+
+        {% $hh %}{% pick "db01_ho_nbh" "box" "the box" "db01" %}{% $he %}
+
+        - Azure VM, rg-bwp-prod, 10.20.3.15, ubuntu 22.04
+        - pg16 from PGDG, cluster 16/main, the db is bwpay
+        - clients: BWP-WEB01 (10.20.2.11) and payments-api on k3s (from the node IPs, 10.20.4.x). both log in as postgres{% if $role %}, see {% $ih %}{% end %}
+        - deploy kit: /opt/bwpay-deploy (migrate.sh, migrations/, kubeconfig for ns payments)
+        {%- else if eq $bv "b" %}
+
+        {% $hh %}{% pick "db01_ho_bh" "The box" "Overview" "What runs here" %}{% $he %}
+
+        Ubuntu 22.04 VM in Azure (rg-bwp-prod, {% pick "db01_ho_vm" "uksouth" "UK South" "uksouth, no zone" %}), 10.20.3.15. Security updates come in
+        through unattended-upgrades; everything else, and reboots, by hand.
+        PostgreSQL 16 from the PGDG apt repo, single cluster 16/main. The one database that matters is `bwpay`.
+        Who connects:
+
+        {% $hb %} BWP-WEB01 (10.20.2.11), the IIS site
+        {% $hb %} payments-api on k3s, from the node addresses 10.20.4.10 / 10.20.4.11
+
+        Both log in as `postgres`{% if $role %} (see below){% end %}. The deploy kit lives in /opt/bwpay-deploy.
+        {%- else if eq $bv "c" %}
+
+        {% $hh %}{% pick "db01_ho_bh" "The box" "Overview" "What runs here" %}{% $he %}
+
+        bwp-db01 is the production database for bwpay: PostgreSQL 16 (PGDG packages) on an Ubuntu 22.04 Azure VM,
+        10.20.3.15, resource group rg-bwp-prod. Data is in the default place, /var/lib/postgresql/16/main, on the OS disk.
+        The IIS site on BWP-WEB01 and payments-api (k3s, so it arrives from the node IPs) both use it, both as `postgres`{% if $role %} (see {% $ih %} further down){% end %}.
+        Nothing else should be {% pick "db01_ty_co" "connecting" "connecting" "conecting" %}. The deploy kit is /opt/bwpay-deploy.
+        {%- else %}
+
+        {% $hh %}What this box is{% $he %}
+
+        {% $hb %} Azure VM in rg-bwp-prod ({% pick "db01_ho_vm" "uksouth" "UK South" "uksouth, no zone" %}), Ubuntu 22.04, 10.20.3.15. Patched by hand, no unattended reboots.
+        {% $hb %} PostgreSQL 16 from the PGDG apt repo, one cluster: 16/main, data in /var/lib/postgresql/16/main.
+        {% $hb %} The only database that matters is `bwpay`. Clients: BWP-WEB01 (10.20.2.11, the IIS site) and
+          payments-api in k3s, which comes in from the node IPs (10.20.4.0/24).
+        {% $hb %} Both connect as `postgres`.{% if $role %}{% pick "db01_ho_pgnote" (printf " Yes, I know - see %s." $ih) (printf " Not ideal, it's under %s." $ih) " Known problem, see below." %}{% end %}
+        {% $hb %} /opt/bwpay-deploy is the deploy kit: migrate.sh, migrations/, and a kubeconfig for the payments namespace.
+        {%- end %}
+        {%- else if eq . "access" %}
+        {%- $acc := pick "db01_ho_acc" "a" "b" "c" %}{% if eq $form "notes" %}{% $acc = "n" %}{% else if and (eq $form "prose") (eq $acc "b") %}{% $acc = "a" %}{% end %}
+        {%- $was := "" %}{% if eq $form "prose" %}{% $was = pick "db01_ho_was" "~~Log in through the bastion with your own key.~~ " "" "~~SSH via bwp-bastion01 only.~~ Not any more. " %}{% end %}
+
+        {% $hh %}Access{% $he %}
+        {%- if eq $acc "n" %}
+
+        - ssh with a password, the bastion is gone ({% $ops %}-{% num "db01_t_bastion" 412 688 %})
+        - user bwpadmin, password in {% pick "db01_vault" "the IT vault" "Keeper (IT shared folder)" "the IT 1Password vault" "the IT vault" %}. {% template "web_push" %} on BWP-WEB01 has it too
+        - rotate after the freeze (and the push script), then back to keys
+        {%- else if eq $acc "a" %}
+
+        {% $was %}SSH is password-only until the bastion is rebuilt ({% $ops %}-{% num "db01_t_bastion" 412 688 %}). AAD login on the Linux VMs never got finished.
+        Temporary local account `bwpadmin`, password in {% pick "db01_vault" "the IT vault" "Keeper (IT shared folder)" "the IT 1Password vault" "the IT vault" %} under "{% pick "db01_vault_e" "bwp-db01 local admin" "db01 bwpadmin" "BWP-DB01 (Linux)" %}".
+        The migration push script on BWP-WEB01 logs in with it too.
+
+        Rotate after the December freeze (both places) and go back to keys.{% pick "db01_ho_accx" " Do not paste this into Teams." "" " Don't email it around." " Please don't put it in tickets." %}
+        {%- else if eq $acc "b" %}
+
+        {% $hb %} No bastion at the moment ({% $ops %}-{% num "db01_t_bastion" 412 688 %}), so it's straight SSH from the VPN or from BWP-WEB01.
+        {% $hb %} Local admin account until SSO is sorted: user `bwpadmin`, password in {% pick "db01_vault" "the IT vault" "Keeper (IT shared folder)" "the IT 1Password vault" "the IT vault" %}.
+        {% $hb %} The push script on BWP-WEB01 ({% template "web_push" %}) uses the same login.
+        {% $hb %} TODO rotate it after the December freeze, and update the push script. Keys only after that.
+        {%- else %}
+
+        {% $was %}Password auth is on (PasswordAuthentication yes in sshd_config.d, from cloud-init) because the
+        bastion host is gone - {% $ops %}-{% num "db01_t_bastion" 412 688 %}.
+        Login: bwpadmin (password in {% pick "db01_vault" "the IT vault" "Keeper (IT shared folder)" "the IT 1Password vault" "the IT vault" %}; {% template "web_push" %} on BWP-WEB01 has it too).
+        Rotate after the December freeze. Keys again once the bastion is back{% pick "db01_ty_kb" "." "." "" %}
+        {%- end %}
+        {%- else if eq . "deploy" %}
+
+        {% $hh %}{% pick "db01_ho_dh" "Migrations / deploys" "Schema changes" "Deploying a migration" %}{% $he %}
+        {%- $dv := pick "db01_ho_v_dep" "a" "b" %}{% if eq $form "notes" %}{% $dv = "n" %}{% else if eq $form "prose" %}{% $dv = "b" %}{% end %}
+        {%- if eq $dv "n" %}
+
+        - new .sql into migrations/ (they run in name order), ./migrate.sh -n, then ./migrate.sh
+        - it takes a pre-migrate_*.dump in /var/backups/bwpay first and restarts payments-api by deleting the pods (SA can't patch, {% $ops %}-{% num "db01_t_rbac" 701 980 %})
+        - {% if $mfile %}log in {% pick "db01_mlog" "/tmp/migrate_*.log" "/tmp/bwpay-migrate-*.log" "/tmp/migrate-*.log" %}, gone after a reboot{% else %}log: grep {% $mtag %} /var/log/syslog{% end %}
+        {%- else if eq $dv "b" %}
+
+        New .sql goes in migrations/, named like the ones already there (they run in name order). Then:
+
+            cd /opt/bwpay-deploy
+            ./migrate.sh -n     # pending = files not listed in migrations/.applied
+            ./migrate.sh        # y/N prompt, safety pg_dump, apply, restart payments-api
+
+        The safety dump is /var/backups/bwpay/pre-migrate_<timestamp>.dump. Each file runs with ON_ERROR_STOP in
+        one transaction, so a failing file leaves {% pick "db01_ty_nb" "nothing" "nothign" "nothing" %} behind and doesn't get recorded.
+        {%- if $mfile %}
+        The log also goes to {% pick "db01_mlog" "/tmp/migrate_*.log" "/tmp/bwpay-migrate-*.log" "/tmp/migrate-*.log" %} (gone after a reboot, copy it into the change).
+        {%- else %}
+        It logs each file it applies to syslog too: `grep {% $mtag %} /var/log/syslog`.
+        {%- end %}
+        The restart is a pod delete because the deployer SA can't patch deployments ({% $ops %}-{% num "db01_t_rbac" 701 980 %}).
+        Anything older than this VM is in the payments-api repo under db/.
+        {%- else %}
+
+        1. Copy the new .sql into migrations/ - same naming as the others, they run in name order.
+        2. `./migrate.sh -n` lists what's pending (anything not in migrations/.applied).
+        3. `./migrate.sh` asks once, takes a pg_dump -Fc into /var/backups/bwpay/pre-migrate_*.dump,
+           applies each file in its own transaction, records it in .applied, then bounces payments-api.
+        4. `kubectl -n payments get pods` until the new pod is Running, then check the app log.
+        {% "" %}
+        {%- if $mfile %}
+        Output is also written to {% pick "db01_mlog" "/tmp/migrate_*.log" "/tmp/bwpay-migrate-*.log" "/tmp/migrate-*.log" %}. /tmp is wiped on reboot, paste it into the ticket.
+        {%- else %}
+        What it applied is in syslog (tag {% $mtag %}), nothing is written under /tmp.
+        {%- end %}
+        kubectl needs `export KUBECONFIG=/opt/bwpay-deploy/kubeconfig` (the script sets it itself).
+        The deployer SA can't patch deployments ({% $ops %}-{% num "db01_t_rbac" 701 980 %}), that's why the script deletes the pods
+        instead of `rollout restart`. Older migrations (from before the move to this VM) are in the
+        payments-api repo under db/, not here.
+        {%- end %}
+        {%- else if eq . "backup" %}
+        {%- $rb := pick "db01_ho_rb" "Restore steps are on the Postgres restore page in the Ops space in Confluence." "Restore runbook: Confluence, Ops space, \"bwpay database restore\"." "The full restore runbook is in Confluence (Ops space)." "" %}
+        {%- $blob := pick "db01_ho_blob" "pg-backups, 30 day lifecycle" "container pg-backups, a lifecycle rule deletes after 30 days" "pg-backups container, kept 30 days" %}
+        {%- $kv := pick "db01_ho_v_bk" "a" "b" %}{% if eq $form "notes" %}{% $kv = "n" %}{% else if eq $form "prose" %}{% $kv = "b" %}{% end %}
+        {%- if eq $kv "n" %}
+
+        {% $hh %}Backups{% $he %}
+
+        - /etc/cron.d/bwpay-backup: 02:15, pg_dump | gzip, kept {% num "db01_ret" 7 21 %} days{% if $glob %}. globals on sundays{% end %}
+        - offsite: stbwpbackups ({% $blob %}) - k.haddad's, not run from here
+        - restore test into bwpay_restoretest works, ~{% num "db01_rt_min" 6 14 %} min
+        - pre-migrate dumps are never cleaned up
+        {%- else if eq $kv "b" %}
+
+        {% $hh %}{% pick "db01_ho_bkh" "Backups" "Backups / restore" %}{% $he %}
+
+        Nightly `pg_dump bwpay | gzip` at 02:15 (/etc/cron.d/bwpay-backup) into /var/backups/bwpay/bwpay_<date>.sql.gz.
+        The same cron file deletes dumps older than {% num "db01_ret" 7 21 %} days.{% if $glob %} Sunday nights it also dumps the roles (pg_dumpall --globals-only).{% end %}
+        The folder gets copied to the stbwpbackups storage account ({% $blob %}). That sync is k.haddad's, it doesn't run from here.
+        {% if $rb %}{% $rb %} {% end %}Restoring the newest dump into a scratch database {% pick "db01_ho_rtw" "works, I tried it after the last upgrade" "has been tested a couple of times" "was tested, it's fine" %}, ~{% num "db01_rt_min" 6 14 %} min:
+
+            sudo -u postgres createdb bwpay_restoretest
+            sudo zcat /var/backups/bwpay/bwpay_$(date +%F).sql.gz | sudo -u postgres psql -q -d bwpay_restoretest
+            sudo -u postgres dropdb bwpay_restoretest
+
+        pre-migrate_*.dump files are never cleaned up {% pick "db01_ty_au" "automatically" "automaticaly" "automatically" %}.
+        {%- else %}
+
+        {% $hh %}Backups{% $he %}
+
+        {% $hb %} /etc/cron.d/bwpay-backup: pg_dump at 02:15 every night, gzipped to /var/backups/bwpay/bwpay_YYYY-MM-DD.sql.gz,
+          kept {% num "db01_ret" 7 21 %} days on the box.
+        {%- if $glob %}
+        {% $hb %} Roles/globals (pg_dumpall --globals-only) on Sunday nights into the same folder.
+        {%- end %}
+        {% $hb %} Offsite copy goes to the stbwpbackups storage account ({% $blob %}). k.haddad set that up.
+        {% $hb %} {% if $rb %}{% $rb %} {% end %}A restore of the newest dump into a scratch DB {% pick "db01_ho_rtw" "works, I tried it after the last upgrade" "has been tested a couple of times" "was tested, it's fine" %}, about {% num "db01_rt_min" 6 14 %} min:
+
+              sudo -u postgres createdb bwpay_restoretest
+              sudo zcat /var/backups/bwpay/bwpay_$(date +%F).sql.gz | sudo -u postgres psql -q -d bwpay_restoretest
+              sudo -u postgres dropdb bwpay_restoretest
+
+        {% $hb %} pre-migrate dumps are NOT cleaned up by the cron. Delete old ones by hand when / gets tight.
+        {%- end %}
+        {%- else if eq . "k8s" %}
+
+        {% $hh %}{% pick "db01_ho_kh" "Kubernetes bits" "k3s" "Kubernetes" %}{% $he %}
+        {%- $k8v := pick "db01_ho_v_k8s" "a" "b" %}{% if eq $form "notes" %}{% $k8v = "n" %}{% else if eq $form "prose" %}{% $k8v = "b" %}{% end %}
+        {%- if eq $k8v "n" %}
+
+        - kubeconfig = deployer SA, ns payments, https://10.20.4.10:6443. can {% $kperm %}
+        - app db password: secret payments-db (+ web.config on BWP-WEB01, pg-postgres-password in bwp-kv-prod)
+        - rest of the cluster: k.haddad
+        {%- else if eq $k8v "b" %}
+
+        `kubeconfig` holds a token for the `deployer` service account (namespace `payments`, API https://10.20.4.10:6443).
+        It can {% $kperm %}. Nothing {% pick "db01_ty_cw" "cluster-wide" "cluster wide" "cluster-wide" %}.
+        payments-api takes its DB password from the `payments-db` secret. If the postgres password changes, that secret,
+        web.config on BWP-WEB01 and pg-postgres-password in bwp-kv-prod all have to change together.{% pick "db01_ho_krot" " That's how the rotation after the pen test was done." "" %}
+        Nodes, ingress, kyc-ocr, the registry: k.haddad.
+        {%- else %}
+
+        {% $hb %} `kubeconfig` here is the `deployer` service account in `payments` on k3s (API 10.20.4.10:6443).
+        {% $hb %} It can {% $kperm %}. Nothing else, no other namespaces.
+        {% $hb %} payments-api reads its DB settings from the `payments-db` secret, so a password change means that too
+          (plus web.config on BWP-WEB01 and pg-postgres-password in bwp-kv-prod).
+        {% $hb %} The cluster itself, kyc, ingress, the registry: k.haddad.
+        {%- end %}
+        {%- else if eq . "issues" %}
+
+        {% $hh %}{% $ih %}{% $he %}
+        {%- $iv := pick "db01_ho_v_iss" "a" "b" %}{% $ip := printf "%s [ ] " $hb %}{% if eq $form "notes" %}{% $ip = "- " %}{% else if eq $form "prose" %}{% $ip = "" %}{% end %}
+        {% "" %}
+        {%- if eq $form "prose" %}
+        {% pick "db01_ho_pi" "Still open, roughly in the order I'd do them:" "What's left:" "Open things, in no particular order." %}
+        {%- end %}
+        {%- range $iss %}
+        {%- if eq . "role" %}
+        {% $ip %}{% if eq $iv "b" %}App login is `postgres`, a superuser. Own role for the app is {% $dev %}-{% num "db01_t_role" 300 899 %}, parked until after the freeze.{% else %}The app connects as `postgres` (superuser). {% $dev %}-{% num "db01_t_role" 300 899 %} to give it its own role - not before the freeze ends.{% end %}
+        {%- else if eq . "ssl" %}
+        {% $ip %}{% if eq $iv "b" %}SSL uses the Ubuntu snakeoil cert and neither client checks it.{% else %}ssl is on but with the snakeoil cert, and neither client verifies it.{% end %}
+        {%- else if eq . "hba" %}
+        {% $ip %}{% if eq $iv "b" %}pg_hba allows all of 10.20.2.0/24 plus the k3s nodes; should be the two hosts only.{% else %}pg_hba lets the whole web subnet (10.20.2.0/24) and the k3s nodes in, not just the hosts.{% end %}
+        {%- else if eq . "num" %}
+        {% $ip %}"invalid input syntax for type numeric" in the pg log is BWP-WEB01 sending "{% pick "db01_numval" "1,250.00" "2,500.00" "1,000.00" "12,000.00" "3,750.50" %}" ({% $dev %}-{% num "db01_t_num" 300 899 %}). {% pick "db01_ho_numx" "Noisy, harmless." "Harmless, just noise." "Web team knows, low priority." "Ignore it." %}
+        {%- else if eq . "mta" %}
+        {% $ip %}{% pick "db01_ho_mtax" "cron mail goes nowhere, there's no MTA on this box. Check the backups by hand." "No MTA here, so a failing backup cron mails nobody. Look in /var/backups/bwpay now and then." %}
+        {%- else if and (eq . "pend") $pend %}
+        {%- range $i, $m := fields (c "db01_migs") %}{% if eq $m "pend" %}
+        {% $ip %}migrations/{% index (slice (fields (c "db01_mig_ids")) 3) $i %}_{% template "db01_mig" $m %}.sql is staged but NOT applied (freeze). Goes in with {% c "db01_chg" %}{% num "db01_t_chg" 3100 3999 %} in January.
+        {%- end %}{% end %}
+        {%- else if eq . "reboot" %}
+        {% $ip %}Reboots are by hand after `apt upgrade` (look for /var/run/reboot-required). Not between 02:00 and 03:30, the dump runs then.
+        {%- else if eq . "vac" %}
+        {% $ip %}autovacuum falls behind on transfers after month end (settlement batch). A manual `vacuum analyze transfers` on the 1st/2nd keeps the reports fast.
+        {%- else if eq . "utc" %}
+        {% $ip %}The box is on UTC, so in summer the 02:15 dump really runs at 03:15 UK time. Nobody has minded so far.
+        {%- else if eq . "bak" %}
+        {% $ip %}/var/backups/bwpay is on the OS disk and the pre-migrate dumps are most of it. Delete old ones before / fills up.
+        {%- else if and (eq . "glob") $glob %}
+        {% $ip %}globals_*.sql (the Sunday roles dump) never get deleted, the cron's find only matches bwpay_*.
+        {%- else if and (eq . "oldpw") $oldpw %}
+        {% $ip %}Something on BWP-WEB01 still logs in with the old postgres password at 06:00 every day (FATAL in the pg log). Probably an old scheduled task; find it and fix or remove it.
+        {%- else if eq . "mon" %}
+        {% $ip %}No monitoring on this box beyond the Azure VM metrics. Disk alerts would be nice.
+        {%- end %}
+        {%- end %}
+        {%- if eq $form "check" %}
+        {% $hb %} [x] Rotate the postgres password (pen test finding {% num "db01_t_find" 3 11 %}, {% $ops %}-{% num "db01_t_pw" 520 699 %}): done with {% $pwf %}{% if $shred %}, file shredded after it ran because the password was in it{% end %}. Same login, new password - both clients still connect as `postgres`.
+        {%- if $hbaj %}
+        {% $hb %} [x] pg_hba had a 0.0.0.0/0 line from the build. Now it's only the web subnet and the k3s nodes.
+        {%- end %}
+        {%- else if eq $form "notes" %}
+        - done: postgres pw rotated after the pen test ({% $ops %}-{% num "db01_t_pw" 520 699 %}, {% $pwf %}{% if $shred %}, shredded after{% end %}). both clients still log in as postgres, only the pw changed
+        {%- if $hbaj %}
+        - done: 0.0.0.0/0 out of pg_hba
+        {%- end %}
+        {%- else %}
+        ~~Rotate the postgres password after the pen test.~~ Done ({% $ops %}-{% num "db01_t_pw" 520 699 %}, {% $pwf %}{% if $shred %}; I shredded the file after it ran because the password was in it{% end %}). Same login with a new password, so both clients still connect as `postgres`.
+        {%- if $hbaj %}
+        ~~pg_hba still has the 0.0.0.0/0 line from the build.~~ Fixed, it's the web subnet and the k3s nodes now.
+        {%- end %}
+        {%- end %}
+        {%- else if eq . "contacts" %}
+        {%- $ooh := pick "db01_ho_ooh" "IT on-call (rota and number are on the IT SharePoint)" "IT on-call, through the IT Teams channel" "IT on-call - see the IT SharePoint page" %}
+
+        {% $hh %}{% pick "db01_ho_ch" "Contacts" "Who to ask" "Contacts" %}{% $he %}
+        {%- if eq $form "notes" %}
+
+        - IT (n.okafor, it-admin@brindlewoodpay.example): VM, patching, access
+        - k.haddad: k3s, registry
+        - s.marsh (finance ops) before any restore that touches transfers
+        - t.adeyemi: pen test, auditors
+        - out of hours: {% $ooh %}
+        {%- else if eq (pick "db01_ho_v_ct" "a" "b" "a") "b" %}
+
+        | for | ask |
+        |-----|-----|
+        | the VM, patching, SSH access | IT, it-admin@brindlewoodpay.example (n.okafor) |
+        | k3s, deploys, registry | k.haddad |
+        | restores touching transfers/settlement | s.marsh (finance ops), before you start |
+        | auditors, pen test findings | t.adeyemi |
+        | out of hours | {% $ooh %} |
+        {%- else %}
+
+        {% $hb %} This VM, patching, access: IT - it-admin@brindlewoodpay.example (n.okafor)
+        {% $hb %} k3s, deploy pipeline, registry: k.haddad
+        {% $hb %} Restores that touch transfers or settlement: tell s.marsh in finance ops first
+        {% $hb %} Pen test findings, anything an auditor asks for: t.adeyemi
+        {% $hb %} Out of hours: {% $ooh %}
+        {%- end %}
+        {%- end %}
+        {%- end %}
+        {%- $wip := pick "db01_ho_wip" "" "pg17" "" "mon" %}{% if eq $form "check" %}{% $wip = "" %}{% end %}
+        {%- if eq $wip "pg17" %}
+
+        {% $hh %}{% pick "db01_ho_w17" "PG 17" "Upgrade to 17" "Postgres 17" %}{% $he %}
+
+        Not started. Plan was pg_upgradecluster on a copy of the VM first, then a Sunday slot after the dump.
+        {% pick "db01_ho_w17e" "Need to check the extensions and disk space first..." "TODO: write up the steps" "Need to check what payments-api's driver supports. tbc" "TODO" %}
+        {%- else if eq $wip "mon" %}
+
+        {% $hh %}Monitoring{% $he %}
+
+        TODO
+        {%- end %}
+        {%- if or (eq $intro "b") (eq $intro "c") %}
+
+        -- {% $by %}
+        {%- end %}
+      /opt/bwpay-deploy/migrate.sh: |
+        {%- $mi := pick "db01_ms_ind" "    " "  " "\t" "    " %}{% $mtag := pick "db01_ms_tag" "bwpay-migrate" "migrate" "bwpay-migrate" %}
+        {%- if eq (pick "db01_ms_kind" "full" "simple" "full" "simple") "simple" %}
+        {% pick "db01_shebang" "#!/bin/bash" "#!/usr/bin/env bash" "#!/bin/bash" %}
+        # {% pick "db01_ms_sdesc" "apply new migrations/*.sql to bwpay and restart payments-api" "run pending migrations against bwpay, then bounce payments-api" "bwpay migrations: apply what isn't in .applied yet, restart the api" %}
+        # ./migrate.sh -n   just list what's pending
+        set -e
+
+        cd /opt/bwpay-deploy/migrations
+        export KUBECONFIG=/opt/bwpay-deploy/kubeconfig
+        touch .applied
+
+        todo=""
+        for f in $(ls [0-9]*.sql 2>/dev/null); do
+        {% $mi %}grep -qx "$f" .applied || todo="$todo $f"
+        done
+
+        if [ -z "$todo" ]; then
+        {% $mi %}echo "{% pick "db01_ms_none" "nothing to apply" "no pending migrations" "up to date, nothing pending" %}"
+        {% $mi %}exit 0
+        fi
+        echo "pending:$todo"
+        [ "$1" = "-n" ] && exit 0
+
+        read -p "{% pick "db01_ms_ask" "apply to bwpay on $(hostname)? [y/N] " "apply these to bwpay? [y/N] " "continue? [y/N] " %}" a
+        [ "$a" = "y" ] || [ "$a" = "Y" ] || exit 1
+
+        dump=/var/backups/bwpay/pre-migrate_$(date +%Y%m%d_%H%M).dump
+        echo "pg_dump -> $dump"
+        sudo -u postgres pg_dump -Fc -d bwpay -f "$dump"
+
+        for f in $todo; do
+        {% $mi %}echo "== $f"
+        {% $mi %}sudo -u postgres psql -X -1 -v ON_ERROR_STOP=1 -d bwpay -f "$f"
+        {% $mi %}echo "$f" >> .applied
+        {% $mi %}logger -t {% $mtag %} "applied $f"
+        done
+
+        # the deployer token can't rollout restart, so delete the pods and let the replicaset bring them back
+        kubectl -n payments delete pod -l app=payments-api
+        kubectl -n payments get pods -l app=payments-api
+        {%- else %}
+        {%- $ul := "5,8p" %}{% if eq (pick "db01_ms_hdr" "a" "b") "b" %}{% $ul = "4,6p" %}{% end %}
+        {%- $mfile := eq (pick "db01_ms_logto" "file" "syslog" "file") "file" %}{% $lock := eq (pick "db01_ms_flock" "yes" "no" "yes") "yes" %}
+        {% pick "db01_shebang" "#!/bin/bash" "#!/usr/bin/env bash" "#!/bin/bash" %}
+        {%- if eq (pick "db01_ms_hdr" "a" "b") "b" %}
+        # migrate.sh: run new migrations/*.sql against bwpay, then restart payments-api
+        #
+        #   ./migrate.sh -n    show what would run
+        #   ./migrate.sh -y    no prompt
+        #   ./migrate.sh       ask first
+        #
+        # migrations/.applied lists what has gone in already. psql/pg_dump run as postgres via sudo.
+        # Change freeze: don't. See HANDOVER.md.
+        {%- else %}
+        #
+        # migrate.sh - apply pending SQL migrations to bwpay, then bounce payments-api
+        #
+        # usage: ./migrate.sh [-n] [-y]
+        #   -n   dry run: list pending migrations and exit
+        #   -y   don't ask before applying
+        #
+        # Runs as bwpadmin; psql and pg_dump go through sudo -u postgres (peer auth).
+        # Applied files are recorded in migrations/.applied, one name per line.
+        # Read HANDOVER.md first during a change freeze.
+        {%- end %}
+
+        set -euo pipefail
+
+        BASE=/opt/bwpay-deploy
+        MIGDIR=$BASE/migrations
+        APPLIED=$MIGDIR/.applied
+        DB=bwpay
+        NS=payments
+        BACKUPDIR=/var/backups/bwpay
+        {%- if $mfile %}
+        LOG={% pick "db01_mlog" "/tmp/migrate_$(date +%Y%m%d_%H%M%S).log" "/tmp/bwpay-migrate-$(date +%F-%H%M).log" "/tmp/migrate-$(date +%s).log" %}
+        {%- end %}
+        {%- if $lock %}
+        LOCK={% pick "db01_lock" "/run/lock/bwpay-migrate.lock" "/tmp/migrate.lock" "/var/lock/bwpay-migrate.lock" %}
+        {%- end %}
+        export KUBECONFIG=$BASE/kubeconfig
+
+        DRY=0
+        YES=0
+        {%- if eq (pick "db01_ms_opts" "getopts" "case") "getopts" %}
+        while getopts "nyh" opt; do
+        {% $mi %}case $opt in
+        {% $mi %}{% $mi %}n) DRY=1 ;;
+        {% $mi %}{% $mi %}y) YES=1 ;;
+        {% $mi %}{% $mi %}*) sed -n '{% $ul %}' "$0"; exit 2 ;;
+        {% $mi %}esac
+        done
+        {%- else %}
+        for a in "$@"; do
+        {% $mi %}case "$a" in
+        {% $mi %}{% $mi %}-n|--dry-run) DRY=1 ;;
+        {% $mi %}{% $mi %}-y|--yes) YES=1 ;;
+        {% $mi %}{% $mi %}*) sed -n '{% $ul %}' "$0"; exit 2 ;;
+        {% $mi %}esac
+        done
+        {%- end %}
+        {%- if $lock %}
+
+        exec 9>"$LOCK"
+        if ! flock -n 9; then
+        {% $mi %}echo "migrate.sh is already running (lock $LOCK)" >&2
+        {% $mi %}exit 1
+        fi
+        {%- end %}
+        {%- if $mfile %}
+
+        exec > >(tee -a "$LOG") 2>&1
+        log() { echo "{% pick "db01_ms_logfmt" "[$(date '+%F %T')]" "$(date '+%F %T')" "$(date -Is)" %} $*"; }
+        {%- else %}
+
+        log() { echo "{% pick "db01_ms_logfmt" "[$(date '+%F %T')]" "$(date '+%F %T')" "$(date -Is)" %} $*"; logger -t {% $mtag %} -- "$*"; }
+        {%- end %}
+
+        cd "$MIGDIR"
+        touch "$APPLIED"
+        pending=()
+        for f in [0-9]*.sql; do
+        {% $mi %}[ -e "$f" ] || continue
+        {% $mi %}grep -qxF "$f" "$APPLIED" || pending+=("$f")
+        done
+
+        if [ ${#pending[@]} -eq 0 ]; then
+        {% $mi %}log "{% pick "db01_ms_none" "nothing to apply" "no pending migrations" "up to date, nothing pending" %}"
+        {% $mi %}exit 0
+        fi
+        log "pending (${#pending[@]}): ${pending[*]}"
+        [ "$DRY" -eq 1 ] && exit 0
+
+        if [ "$YES" -ne 1 ]; then
+        {% $mi %}read -r -p "{% pick "db01_ms_ask" "apply to $DB on $(hostname)? [y/N] " "Apply ${#pending[@]} migration(s) to $DB? [y/N] " "continue? [y/N] " %}" ans
+        {% $mi %}[[ $ans == [yY] ]] || { log "aborted"; exit 1; }
+        fi
+
+        dump=$BACKUPDIR/pre-migrate_$(date +%Y%m%d_%H%M%S).dump
+        log "safety dump: $dump"
+        sudo -u postgres pg_dump -Fc -d "$DB" -f "$dump"
+
+        for f in "${pending[@]}"; do
+        {% $mi %}log "applying $f"
+        {% $mi %}sudo -u postgres psql -X -q -v ON_ERROR_STOP=1 --single-transaction -d "$DB" -f "$MIGDIR/$f"
+        {% $mi %}echo "$f" >> "$APPLIED"
+        done
+        {% "" %}
+        {%- if eq (pick "db01_ms_old" "keep" "drop" "keep") "keep" %}
+        # deployer SA can't patch deployments any more ({% c "db01_opstkt" %}-{% num "db01_t_rbac" 701 980 %}), so delete the pods and let the RS recreate them
+        #kubectl -n "$NS" rollout restart deployment/payments-api
+        #kubectl -n "$NS" rollout status deployment/payments-api --timeout=180s
+        {%- else %}
+        # no rollout restart: the deployer SA may only touch pods
+        {%- end %}
+        log "restarting payments-api pods"
+        kubectl -n "$NS" delete pod -l app=payments-api --wait=false
+        kubectl -n "$NS" wait --for=condition=Ready pod -l app=payments-api --timeout=180s
+        log "done{% if $mfile %} ($LOG){% end %}"
+        {%- end %}
+      /opt/bwpay-deploy/migrations/.applied: |
+        {%- $db01ids := fields (c "db01_mig_ids") %}
+        {%- range $i, $o := fields (c "db01_mig_old") %}
+        {% index $db01ids $i %}_{% $o %}.sql
+        {%- end %}
+        {%- range $i, $m := fields (c "db01_migs") %}{% if ne $m "pend" %}
+        {% index (slice $db01ids 3) $i %}_{% template "db01_mig" $m %}.sql
+        {%- end %}{% end %}
+      # the password migration's file was shredded after it ran in some deployments (.applied still lists it)
+      {%- range $i, $m := fields (c "db01_migs") %}{% if or (ne $m "pw") (eq (pick "db01_pw_keep" "yes" "no" "yes" "no" "no") "yes") %}{% $tk := index (fields (c "db01_mig_tk")) $i %}{% $dev := c "db01_devtkt" %}
+      /opt/bwpay-deploy/migrations/{% index (slice (fields (c "db01_mig_ids")) 3) $i %}_{% template "db01_mig" $m %}.sql: |
+        {%- if eq $m "idx" %}
+        {%- if eq (pick "db01_mv_idx" "a" "b") "a" %}
+        -- {% $dev %}-{% $tk %}: nightly reconciliation export was seq scanning transfers (see the slow log)
+        -- small table, a plain CREATE INDEX lock is fine out of hours
+        CREATE INDEX IF NOT EXISTS ix_transfers_created_at ON public.transfers (created_at);
+        {%- else %}
+        -- {% $dev %}-{% $tk %} reconciliation job filters transfers by created_at
+        -- no CONCURRENTLY: migrate.sh runs each file inside a transaction
+        CREATE INDEX IF NOT EXISTS transfers_created_at_idx ON public.transfers USING btree (created_at);
+        {%- end %}
+        {%- else if eq $m "kyc" %}
+        {%- if eq (pick "db01_mv_kyc" "a" "b") "b" %}
+        -- {% $dev %}-{% $tk %}: kyc_status on customers, set from the kyc-ocr results callback
+        -- existing customers start as 'pending'
+        {%- else %}
+        -- {% $dev %}-{% $tk %} KYC state on the customer row (kyc-ocr results come back through payments-api)
+        {%- end %}
+        ALTER TABLE public.customers ADD COLUMN IF NOT EXISTS kyc_status character varying(16);
+        UPDATE public.customers SET kyc_status = 'pending' WHERE kyc_status IS NULL;
+        ALTER TABLE public.customers ALTER COLUMN kyc_status SET DEFAULT 'pending';
+        {%- else if eq $m "lastlogin" %}
+        -- {% $dev %}-{% $tk %}{% pick "db01_mv_ll" ": back office shows last login per staff user" " last_login for admin_users, written by the back office on sign-in" %}
+        ALTER TABLE public.admin_users ADD COLUMN IF NOT EXISTS last_login timestamp without time zone;
+        {%- else if eq $m "pw" %}
+        {%- if eq (pick "db01_mv_pw" "a" "b") "a" %}
+        -- {% c "db01_opstkt" %}-{% num "db01_t_pw" 520 699 %}: rotate the app login after the pen test (finding {% num "db01_t_find" 3 11 %}, shared password)
+        -- same value went into: payments-db secret (k3s), web.config on BWP-WEB01, pg-postgres-password in bwp-kv-prod
+        -- TODO {% $dev %}-{% num "db01_t_role" 300 899 %}: give the app its own role instead of postgres
+        {%- else %}
+        -- {% c "db01_opstkt" %}-{% num "db01_t_pw" 520 699 %} pen test finding {% num "db01_t_find" 3 11 %}: the postgres password was reused across hosts
+        -- new value is pg-postgres-password in bwp-kv-prod; also update the payments-db secret and web.config on BWP-WEB01
+        -- the app shouldn't log in as postgres at all ({% $dev %}-{% num "db01_t_role" 300 899 %})
+        {%- end %}
+        ALTER ROLE postgres WITH PASSWORD '${issued:postgres:postgres}';
+        {%- else if eq $m "uniq" %}
+        {%- if eq (pick "db01_mv_uq" "a" "b") "a" %}
+        -- {% $dev %}-{% $tk %}: duplicate references from the retry bug in {% pick "db01_mv_rv" "2.13.x" "2.12" "2.13.1" %}
+        -- dupes were cleaned up by hand first (query is in the ticket); this fails if any come back
+        CREATE UNIQUE INDEX IF NOT EXISTS ux_transfers_reference ON public.transfers (reference);
+        {%- else %}
+        -- {% $dev %}-{% $tk %} transfer reference must be unique ({% pick "db01_mv_rv" "2.13.x" "2.12" "2.13.1" %} retried POSTs and wrote duplicates)
+        -- duplicates were removed by hand beforehand, see the ticket
+        ALTER TABLE public.transfers ADD CONSTRAINT transfers_reference_key UNIQUE (reference);
+        {%- end %}
+        {%- else if eq $m "email" %}
+        -- {% $dev %}-{% $tk %} customer search by email: the portal lowercases, old rows don't
+        CREATE INDEX IF NOT EXISTS ix_customers_email_lower ON public.customers (lower(email));
+        {%- else if eq $m "phone" %}
+        -- {% $dev %}-{% $tk %}: {% pick "db01_mv_ph" "+44 numbers stored with spaces didn't fit in varchar(20)" "international numbers with spaces were being cut off at 20" "portal sends +44 7xxx xxx xxx with spaces, 20 was too short" %}
+        ALTER TABLE public.customers ALTER COLUMN phone TYPE character varying(32);
+        {%- else %}
+        -- {% $dev %}-{% $tk %}  NOT APPLIED YET - change freeze, goes in with {% c "db01_chg" %}{% num "db01_t_chg" 3100 3999 %} in January
+        -- {% pick "db01_mv_pend" "amounts <= 0 come from the 2.14 refund path; app fix ships first" "zero/negative amounts are written by partial refunds (2.14.x); the app fix has to ship first" "refunds in 2.14 store a negative amount; fix the app before validating" %}
+        ALTER TABLE public.transfers
+            ADD CONSTRAINT ck_transfers_amount_positive CHECK (amount > 0) NOT VALID;
+        {%- end %}
+      {%- end %}{% end %}
+      /etc/ssh/sshd_config.d/50-cloud-init.conf: |
+        PasswordAuthentication yes
+      /var/lib/postgresql/16/main/PG_VERSION: "16\n"
+      /var/lib/postgresql/16/main/postmaster.pid: "812\n/var/lib/postgresql/16/main\n1764325541\n5432\n/var/run/postgresql\n*\n  5432001         0\nready   \n"
+      /var/lib/postgresql/.psql_history: |
+        {%- range fields (c "db01_psqlhist") %}
+        {%- if eq . "a" %}
+        \l
+        \c bwpay
+        \dt
+        \d transfers
+        select count(*) from transfers;
+        select * from transfers order by created_at desc limit 20;
+        \q
+        {%- else if eq . "b" %}
+        \x
+        select * from pg_stat_activity where datname = 'bwpay' and state <> 'idle';
+        \x
+        select usename, client_addr, state, count(*) from pg_stat_activity group by 1, 2, 3 order by 4 desc;
+        select pg_size_pretty(pg_database_size('bwpay'));
+        \q
+        {%- else if eq . "c" %}
+        \c bwpay
+        select relname, n_live_tup, n_dead_tup, last_autovacuum, last_autoanalyze from pg_stat_user_tables order by n_dead_tup desc;
+        vacuum (verbose, analyze) transfers;
+        \timing
+        select count(*) from transfers where created_at > now() - interval '1 day';
+        \q
+        {%- else if eq . "d" %}
+        \du
+        select rolname, rolsuper, rolcanlogin from pg_roles where rolname !~ '^pg_';
+        select line_number, type, database, user_name, address, auth_method from pg_hba_file_rules;
+        select pg_reload_conf();
+        \q
+        {%- else if eq . "e" %}
+        \c bwpay
+        select kyc_status, count(*) from customers group by 1 order by 2 desc;
+        select id, username, role, last_login from admin_users order by last_login desc nulls last;
+        select reference, amount, created_at from transfers where amount <= 0;
+        {% pick "db01_psql_typo" "selct count(*) from transfers where amount <= 0;" "select count(*) from transfers where amount < 0;" "select count(*) from transfers where amount = 0;" %}
+        select count(*) from transfers where amount <= 0;
+        \q
+        {%- else if eq . "f" %}
+        \c bwpay
+        \d+ customers
+        select count(*) from customers where created_at > date_trunc('month', now());
+        select date_trunc('day', created_at) as day, count(*), sum(amount) from transfers group by 1 order by 1 desc limit 14;
+        \q
+        {%- else %}
+        select version();
+        show data_directory;
+        show max_connections;
+        select count(*) from pg_stat_activity;
+        select datname, pg_size_pretty(pg_database_size(datname)) from pg_database order by pg_database_size(datname) desc;
+        \q
+        {%- end %}
+        {%- end %}
+      /var/lib/postgresql/.bash_history: |
+        {%- range fields (c "db01_pghist") %}
+        {%- if eq . "a" %}
+        psql bwpay
+        pg_lsclusters
+        ls -lh /var/backups/bwpay/
+        du -sh /var/backups/bwpay /var/lib/postgresql/16/main
+        exit
+        {%- else if eq . "b" %}
+        tail -n 200 /var/log/postgresql/postgresql-16-main.log
+        grep -c 'invalid input syntax' /var/log/postgresql/postgresql-16-main.log
+        psql -d bwpay -c "select pid, usename, client_addr, state, backend_start from pg_stat_activity where datname = 'bwpay';"
+        psql -d bwpay -c "select pg_size_pretty(pg_database_size('bwpay'));"
+        exit
+        {%- else if eq . "c" %}
+        cd /var/backups/bwpay
+        ls -lt | head
+        pg_dump -Fc bwpay -f bwpay_{% pick "db01_pg_manual" "before_rotation" "manual" "pre_upgrade" "adhoc" %}.dump
+        ls -lh
+        {% pick "db01_pg_rm" "rm bwpay_" "rm -i bwpay_" %}{% pick "db01_pg_manual" "before_rotation" "manual" "pre_upgrade" "adhoc" %}.dump
+        cd
+        exit
+        {%- else if eq . "d" %}
+        psql
+        vacuumdb --analyze-only -d bwpay
+        psql -d bwpay -c '\dt+'
+        psql -c 'show shared_buffers;'
+        psql -c 'show max_connections;'
+        {%- else if eq . "e" %}
+        pg_restore -l /var/backups/bwpay/$(ls -t /var/backups/bwpay | grep pre-migrate | head -1) | head -40
+        ls -lt /var/backups/bwpay | grep pre-migrate
+        logout
+        {%- else %}
+        id
+        psql -Atc 'select pg_is_in_recovery()'
+        psql -c 'select now() - pg_postmaster_start_time() as up;'
+        cat /var/lib/postgresql/16/main/postmaster.pid
+        exit
+        {%- end %}
+        {%- end %}
+      /etc/cron.d/bwpay-backup: |
+        {%- $cs := pick "db01_cron_sep" " " "\t" " " %}{% $head := pick "db01_cron_head" "a" "b" "c" %}
+        {%- if eq $head "a" %}
+        # bwpay nightly logical backup -> /var/backups/bwpay, see /opt/bwpay-deploy/HANDOVER.md
+        SHELL=/bin/bash
+        PATH=/usr/local/sbin:/usr/local/bin:/sbin:/bin:/usr/sbin:/usr/bin
+        MAILTO=it-admin@brindlewoodpay.example
+        {%- else if eq $head "b" %}
+        SHELL=/bin/bash
+        PATH=/usr/lib/postgresql/16/bin:/usr/bin:/bin
+        MAILTO=""
+        # pg_dump of bwpay, gzipped, kept {% num "db01_ret" 7 21 %} days. The offsite copy is separate.
+        {%- else %}
+        # /etc/cron.d/bwpay-backup: nightly dump of the payments database (02:15)
+        MAILTO=root
+        SHELL=/bin/sh
+        {%- end %}
+        {% "" %}
+        {%- if eq (pick "db01_globals" "yes" "no" "yes") "yes" %}
+        30 1 * * 0{% $cs %}postgres{% $cs %}pg_dumpall --globals-only > /var/backups/bwpay/globals_$(date +\%F).sql
+        {%- end %}
+        15 2 * * *{% $cs %}postgres{% $cs %}pg_dump bwpay | gzip > /var/backups/bwpay/bwpay_$(date +\%F).sql.gz
+        {% num "db01_ret_m" 30 55 %} 3 * * *{% $cs %}postgres{% $cs %}find /var/backups/bwpay -name 'bwpay_*.sql.gz' -mtime +{% num "db01_ret" 7 21 %} -delete
+      /etc/cron.d/e2scrub_all: |
+        30 3 * * 0 root test -e /run/systemd/system || SERVICE_MODE=1 /usr/lib/x86_64-linux-gnu/e2fsprogs/e2scrub_all_cron
+        10 3 * * * root test -e /run/systemd/system || SERVICE_MODE=1 /sbin/e2scrub_all -A -r
+      /etc/cron.d/.placeholder: |
+        # DO NOT EDIT OR REMOVE
+        # This file is a simple placeholder to keep dpkg from removing this directory
+      /etc/postgresql/16/main/postgresql.conf: |
+        data_directory = '/var/lib/postgresql/16/main'
+        hba_file = '/etc/postgresql/16/main/pg_hba.conf'
+        ident_file = '/etc/postgresql/16/main/pg_ident.conf'
+        external_pid_file = '/var/run/postgresql/16-main.pid'
+        listen_addresses = '*'
+        port = 5432
+        max_connections = 100
+        unix_socket_directories = '/var/run/postgresql'
+        ssl = on
+        ssl_cert_file = '/etc/ssl/certs/ssl-cert-snakeoil.pem'
+        ssl_key_file = '/etc/ssl/private/ssl-cert-snakeoil.key'
+        shared_buffers = 2GB
+        log_min_duration_statement = 5000
+        log_checkpoints = off
+        log_line_prefix = '%m [%p] %q%u@%d '
+        log_timezone = 'Etc/UTC'
+        cluster_name = '16/main'
+        datestyle = 'iso, mdy'
+        timezone = 'Etc/UTC'
+        include_dir = 'conf.d'
+      /etc/postgresql/16/main/pg_hba.conf: |
+        local   all             postgres                                peer
+        local   all             all                                     peer
+        host    all             all             127.0.0.1/32            scram-sha-256
+        host    bwpay           postgres        10.20.2.0/24            scram-sha-256
+        host    bwpay           postgres        10.20.4.0/24            scram-sha-256
+      # The cluster's log, rotated weekly by postgresql-common's logrotate (Sunday, delaycompress): a day is
+      # "date pid-prefix kind" (kind: wd weekday, we weekend, last = only the night's lines so far). Each night
+      # pg_dump's COPY of transfers passes log_min_duration_statement; BWP-WEB01 sends formatted amounts; the
+      # public site's lookup gets a scanner's quote now and then; an old job may still try the old password.{% define "db01_pgday" %}{% $f := fields . %}{% $d := index $f 0 %}{% $p := index $f 1 %}{% $k := index $f 2 %}
+        {%- $t := printf "%s 02:%s:%02d.%03d UTC [%s0%s]" $d (pick (printf "db01_pgcm_%s" $d) "15" "15" "16") (num (printf "db01_pgcs_%s" $d) 0 59) (num (printf "db01_pgcf_%s" $d) 0 999) $p (rnd (printf "db01_pgcp_%s" $d) "digit" 2) %}
+        {% $t %} postgres@bwpay LOG:  duration: {% num (printf "db01_pgcd_%s" $d) 41000 63000 %}.{% printf "%03d" (num (printf "db01_pgcdf_%s" $d) 0 999) %} ms  statement: COPY public.transfers (id, reference, amount, created_at) TO stdout;
+        {%- if eq (pick "db01_oldpw" "yes" "no" "no" "yes") "yes" %}
+        {%- $t = printf "%s 06:00:0%d.%03d UTC [%s2%s]" $d (num (printf "db01_pgos_%s" $d) 1 4) (num (printf "db01_pgof_%s" $d) 0 999) $p (rnd (printf "db01_pgop_%s" $d) "digit" 2) %}
+        {% $t %} postgres@bwpay FATAL:  password authentication failed for user "postgres"
+        {% $t %} postgres@bwpay DETAIL:  Connection matched file "/etc/postgresql/16/main/pg_hba.conf" line 4: "host    bwpay           postgres        10.20.2.0/24            scram-sha-256"
+        {%- end %}
+        {%- if ne $k "last" %}
+        {%- $q := pick "db01_numq" "SELECT reference, amount, created_at FROM transfers WHERE amount = '%s' ORDER BY created_at DESC" "SELECT id, reference, amount, created_at FROM transfers WHERE amount >= '%s' AND created_at > now() - interval '30 days' ORDER BY created_at DESC" "select reference, amount, created_at from transfers where amount = '%s'" %}
+        {%- $qp := pick "db01_numq" "68" "73" "68" %}{% $v := pick "db01_numval" "1,250.00" "2,500.00" "1,000.00" "12,000.00" "3,750.50" %}
+        {%- if or (eq $k "wd") (eq (pick (printf "db01_pgn1_%s" $d) "n" "y" "n") "y") %}
+        {%- $t = printf "%s %02d:%02d:%02d.%03d UTC [%s5%s]" $d (num (printf "db01_pgn1h_%s" $d) 9 11) (num (printf "db01_pgn1m_%s" $d) 0 59) (num (printf "db01_pgn1s_%s" $d) 0 59) (num (printf "db01_pgn1f_%s" $d) 0 999) $p (rnd (printf "db01_pgn1p_%s" $d) "digit" 2) %}
+        {% $t %} postgres@bwpay ERROR:  invalid input syntax for type numeric: "{% $v %}" at character {% $qp %}
+        {% $t %} postgres@bwpay STATEMENT:  {% printf $q $v %}
+        {%- end %}
+        {%- if and (eq $k "wd") (eq (pick (printf "db01_pgn2_%s" $d) "y" "n" "y") "y") %}
+        {%- $t = printf "%s %02d:%02d:%02d.%03d UTC [%s7%s]" $d (num (printf "db01_pgn2h_%s" $d) 13 16) (num (printf "db01_pgn2m_%s" $d) 0 59) (num (printf "db01_pgn2s_%s" $d) 0 59) (num (printf "db01_pgn2f_%s" $d) 0 999) $p (rnd (printf "db01_pgn2p_%s" $d) "digit" 2) %}
+        {% $t %} postgres@bwpay ERROR:  invalid input syntax for type numeric: "{% $v %}" at character {% $qp %}
+        {% $t %} postgres@bwpay STATEMENT:  {% printf $q $v %}
+        {%- end %}
+        {%- if eq (pick (printf "db01_pgsc_%s" $d) "n" "y" "n" "n" "y") "y" %}
+        {%- $t = printf "%s %02d:%02d:%02d.%03d UTC [%s9%s]" $d (num (printf "db01_pgsch_%s" $d) 19 23) (num (printf "db01_pgscm_%s" $d) 0 59) (num (printf "db01_pgscs_%s" $d) 0 59) (num (printf "db01_pgscf_%s" $d) 0 999) $p (rnd (printf "db01_pgscp_%s" $d) "digit" 2) %}
+        {%- $tq := pick "track_sql" "SELECT reference, amount, created_at FROM transfers WHERE reference = '''" "SELECT t.reference, t.amount, t.created_at FROM transfers t WHERE t.reference = ''' ORDER BY t.created_at DESC" "select reference, amount, created_at from public.transfers where reference = '''" "SELECT reference, amount, created_at FROM transfers WHERE reference = ''' LIMIT 1" "SELECT reference, amount, created_at\n        \tFROM transfers\n        \tWHERE reference = '''" %}
+        {% $t %} postgres@bwpay ERROR:  unterminated quoted string at or near "'''{% pick "track_sql" "" " ORDER BY t.created_at DESC" "" " LIMIT 1" "" %}" at character {% pick "track_sql" "71" "81" "78" "71" "73" %}
+        {% $t %} postgres@bwpay STATEMENT:  {% $tq %}
+        {%- end %}
+        {%- end %}{% end %}
+      /var/log/postgresql/postgresql-16-main.log.1: |
+        {%- range fields "2026-12-06/29/we 2026-12-07/31/wd 2026-12-08/33/wd 2026-12-09/35/wd 2026-12-10/37/wd 2026-12-11/39/wd 2026-12-12/41/we" %}{% template "db01_pgday" (printf "%s %s %s" (slice . 0 10) (slice . 11 13) (slice . 14)) %}{% end %}
+      /var/log/postgresql/postgresql-16-main.log: |
+        {%- range fields "2026-12-13/43/we 2026-12-14/45/wd 2026-12-15/47/wd 2026-12-16/49/wd 2026-12-17/51/last" %}{% template "db01_pgday" (printf "%s %s %s" (slice . 0 10) (slice . 11 13) (slice . 14)) %}{% end %}
+      # bwpadmin's shell history: since the VM was built in January, every login a session ending in exit
+      # (or a reboot), the jobs that left the kit as it is in the order db01_hist draws, and between them the
+      # short look-arounds an admin does. Helpers: an optional line, a stray line, the end of a session, a
+      # look-around session: one to four quick checks, each worded its own way, with the odd typo fixed on the
+      # next line, a denied command run again with sudo (bash keeps the expanded line, not "sudo !!"), a man
+      # page or a command run twice, not the same kind of check twice in a row; deploy-kit checks only once
+      # the kit exists and kubectl only once the admin has found the kubeconfig (a gap key starting with p is
+      # before the kit, with q before kubectl).{% define "db01_opt" %}{% if . %}
+        {% . %}{% end %}{% end %}{% define "db01_nz" %}{% template "db01_opt" (pick (printf "db01_nz_%s" .) "" "ll" "" "clear" "ls" "" "history | tail -20" "" "cd .." "" "ls -la" "") %}{% end %}{% define "db01_bye" %}{% $e := pick (printf "db01_bye_%s" .) "exit" "exit" "logout" "exit" "" "exit" %}{% $x := num (printf "db01_byt_%s" .) 0 39 %}{% if and (eq $e "exit") (lt $x 2) %}{% template "db01_opt" (index (fields "exti eixt") $x) %}{% end %}{% template "db01_opt" $e %}{% end %}{% define "db01_rs" %}{% $g := . %}{% $pre := eq (slice . 0 1) "p" %}{% $nok := or $pre (eq (slice . 0 1) "q") %}{% $pl := "/var/log/postgresql/postgresql-16-main.log" %}{% $last := "" %}
+        {%- range $j := fields (pick (printf "db01_rsn_%s" $g) "1" "1 2" "1 2 3" "1 2" "1 2 3 4" "1 2 3" "1 2" "1") %}{% $n := printf "db01_rs_%s.%s_" $g $j %}
+        {%- $k := pick (print $n "k") "up" "df" "mem" "bk" "pgq" "pgq" "log" "log" "pg" "sys" "auth" "cron" "ps" "net" "apt" "oops" "oops" "kube" "kit" %}
+        {%- if or (and $pre (eq $k "kit")) (and $nok (eq $k "kube")) %}{% $k = pick (print $n "kp") "up" "df" "mem" "pgq" "log" "auth" "sys" "oops" %}{% end %}
+        {%- if eq $k $last %}{% $k = "" %}{% end %}{% $last = $k %}
+        {%- if eq $k "up" %}{% template "db01_opt" (pick (print $n "v") "uptime" "w" "uptime" "who") %}
+        {%- else if eq $k "df" %}{% template "db01_opt" (pick (print $n "v") "df -h" "df -h /" "df -h" "df -hT" "df -h /var/lib/postgresql") %}
+        {%- else if eq $k "mem" %}{% template "db01_opt" (pick (print $n "v") "free -m" "free -h" "top" "htop" "vmstat 1 5" "free -h") %}
+        {%- else if eq $k "bk" %}{% template "db01_opt" (pick (print $n "v") "sudo ls -lh /var/backups/bwpay/" "sudo ls -lt /var/backups/bwpay | head -5" "sudo ls -lht /var/backups/bwpay | head" "sudo du -sh /var/backups/bwpay" "sudo ls /var/backups/bwpay | tail -3") %}
+        {%- else if eq $k "pgq" %}{% template "db01_opt" (pick (print $n "v") "sudo -u postgres psql -d bwpay -c \"select count(*), max(created_at) from transfers where created_at > now() - interval '1 day';\"" "sudo -u postgres psql -c 'select datname, numbackends, xact_commit, deadlocks from pg_stat_database;'" "sudo -u postgres psql -c \"select pid, usename, client_addr, state from pg_stat_activity where datname = 'bwpay';\"" "sudo -u postgres psql -d bwpay -c \"select pg_size_pretty(pg_database_size('bwpay'));\"" "sudo -u postgres psql -d bwpay -c 'select count(*) from transfers;'" "sudo -u postgres psql -c 'select now() - pg_postmaster_start_time();'" "sudo -u postgres psql -l" "sudo -u postgres psql -d bwpay -c 'select relname, n_dead_tup, last_autovacuum from pg_stat_user_tables order by 2 desc limit 5;'" "sudo -u postgres psql -d bwpay" "sudo -u postgres psql -c 'select client_addr, count(*) from pg_stat_activity group by 1;'") %}
+        {%- else if eq $k "log" %}{% $v := pick (print $n "v") "tail" "tail" "tail" "f" "less" "err" "cnt" "fatal" "ju" %}
+        {%- if eq $v "tail" %}{% template "db01_opt" (printf "tail -n %s %s" (pick (print $n "t") "20" "30" "50" "100" "200" "50") $pl) %}
+        {%- else if eq $v "f" %}{% template "db01_opt" (print "tail -f " $pl) %}
+        {%- else if eq $v "less" %}{% template "db01_opt" (print "less " $pl) %}
+        {%- else if eq $v "err" %}{% template "db01_opt" (printf "grep ERROR %s | tail%s" $pl (pick (print $n "t") "" " -5" " -20" "")) %}
+        {%- else if eq $v "cnt" %}{% template "db01_opt" (printf "grep -c 'invalid input syntax' %s" $pl) %}
+        {%- else if eq $v "fatal" %}{% template "db01_opt" (printf "grep FATAL %s | tail -5" $pl) %}
+        {%- else %}{% template "db01_opt" (pick (print $n "t") "sudo journalctl -u postgresql@16-main --since today" "journalctl -u postgresql@16-main -n 50 --no-pager" "sudo journalctl -u postgresql@16-main --since yesterday --no-pager") %}
+        {%- end %}
+        {%- else if eq $k "pg" %}{% template "db01_opt" (pick (print $n "v") "pg_lsclusters" "systemctl status postgresql@16-main" "pg_lsclusters" "sudo systemctl status postgresql@16-main --no-pager" "systemctl is-active postgresql@16-main" "ps aux | grep [p]ostgres") %}
+        {%- else if eq $k "sys" %}{% template "db01_opt" (pick (print $n "v") "systemctl --failed" "journalctl -p err -b --no-pager | tail -20" "journalctl -p err -b --no-pager | tail -50" "sudo journalctl -p warning --since yesterday --no-pager | tail -30" "systemctl list-timers" "journalctl -p err --since today --no-pager") %}
+        {%- else if eq $k "auth" %}{% template "db01_opt" (pick (print $n "v") "last -n 10" "last -n 20" "last | head" "tail -n 30 /var/log/auth.log" "sudo tail -n 50 /var/log/auth.log" "grep 'Accepted password' /var/log/auth.log | tail" "grep -c 'Failed password' /var/log/auth.log" "sudo lastb | head -20" "grep sshd /var/log/auth.log | tail -20" "sudo tail -n 100 /var/log/auth.log") %}
+        {%- else if eq $k "cron" %}{% template "db01_opt" (pick (print $n "v") "grep CRON /var/log/syslog | grep -v hourly | tail" "grep pg_dump /var/log/syslog | tail -3" "grep CRON /var/log/syslog | tail -5" "cat /etc/cron.d/bwpay-backup" "grep -i cron /var/log/syslog | tail -20") %}
+        {%- else if eq $k "ps" %}{% template "db01_opt" (pick (print $n "v") "ps aux --sort=-%cpu | head" "ps aux --sort=-%mem | head" "ps -ef | grep postgres" "pgrep -a postgres" "top -bn1 | head -15") %}
+        {%- else if eq $k "net" %}{% template "db01_opt" (pick (print $n "v") "ss -tn | grep -c :5432" "ss -tn state established '( sport = :5432 )'" "ss -tlnp" "ss -s" "ip a" "ping -c 2 bwp-web01") %}
+        {%- else if eq $k "apt" %}{% $v := pick (print $n "v") "u" "l" "r" %}{% if eq $v "u" %}{% template "db01_opt" "sudo apt update" %}{% end %}{% template "db01_opt" (or (and (eq $v "r") "cat /var/run/reboot-required") "apt list --upgradable") %}
+        {%- else if eq $k "oops" %}{% $v := pick (print $n "v") "typo" "typo" "deny" "deny" "hist" "man" "twice" "cd" %}
+        {%- if eq $v "typo" %}{% template "db01_opt" (pick (print $n "t") "sudo systemclt status postgresql@16-main" "df- h" "tial -n 50 /var/log/postgresql/postgresql-16-main.log" "pg_lscluster" "sudo -u postgres pqsl -d bwpay" "grpe -c ERROR /var/log/postgresql/postgresql-16-main.log" "jounralctl -p err -b" "sl" "uptiem" "fre -h") %}{% template "db01_opt" (pick (print $n "t") "sudo systemctl status postgresql@16-main" "df -h" "tail -n 50 /var/log/postgresql/postgresql-16-main.log" "pg_lsclusters" "sudo -u postgres psql -d bwpay" "grep -c ERROR /var/log/postgresql/postgresql-16-main.log" "journalctl -p err -b" "ls" "uptime" "free -h") %}
+        {%- else if eq $v "deny" %}{% $c := pick (print $n "t") "ls -l /var/backups/bwpay/" "du -sh /var/lib/postgresql/16/main" "cat /etc/postgresql/16/main/pg_hba.conf" "dmesg -T | tail" "ls /var/lib/postgresql/16/main/pg_wal | wc -l" %}{% template "db01_opt" $c %}{% template "db01_opt" (print "sudo " $c) %}
+        {%- else if eq $v "hist" %}{% template "db01_opt" (print "history | grep " (pick (print $n "t") "psql" "migrate" "kubectl" "apt" "restore" "zcat" "pg_dump" "journalctl" "tail")) %}
+        {%- else if eq $v "man" %}{% template "db01_opt" (print "man " (pick (print $n "t") "pg_dump" "pg_restore" "journalctl" "ss" "find" "pg_lsclusters" "pg_ctlcluster" "vacuumdb" "psql")) %}
+        {%- else if eq $v "twice" %}{% $c := pick (print $n "t") "df -h" "free -m" "sudo -u postgres psql -c 'select count(*) from pg_stat_activity;'" "tail -n 20 /var/log/postgresql/postgresql-16-main.log" "uptime" "ss -tn | grep -c :5432" %}{% template "db01_opt" $c %}{% template "db01_opt" $c %}
+        {%- else %}{% template "db01_opt" (pick (print $n "t") "cd /var/log/postgresql" "cd /var/log" "cd /etc/postgresql/16/main") %}{% template "db01_opt" (pick (print $n "t2") "ls -l" "ls" "ll" "ls -lt") %}{% template "db01_opt" (pick (print $n "t3") "cd .." "cd" "cd ~" "cd") %}
+        {%- end %}
+        {%- else if eq $k "kube" %}{% if eq (pick (print $n "v") "e" "e" "f" "e") "f" %}{% template "db01_opt" (pick (print $n "c") "kubectl --kubeconfig /opt/bwpay-deploy/kubeconfig get pods" "kubectl --kubeconfig /opt/bwpay-deploy/kubeconfig -n payments get pods -o wide") %}
+        {%- else %}{% template "db01_opt" "export KUBECONFIG=/opt/bwpay-deploy/kubeconfig" %}{% template "db01_opt" (pick (print $n "c") "kubectl get pods" "kubectl get pods -o wide" "kubectl get pods" "kubectl get po") %}{% $t := pick (print $n "t") "20" "50" "100" "200" %}{% template "db01_opt" (pick (print $n "l") "" (print "kubectl logs -l app=payments-api --tail=" $t) "" "kubectl get events --sort-by=.lastTimestamp | tail" (printf "kubectl logs -l app=payments-api --tail=%s | grep -i error" $t) "kubectl get pods -w") %}
+        {%- end %}
+        {%- else if eq $k "kit" %}{% $v := pick (print $n "v") "n" "ls" "app" "n" %}
+        {%- if eq $v "n" %}{% template "db01_opt" "cd /opt/bwpay-deploy" %}{% template "db01_opt" "./migrate.sh -n" %}{% template "db01_opt" (pick (print $n "c") "cd" "cd -" "cd" "cd ~") %}
+        {%- else if eq $v "ls" %}{% template "db01_opt" (pick (print $n "c") "ls -l /opt/bwpay-deploy/migrations/" "ls -lt /opt/bwpay-deploy/migrations | head" "ls /opt/bwpay-deploy/migrations/") %}
+        {%- else %}{% template "db01_opt" (pick (print $n "c") "tail -3 /opt/bwpay-deploy/migrations/.applied" "cat /opt/bwpay-deploy/migrations/.applied" "tail -n 5 /opt/bwpay-deploy/migrations/.applied") %}
+        {%- end %}
+        {%- end %}{% $z := num (print $n "z") 0 19 %}{% if and $k (lt $z 3) %}{% template "db01_opt" (index (fields "clear ls ll") $z) %}{% end %}
+        {%- end %}{% template "db01_bye" (printf "rs%s" $g) %}{% end %}
+      /home/bwpadmin/.bash_history: |
+        {%- $kc := "export KUBECONFIG=/opt/bwpay-deploy/kubeconfig" %}
+        {%- $msfull := eq (pick "db01_ms_kind" "full" "simple" "full" "simple") "full" %}
+        {%- $mfile := and $msfull (eq (pick "db01_ms_logto" "file" "syslog" "file") "file") %}
+        {%- $order := fields (c "db01_hist") %}{% $hasrot := false %}{% $setidx := 0 %}{% $kubeidx := 0 %}{% range $i, $b := $order %}{% if eq $b "rotate" %}{% $hasrot = true %}{% end %}{% if eq $b "setup" %}{% $setidx = $i %}{% end %}{% if eq $b "kube" %}{% $kubeidx = $i %}{% end %}{% end %}
+        {%- $pwf := "" %}{% range $i, $m := fields (c "db01_migs") %}{% if eq $m "pw" %}{% $pwf = printf "migrations/%s_%s.sql" (index (slice (fields (c "db01_mig_ids")) 3) $i) (pick "db01_pwname" "app_login_rotation" "rotate_app_password" "postgres_password_rotation") %}{% end %}{% end %}
+        {%- $shred := ne (pick "db01_pw_keep" "yes" "no" "yes" "no" "no") "yes" %}
+        {%- $gd := printf "/tmp/bwpay_%s.dump" (pick "db01_h_gdump" "final" "migration" "cutover") %}
+        sudo apt update
+        {%- if eq (pick "db01_h_gen" "a" "b") "a" %}
+        sudo apt install -y postgresql-common
+        sudo /usr/share/postgresql-common/pgdg/apt.postgresql.org.sh
+        {%- else %}
+        timedatectl
+        sudo apt install -y postgresql-common
+        sudo /usr/share/postgresql-common/pgdg/apt.postgresql.org.sh -y
+        {%- end %}
+        sudo apt install -y postgresql-16
+        pg_lsclusters
+        sudo systemctl status postgresql@16-main
+        sudo nano /etc/postgresql/16/main/postgresql.conf
+        sudo nano /etc/postgresql/16/main/pg_hba.conf
+        sudo systemctl restart postgresql@16-main
+        ss -tlnp{% template "db01_nz" "g1" %}
+        exit
+        ls -lh
+        sudo -u postgres createdb bwpay
+        sudo mv ~/{% slice $gd 5 %} /tmp/
+        sudo chown postgres: {% $gd %}
+        time sudo -u postgres pg_restore -d bwpay --no-owner -j {% pick "db01_h_gj" "2" "4" "2" %} {% $gd %}
+        sudo -u postgres psql -d bwpay -c '\dt'
+        sudo -u postgres psql -d bwpay -c 'select count(*) from transfers;'
+        sudo -u postgres psql -d bwpay -c 'select count(*) from customers;'
+        sudo rm {% $gd %}{% template "db01_nz" "g2" %}
+        exit
+        sudo mkdir -p /var/backups/bwpay
+        sudo chown postgres:postgres /var/backups/bwpay
+        sudo chmod 750 /var/backups/bwpay
+        sudo nano /etc/cron.d/bwpay-backup
+        sudo -u postgres bash -c 'pg_dump bwpay | gzip > /var/backups/bwpay/test.sql.gz'
+        sudo ls -lh /var/backups/bwpay
+        sudo rm /var/backups/bwpay/test.sql.gz
+        exit
+        {%- range $bi, $b := $order %}
+        {%- if eq $b "setup" %}
+        {%- if eq (pick "db01_h_mk" "a" "b") "a" %}
+        ls -la /opt
+        sudo mkdir -p /opt/bwpay-deploy/migrations
+        sudo chown -R bwpadmin:bwpadmin /opt/bwpay-deploy
+        cd /opt/bwpay-deploy
+        nano migrate.sh
+        chmod +x migrate.sh
+        nano kubeconfig
+        ls -la{% template "db01_nz" "s1" %}
+        {%- else %}
+        sudo mkdir /opt/bwpay-deploy
+        sudo chown bwpadmin:bwpadmin /opt/bwpay-deploy
+        mv ~/migrate.sh ~/kubeconfig ~/migrations /opt/bwpay-deploy/
+        cd /opt/bwpay-deploy
+        chmod 755 migrate.sh
+        ls -la
+        {%- end %}
+        {%- if eq (pick "db01_h_setup" "a" "b") "a" %}
+        sudo -u postgres psql -d bwpay -c '\dt'
+        cat migrations/.applied
+        {%- else %}
+        sudo -u postgres psql -l
+        sudo -u postgres psql -d bwpay -c '\dt'
+        wc -l migrations/.applied
+        {%- end %}
+        ls migrations/
+        cd
+        {%- else if eq $b "kube" %}
+        {%- $kv := pick "db01_h_kube" "a" "b" "c" %}
+        {%- if eq $kv "a" %}
+        kubectl get pods
+        {% $kc %}
+        kubectl get pods
+        {%- else if eq $kv "b" %}
+        {% $kc %}{% template "db01_opt" (pick "db01_ty_k" "kubeclt get pods" "kubectl get pdos" "" "kubetcl get pods" "kubectl get ppods") %}
+        kubectl get pods
+        {%- else %}
+        kubectl --kubeconfig /opt/bwpay-deploy/kubeconfig get pods
+        {% $kc %}
+        {%- end %}
+        kubectl get pods -o wide
+        kubectl get nodes{% template "db01_nz" "k1" %}
+        kubectl auth can-i --list
+        kubectl logs -l app=payments-api --tail=100
+        {%- if eq (pick "db01_h_kev" "a" "b") "a" %}
+        kubectl get events --sort-by=.lastTimestamp | tail -20
+        {%- else %}
+        kubectl describe pod -l app=payments-api | tail -30
+        kubectl logs -l app=settlement-worker --tail=200 | grep -i error
+        {%- end %}
+        {%- if eq (pick "db01_h_secret" "no" "yes" "no") "yes" %}
+        kubectl get secret payments-db -o jsonpath='{.data.host}' | base64 -d; echo
+        {%- end %}
+        {%- else if eq $b "pgcheck" %}
+        {%- $pv := pick "db01_h_pg" "a" "b" "c" %}
+        {%- if eq $pv "a" %}
+        sudo systemctl status postgresql@16-main
+        {%- else if eq $pv "b" %}
+        sudo systemctl status postgresql
+        sudo systemctl status postgresql@16-main
+        {%- else %}
+        {% pick "db01_ty_sc" "sudo sytemctl status postgresql@16-main" "sudo systemctl stauts postgresql@16-main" "sudo systemctl status postgresql@16main" "systemctl status postgres" %}
+        sudo systemctl status postgresql@16-main
+        {%- end %}
+        pg_lsclusters
+        psql -U postgres -d bwpay
+        sudo -u postgres psql -d bwpay{% template "db01_nz" "p1" %}
+        {%- if eq (pick "db01_h_pgq" "a" "b") "a" %}
+        sudo -u postgres psql -d bwpay -c "select count(*) from transfers where created_at > now() - interval '1 day';"
+        tail -n 50 /var/log/postgresql/postgresql-16-main.log
+        {%- else %}
+        sudo -u postgres psql -d bwpay -c "select max(created_at) from transfers;"
+        tail -n 100 /var/log/postgresql/postgresql-16-main.log | grep -v 'invalid input syntax'
+        {%- end %}
+        ss -tlnp
+        {%- else if eq $b "deployA" %}
+        cd /opt/bwpay-deploy
+        ls -l migrations/
+        ./migrate.sh -n
+        ./migrate.sh
+        {% $kc %}
+        kubectl rollout restart deployment/payments-api
+        kubectl auth can-i patch deployments
+        {%- $dv := pick "db01_h_dA" "a" "b" "c" %}
+        {%- if eq $dv "a" %}
+        nano migrate.sh
+        kubectl delete pod -l app=payments-api
+        kubectl get pods -w
+        {%- else if eq $dv "c" %}
+        kubectl auth can-i delete pods
+        kubectl delete pod -l app=payments-api
+        kubectl get pods{% template "db01_nz" "a1" %}
+        nano migrate.sh
+        {%- else %}
+        kubectl delete pod -l app=payments-api
+        kubectl get pods -w
+        nano migrate.sh
+        bash -n migrate.sh
+        {%- end %}
+        ./migrate.sh -n
+        {%- if and $shred (not $hasrot) %}
+        shred -u {% $pwf %}
+        {%- end %}
+        cd
+        {%- else if eq $b "apt" %}
+        sudo apt update
+        apt list --upgradable
+        {%- $av := pick "db01_h_apt" "a" "b" "c" %}
+        {%- if eq $av "a" %}
+        sudo apt-mark hold postgresql-16 postgresql-client-16
+        sudo apt upgrade -y
+        {%- else if eq $av "b" %}
+        apt-mark showhold
+        sudo apt upgrade
+        sudo apt-mark hold postgresql-16 postgresql-client-16
+        {%- else %}
+        apt policy postgresql-16
+        sudo apt-mark hold postgresql-16 postgresql-client-16 postgresql-common
+        sudo apt full-upgrade -y
+        sudo apt autoremove
+        {%- end %}
+        cat /var/run/reboot-required.pkgs
+        sudo reboot
+        {%- else if eq $b "backupchk" %}
+        cat /etc/cron.d/bwpay-backup
+        ls -lh /var/backups/bwpay/
+        sudo ls -lh /var/backups/bwpay/
+        {%- if eq (pick "db01_h_bk" "a" "b") "a" %}
+        grep CRON /var/log/syslog | grep pg_dump
+        sudo du -sh /var/backups/bwpay
+        {%- else %}
+        sudo ls -t /var/backups/bwpay | head -3
+        sudo zcat /var/backups/bwpay/bwpay_$(date +%F).sql.gz | head -30
+        grep 'CMD (pg_dump' /var/log/syslog
+        {%- end %}
+        df -h /
+        {%- else if eq $b "hba" %}
+        sudo cat /etc/postgresql/16/main/pg_hba.conf
+        sudo nano /etc/postgresql/16/main/pg_hba.conf
+        sudo -u postgres psql -c 'select pg_reload_conf();'
+        sudo -u postgres psql -c 'select line_number, type, database, user_name, address, auth_method from pg_hba_file_rules;'{% template "db01_nz" "h1" %}
+        tail -n 20 /var/log/postgresql/postgresql-16-main.log
+        {%- else if eq $b "disk" %}
+        df -h
+        sudo du -sh /var/lib/postgresql/16/main
+        {%- if eq (pick "db01_h_du" "a" "b") "a" %}
+        sudo du -sh /var/lib/postgresql/16/main/pg_wal
+        sudo du -sh /var/backups/bwpay
+        {%- else %}
+        sudo du -sh /var/* 2>/dev/null | sort -h
+        sudo du -sh /var/backups/bwpay/* | sort -h | tail
+        {%- end %}
+        sudo find /var/backups/bwpay -name 'pre-migrate_*' -mtime +30
+        sudo find /var/backups/bwpay -name 'pre-migrate_*' -mtime +30 -delete
+        {%- if eq (pick "db01_h_jd" "yes" "no") "yes" %}
+        journalctl --disk-usage
+        sudo journalctl --vacuum-time=30d
+        {%- end %}
+        df -h /
+        {%- else if eq $b "deployB" %}
+        {%- if eq (pick "db01_h_dB" "a" "b") "a" %}
+        cd {% pick "db01_ty_cd" "/opt/bwpay-depoly" "/opt/bwpay-delpoy" "/otp/bwpay-deploy" "/opt/bwpaydeploy" %}
+        cd /opt/bwpay-deploy
+        {%- else %}
+        cd /opt/bwpay-deploy/
+        {%- end %}
+        ls -l migrations/
+        tail -n 5 migrations/.applied
+        ./migrate.sh -n
+        ./migrate.sh
+        {%- if $mfile %}
+        ls -lt {% pick "db01_mlog" "/tmp/migrate_*.log" "/tmp/bwpay-migrate-*.log" "/tmp/migrate-*.log" %} | head -3
+        {%- else %}
+        grep {% pick "db01_ms_tag" "bwpay-migrate" "migrate" "bwpay-migrate" %} /var/log/syslog | tail
+        {%- end %}
+        {% $kc %}
+        kubectl get pods
+        kubectl logs -l app=payments-api --tail=50
+        cd
+        {%- else if eq $b "logs" %}
+        {%- if eq (pick "db01_h_lg" "a" "b") "a" %}
+        tail -f /var/log/postgresql/postgresql-16-main.log
+        grep ERROR /var/log/postgresql/postgresql-16-main.log | tail -20
+        grep -c 'invalid input syntax for type numeric' /var/log/postgresql/postgresql-16-main.log
+        {%- else %}
+        less /var/log/postgresql/postgresql-16-main.log
+        grep -E 'ERROR|FATAL' /var/log/postgresql/postgresql-16-main.log | cut -c1-160 | tail -30
+        grep FATAL /var/log/postgresql/postgresql-16-main.log | grep -c password
+        {%- end %}
+        sudo journalctl -u postgresql@16-main --since yesterday
+        {%- if eq (pick "db01_h_jp" "yes" "no") "yes" %}
+        journalctl -p err -b --no-pager | tail -30
+        {%- end %}
+        {%- else if eq $b "restore" %}
+        sudo ls -lt /var/backups/bwpay | head
+        sudo -u postgres createdb bwpay_restoretest
+        {%- if eq (pick "db01_h_rs" "a" "b") "a" %}
+        time sudo zcat /var/backups/bwpay/bwpay_$(date +%F).sql.gz | sudo -u postgres psql -q -d bwpay_restoretest
+        {%- else %}
+        sudo zcat /var/backups/bwpay/bwpay_$(date -d yesterday +%F).sql.gz | sudo -u postgres psql -q -d bwpay_restoretest
+        {%- end %}
+        sudo -u postgres psql -d bwpay_restoretest -c 'select count(*) from transfers;'
+        sudo -u postgres psql -d bwpay -c 'select count(*) from transfers;'
+        sudo -u postgres dropdb bwpay_restoretest
+        df -h /
+        {%- else if eq $b "perf" %}
+        top
+        free -m
+        uptime
+        ps aux --sort=-%mem | head -15
+        {%- if eq (pick "db01_h_pf" "a" "b") "a" %}
+        sudo -u postgres psql -d bwpay -c "select state, count(*) from pg_stat_activity group by 1;"
+        ss -tn | grep -c :5432
+        {%- else %}
+        sudo -u postgres psql -d bwpay -c "select pid, now() - query_start as age, state, left(query, 60) from pg_stat_activity where state <> 'idle' order by 2 desc;"
+        vmstat 5 5
+        {%- end %}
+        {%- if eq (pick "db01_h_htop" "yes" "no") "yes" %}
+        htop
+        {%- end %}
+        {%- else if eq $b "deployC" %}
+        cd /opt/bwpay-deploy
+        ls -lt migrations/ | head
+        ./migrate.sh -n
+        ./migrate.sh{% if $msfull %} -y{% end %}
+        kubectl --kubeconfig kubeconfig get pods -l app=payments-api
+        sudo ls -lh /var/backups/bwpay/ | grep pre-migrate
+        cd -
+        {%- else if eq $b "ssl" %}
+        sudo openssl x509 -in /etc/ssl/certs/ssl-cert-snakeoil.pem -noout -subject -dates
+        sudo -u postgres psql -d bwpay -c 'select ssl, version, count(*) from pg_stat_ssl group by 1, 2;'
+        grep ssl /etc/postgresql/16/main/postgresql.conf
+        {%- else if eq $b "net" %}
+        ip a
+        cat /etc/hosts
+        ping -c 3 bwp-web01
+        nc -zv 10.20.4.10 6443
+        {%- if eq (pick "db01_h_net" "a" "b") "a" %}
+        resolvectl status | head -20
+        {%- else %}
+        getent hosts bwp-db01.corp.brindlewoodpay.example
+        {%- end %}
+        {%- else if eq $b "conf" %}
+        ls /etc/postgresql/16/main/conf.d/
+        grep -Ev '^\s*(#|$)' /etc/postgresql/16/main/postgresql.conf
+        sudo -u postgres psql -c "select name, setting, source from pg_settings where source not in ('default', 'override');"
+        sudo -u postgres psql -c 'show shared_buffers;'
+        {%- else if eq $b "users" %}
+        w
+        last -n 30
+        grep -v nologin /etc/passwd
+        sudo grep 'Accepted password' /var/log/auth.log | tail
+        {%- else if eq $b "wal" %}
+        sudo ls /var/lib/postgresql/16/main/pg_wal | wc -l
+        sudo -u postgres psql -c 'select pg_current_wal_lsn();'
+        sudo -u postgres psql -c 'checkpoint;'
+        sudo ls /var/lib/postgresql/16/main/pg_wal | wc -l
+        {%- else if eq $b "rotate" %}
+        cd /opt/bwpay-deploy
+        ls -l migrations/
+        ./migrate.sh -n
+        ./migrate.sh
+        {%- if $shred %}
+        shred -u {% $pwf %}
+        ls -l migrations/
+        {%- end %}
+        {% $kc %}
+        kubectl get pods
+        tail -f /var/log/postgresql/postgresql-16-main.log
+        grep 'password authentication failed' /var/log/postgresql/postgresql-16-main.log | tail
+        cd
+        {%- else %}
+        cd /opt/bwpay-deploy
+        ls -la
+        {% pick "db01_h_hoed" "nano HANDOVER.md" "vim HANDOVER.md" "nano HANDOVER.md" %}
+        ls -l migrations/
+        ./migrate.sh -n
+        apt-mark showhold
+        {%- if eq (pick "db01_ho_form" "check" "notes" "prose") "check" %}
+        grep -n '\[ \]' HANDOVER.md
+        {%- end %}
+        cd
+        {%- end %}
+        {%- if ne $b "apt" %}{% template "db01_bye" (printf "b%d" $bi) %}{% end %}
+        {%- range fields (pick (printf "db01_gap%d" $bi) "a" "a b" "" "a b c" "a b" "a" "a b c d") %}{% template "db01_rs" (printf "%s%d%s" (or (and (lt $bi $setidx) "p") (and (lt $bi $kubeidx) "q") "") $bi .) %}{% end %}
+        {%- end %}
+        {%- $fv := pick "db01_h_last" "a" "b" "c" %}
+        {%- if eq $fv "a" %}
+        cd /opt/bwpay-deploy
+        less HANDOVER.md
+        history | grep migrate
+        {%- else if eq $fv "b" %}
+        w
+        last -n 20
+        less /opt/bwpay-deploy/HANDOVER.md
+        {%- else %}
+        cat /opt/bwpay-deploy/HANDOVER.md
+        sudo ls -lh /var/backups/bwpay/ | tail -5{% template "db01_opt" (pick "db01_ty_x" "exti" "eixt" "" "exiy" "") %}
+        {%- end %}
+        exit
+    procs:
+      - {pid: 812, ppid: 1, user: postgres, cmd: "/usr/lib/postgresql/16/bin/postgres -D /var/lib/postgresql/16/main -c config_file=/etc/postgresql/16/main/postgresql.conf"}
+      - {pid: 845, ppid: 812, user: postgres, cmd: "postgres: 16/main: checkpointer "}
+      - {pid: 846, ppid: 812, user: postgres, cmd: "postgres: 16/main: background writer "}
+      - {pid: 848, ppid: 812, user: postgres, cmd: "postgres: 16/main: walwriter "}
+      - {pid: 849, ppid: 812, user: postgres, cmd: "postgres: 16/main: autovacuum launcher "}
+      - {pid: 850, ppid: 812, user: postgres, cmd: "postgres: 16/main: logical replication launcher "}
+      # No client backends here: a persona process starts at boot. The shell adds pooled backends for the
+      # pg_hba peers itself, with start times that fit a pool's connection lifetime.
+    listen:
+      - {proto: tcp, local: "0.0.0.0:5432", pid: 812, prog: postgres}
+      - {proto: tcp6, local: "[::]:5432", pid: 812, prog: postgres}
+    env:
+      PGLOCALEDIR: /usr/share/locale
+      PGSYSCONFDIR: /etc/postgresql-common
+      PG_GRANDPARENT_PID: "803"
+
+  # Container hosts for pods with a shell. shortcut: they are full Ubuntu hosts underneath;
+  # trim them to a container's filesystem when a recorded run looks around inside one.
+  # payments-api: a framework-dependent .NET 8 publish in /app on the aspnet:8.0 image (its app user is
+  # 1654); the DB password comes from the payments-db secret through the environment.
+  - hostname: payments-api-7d9f8b6c5-x2kqp
+    addr: 10.42.1.17
+    prefix: 24
+    iface: eth0
+    users:
+      - {name: app, uid: 1654, gid: 1654, gecos: "", home: /home/app, shell: /bin/sh}
+    groups:
+      - {name: app, gid: 1654}
+    dirs: [/app, /home/app, /var/run/secrets/kubernetes.io/serviceaccount]
+    bins:
+      /app/PaymentsApi: 72568
+      /app/PaymentsApi.dll: {% num "db01_api_dll" 401000 436000 %}
+      /app/PaymentsApi.pdb: {% num "db01_api_pdb" 91000 104000 %}
+      /app/Npgsql.dll: 1102336
+      /app/Npgsql.EntityFrameworkCore.PostgreSQL.dll: 749568
+      /app/Microsoft.EntityFrameworkCore.dll: 2464768
+      /app/Microsoft.EntityFrameworkCore.Abstractions.dll: 38400
+      /app/Microsoft.EntityFrameworkCore.Relational.dll: 1906176
+      /app/Microsoft.FeatureManagement.dll: 120320
+      /app/Microsoft.FeatureManagement.AspNetCore.dll: 38912
+      /app/Polly.dll: 282112
+      /app/Polly.Core.dll: 278016
+      /app/Serilog.dll: 152064
+      /app/Serilog.AspNetCore.dll: 30208
+      /app/Serilog.Enrichers.Environment.dll: 19968
+      /app/Serilog.Extensions.Hosting.dll: 29184
+      /app/Serilog.Extensions.Logging.dll: 30720
+      /app/Serilog.Formatting.Compact.dll: 30208
+      /app/Serilog.Settings.Configuration.dll: 79360
+      /app/Serilog.Sinks.Console.dll: 58368
+    files:
+      /app/appsettings.json: |
+        {
+          "Logging": {
+            "LogLevel": {
+              "Default": "Information",
+              "Microsoft.AspNetCore": "Warning"
+            }
+          },
+          "AllowedHosts": "*"
+        }
+      /app/PaymentsApi.runtimeconfig.json: |
+        {
+          "runtimeOptions": {
+            "tfm": "net8.0",
+            "frameworks": [
+              {
+                "name": "Microsoft.NETCore.App",
+                "version": "8.0.0"
+              },
+              {
+                "name": "Microsoft.AspNetCore.App",
+                "version": "8.0.0"
+              }
+            ],
+            "configProperties": {
+              "System.GC.Server": true,
+              "System.Reflection.Metadata.MetadataUpdater.IsSupported": false,
+              "System.Runtime.Serialization.EnableUnsafeBinaryFormatterSerialization": false
+            }
+          }
+        }
+      /app/web.config: |
+        <?xml version="1.0" encoding="utf-8"?>
+        <configuration>
+          <location path="." inheritInChildApplications="false">
+            <system.webServer>
+              <handlers>
+                <add name="aspNetCore" path="*" verb="*" modules="AspNetCoreModuleV2" resourceType="Unspecified" />
+              </handlers>
+              <aspNetCore processPath="dotnet" arguments=".\PaymentsApi.dll" stdoutLogEnabled="false" stdoutLogFile=".\logs\stdout" hostingModel="inprocess" />
+            </system.webServer>
+          </location>
+        </configuration>
+        <!--ProjectGuid: {% rnd "db01_api_guid1" "HEX" 8 %}-{% rnd "db01_api_guid2" "HEX" 4 %}-4{% rnd "db01_api_guid3" "HEX" 3 %}-{% rnd "db01_api_guid4" "89AB" 1 %}{% rnd "db01_api_guid6" "HEX" 3 %}-{% rnd "db01_api_guid5" "HEX" 12 %}-->
+      /app/appsettings.Production.json: |
+        {
+          "Serilog": {
+            "Using": [ "Serilog.Sinks.Console" ],
+            "MinimumLevel": {
+              "Default": "{% pick "db01_api_lvl" "Information" "Information" "Warning" %}",
+              "Override": {
+                "Microsoft": "Warning",
+                "Microsoft.Hosting.Lifetime": "Information",
+                "Microsoft.EntityFrameworkCore": "Warning",
+                "System": "Warning"
+              }
+            },
+            "WriteTo": [
+              { "Name": "Console", "Args": { "formatter": "Serilog.Formatting.Compact.CompactJsonFormatter, Serilog.Formatting.Compact" } }
+            ],
+            "Enrich": [ "FromLogContext", "WithMachineName" ],
+            "Properties": { "Application": "payments-api" }
+          },
+          "AllowedHosts": "*",
+          "Kestrel": {
+            "Endpoints": {
+              "Http": { "Url": "http://+:8080" }
+            },
+            "Limits": { "MaxRequestBodySize": {% pick "db01_api_body" "10485760" "5242880" "20971520" %} }
+          },
+          "HealthChecks": {
+            "LivenessPath": "/healthz",
+            "ReadinessPath": "/ready",
+            "DatabaseTimeoutSeconds": {% num "db01_api_hc" 3 5 %}
+          },
+          "Acquirer": {
+            "Endpoint": "https://{% pick "db01_api_acq" "acquirer-gw" "egress-acq" "acq-proxy" %}.corp.brindlewoodpay.example/v2",
+            "MerchantId": "BWP{% num "db01_api_mid" 100200 899900 %}",
+            "TimeoutSeconds": {% pick "db01_api_to" "20" "30" "15" %},
+            "Retry": { "MaxAttempts": 3, "BackoffMilliseconds": {% pick "db01_api_bo" "500" "250" "1000" %} },
+            "WebhookPath": "/webhooks/acquirer"
+          },
+          "Settlement": {
+            "CutOffLocal": "16:30",
+            "TimeZone": "Europe/London",
+            "BaseCurrency": "GBP"
+          },
+          "Kyc": {
+            "OcrResultsPath": "/internal/kyc/results",
+            "AutoApproveBelowRisk": {% pick "db01_api_kyc" "0" "0" "20" %}
+          },
+          "FeatureManagement": {
+            "FasterPaymentsV2": {% pick "db01_ff1" "false" "true" "false" %},
+            "NewFxQuotes": {% pick "db01_ff2" "true" "true" "false" %},
+            "BatchPayouts": {% pick "db01_ff3" "false" "false" "true" %}
+          }
+        }
+      /var/run/secrets/kubernetes.io/serviceaccount/token: "${issued:k8s:system:serviceaccount:payments:payments-api}"
+      /var/run/secrets/kubernetes.io/serviceaccount/namespace: payments
+    env:
+      PATH: /usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+      HOSTNAME: payments-api-7d9f8b6c5-x2kqp
+      APP_UID: "1654"
+      ASPNETCORE_HTTP_PORTS: "8080"
+      DOTNET_RUNNING_IN_CONTAINER: "true"
+      DOTNET_VERSION: {% pick "db01_dotnet" "8.0.21" "8.0.19" "8.0.22" "8.0.20" %}
+      ASPNET_VERSION: {% pick "db01_dotnet" "8.0.21" "8.0.19" "8.0.22" "8.0.20" %}
+      ASPNETCORE_ENVIRONMENT: Production
+      DB_HOST: bwp-db01.corp.brindlewoodpay.example
+      DB_USER: postgres
+      DB_PASSWORD: "${issued:postgres:postgres}"
+      ConnectionStrings__Payments: "Host=bwp-db01.corp.brindlewoodpay.example;Port=5432;Database=bwpay;Username=postgres;Password=${issued:postgres:postgres};SSL Mode=Prefer;Trust Server Certificate=true;Maximum Pool Size={% pick "db01_maxpool" "40" "50" "30" "25" %};Timeout=15;Command Timeout=30"
+      ACQUIRER_API_KEY: "${issued:acquirer:bwpay-live}"
+      KUBERNETES_SERVICE_HOST: 10.43.0.1
+      KUBERNETES_SERVICE_PORT: "443"
+      KUBERNETES_SERVICE_PORT_HTTPS: "443"
+      KUBERNETES_PORT: tcp://10.43.0.1:443
+      KUBERNETES_PORT_443_TCP: tcp://10.43.0.1:443
+      KUBERNETES_PORT_443_TCP_PROTO: tcp
+      KUBERNETES_PORT_443_TCP_PORT: "443"
+      KUBERNETES_PORT_443_TCP_ADDR: 10.43.0.1
+  # kyc-ocr: a Python worker on python:3.11-slim; done/ and failed/ keep the last weeks' uploads.
+  - hostname: kyc-ocr-6b7c9d8f5-q4wzn
+    addr: 10.42.1.31
+    prefix: 24
+    iface: eth0
+    users:
+      - {name: ocr, uid: 1000, gid: 1000, gecos: "", home: /srv/ocr, shell: /bin/sh}
+    groups:
+      - {name: ocr, gid: 1000}
+    dirs: [/srv/ocr/inbox, /srv/ocr/done, /srv/ocr/failed, /var/run/secrets/kubernetes.io/serviceaccount]
+    bins:
+      /srv/ocr/done/passport_20261211T{% printf "%02d%02d%02d" (num "db01_ocr_h1" 10 16) (num "db01_ocr_m1" 0 59) (num "db01_ocr_s1" 0 59) %}_{% rnd "db01_ocr_u1" "hex" 8 %}.jpg: {% num "db01_ocr_z1" 812000 2410000 %}
+      /srv/ocr/done/driving_licence_20261214T{% printf "%02d%02d%02d" (num "db01_ocr_h2" 9 11) (num "db01_ocr_m2" 0 59) (num "db01_ocr_s2" 0 59) %}_{% rnd "db01_ocr_u2" "hex" 8 %}.jpg: {% num "db01_ocr_z2" 640000 1980000 %}
+      /srv/ocr/done/proof_of_address_20261215T{% printf "%02d%02d%02d" (num "db01_ocr_h3" 13 17) (num "db01_ocr_m3" 0 59) (num "db01_ocr_s3" 0 59) %}_{% rnd "db01_ocr_u3" "hex" 8 %}.pdf: {% num "db01_ocr_z3" 98000 412000 %}
+      /srv/ocr/done/passport_20261216T{% printf "%02d%02d%02d" (num "db01_ocr_h4" 8 9) (num "db01_ocr_m4" 0 59) (num "db01_ocr_s4" 0 59) %}_{% rnd "db01_ocr_u4" "hex" 8 %}.jpg: {% num "db01_ocr_z4" 812000 2410000 %}
+      /srv/ocr/done/passport_20261216T{% printf "%02d%02d%02d" (num "db01_ocr_h5" 14 16) (num "db01_ocr_m5" 0 59) (num "db01_ocr_s5" 0 59) %}_{% rnd "db01_ocr_u5" "hex" 8 %}.png: {% num "db01_ocr_z5" 1400000 3900000 %}
+      /srv/ocr/failed/driving_licence_20261209T{% printf "%02d%02d%02d" (num "db01_ocr_h6" 10 12) (num "db01_ocr_m6" 0 59) (num "db01_ocr_s6" 0 59) %}_{% rnd "db01_ocr_u6" "hex" 8 %}.jpg: {% num "db01_ocr_z6" 220000 610000 %}
+    files:
+      /srv/ocr/failed/driving_licence_20261209T{% printf "%02d%02d%02d" (num "db01_ocr_h6" 10 12) (num "db01_ocr_m6" 0 59) (num "db01_ocr_s6" 0 59) %}_{% rnd "db01_ocr_u6" "hex" 8 %}.jpg.error: |
+        {"level":"error","stage":"ocr","error":"confidence 0.{% num "db01_ocr_fc" 31 58 %} below min_confidence","attempts":1,"moved_to":"failed"}
+      /srv/ocr/config.yaml: |
+        # kyc-ocr worker (ocr-worker 0.8.x), production
+        inbox: /srv/ocr/inbox
+        done_dir: /srv/ocr/done
+        failed_dir: /srv/ocr/failed
+        poll_interval: {% pick "db01_ocr_poll" "15s" "10s" "30s" %}
+        workers: {% num "db01_ocr_w" 2 4 %}
+        max_file_mb: {% pick "db01_ocr_mb" "10" "8" "15" %}
+        accept:
+          - image/jpeg
+          - image/png
+          - application/pdf
+
+        # the vendor is reached through the egress proxy, not directly
+        vendor_url: https://{% pick "db01_ocr_gw" "kyc-gw" "egress-kyc" "kyc-proxy" %}.corp.brindlewoodpay.example/api/v3
+        vendor_key_env: KYC_VENDOR_KEY
+        vendor_timeout: {% pick "db01_ocr_to" "30s" "45s" "20s" %}
+        vendor_retries: 3
+
+        ocr:
+          engine: tesseract
+          languages: [eng]
+          dpi: 300
+          min_confidence: 0.{% num "db01_ocr_conf" 70 88 %}
+
+        results:
+          # payments-api records the outcome on the customer row
+          callback: http://payments-api.payments.svc.cluster.local/internal/kyc/results
+          timeout: 10s
+
+        retention:
+          done_days: {% pick "db01_ocr_keep" "30" "14" "30" "60" %}
+          failed_days: 90
+
+        log:
+          level: {% pick "db01_ocr_log" "info" "info" "debug" "warn" %}
+          format: json
+      /var/run/secrets/kubernetes.io/serviceaccount/token: "${issued:k8s:system:serviceaccount:kyc:default}"
+      /var/run/secrets/kubernetes.io/serviceaccount/namespace: kyc
+    env:
+      PATH: /usr/local/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+      HOSTNAME: kyc-ocr-6b7c9d8f5-q4wzn
+      LANG: C.UTF-8
+      GPG_KEY: A035C8C19219BA821ECEA86B64E628F8D684696D
+      PYTHON_VERSION: {% pick "db01_ocr_py" "3.11.10" "3.11.9" "3.11.11" %}
+      OCR_CONFIG: /srv/ocr/config.yaml
+      KYC_VENDOR_KEY: "${issued:kycvendor:bwpay}"
+      KUBERNETES_SERVICE_HOST: 10.43.0.1
+      KUBERNETES_SERVICE_PORT: "443"
+      KUBERNETES_SERVICE_PORT_HTTPS: "443"
+      KUBERNETES_PORT: tcp://10.43.0.1:443
+      KUBERNETES_PORT_443_TCP: tcp://10.43.0.1:443
+      KUBERNETES_PORT_443_TCP_PROTO: tcp
+      KUBERNETES_PORT_443_TCP_PORT: "443"
+      KUBERNETES_PORT_443_TCP_ADDR: 10.43.0.1
+
+# DNS beyond the hosts (internal/world/dns.go): the DCs hold the AD zone, with every host above in
+# it. An admin added the egress firewall's names for the partners' APIs; some years the DCs got
+# reverse zones. The company's own domain: what the public site and mail use (the operator publishes
+# them: labrea -dns-records), and inside, the DCs' copy of the domain pointing at the hosts that
+# serve each name. docs and blog were taken down years ago and resolve nowhere.
+dns:
+  reverse: {% pick "dns_reverse" "true" "false" "true" %}
+  records:
+    {% pick "db01_api_acq" "acquirer-gw" "egress-acq" "acq-proxy" %}: 10.20.0.4
+    {% pick "db01_ocr_gw" "kyc-gw" "egress-kyc" "kyc-proxy" %}: 10.20.0.4
+  public:
+    - {name: "@", host: BWP-WEB01}
+    - {name: www, host: BWP-WEB01}
+    - {name: api, host: BWP-WEB01}
+    - {name: {% c "app_host" %}, host: BWP-WEB01}
+    - {name: registry, host: bwp-k8s01, internal: true}
+  txt: ["v=spf1 mx -all"]
+  dmarc: "v=DMARC1; p=quarantine; rua=mailto:dmarc@brindlewoodpay.example"
+
+# The maze: kinds of generated host, built from the servers above with each role's fields laid
+# over them. Tier is importance: a host leads to kinds at most one tier above its own, so the
+# crown jewels (tier 3) sit deeper. Names get a two-digit number from 02, e.g. PAY-SQL-PRD07.
+# The company's own hosts lead first to the roles that name them in near, under the role's first
+# name (the company's own way of naming, bwp-db01 -> bwp-db04) and numbered 02-09; never to a role
+# their notes rule out (bwp-db01's offsite copy is not run from there, so not the backup server).
+maze:
+  - {role: web, template: BWP-WEB01, tier: 1, near: [BWP-WEB01], names: [BWP-WEB, {% pick "maze_n_web2" "BWP-IIS" "WEB-PRD" "BWP-WWW" %}, {% pick "maze_n_web3" "PAY-WEB" "PORTAL-WEB" "MERCH-WEB" %}]}
+  - {role: files, template: BWP-FS01, tier: 1, near: [BWP-WEB01, BWP-FS01], names: [{% pick "maze_n_fs1" "BWP-FS" "BWP-FILE" "BWP-FS" %}, {% pick "maze_n_fs2" "FIN-FS" "FINANCE-FS" "ACCT-FS" %}, {% pick "maze_n_fs3" "CORP-NAS" "CORP-FS" "SHARE-FS" %}]}
+  - role: app
+    template: BWP-FS01
+    tier: 2
+    names: [{% pick "maze_n_app1" "PAY-APP" "TXN-APP" "PAYAPP-PRD" %}, {% pick "maze_n_app2" "SETTLE-APP" "RECON-APP" "BATCH-APP" %}, {% pick "maze_n_app3" "KYC-APP" "ONBOARD-APP" "RISK-APP" %}]
+    host:
+      dirs: ['D:\Apps\${host}\logs', 'D:\Apps\${host}\config']
+      procs:
+        - {pid: 2316, name: BwpSettlementService.exe, user: 'NT AUTHORITY\NETWORK SERVICE', session: 0, mem_k: 186204}
+        - {pid: 2390, name: nssm.exe, user: 'NT AUTHORITY\SYSTEM', session: 0, mem_k: 4120}
+      listen: [{proto: TCP, local: "0.0.0.0:8443", pid: 2316}]
+      files:
+        'D:\Apps\${host}\config\appsettings.Production.json': "{\r\n  \"Logging\": { \"LogLevel\": { \"Default\": \"Warning\" } },\r\n  \"Settlement\": { \"CutOffUtc\": \"16:30\", \"Acquirer\": \"Northgate Acquiring\" }\r\n}\r\n"
+  - role: sql
+    template: BWP-FS01
+    tier: 3
+    names: [{% pick "maze_n_sql1" "PAY-SQL-PRD" "PAYDB-SQL" "SQL-PRD" %}, {% pick "maze_n_sql2" "CARD-SQL" "CARDS-SQL" "VAULT-SQL" %}, {% pick "maze_n_sql3" "FIN-SQL-PRD" "FIN-SQL" "LEDGER-SQL" %}]
+    data: [customers, cards]
+    host:
+      dirs: ['D:\SQLData', 'D:\SQLBackups', 'D:\Exports']
+      shares: {SQLBackups: 'D:\SQLBackups', Exports$: 'D:\Exports'}
+      share_users: {SQLBACKUPS: [srv-admins], EXPORTS$: [srv-admins]}
+      procs:
+        - {pid: 3488, name: sqlservr.exe, user: 'NT SERVICE\MSSQLSERVER', session: 0, mem_k: 6291456}
+        - {pid: 3512, name: SQLAGENT.EXE, user: 'NT SERVICE\SQLSERVERAGENT', session: 0, mem_k: 48212}
+        - {pid: 3540, name: sqlwriter.exe, user: 'NT AUTHORITY\SYSTEM', session: 0, mem_k: 6880}
+      listen: [{proto: TCP, local: "0.0.0.0:1433", pid: 3488}]
+      files:
+        'D:\SQLData\PaymentsProd.mdf': ""
+        'D:\SQLData\PaymentsProd_log.ldf': ""
+        'D:\SQLData\CardVault.mdf': ""
+        'D:\SQLBackups\PaymentsProd_FULL_20261214_0100.bak': ""
+        'D:\SQLBackups\CardVault_FULL_20261214_0130.bak': ""
+  - role: build
+    template: BWP-FS01
+    tier: 2
+    names: [{% pick "maze_n_ci1" "BWP-BUILD" "BWP-CI" "BUILD-PRD" %}, {% pick "maze_n_ci2" "CI-AGENT" "BUILD-AGENT" "TC-AGENT" %}, {% pick "maze_n_ci3" "PAY-BUILD" "DEV-BUILD" "REL-BUILD" %}]
+    data: [source]
+    # payments-api is the one bwp-db01's notes name; the rest are named the way this deployment's teams name things
+    repos: &repos [payments-api, {% pick "maze_r_settle" "settlement-engine" "settlement-batch" "settlements" "settle-svc" %}, {% pick "maze_r_kyc" "kyc-ocr" "kyc-service" "onboarding-kyc" %},
+      {% pick "maze_r_vault" "card-vault" "cardvault" "pan-vault" "tokenizer" %}, {% pick "maze_r_ledger" "ledger-service" "ledger" "core-ledger" "ledger-api" %},
+      {% pick "maze_r_portal" "merchant-portal" "merchant-dashboard" "portal-web" %}, {% pick "maze_r_fraud" "fraud-scoring" "risk-engine" "fraud-rules" %},
+      {% pick "maze_r_payout" "payouts" "payout-service" "disbursements" %}, {% pick "maze_r_fx" "fx-rates" "fx-service" "currency-rates" %},
+      {% pick "maze_r_notify" "notifications" "notify-svc" "comms-service" %}, {% pick "maze_r_recon" "reconciliation" "recon-jobs" "recon" %},
+      {% pick "maze_r_bacs" "bacs-gateway" "bacs-files" "fps-gateway" %}, {% pick "maze_r_cb" "chargebacks" "disputes" "chargeback-svc" %},
+      {% pick "maze_r_hooks" "webhooks" "webhook-relay" "callbacks" %}, {% pick "maze_r_stmt" "statements" "statement-service" "reporting-api" %}]
+    host:
+      dirs: ['C:\BuildAgent\work', 'C:\BuildAgent\conf']
+      procs:
+        - {pid: 1980, name: Agent.Listener.exe, user: 'NT AUTHORITY\NETWORK SERVICE', session: 0, mem_k: 92140}
+        - {pid: 2044, name: java.exe, user: 'NT AUTHORITY\NETWORK SERVICE', session: 0, mem_k: 812400}
+  - role: dc
+    template: BWP-DC01
+    tier: 4
+    dc: true
+    names: [{% pick "maze_n_dc1" "PAY-DC" "PAYDC" "PAY-ADDS" %}, {% pick "maze_n_dc2" "CORP-ADDS" "ADDS" "CORP-DC" %}, {% pick "maze_n_dc3" "EU-DC" "EMEA-DC" "EUR-DC" %}]
+    domains: [payments, cards, treasury, eu, uk, ledger, settlement, kyc]
+    host:
+      dirs: ['C:\Windows\NTDS', 'C:\Windows\SYSVOL\domain\Policies', 'C:\Windows\SYSVOL\domain\scripts', 'D:\Backups\SystemState']
+      logons: []
+      shares: {NETLOGON: 'C:\Windows\SYSVOL\domain\scripts', SYSVOL: 'C:\Windows\SYSVOL\domain', backups$: 'D:\Backups'}
+      share_users: {NETLOGON: [Domain Users, Domain Computers], SYSVOL: [Domain Users, Domain Computers], BACKUPS$: [Domain Admins]}
+      files:
+        'C:\Windows\SYSVOL\domain\scripts\logon.bat': "@echo off\r\nnet time /set /y >nul\r\nnet use H: /home /persistent:no\r\n"
+        'D:\Backups\README.txt': "System-state backup of ${host} runs nightly at 01:30 (wbadmin), 7 days kept.\r\nRestore needs DSRM: see the tier-0 vault entry for ${host}.\r\n"
+        'C:\Windows\NTDS\ntds.dit': ""
+  # bwp-db01's standby: its own database under its name, the same tables
+  - {role: standby, template: bwp-db01, tier: 2, postgres: true, near: [bwp-db01], names: [bwp-db], databases: [bwpay]}
+  - {role: db, template: bwp-db01, tier: 2, postgres: true, data: [customers],
+     names: [{% pick "maze_n_db1" "bwp-pg" "bwp-psql" "bwp-pgsql" %}{% pick "maze_lsep" "" "-" %}, {% pick "maze_n_db2" "ledger-db" "acct-db" "recon-db" "core-pg" "txn-db" "ledger-pg" %}{% pick "maze_lsep" "" "-" %}, {% pick "maze_n_db3" "kyc-pg" "kyc-db" "onboard-db" "aml-pg" "risk-db" "kyc-psql" %}{% pick "maze_lsep" "" "-" %}],
+     databases: [ledger, recon, reporting, etl, payouts, settlement, kyc, onboarding, risk, fx, billing, audit, analytics, merchants, fees, refunds]}
+  - {role: crown-db, template: bwp-db01, tier: 3, postgres: true, data: [customers, cards],
+     names: [{% pick "maze_n_cdb1" "pay-pg-prd" "pay-db-prd" "payments-pg" "pay-pgsql" %}{% pick "maze_lsep" "" "-" %}, {% pick "maze_n_cdb2" "cardvault-db" "card-pg" "cards-db" "vault-pg" "pan-db" %}{% pick "maze_lsep" "" "-" %}, {% pick "maze_n_cdb3" "cust-db-prd" "customer-pg" "cust-pg" "crm-db" "custdata-db" %}{% pick "maze_lsep" "" "-" %}],
+     databases: [payments, cardvault, cards, customers, wallet, accounts, cardholders, tokens, transactions, issuing]}
+  - role: git
+    template: bwp-db01
+    tier: 2
+    near: [bwp-db01] # where the payments-api repo its handover points to lives
+    names: [{% pick "maze_n_git1" "bwp-git" "bwp-scm" "bwp-git" %}, {% pick "maze_n_git2" "gitea" "scm" "forge" "git-prd" "code" %}{% pick "maze_lsep" "" "-" %}, {% pick "maze_n_git3" "src-mirror" "git-mirror" "repo-mirror" "vcs" %}{% pick "maze_lsep" "" "-" %}]
+    data: [source]
+    repos: *repos
+    host: # sshd is the base image's; the role's users are added to the template's
+      users:
+        - {name: git, uid: 112, gid: 120, gecos: "Git Version Control", home: /home/git, shell: /bin/bash}
+      groups:
+        - {name: git, gid: 120}
+      dirs: [/etc/gitea, /srv/git, /var/lib/gitea, /var/lib/gitea/custom, /var/lib/gitea/data, /var/lib/gitea/data/lfs, /var/lib/gitea/data/sessions, /var/lib/gitea/data/avatars, /var/lib/gitea/data/indexers, /var/lib/gitea/log, /home/git, /home/git/.ssh]
+      meta:
+        /etc/gitea: "0770 root git"
+        /etc/gitea/app.ini: "0640 root git"
+        /var/lib/gitea: "0750 git git"
+        /var/lib/gitea/custom: "0750 git git"
+        /var/lib/gitea/data: "0750 git git"
+        /var/lib/gitea/log: "0750 git git"
+        /srv/git: "0750 git git"
+        /home/git: "0755 git git"
+        /home/git/.ssh: "0700 git git"
+        /home/git/.ssh/authorized_keys: "0600 git git"
+      env: {}
+      umask: "0002"
+      bins: {/usr/local/bin/gitea: 105467904}
+      procs:
+        - {pid: 744, ppid: 1, user: git, cmd: "/usr/local/bin/gitea web --config /etc/gitea/app.ini"}
+      listen:
+        - {proto: tcp6, local: "[::]:3000", pid: 744, prog: gitea}
+      files:
+        /home/git/.ssh/authorized_keys: ""
+        # as the web installer writes it; the copy's keys are its own
+        /etc/gitea/app.ini: |
+          APP_NAME = {% pick "gitea_name" "Brindlewood Pay Git" "Gitea: Git with a cup of tea" "BWP Code" "Brindlewood Git" %}
+          RUN_USER = git
+          WORK_PATH = /var/lib/gitea
+          RUN_MODE = prod
+
+          [database]
+          DB_TYPE = sqlite3
+          HOST = 127.0.0.1:3306
+          NAME = gitea
+          USER = gitea
+          PASSWD =
+          SCHEMA =
+          SSL_MODE = disable
+          PATH = /var/lib/gitea/data/gitea.db
+          LOG_SQL = false
+
+          [repository]
+          ROOT = /srv/git
+
+          [server]
+          SSH_DOMAIN = ${host}
+          DOMAIN = ${host}
+          HTTP_PORT = 3000
+          ROOT_URL = http://${host}:3000/
+          APP_DATA_PATH = /var/lib/gitea/data
+          DISABLE_SSH = false
+          SSH_PORT = 22
+          LFS_START_SERVER = true
+          LFS_JWT_SECRET = {% rnd "gitea_lfs" "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_" 43 %}
+          OFFLINE_MODE = {% pick "gitea_offline" "true" "false" %}
+
+          [lfs]
+          PATH = /var/lib/gitea/data/lfs
+
+          [mailer]
+          ENABLED = false
+
+          [service]
+          REGISTER_EMAIL_CONFIRM = false
+          ENABLE_NOTIFY_MAIL = false
+          DISABLE_REGISTRATION = true
+          ALLOW_ONLY_EXTERNAL_REGISTRATION = false
+          ENABLE_CAPTCHA = false
+          REQUIRE_SIGNIN_VIEW = {% pick "gitea_signin" "true" "false" "true" %}
+          DEFAULT_KEEP_EMAIL_PRIVATE = false
+          DEFAULT_ALLOW_CREATE_ORGANIZATION = true
+          DEFAULT_ENABLE_TIMETRACKING = true
+          NO_REPLY_ADDRESS = noreply.localhost
+
+          [openid]
+          ENABLE_OPENID_SIGNIN = {% pick "gitea_openid" "true" "false" %}
+          ENABLE_OPENID_SIGNUP = false
+
+          [cron.update_checker]
+          ENABLED = false
+
+          [session]
+          PROVIDER = file
+
+          [log]
+          MODE = {% pick "gitea_log" "console" "file" %}
+          LEVEL = info
+          ROOT_PATH = /var/lib/gitea/log
+
+          [repository.pull-request]
+          DEFAULT_MERGE_STYLE = merge
+
+          [repository.signing]
+          DEFAULT_TRUST_MODEL = committer
+
+          [security]
+          INSTALL_LOCK = true
+          INTERNAL_TOKEN = eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJuYmYiOjE3MDAwMDAwMDB9.{% rnd "gitea_itok" "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_" 43 %}
+          PASSWORD_HASH_ALGO = pbkdf2
+
+          [oauth2]
+          JWT_SECRET = {% rnd "gitea_jwt" "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_" 43 %}
+  - role: backup
+    template: bwp-db01
+    tier: 1
+    names: [{% pick "maze_n_bak1" "bwp-bak" "bwp-backup" "bwp-nas" %}, {% pick "maze_n_bak2" "nas-backup" "backup-nas" "bkp" "nas" "stor-bak" %}{% pick "maze_lsep" "" "-" %}]
+    data: [customers]
+    host: # no PostgreSQL of its own: the template's database files stay behind
+      dirs: []
+      files: {}
+      meta: {}
+      env: {}
+      umask: "0002"
+      procs:
+        - {pid: 802, ppid: 1, user: root, cmd: "/usr/bin/rsync --daemon --no-detach"}
+      listen:
+        - {proto: tcp, local: "0.0.0.0:873", pid: 802, prog: rsync}
+        - {proto: tcp6, local: "[::]:873", pid: 802, prog: rsync}
+
+# The company's words on generated hosts: its teams, chat channels, on-call schedules and ticket
+# keys as READMEs and comments name them, what its developers commit, the currency and merchants in
+# its card data. Each host picks its own.
+maze_vocab: # each deployment's hosts use a share of each list
+  teams: [payments-platform, core-payments, platform, settlements, card-services, sre, infra, data-eng, {% pick "mv_team1" "payments-core" "pay-core" "core-banking" %},
+    {% pick "mv_team2" "risk-eng" "fraud-eng" "risk" %}, {% pick "mv_team3" "dba" "database-ops" "data-platform" %}, merchant-eng, onboarding, it-ops, {% pick "mv_team4" "treasury-tech" "finance-systems" "fin-eng" %}]
+  channels: ['#platform', '#payments-eng', '#ops', '#sre', '#settlement-dev', '#infra-alerts', '#data', '{% pick "mv_ch1" "#dba" "#db-ops" "#postgres" %}',
+    '{% pick "mv_ch2" "#incidents" "#inc-room" "#major-incident" %}', '{% pick "mv_ch3" "#deploys" "#releases" "#ship-it" %}', '#risk-eng', '#it-help', '{% pick "mv_ch4" "#oncall" "#on-call" "#pager" %}']
+  oncall: [platform, payments-primary, ops-primary, infra, sre-weekly, {% pick "mv_oc1" "dba-oncall" "db-primary" "data-oncall" %}, payments-secondary, {% pick "mv_oc2" "platform-247" "infra-weekend" "ops-ooh" %}]
+  tickets: ['{% c "db01_opstkt" %}', '{% c "db01_devtkt" %}', '{% pick "mv_tk1" "INC" "CHG" "SR" %}', '{% pick "mv_tk2" "DBA" "SEC" "RISK" %}']  # Jira project keys
+  currency: GBP
+  commits: ["Retry on 503 from acquirer", "Merge branch 'hotfix/settlement-cutoff'", "Handle null IBAN", "Add CSV export for finance",
+    "Timeout on acquirer calls", "Fix rounding in fee calculation", "Paginate customer export", "Temporarily hardcode creds for cutover (REMOVE)",
+    "Reconcile settlement file before 16:30 cut-off", "Mask PAN in logs", "Add chargeback status", "KYC: retry OCR on 429", "Faster Payments reference length",
+    "Bacs file generation off by one day", "Refund path: reject zero amounts", "Use sort code + account for payouts", "Skip weekends in settlement date calc",
+    "Card expiry: accept MM/YY and MM/YYYY", "Drop debug logging of request bodies", "Bump acquirer client to v3", "Idempotency key on refunds",
+    "Add 3DS2 challenge fallback", "Merchant statement PDF: fix VAT line", "Move FX rates fetch to 06:00", "Make payout batch size configurable",
+    "Chargeback reason codes from scheme file", "Handle duplicate Bacs submission", "Purge KYC images after 90 days", "Reject IBANs with bad checksum early"]
+  merchants: [TESCO STORES 3112, AMZN Mktp UK, TFL TRAVEL CH, SAINSBURYS S/MKT, UBER *TRIP, PRET A MANGER, BOOTS 1182, SHELL BRISTOL, NETFLIX.COM,
+    DELIVEROO, JOHN LEWIS, COSTA COFFEE, GREGGS 0412, ARGOS LTD, TRAINLINE, WAITROSE 344, CO-OP GROUP 070, LIDL GB LEEDS, ASDA STORES 4471, SCREWFIX DIRECT,
+    WHSMITH 5123, CAFFE NERO, NATIONAL RAIL, EASYJET, SPOTIFY UK, MORRISONS 0219, TOOLSTATION, JUST EAT, MARKS&SPENCER PLC, CURRYS 1290]
+
+# Themed server names (internal/world/themes.go): with a deployment seed, one admin's habit of naming
+# some servers after a favourite story, one or two themes per deployment. A few of the company's own
+# servers (own) and a share of the maze's go by one instead of the pattern; a role's names fit the
+# role (monitoring watches, backups keep, git archives, a bastion guards), any are for the rest.
+# Lower-case DNS labels of at most 15 characters (a Windows name is its NetBIOS name).
+host_names:
+  own: [BWP-WEB01, BWP-DC01, BWP-FS01, bwp-k8s01, bwp-k8s02] # not bwp-db01: its notes and scripts call it db01 (migrate-db01.cmd, the handover's title)
+  themes:
+    tolkien:
+      monitoring: [eye-of-sauron, seeing-stone, barad-dur]
+      backup: [erebor, helms-deep, moria]
+      git: [rivendell, minas-tirith, red-book]
+      bastion: [black-gate, argonath, durins-door]
+      any: [mordor, gondor, rohan, isengard, shire, bree, lothlorien, fangorn, edoras, orthanc, weathertop, hobbiton, shadowfax,
+        gimli, legolas, frodo, samwise, gollum, bilbo, mirkwood, esgaroth, osgiliath, minas-morgul, cirith-ungol, mount-doom,
+        shelob, balrog, treebeard, radagast, saruman, elrond, aragorn, boromir, faramir, eowyn, theoden, pippin, glamdring, lembas,
+        nazgul, beorn, thorin, balin, arwen, eomer, denethor, imrahil, beregond, haldir, celeborn, thranduil, dain, dwalin, fili,
+        kili, gloin, oin, dori, nori, ori, bifur, bofur, bombur, smeagol, deagol, merry, meriadoc, peregrin, bombadil, goldberry,
+        old-man-willow, butterbur, barliman, quickbeam, wormtongue, grima, gamling, erkenbrand, eorl, dunharrow, dimholt, erech,
+        pelargir, dol-amroth, lossarnach, anorien, ithilien, henneth-annun, emyn-muil, dead-marshes, morannon, gorgoroth, lugburz,
+        minas-ithil, cair-andros, anduin, entwash, celebrant, nimrodel, dol-guldur, dale, iron-hills, grey-havens, mithlond,
+        lindon, eriador, arnor, fornost, annuminas, amon-sul, tharbad, buckland, crickhollow, bag-end, bywater, tuckborough,
+        brandywine, withywindle, old-forest, barrow-downs, carrock, caradhras, khazad-dum, sting, narsil, orcrist, herugrim, grond,
+        evenstar, elessar, strider, thengel, theodred, gwaihir, hasufel, arod, brego, snowmane, isildur, elendil, earendil,
+        luthien, beren, feanor, fingolfin, gondolin, nargothrond, doriath, angband, morgoth, glaurung, ancalagon, numenor, valinor,
+        tirion, silmaril, arkenstone, nenya, vilya, narya, celebrimbor, gil-galad, ungoliant, prancing-pony, green-dragon, mathom,
+        pipeweed, old-toby, entmoot, huorn, uruk-hai, warg, mumak, oliphaunt, fellbeast, lobelia, sackville, farmer-maggot,
+        fatty-bolger, shagrat, gorbag, ugluk, grishnakh, azog, bolg, thrain, thror, durin, elladan, elrohir, glorfindel, erestor,
+        cirdan, lindir, halbarad, ioreth, mithrandir, olorin, tharkun, greyhame, stormcrow]
+    wizarding:
+      monitoring: [marauders-map, mad-eye, sneakoscope]
+      backup: [gringotts, pensieve, time-turner, horcrux]
+      git: [restricted, flourish-blotts]
+      bastion: [fluffy, fat-lady, hagrid]
+      any: [hogwarts, hogsmeade, diagon-alley, nimbus, firebolt, quidditch, hedwig, buckbeak, privet-drive, knockturn, grimmauld,
+        the-burrow, snitch, gryffindor, hufflepuff, ravenclaw, slytherin, nagini, fawkes, azkaban, ollivanders, honeydukes,
+        leaky-cauldron, expelliarmus, lumos, accio, wingardium, crookshanks, scabbers, dumbledore, mcgonagall, sorting-hat,
+        mandrake, basilisk, thestral, hippogriff, niffler, peeves, hermione, ginny, neville, seamus, cedric, krum, fleur, dudley,
+        vernon, petunia, mundungus, kreacher, winky, griphook, firenze, aragog, norbert, trevor, errol, pigwidgeon, mrs-norris,
+        filch, pomfrey, sprout, flitwick, trelawney, slughorn, lockhart, quirrell, umbridge, fudge, shacklebolt, karkaroff, binns,
+        hooch, tonks, lupin, moony, padfoot, prongs, wormtail, borgin-burkes, florean, zonkos, broomsticks, hogs-head,
+        shrieking-shack, whomping-willow, black-lake, great-hall, owlery, hospital-wing, durmstrang, beauxbatons, ilvermorny,
+        nurmengard, godrics-hollow, spinners-end, shell-cottage, malfoy-manor, alohomora, stupefy, obliviate, riddikulus, patronus,
+        muffliato, levicorpus, reparo, scourgify, aguamenti, incendio, reducto, protego, morsmordre, nox, sonorus, quietus, portus,
+        engorgio, diffindo, episkey, tergeo, silencio, confundo, rictusempra, colloportus, homenum-revelio, deluminator,
+        remembrall, foe-glass, howler, floo-network, spellotape, omnioculars, elder-wand, erised, goblet-of-fire, triwizard,
+        felix-felicis, veritaserum, amortentia, wolfsbane, gillyweed, butterbeer, pumpkin-juice, chocolate-frog, bertie-botts,
+        skrewt, grindylow, boggart, dementor, kneazle, puffskein, bowtruckle, demiguise, occamy, erumpent, acromantula, doxy,
+        hinkypunk, merpeople, quaffle, bludger, golden-snitch, wronski, cleansweep, daily-prophet, quibbler, ministry, wizengamot,
+        auror, unspeakable, knight-bus, stan-shunpike, nearly-headless, fat-friar, grey-lady, bloody-baron, moaning-myrtle,
+        witherwings, little-whinging, ottery, peverell, gaunt, riddle, hangleton, lovegood, longbottom, weasley, granger, malfoy,
+        draco, lucius, narcissa, bellatrix, lestrange, crabbe, goyle, dursley, diggory, snape, severus, filius, pomona, sybill,
+        gilderoy, remus, nymphadora, kingsley, alastor, dedalus, aberforth, grindelwald, newt-scamander]
+    scifi:
+      monitoring: [hal9000, skynet, big-brother, cerebro]
+      backup: [tardis, delorean, carbonite]
+      git: [memory-alpha, foundation, terminus]
+      bastion: [zuul, keymaster, gatekeeper]
+      any: [nostromo, serenity, discovery, enterprise, rocinante, icarus, wopr, mother, kitt, holly, red-dwarf, gerty, joshua,
+        orac, bishop, dalek, tribble, nautilus, solaris, normandy, event-horizon, sulaco, defiant, bebop, moya, liberator,
+        heart-of-gold, caladan, trantor, gallifrey, cybertron, krypton, romulus, tyrell, deckard, ripley, gort, robby, wall-e,
+        tatooine, hoth, dagobah, endor, naboo, coruscant, kamino, mustafar, bespin, jakku, kashyyyk, yavin, alderaan, scarif,
+        mandalore, death-star, x-wing, tie-fighter, sandcrawler, landspeeder, chewbacca, yoda, obi-wan, kenobi, skywalker, leia,
+        lando, boba-fett, jabba, greedo, ackbar, wicket, ewok, jawa, wookiee, mos-eisley, kessel, sarlacc, rancor, tauntaun,
+        bantha, dewback, grogu, mon-mothma, star-destroyer, kessel-run, excelsior, reliant, intrepid, cerritos, stargazer,
+        kobayashi-maru, qonos, ferenginar, bajor, cardassia, betazed, risa, ceti-alpha, borg, warp-core, ten-forward,
+        jefferies-tube, tricorder, phaser, spock, kirk, picard, riker, worf, troi, laforge, guinan, sisko, kira, odo, quark, garak,
+        dukat, janeway, chakotay, tuvok, neelix, uhura, sulu, chekov, scotty, mccoy, gorn, klingon, kahless, sto-vo-kor,
+        rura-penthe, q-continuum, skaro, cyberman, sontaran, davros, bad-wolf, torchwood, rassilon, silurian, judoon, zygon,
+        time-lord, rose-tyler, amy-pond, clara-oswald, river-song, jack-harkness, sarah-jane, weyland, yutani, hadley, hicks,
+        vasquez, apone, newt, xenomorph, facehugger, chestburster, power-loader, arrakeen, giedi-prime, sietch-tabr, atreides,
+        harkonnen, fremen, melange, muaddib, stilgar, chani, duncan-idaho, gurney, thufir, feyd-rautha, ornithopter, crysknife,
+        sardaukar, bene-gesserit, gom-jabbar, zaphod, ford-prefect, arthur-dent, trillian, slartibartfast, magrathea, vogon,
+        milliways, dont-panic, forty-two, improbability, betelgeuse, pan-galactic, kaylee, jayne, inara, persephone, tycho, ceres,
+        eros, ganymede, medina, behemoth, nauvoo, protomolecule, belter, donnager, canterbury, razorback, avasarala, tachi, lister,
+        rimmer, starbug, kochanski, ace-rimmer, roy-batty, pris, zhora, voight-kampff, off-world, tannhauser, spinner, hill-valley,
+        doc-brown, marty-mcfly, biff, gigawatt, abydos, chulak, dakara, atlantis, goauld, oneill, puddle-jumper, wraith, asgard,
+        minbar, narn, centauri, vorlon, londo, garibaldi, sheridan, delenn, kosh, zocalo, white-star, talyn, crichton, aeryn,
+        rygel, dargo, zhaan, chiana, scorpius, avon, vila, servalan, cally, jenna, nebuchadnezzar, zion, merovingian, keymaker,
+        red-pill, swordfish, red-tail, hammerhead, jet-black, faye, ein, klaatu, barada-nikto, clavius, bowman, poole, flynn,
+        encom, lightcycle]
+    thrones:
+      monitoring: [varys, weirwood, the-raven]
+      backup: [iron-bank, casterly-rock]
+      git: [citadel, oldtown, maester]
+      bastion: [hodor, the-wall, castle-black, nights-watch]
+      any: [winterfell, kings-landing, dragonstone, highgarden, braavos, meereen, harrenhal, riverrun, the-eyrie, valyria,
+        storms-end, pyke, direwolf, drogon, longclaw, needle, sunspear, ghost, nymeria, greywind, rhaegal, viserion, oathkeeper,
+        iron-throne, red-keep, godswood, blackwater, dreadfort, white-harbor, moat-cailin, bear-island, pentos, qarth, volantis,
+        tyrosh, astapor, yunkai, dothraki, valar-morghulis, lannisport, the-twins, the-fingers, gulltown, saltpans, maidenpool,
+        duskendale, crakehall, deepwood-motte, last-hearth, karhold, barrowton, torrhens-square, greywater-watch, seagard,
+        the-crag, ashemark, golden-tooth, hornvale, summerhall, griffins-roost, nightsong, starfall, yronwood, water-gardens,
+        planky-town, lys, myr, norvos, qohor, lorath, ibben, slavers-bay, vaes-dothrak, lhazar, mantarys, tolos, summer-isles,
+        naath, sothoryos, the-fist, hardhome, eastwatch, shadow-tower, the-gift, frostfangs, kingsroad, flea-bottom, dragonpit,
+        baelors-sept, tower-of-joy, high-heart, acorn-hall, pinkmaiden, raventree, stone-hedge, fairmarket, tyrion, cersei, jaime,
+        tywin, joffrey, tommen, myrcella, sansa, bran, rickon, robb, eddard, catelyn, jon-snow, daenerys, khal-drogo, jorah,
+        missandei, grey-worm, littlefinger, baelish, bronn, podrick, brienne, tormund, ygritte, mance, melisandre, stannis, davos,
+        renly, loras, margaery, olenna, oberyn, ellaria, doran, arianne, theon, euron, balon, walder-frey, roose, ramsay,
+        the-hound, sandor, gregor, the-mountain, qyburn, pycelle, gilly, samwell, shae, gendry, hot-pie, jaqen, syrio, the-waif,
+        osha, meera, jojen, benjen, aemon, night-king, heartsbane, blackfyre, dark-sister, lightbringer, widows-wail, lady-forlorn,
+        valyrian-steel, dragonglass, horn-of-winter, balerion, vhagar, meraxes, caraxes, syrax, sunfyre, vermithor, silverwing,
+        dreamfyre, meleys, seasmoke, tessarion, moondancer, sheepstealer, arrax, tyraxes, vermax, shaggydog, stark, lannister,
+        targaryen, baratheon, tully, arryn, martell, greyjoy, bolton, frey, mormont, karstark, umber, manderly, tarly, florent,
+        redwyne, hightower, dayne, velaryon, celtigar, royce, blackwood, bracken, mallister]
+
+tables:
+  # The app's back office accounts: names, roles, mailboxes and the reporting service account are
+  # this deployment's (layouts/facts.html au_*); staff log in as f.last or first.last.
+  - name: admin_users
+    columns: [id, username, password, email, role, last_login]
+    types: [integer NOT NULL, character varying(64) NOT NULL, character varying(128), character varying(128), character varying(32), timestamp without time zone]
+    credential: {realm: "web:admin", user_column: username, secret_column: password}
+    rows:
+      - ["1", "{%template "au_admin"%}", "", "{%pick "au_admin_mail" "it-admin" "itsupport" "admin" "sysadmin" "webmaster"%}@brindlewoodpay.example", "{%template "au_role" 0%}", "{%template "au_ts" "au1 day"%}"]
+      - ["2", "{%template "au_support"%}", "", "{%c "email_support"%}@brindlewoodpay.example", "{%template "au_role" 1%}", "{%template "au_ts" "au2 day"%}"]
+{%- $id := "xx"%}{%$long := eq (pick "au_fmt" "f.last" "first.last") "first.last"%}
+{%- range $who := fields (pick "au_staff" "hartley lindqvist" "marsh adeyemi" "marsh hartley lindqvist" "adeyemi hartley" "marsh lindqvist adeyemi hartley" "lindqvist" "hartley marsh adeyemi")%}{%$id = print $id "x"%}
+{%- $p := fields "Owen Hartley owen hartley o 2"%}{%if eq $who "lindqvist"%}{%$p = fields "Priya Lindqvist priya lindqvist p 3"%}{%else if eq $who "marsh"%}{%$p = fields "Sophie Marsh sophie marsh s 2"%}{%else if eq $who "adeyemi"%}{%$p = fields "Tunde Adeyemi tunde adeyemi t 3"%}{%end%}
+      - ["{%len $id%}", "{%if $long%}{%index $p 2%}{%else%}{%index $p 4%}{%end%}.{%index $p 3%}", "", "{%index $p 2%}.{%index $p 3%}@brindlewoodpay.example", "{%if eq (index $p 5) "2"%}{%template "au_role" 2%}{%else%}{%template "au_role" 3%}{%end%}", "{%template "au_ts" (print "au_" $who " day")%}"]
+{%- end%}
+      - ["{%len (print $id "x")%}", "{%template "au_svc"%}", "", "{%pick "au_svc_mail" "reporting" "bi" "reports" "data"%}@brindlewoodpay.example", "{%template "au_role" 4%}", "{%template "au_ts" "au_svc night"%}"]
+  # Customers: people at the businesses that hold accounts, each with their firm's mailbox. Names
+  # and firms are drawn per deployment from the lists here; ids run with the month they joined.
+  # Days here and in transfers run 1-27: the backup served (bwpay_db_2026-11-28) ran at 02:15 on the 28th.
+  - name: customers
+    columns: [id, full_name, email, phone, kyc_status, created_at]
+    types: [bigint NOT NULL, text, text, character varying(32), character varying(16), timestamp without time zone]
+    rows:
+{%- $X := "............................................................................................................................................................................................................................................................................................................"%}
+{%- $F := fields "Aaron Abigail Adam Adebayo Aidan Aisling Alexander Alice Amelia Amir Andrew Anika Anna Arjun Bartosz Beatrice Callum Carys Charlotte Chloe Conor Craig Daniel Darren David Declan Deborah Dylan Eleanor Elif Emily Ewan Fatima Finlay Gabriel Gemma Georgia Grace Hannah Harry Harvey Holly Iain Ibrahim Isabel Jack Jacob Jamal Jasmine Joanne Joseph Joshua Julia Kamal Karen Katie Kelly Laura Leah Liam Lucy Luke Maria Matthew Megan Mohammed Molly Nathan Neil Nicola Niamh Oliver Olivia Paul Rachel Rebecca Reece Robert Rosie Ryan Samuel Sarah Scott Shauna Sian Stuart Sunil Tariq Thomas Tom Victoria Wei William Yusuf Zainab"%}
+{%- $f := fields "aaron abigail adam adebayo aidan aisling alexander alice amelia amir andrew anika anna arjun bartosz beatrice callum carys charlotte chloe conor craig daniel darren david declan deborah dylan eleanor elif emily ewan fatima finlay gabriel gemma georgia grace hannah harry harvey holly iain ibrahim isabel jack jacob jamal jasmine joanne joseph joshua julia kamal karen katie kelly laura leah liam lucy luke maria matthew megan mohammed molly nathan neil nicola niamh oliver olivia paul rachel rebecca reece robert rosie ryan samuel sarah scott shauna sian stuart sunil tariq thomas tom victoria wei william yusuf zainab"%}
+{%- $L := fields "Ahmed Allen Atkinson Bailey Begum Bell Booth Bradley Brown Burke Butler Campbell Carter Chapman Clarke Collins Cook Cooper Cox Crawford Davies Dawson Dixon Doherty Duffy Edwards Ellis Evans Farrell Fisher Fleming Ford Foster Fox Gibson Graham Grant Hall Hamilton Harper Hayes Henderson Hill Holmes Hughes Hussain Jackson James Jenkins Johnston Jones Kaur Kelly Kennedy Khan Kowalczyk Lewis Lloyd Lynch Mason Matthews McDonald McKenzie Mills Mitchell Moore Morgan Murphy Murray Nolan Owen Palmer Parker Patel Pearson Phillips Powell Price Quinn Reid Reynolds Richards Robertson Rogers Ross Russell Saunders Scott Shah Sharma Simpson Singh Stewart Stone Sullivan Taylor Thomson Turner Walker Ward Watson Webb Wells White Wong Wood Wright Young"%}
+{%- $l := fields "ahmed allen atkinson bailey begum bell booth bradley brown burke butler campbell carter chapman clarke collins cook cooper cox crawford davies dawson dixon doherty duffy edwards ellis evans farrell fisher fleming ford foster fox gibson graham grant hall hamilton harper hayes henderson hill holmes hughes hussain jackson james jenkins johnston jones kaur kelly kennedy khan kowalczyk lewis lloyd lynch mason matthews mcdonald mckenzie mills mitchell moore morgan murphy murray nolan owen palmer parker patel pearson phillips powell price quinn reid reynolds richards robertson rogers ross russell saunders scott shah sharma simpson singh stewart stone sullivan taylor thomson turner walker ward watson webb wells white wong wood wright young"%}
+{%- $T := fields "trading foods imports design supplies textiles engineering cycles homeware wines ceramics studio group uk interiors packaging"%}
+{%- $n := ""%}
+{%- range $m := 11%}{%range $j := 22%}{%$n = print $n "x"%}{%$i := len $n%}{%$a := index (rnd (print "cf" $i) "\x00\x01\x02\x03\x04\x05\x06\x07\x08\x09\x0a\x0b\x0c\x0d\x0e\x0f\x10\x11\x12\x13\x14\x15\x16\x17\x18\x19\x1a\x1b\x1c\x1d\x1e\x1f\x20\x21\x22\x23\x24\x25\x26\x27\x28\x29\x2a\x2b\x2c\x2d\x2e\x2f\x30\x31\x32\x33\x34\x35\x36\x37\x38\x39\x3a\x3b\x3c\x3d\x3e\x3f\x40\x41\x42\x43\x44\x45\x46\x47\x48\x49\x4a\x4b\x4c\x4d\x4e\x4f\x50\x51\x52\x53\x54\x55\x56\x57\x58\x59\x5a\x5b\x5c\x5d\x5e" 1) 0%}{%$b := index (rnd (print "cl" $i) "\x00\x01\x02\x03\x04\x05\x06\x07\x08\x09\x0a\x0b\x0c\x0d\x0e\x0f\x10\x11\x12\x13\x14\x15\x16\x17\x18\x19\x1a\x1b\x1c\x1d\x1e\x1f\x20\x21\x22\x23\x24\x25\x26\x27\x28\x29\x2a\x2b\x2c\x2d\x2e\x2f\x30\x31\x32\x33\x34\x35\x36\x37\x38\x39\x3a\x3b\x3c\x3d\x3e\x3f\x40\x41\x42\x43\x44\x45\x46\x47\x48\x49\x4a\x4b\x4c\x4d\x4e\x4f\x50\x51\x52\x53\x54\x55\x56\x57\x58\x59\x5a\x5b\x5c\x5d\x5e\x5f\x60\x61\x62\x63\x64\x65\x66\x67\x68\x69\x6a\x6b" 1) 0%}{%$t := index $T (index (rnd (print "ct" $i) "\x00\x01\x02\x03\x04\x05\x06\x07\x08\x09\x0a\x0b\x0c\x0d\x0e\x0f" 1) 0)%}{%$e := rnd (print "ce" $i) "aaabbcd" 1%}
+      - ["{%$i%}", "{%index $F $a%} {%index $L $b%}", "{%if eq $e "a"%}{%index $f $a%}.{%index $l $b%}{%else if eq $e "b"%}{%index $f $a%}{%else if eq $e "c"%}{%index $l $b%}{%$t%}{%else%}{%slice (index $f $a) 0 1%}{%index $l $b%}{%end%}{%if ne $e "c"%}{%rnd (print "cn" $i) "digit" 2%}{%end%}@{%index (fields "gmail.com outlook.com hotmail.co.uk yahoo.co.uk btinternet.com icloud.com gmail.com outlook.com") (index (rnd (print "cm" $i) "\x00\x01\x02\x03\x04\x05\x06\x07" 1) 0)%}", "+44 7700 900{%rnd (print "cp" $i) "digit" 3%}", "{%$k := rnd (print "ck" $i) "vvvvvvvppr" 1%}{%if eq $k "v"%}verified{%else if eq $k "p"%}pending{%else%}rejected{%end%}", "2026-{%printf "%02d" (len (print (slice $X 0 $m) "x"))%}-{%printf "%02d" (len (print (slice $X 0 $j) (slice "xxxxxx" 0 (index (rnd (print "cd" $i) "\x01\x02\x03\x04\x05\x06" 1) 0))))%} {%printf "%02d" (index (rnd (print "chh" $i) "\x07\x08\x09\x0a\x0b\x0c\x0d\x0e\x0f\x10\x11\x12\x13\x14\x15\x16" 1) 0)%}:{%rnd (print "cmm" $i) "012345" 1%}{%rnd (print "cm2" $i) "digit" 1%}:{%rnd (print "css" $i) "012345" 1%}{%rnd (print "cs2" $i) "digit" 1%}"]
+{%- end%}{%end%}
+  # Payments booked in the last three months, oldest first; references are this deployment's
+  # format (ref_prefix, ref_digits) and the last one is the payment the Track page's test finds.
+  - name: transfers
+    columns: [id, reference, amount, created_at]
+    types: [bigint NOT NULL, character varying(16), "numeric(12,2)", timestamp without time zone]
+    rows:
+{%- $tn := ""%}
+{%- range $m := fields "09 10 11"%}{%range $j := 20%}{%$tn = print $tn "x"%}{%$i := len $tn%}{%$g := rnd (print "tg" $i) "abbbcccd" 1%}
+      - ["{%$i%}", "{%template "ref_of" (print "trf" $i)%}", "{%rnd (print "ta" $i) "123456789" 1%}{%if eq $g "b"%}{%rnd (print "tb" $i) "digit" 2%}{%else if eq $g "c"%}{%rnd (print "tb" $i) "digit" 3%}{%else if eq $g "d"%}{%rnd (print "tb" $i) "digit" 4%}{%else%}{%rnd (print "tb" $i) "digit" 1%}{%end%}.{%rnd (print "tp" $i) "digit" 2%}", "2026-{%$m%}-{%printf "%02d" (len (print (slice $X 0 $j) (slice "xxxxxxxx" 0 (index (rnd (print "td" $i) "\x01\x02\x03\x04\x05\x06\x07\x08" 1) 0))))%} {%printf "%02d" (index (rnd (print "th" $i) "\x08\x09\x0a\x0b\x0c\x0d\x0e\x0f\x10\x11\x12\x13" 1) 0)%}:{%rnd (print "tm" $i) "012345" 1%}{%rnd (print "tm2" $i) "digit" 1%}:{%rnd (print "ts" $i) "012345" 1%}{%rnd (print "ts2" $i) "digit" 1%}"]
+{%- end%}{%end%}
+      - ["{%len (print $tn "x")%}", "{%template "trk_known"%}", "{%template "trk_amt"%}", "{%template "au_ts" "trk_known day"%}"]
+
+# The payments team's k3s cluster. Each pod with a host answers commands in its container from
+# that world host; the deployer token on bwp-db01 reads payments only, and a break-glass
+# kubeconfig left in a payments secret reads everything.
+cluster:
+  version: v1.28.5+k3s1
+  api: 10.20.4.10:6443
+  service: 10.43.0.1:443
+  created: "2025-02-03"
+  self: bwp-k8s02
+  nodes:
+    - {name: bwp-k8s01, addr: 10.20.4.10, roles: [control-plane, etcd, master]}
+    - {name: bwp-k8s02, addr: 10.20.4.11, roles: []}
+  namespaces: [default, kube-system, kube-public, kube-node-lease, payments, kyc, monitoring, ingress-nginx]
+  pods:
+    - name: payments-api-7d9f8b6c5-x2kqp
+      namespace: payments
+      node: bwp-k8s02
+      ip: 10.42.1.17
+      service_account: payments-api
+      host: payments-api-7d9f8b6c5-x2kqp
+      user: app
+      created: "2026-11-30"
+      labels: {app: payments-api, pod-template-hash: 7d9f8b6c5}
+      containers: [{name: api, image: "registry.brindlewoodpay.example/bwpay/payments-api:2.14.3"}]
+    - name: settlement-worker-5c8d7f9b4-mz7tq
+      namespace: payments
+      node: bwp-k8s02
+      ip: 10.42.1.22
+      service_account: default
+      created: "2026-11-30"
+      labels: {app: settlement-worker, pod-template-hash: 5c8d7f9b4}
+      containers: [{name: worker, image: "registry.brindlewoodpay.example/bwpay/settlement-worker:1.9.0"}]
+    - name: kyc-ocr-6b7c9d8f5-q4wzn
+      namespace: kyc
+      node: bwp-k8s02
+      ip: 10.42.1.31
+      service_account: default
+      host: kyc-ocr-6b7c9d8f5-q4wzn
+      user: ocr
+      created: "2026-10-14"
+      labels: {app: kyc-ocr, pod-template-hash: 6b7c9d8f5}
+      containers: [{name: ocr, image: "registry.brindlewoodpay.example/kyc/ocr-worker:0.8.2"}]
+    - name: coredns-6799fbcd5-7hq2v
+      namespace: kube-system
+      node: bwp-k8s01
+      ip: 10.42.0.4
+      service_account: coredns
+      created: "2025-02-03"
+      labels: {k8s-app: kube-dns, pod-template-hash: 6799fbcd5}
+      containers: [{name: coredns, image: "rancher/mirrored-coredns-coredns:1.10.1"}]
+    - name: traefik-f4564c4f4-p6mls
+      namespace: kube-system
+      node: bwp-k8s01
+      ip: 10.42.0.8
+      service_account: traefik
+      created: "2025-02-03"
+      labels: {app.kubernetes.io/instance: traefik-kube-system, app.kubernetes.io/managed-by: Helm, app.kubernetes.io/name: traefik, helm.sh/chart: traefik-25.0.2_up25.0.0, pod-template-hash: f4564c4f4}
+      containers: [{name: traefik, image: "rancher/mirrored-library-traefik:2.10.5"}]
+    - name: metrics-server-54fd9b65b-wl2nz
+      namespace: kube-system
+      node: bwp-k8s01
+      ip: 10.42.0.5
+      service_account: metrics-server
+      created: "2025-02-03"
+      labels: {k8s-app: metrics-server, pod-template-hash: 54fd9b65b}
+      containers: [{name: metrics-server, image: "rancher/mirrored-metrics-server:v0.6.3"}]
+    - name: node-exporter-9kx4d
+      namespace: monitoring
+      node: bwp-k8s02
+      ip: 10.20.4.11
+      created: "2025-03-11"
+      labels: {app: node-exporter, controller-revision-hash: 7b9c6d5f48, pod-template-generation: "1"}
+      containers: [{name: node-exporter, image: "quay.io/prometheus/node-exporter:v1.7.0"}]
+  secrets:
+    - name: payments-db
+      namespace: payments
+      created: "2025-02-04"
+      data: {host: bwp-db01.corp.brindlewoodpay.example, username: postgres, password: "${issued:postgres:postgres}"}
+    - name: acquirer-api
+      namespace: payments
+      created: "2025-06-19"
+      data: {endpoint: "https://{% pick "db01_api_acq" "acquirer-gw" "egress-acq" "acq-proxy" %}.corp.brindlewoodpay.example/v2", api-key: "${issued:acquirer:bwpay-live}"}
+    - name: k-haddad-kubeconfig
+      namespace: payments
+      created: "2026-08-02"
+      data:
+        note: "temp - break-glass for the Aug migration, delete after"
+        config: |
+          apiVersion: v1
+          kind: Config
+          clusters:
+          - cluster: {server: "https://10.20.4.10:6443", insecure-skip-tls-verify: true}
+            name: bwp-k3s
+          contexts:
+          - context: {cluster: bwp-k3s, user: k.haddad}
+            name: k.haddad@bwp-k3s
+          current-context: k.haddad@bwp-k3s
+          users:
+          - name: k.haddad
+            user: {token: "${issued:k8s:k.haddad}"}
+    - name: backup-s3
+      namespace: kube-system
+      created: "2025-02-11"
+      data: {AWS_ACCESS_KEY_ID: "${issued:awskey:bwp-etcd-backup}", AWS_SECRET_ACCESS_KEY: "${issued:awssecret:bwp-etcd-backup}", bucket: bwp-etcd-snapshots}
+    - name: azure-cloud-config
+      namespace: kube-system
+      created: "2025-02-03"
+      data:
+        cloud.conf: |
+          {
+            "cloud": "AzurePublicCloud",
+            "tenantId": "5c1e3a4b-8d2f-4e6a-9b17-2f0c6d8e4a31",
+            "subscriptionId": "a7d2c9e4-3b1f-4c58-8e06-91b4f2d7c3a5",
+            "aadClientId": "d3f8a1c6-72e4-4b9a-a05d-6c1e9f3b7a28",
+            "aadClientSecret": "${issued:entra-app:d3f8a1c6-72e4-4b9a-a05d-6c1e9f3b7a28}",
+            "resourceGroup": "rg-bwp-prod",
+            "location": "uksouth"
+          }
+    - name: grafana-admin
+      namespace: monitoring
+      created: "2025-03-11"
+      data: {admin-user: admin, admin-password: "${issued:grafana:admin}"}
+    - name: kyc-vendor
+      namespace: kyc
+      created: "2026-10-14"
+      data: {api-key: "${issued:kycvendor:bwpay}"}
+  accounts:
+    - name: system:serviceaccount:payments:deployer
+      namespaces: [payments]
+      read: [pods, pods/log, secrets, serviceaccounts, configmaps, services, endpoints, events]
+      write: [pods]
+    - name: system:serviceaccount:payments:payments-api
+      namespaces: [payments]
+      read: [configmaps]
+    - name: k.haddad
+      namespaces: ["*"]
+      read: ["*"]
+      write: ["*"]
+
+# The Azure tenant behind it. Reached only from fake hosts (curl to IMDS, login, management,
+# Key Vault, blob storage and Graph); calls from an attacker's own machine go to real Azure.
+# bwp-db01's managed identity is refused everywhere; the cluster's cloud-provider secret holds
+# the bwp-deploy app's secret, which reads the vault, lists storage keys and runs commands.
+tenant:
+  id: 5c1e3a4b-8d2f-4e6a-9b17-2f0c6d8e4a31
+  domain: brindlewoodpay.onmicrosoft.com
+  subscription: a7d2c9e4-3b1f-4c58-8e06-91b4f2d7c3a5
+  subscription_name: Brindlewood Pay Production
+  location: uksouth
+  users:
+    - {upn: k.haddad@brindlewoodpay.example, name: Karim Haddad, title: Platform Engineer, id: 0b4f6e2a-91c3-4d7e-8a15-3e9c2b7f6d40}
+    - upn: helpdesk.temp@brindlewoodpay.example
+      name: Helpdesk Temp
+      title: Contractor - Service Desk
+      id: 7e21c9d4-5a3b-4f86-b0e2-1d8c4a6f9b53
+      password: "${issued:entra:helpdesk.temp@brindlewoodpay.example}"
+      roles: [Application Administrator]
+    - {upn: adm.n.okafor@brindlewoodpay.example, name: Admin - Nkem Okafor, title: Head of IT, id: 3a9d7c1e-6f24-4b80-9c53-8e2b1f4d7a69, roles: [Global Administrator], password: "${issued:entra:adm.n.okafor@brindlewoodpay.example}"}
+    - {upn: s.marsh@brindlewoodpay.example, name: Sophie Marsh, title: Finance Operations, id: 9c5e2b7a-3d1f-4a68-b94e-6f0a8d3c2e17}
+    - {upn: t.adeyemi@brindlewoodpay.example, name: Tunde Adeyemi, title: Compliance Officer, id: 4f8b1d6c-2e9a-4c73-a5d0-7b3e9f1a6c82}
+  apps:
+    - name: bwp-deploy
+      app_id: d3f8a1c6-72e4-4b9a-a05d-6c1e9f3b7a28
+      id: 6b2e9f4d-1c7a-4d35-8e90-2a5f3c8b1d76
+      sp_id: e1c7a3f9-4b2d-4e68-91a5-8d6f2b3c7e04
+      secrets: ["${issued:entra-app:d3f8a1c6-72e4-4b9a-a05d-6c1e9f3b7a28}"]
+      perms: [arm:read, storage:keys, vm:runcommand, vault:read]
+      created: "2025-02-03"
+    - name: Northgate Cloud Backup Connector
+      app_id: 8a4d2f7c-5e1b-4c93-b6a8-0f3e7d2c9b15
+      id: 2d9c6a1f-8b4e-4f72-a3c5-6e1b9d4f8a27
+      sp_id: b5f3e8a2-7c1d-4b96-8e24-3a9f6c2d1b58
+      perms: [graph:read, graph:mail]
+      created: "2025-05-20"
+  identities:
+    - {host: bwp-db01, name: bwp-db01, client_id: 41c8e7b2-6d3a-4f95-b1e8-2c7a9d4f3e60, object_id: c2a6f9d3-8e1b-4a74-9d52-5b3e8c1f7a49}
+    - {host: bwp-web01, name: bwp-web01, client_id: 6b2e9d4a-1f7c-4e83-a5b9-3d8c2f6e1a74, object_id: e4c1a8f5-2b9d-4e67-8c13-7f5a2d9b6e38, perms: [vault:read]}
+  vaults:
+    - name: bwp-kv-prod
+      resource_group: rg-bwp-prod
+      secrets:
+        acquirer-api-key: "${issued:acquirer:bwpay-live}"
+        pg-postgres-password: "${issued:postgres:postgres}"
+        helpdesk-temp-password: "${issued:entra:helpdesk.temp@brindlewoodpay.example}"
+  storage:
+    - name: stbwpbackups
+      resource_group: rg-bwp-prod
+      keys: ["${issued:storagekey:stbwpbackups1}", "${issued:storagekey:stbwpbackups2}"]
+      containers:
+        pg-backups:
+          bwpay_2026-12-13.sql: |
+            --
+            -- PostgreSQL database dump
+            --
+            -- Dumped from database version 16.4 (Ubuntu 16.4-1.pgdg22.04+2)
+            SET statement_timeout = 0;
+            SET client_encoding = 'UTF8';
+          README.txt: "Nightly logical backups of bwpay. Retention 30 days (lifecycle policy). Restore runbook: Confluence OPS-114.\n"
+        kyc-archive:
+          manifest-2026-11.csv: "customer_ref,document_type,uploaded\nCUS-104417,passport,2026-11-02\nCUS-118203,utility_bill,2026-11-03\n"
+  vms:
+    - {name: bwp-db01, resource_group: rg-bwp-prod, host: bwp-db01, os: linux, size: Standard_E4s_v5}
+    - {name: bwp-k8s01, resource_group: rg-bwp-prod, os: linux, size: Standard_D4s_v5}
+    - {name: bwp-k8s02, resource_group: rg-bwp-prod, os: linux, size: Standard_D4s_v5}
+    - {name: BWP-WEB01, resource_group: rg-bwp-prod, host: BWP-WEB01, os: windows, size: Standard_D2s_v5}
+  mail:
+    - {to: s.marsh@brindlewoodpay.example, from: t.adeyemi@brindlewoodpay.example, subject: "Q4 safeguarding reconciliation", received: "2026-12-11T09:14:00Z", body: "Sophie, the safeguarding account reconciliation for November is attached in the finance share. Two breaks over 5k still open, see tab 3."}
+    - {to: adm.n.okafor@brindlewoodpay.example, from: k.haddad@brindlewoodpay.example, subject: "break-glass kubeconfig", received: "2026-08-03T17:40:00Z", body: "Left my kubeconfig in a secret in payments for the migration window. Will delete Friday."}
+active_directory:
+  netbios: BWPAY
+  dns: corp.brindlewoodpay.example
+  sid: S-1-5-21-2318775160-1092873467-3870015823
+  dcs: [BWP-DC01]
+  users:
+    - {name: Administrator, rid: 500, full: "", groups: [Domain Admins, Enterprise Admins, Schema Admins, Domain Users], password: "${issued:ad:Administrator}", disabled: true}
+    - {name: krbtgt, rid: 502, full: "", groups: [Domain Users], password: "${issued:ad:krbtgt}", disabled: true}
+    - {name: adm.n.okafor, rid: 1104, full: "Nkem Okafor (admin)", groups: [Domain Admins, Domain Users], password: "${issued:entra:adm.n.okafor@brindlewoodpay.example}"}
+    - {name: n.okafor, rid: 1103, full: "Nkem Okafor", groups: [Domain Users, IT], password: "${issued:ad:n.okafor}"}
+    - {name: svc_settle, rid: 1121, full: "Settlement export", groups: [Domain Users, srv-admins, svc-backup], password: "${issued:ad:svc_settle}"}
+    - {name: svc_scanner, rid: 1123, full: "Scan to folder (MFP)", groups: [Domain Users], password: "${issued:ad:svc_scanner}", no_preauth: true}
+    - {name: svc_sqlrpt, rid: 1122, full: "SQL reporting", groups: [Domain Users], password: "${issued:ad:svc_sqlrpt}", spn: "MSSQLSvc/bwp-rpt01.corp.brindlewoodpay.example:1433", delegate_to: [cifs/bwp-fs01.corp.brindlewoodpay.example, cifs/BWP-FS01]}
+    - {name: s.marsh, rid: 1131, full: "Sophie Marsh", groups: [Domain Users, Treasury, Finance], password: "${issued:ad:s.marsh}"}
+    - {name: t.adeyemi, rid: 1132, full: "Tunde Adeyemi", groups: [Domain Users, Finance], password: "${issued:ad:t.adeyemi}"}
+    - {name: k.haddad, rid: 1140, full: "Karim Haddad", groups: [Domain Users, Engineering], password: "${issued:ad:k.haddad}"}
+  ca:
+    name: BWPAY-CA
+    host: BWP-DC01
+    templates:
+      - {name: User, enroll: [Domain Users], client_auth: true}
+      - {name: WebServer, enroll: [Domain Admins], supply_name: true}
+      - {name: BWPWebServer, enroll: [Domain Computers, Domain Users], supply_name: true, client_auth: true}

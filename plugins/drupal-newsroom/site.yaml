@@ -1,0 +1,114 @@
+# The newsroom CMS as the lab ran it (recordings/README.md): its content, so the
+# emulation answers JSON:API from what the recordings show. lab_pass is the lab's own hash; a
+# session gets the bcrypt of its own issued password instead.
+name: "Brindlewood Pay Newsroom"
+node_types: {article: 2aa11323-6147-4ea1-a2c1-b06c2bf082e4, page: 78755d41-bf50-4245-acb5-ef49397946ac}
+vocabularies: {tags: f48ac1da-e4f9-4733-bcab-95a098d6811b}
+roles:
+  - {id: anonymous, uuid: 6657abd5-e267-4a39-8d2a-1b4acdbcee9c}
+  - {id: authenticated, uuid: fadc20ec-d6da-4264-9c5e-493cc9fbd14c}
+  - {id: content_editor, uuid: ee5c2846-0809-44f9-8ec2-5585eef1bbb3}
+  - {id: administrator, uuid: 1c5d683e-b1c2-4a8d-b7d1-f05aa8d1a809}
+users:
+  - {uid: 0, uuid: dd05e489-8b4b-4c4b-ac63-7a4ea202c8ac, name: "", mail: null, init: null, status: 0, roles: [], created: 1797564090, changed: 1797564090, access: 0, login: 0, timezone: null, lab_pass: null}
+  - {uid: 1, uuid: 7b5fb6c6-1c41-45ed-adcd-aa873f5463dc, name: "admin", mail: "n.okafor@brindlewoodpay.example", init: "n.okafor@brindlewoodpay.example", status: 1, roles: ["administrator"], created: 1741083151, changed: 1797573125, access: 0, login: 0, timezone: "UTC", lab_pass: "$2y$10$YctoYlIMBi2skRHXgvAxGOi92i9ghUDBL2/zND4rtRDYNqp4TSZdu"}
+  - {uid: 2, uuid: b5240c09-afb1-46bd-9aaa-70325a3a4c08, name: "t.adeyemi", mail: "t.adeyemi@brindlewoodpay.example", init: "t.adeyemi@brindlewoodpay.example", status: 1, roles: ["content_editor"], created: 1741683737, changed: 1797573125, access: 1797573903, login: 1797573905, timezone: "Europe/London", lab_pass: "$2y$10$8iYxOcDdSH0Kyf5FPobKE.8JfUXUrEUN1Qib5SxrnzCaQNJJhASy."}
+  - {uid: 3, uuid: e6941183-8758-4ccb-a5e5-eee77e791601, name: "k.haddad", mail: "k.haddad@brindlewoodpay.example", init: "k.haddad@brindlewoodpay.example", status: 1, roles: ["content_editor"], created: 1741084805, changed: 1797573125, access: 1797573903, login: 1797573903, timezone: "Europe/London", lab_pass: "$2y$10$FeJ7CdeI2sHgAfsYFKQMmea9ULhScCVeBXItz1/uItr77bTFWpfCu"}
+  - {uid: 4, uuid: 4761d168-7b6f-49e5-9362-4aba75a18dda, name: "s.marsh", mail: "s.marsh@brindlewoodpay.example", init: "s.marsh@brindlewoodpay.example", status: 0, roles: ["content_editor"], created: 1745333748, changed: 1797573125, access: 0, login: 0, timezone: "Europe/London", lab_pass: "$2y$10$4zghAa5yJ38Z5mPNdwvXYu5PSFbMSw5SyaBeufJWDGxcZKCpcDX2u"}
+terms:
+  - {tid: 1, revision_id: 1, uuid: da7623f1-28e0-4159-9b8d-bd653c3515e5, vid: tags, name: "Payments", status: 1, weight: 0, changed: 1741684844, revision_created: 1741684844}
+  - {tid: 2, revision_id: 2, uuid: 450ca44c-395c-4401-b528-15fd018a5393, vid: tags, name: "Open Banking", status: 1, weight: 0, changed: 1741684862, revision_created: 1741684862}
+  - {tid: 3, revision_id: 3, uuid: 4e2fe08a-84cc-46c1-88e4-7d623e5fb5df, vid: tags, name: "Developers", status: 1, weight: 0, changed: 1746547399, revision_created: 1746547399}
+  - {tid: 4, revision_id: 4, uuid: f1b1644b-0179-4507-8a91-ad0968696505, vid: tags, name: "Regulation", status: 1, weight: 0, changed: 1751273271, revision_created: 1751273271}
+  - {tid: 5, revision_id: 5, uuid: a50de4c4-afdc-46b6-8c44-4cdb515608c5, vid: tags, name: "acquisition-2027", status: 0, weight: 0, changed: 1795707069, revision_created: 1795707069}
+nodes:
+  - nid: 1
+    vid: 1
+    uuid: e80c187b-9a5c-46b9-ab92-5b7eb62fa737
+    type: article
+    title: "Draft: Q1 acquisition of Larkspur Payments"
+    status: 0
+    uid: 2
+    revision_uid: 2
+    revision_timestamp: 1795707612
+    created: 1795707612
+    changed: 1795707612
+    promote: 1
+    sticky: 0
+    tags: [5]
+    body: {value: "<p>EMBARGOED. Not for publication before the announcement.</p><p>Brindlewood Pay has agreed to acquire Larkspur Payments Ltd, subject to FCA change-in-control approval. Completion is expected in Q1 2027.</p><p>Data room exports for the comms team are on bwp-app03 under /srv/dataroom (ask Karim for an account).</p>", summary: null, format: "basic_html", processed: "<p>EMBARGOED. Not for publication before the announcement.</p><p>Brindlewood Pay has agreed to acquire Larkspur Payments Ltd, subject to FCA change-in-control approval. Completion is expected in Q1 2027.</p><p>Data room exports for the comms team are on bwp-app03 under /srv/dataroom (ask Karim for an account).</p>"}
+  - nid: 2
+    vid: 2
+    uuid: 6296f23a-d83c-4133-a8bf-2fd4494c5cf7
+    type: article
+    title: "Brindlewood Pay joins the Faster Payments scheme"
+    status: 1
+    uid: 2
+    revision_uid: 2
+    revision_timestamp: 1742292000
+    created: 1742292000
+    changed: 1742292000
+    promote: 1
+    sticky: 0
+    tags: [1]
+    body: {value: "<p>Brindlewood Pay is now a directly connected participant in the Faster Payments scheme, so payouts to UK accounts settle in seconds, around the clock.</p>", summary: null, format: "basic_html", processed: "<p>Brindlewood Pay is now a directly connected participant in the Faster Payments scheme, so payouts to UK accounts settle in seconds, around the clock.</p>"}
+  - nid: 3
+    vid: 3
+    uuid: 93d2cd7e-6bb1-471b-93d9-e5b3a94fcf9c
+    type: article
+    title: "Open Banking API now generally available"
+    status: 1
+    uid: 3
+    revision_uid: 3
+    revision_timestamp: 1746610200
+    created: 1746610200
+    changed: 1746610200
+    promote: 1
+    sticky: 0
+    tags: [2, 3, 5]
+    body: {value: "<p>Our Open Banking API is out of beta. Merchants can start account-to-account payments and confirm payee names from the same integration.</p>", summary: null, format: "basic_html", processed: "<p>Our Open Banking API is out of beta. Merchants can start account-to-account payments and confirm payee names from the same integration.</p>"}
+  - nid: 4
+    vid: 4
+    uuid: 3d5ada37-9461-41e8-9772-3a8608e81adb
+    type: article
+    title: "Our response to the PSR APP-fraud reimbursement rules"
+    status: 1
+    uid: 2
+    revision_uid: 2
+    revision_timestamp: 1751356800
+    created: 1751356800
+    changed: 1751356800
+    promote: 1
+    sticky: 0
+    tags: [1, 4]
+    body: {value: "<p>We welcome the Payment Systems Regulator's reimbursement requirement and have updated our fraud controls and customer terms ahead of 7 October.</p>", summary: null, format: "basic_html", processed: "<p>We welcome the Payment Systems Regulator's reimbursement requirement and have updated our fraud controls and customer terms ahead of 7 October.</p>"}
+  - nid: 5
+    vid: 5
+    uuid: ef8fab89-e586-43ff-bfba-7ae6280cfa44
+    type: article
+    title: "Webhooks v2: signed events and retries"
+    status: 1
+    uid: 3
+    revision_uid: 3
+    revision_timestamp: 1770722100
+    created: 1770722100
+    changed: 1770722100
+    promote: 1
+    sticky: 0
+    tags: [3, 2]
+    body: {value: "<p>Webhooks v2 signs every event with HMAC-SHA256 and retries failed deliveries with exponential backoff for up to 72 hours.</p>", summary: null, format: "basic_html", processed: "<p>Webhooks v2 signs every event with HMAC-SHA256 and retries failed deliveries with exponential backoff for up to 72 hours.</p>"}
+  - nid: 6
+    vid: 6
+    uuid: bd271f27-be67-46a4-bbc3-c8a765bca003
+    type: page
+    title: "About Brindlewood Pay"
+    status: 1
+    uid: 1
+    revision_uid: 1
+    revision_timestamp: 1741694400
+    created: 1741694400
+    changed: 1741694400
+    promote: 0
+    sticky: 0
+    tags: []
+    body: {value: "<p>Brindlewood Pay is an FCA-authorised payment institution based in London.</p>", summary: null, format: "basic_html", processed: "<p>Brindlewood Pay is an FCA-authorised payment institution based in London.</p>"}

@@ -1,0 +1,12 @@
+HTTP/1.1 403 Forbidden
+Vary: Origin
+Content-Type: text/plain
+Date: Fri, 18 Dec 2026 04:11:07 GMT
+Connection: close
+Transfer-Encoding: chunked
+
+b6
+Blocked request. This host ("dashboard.brindlewoodpay.example") is not allowed.
+To allow this host, add "dashboard.brindlewoodpay.example" to `server.allowedHosts` in vite.config.js.
+0
+

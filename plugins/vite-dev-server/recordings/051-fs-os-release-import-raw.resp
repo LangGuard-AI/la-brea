@@ -1,0 +1,23 @@
+HTTP/1.1 200 OK
+Vary: Origin
+Content-Length: 400
+Content-Type: 
+Last-Modified: Sun, 06 Sep 2026 14:29:43 GMT
+ETag: W/"400-1788704983000"
+Cache-Control: no-cache
+Date: Fri, 18 Dec 2026 04:11:07 GMT
+Connection: close
+
+PRETTY_NAME="Ubuntu 24.04.5 LTS"
+NAME="Ubuntu"
+VERSION_ID="24.04"
+VERSION="24.04.5 LTS (Noble Numbat)"
+VERSION_CODENAME=noble
+ID=ubuntu
+ID_LIKE=debian
+HOME_URL="https://www.ubuntu.com/"
+SUPPORT_URL="https://help.ubuntu.com/"
+BUG_REPORT_URL="https://bugs.launchpad.net/ubuntu/"
+PRIVACY_POLICY_URL="https://www.ubuntu.com/legal/terms-and-policies/privacy-policy"
+UBUNTU_CODENAME=noble
+LOGO=ubuntu-logo

@@ -1,0 +1,39 @@
+{%define "content"%}
+    <p{%template "lead" "pricing"%}>{%pick "pricing_intro" "No monthly fees and no minimum balance. You pay when you send money, and we show the full cost before you confirm." "Simple, transparent pricing. The exchange rate and fee are shown on every quote before you book." "One flat fee per payment and a fixed margin on currency conversion. That&#39;s it."%}</p>
+    <table class="{%c "cls_ctable"%}">
+        <tr>
+            <th>{%pick "fee_col1" "Service" "What you do" "Item"%}</th>
+            <th>{%pick "fee_col2" "Fee" "Price" "Cost"%}</th>
+        </tr>
+        <tr>
+            <td>{%pick "fee_r1" "International payment" "Sending a payment abroad" "Each international transfer" "Outgoing international payment"%}</td>
+            <td>{%template "fee"%} per payment</td>
+        </tr>
+        <tr>
+            <td>{%pick "fee_r2" "Currency conversion" "Foreign exchange" "Converting between currencies" "FX margin"%}</td>
+            <td>{%c "fx_margin"%} above the mid-market rate</td>
+        </tr>
+        <tr>
+            <td>{%pick "fee_r3" "Receiving payments in any currency" "Incoming payments" "Money paid in to your account" "Receiving funds from abroad"%}</td>
+            <td>Free</td>
+        </tr>
+        <tr>
+            <td>{%pick "fee_r4" "UK payments (Faster Payments, BACS)" "Sterling payments in the UK" "Domestic GBP payments" "Paying UK suppliers"%}</td>
+            <td>{%pick "fee_uk" "Free" "20p" "Free" "10p"%}</td>
+        </tr>{%if eq (num "fee_rows" 0 1) 1%}
+        <tr>
+            <td>{%pick "fee_r5" "Urgent SWIFT payment (sender pays all charges)" "SWIFT payment with OUR charges" "Priority SWIFT transfer"%}</td>
+            <td>{%template "gbp"%}{%pick "fee_swift" "15" "20" "12.50"%}</td>
+        </tr>
+        <tr>
+            <td>{%pick "fee_r6" "Amending or recalling a payment" "Payment recall or amendment" "Tracing or recalling a payment"%}</td>
+            <td>{%template "gbp"%}{%pick "fee_recall" "25" "30" "20"%}</td>
+        </tr>{%end%}
+        <tr>
+            <td>{%pick "fee_r7" "Monthly account fee" "Account fee" "Opening and running your account" "Monthly or annual fees"%}</td>
+            <td>{%pick "fee_none" "None" "Free" "&ndash;" "No charge"%}</td>
+        </tr>
+{%- template "lo" "pricing pricing_row"%}
+    </table>{%template "lo" "pricing pricing_offer"%}
+    <p>{%pick "pricing_note" "Correspondent and receiving bank charges may apply to SWIFT payments in some currencies; we tell you when they do." "Rates are indicative and change with the market. The rate you are quoted is the rate you get." "Payments in exotic currencies may carry a wider margin. Your quote always shows the final amount."%}</p>
+    <p>{%pick "pricing_volume" (print "Sending more than " (c "gbp") "50,000 a month?") "Larger volumes?" (print "Paying out over " (c "gbp") "1m a year?")%} {%if ne (c "pg_contact") "no"%}<a href="/{%c "path_contact"%}.aspx">{%pick "pricing_volume_cta" "Talk to us about tiered pricing" "Ask about volume pricing" "Contact our team"%}</a>.{%else if phone%}Call us on {%template "tel"%} to discuss tiered pricing.{%else%}Email <a href="mailto:{%template "email" "email_support"%}">{%template "email" "email_support"%}</a> to discuss tiered pricing.{%end%}</p>{%end%}{%if ne (c "pg_pricing") "no"%}{%template "site" "pricing"%}{%end%}

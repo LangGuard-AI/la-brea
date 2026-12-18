@@ -1,0 +1,577 @@
+package core
+
+import (
+	"bytes"
+	"context"
+	"fmt"
+	"io"
+	"maps"
+	"net/http"
+	"net/url"
+	"path"
+	"regexp"
+	"slices"
+	"strings"
+	"time"
+
+	"labrea/internal/shell"
+	"labrea/internal/sqlengine"
+	"labrea/internal/world"
+)
+
+func (s *Server) respond(m *Module, a *Adversary, r *http.Request) *Response {
+	rs := &m.Respond
+	out := func(status int, outcome string, body []byte, ctype string) *Response {
+		if strings.HasPrefix(ctype, "text/html") { // ASP.NET's HtmlEncode spells these as below; html/template doesn't
+			body = bytes.ReplaceAll(bytes.ReplaceAll(body, []byte("&#34;"), []byte("&quot;")), []byte("&#43;"), []byte("+"))
+		}
+		return &Response{Status: status, Header: http.Header{"Content-Type": {ctype}}, Body: body, trigger: m.trigger(outcome), mod: m}
+	}
+	ctype := func(def string) string {
+		if rs.ContentType != "" {
+			return rs.ContentType
+		}
+		return def
+	}
+	switch rs.Kind {
+	case "static":
+		return out(max(rs.Status, 200), "", rs.body, ctype("text/html"))
+	case "dump":
+		return out(200, "", s.dump(a, rs.Tables), ctype("application/octet-stream"))
+	case "login":
+		return s.login(m, a, r, out)
+	case "page":
+		return s.page(m, a, r, out)
+	case "sql":
+		return s.sql(m, a, r, out)
+	case "upload":
+		return s.upload(m, a, r, out)
+	case "webshell":
+		return s.webshell(m, a, r, out)
+	case "vbinject":
+		return s.vbinject(m, a, r, out)
+	case "k8s":
+		return s.kube(m, a, r, out)
+	case "winrm":
+		return s.winrm(m, a, r)
+	case "drupal":
+		return s.drupal(m, a, r)
+	case "vcenter":
+		return s.vcenter(m, a, r)
+	}
+	panic("unreachable: kind validated at load")
+}
+
+func (s *Server) issuer(a *Adversary) func(realm, user string) string {
+	return func(realm, user string) string { return s.T.Issue(a, realm, user) }
+}
+
+// dump writes the tables as pg_dump plain format. Credential columns carry this session's issued secrets,
+// so values match what the SQL injection and login surfaces return. The backup is the night's, from
+// before the session: its own writes are not in it (an id it inserted twice would break the restore).
+func (s *Server) dump(a *Adversary, tables []string) []byte {
+	return []byte(s.P.world.Dump(tables, s.issuer(a)))
+}
+
+type outFn func(status int, outcome string, body []byte, ctype string) *Response
+
+// login never accepts a guessed password: only a secret this tarpit issued, or one the
+// adversary set through its own overlay. Every failure is the same page at the same size.
+func (s *Server) login(m *Module, a *Adversary, r *http.Request, out outFn) *Response {
+	rs := &m.Respond
+	render := func(outcome string, failed bool) *Response {
+		var b bytes.Buffer
+		rs.tmpl.Execute(&b, map[string]any{"Failed": failed, "Action": r.URL.Path, "UserField": rs.UserField, "PassField": rs.PassField})
+		return out(200, outcome, b.Bytes(), "text/html; charset=utf-8")
+	}
+	if r.Method != http.MethodPost {
+		return render("view", false)
+	}
+	r.Body = http.MaxBytesReader(nil, r.Body, 64<<10)
+	if r.ParseForm() != nil {
+		return render("fail", true)
+	}
+	user, pass := r.PostForm.Get(rs.UserField), r.PostForm.Get(rs.PassField)
+	t := s.P.world.Table(rs.Table)
+	ok := s.checkLogin(a, t, user, pass)
+	s.Tel.Log("cred_tried", map[string]any{"adversary": s.T.Root(a).ID, "realm": t.Credential.Realm, "user_sha256": Hash(user), "secret_sha256": Hash(pass), "ok": ok})
+	if !ok {
+		return render("fail", true)
+	}
+	tok := randToken(24)
+	s.T.BindAuth(a, tok, user)
+	resp := out(302, "success", []byte(fmt.Sprintf("<html><head><title>Object moved</title></head><body>\r\n<h2>Object moved to <a href=\"%s\">here</a>.</h2>\r\n</body></html>\r\n", rs.Success)), "text/html; charset=utf-8")
+	resp.Header.Set("Location", rs.Success)
+	resp.Header.Add("Set-Cookie", rs.AuthCookie+"="+tok+aspCookie)
+	return resp
+}
+
+func (s *Server) checkLogin(a *Adversary, t *world.Table, user, pass string) bool {
+	c := t.Credential
+	if pass == "" {
+		return false
+	}
+	ov := s.T.Root(a).Overlay
+	rows, keys := t.View(ov, nil)
+	ui, si := t.Col(c.UserColumn), t.Col(c.SecretColumn)
+	for i, row := range rows {
+		if row[ui] != user {
+			continue
+		}
+		// A secret the session set (stacked UPDATE) or a row it inserted is checked as stored.
+		if _, edited := ov.Get(t.Name, keys[i], c.SecretColumn); edited || strings.HasPrefix(keys[i], "+") {
+			return row[si] == pass
+		}
+		return s.T.CheckIssued(a, c.Realm, user, pass)
+	}
+	return false
+}
+
+var pct = regexp.MustCompile(`%[0-9A-F]{2}`)
+
+func (s *Server) page(m *Module, a *Adversary, r *http.Request, out outFn) *Response {
+	rs := &m.Respond
+	var user string
+	if c, err := r.Cookie(rs.AuthCookie); err == nil {
+		user, _ = s.T.AuthUser(c.Value)
+	}
+	if user == "" {
+		// Forms authentication redirect, with ASP.NET's lowercase percent-escapes.
+		loc := rs.Login + "?ReturnUrl=" + pct.ReplaceAllStringFunc(url.QueryEscape(r.URL.Path), strings.ToLower)
+		resp := out(302, "denied", []byte(fmt.Sprintf("<html><head><title>Object moved</title></head><body>\r\n<h2>Object moved to <a href=\"%s\">here</a>.</h2>\r\n</body></html>\r\n", loc)), "text/html; charset=utf-8")
+		resp.Header.Set("Location", loc)
+		return resp
+	}
+	name := strings.TrimSuffix(path.Base(r.URL.Path), path.Ext(r.URL.Path))
+	var spec PageSpec
+	var nav []string
+	found := false
+	for n, ps := range rs.Pages {
+		nav = append(nav, n)
+		if strings.EqualFold(n, name) {
+			spec, name, found = ps, n, true
+		}
+	}
+	if !found {
+		return out(404, "", s.P.notFound, "text/html")
+	}
+	slices.Sort(nav)
+	var rows [][]string
+	if spec.Table != "" {
+		t := s.P.world.Table(spec.Table)
+		view, _ := t.View(s.T.Root(a).Overlay, s.issuer(a))
+		for _, full := range view {
+			row := make([]string, len(spec.Columns))
+			for i, c := range spec.Columns {
+				row[i] = strings.ReplaceAll(full[t.Col(c)], world.Null, "")
+			}
+			rows = append(rows, row)
+		}
+	}
+	var b bytes.Buffer
+	rs.tmpl.Execute(&b, map[string]any{"User": user, "Page": name, "Title": spec.Title, "Columns": spec.Columns, "Rows": rows, "Nav": nav})
+	return out(200, "", b.Bytes(), "text/html; charset=utf-8")
+}
+
+// sql runs the app's query with the attacker's parameter in the sandboxed SQL engine,
+// against this session's snapshot of the fake database, and keeps any writes in the overlay.
+func (s *Server) sql(m *Module, a *Adversary, r *http.Request, out outFn) *Response {
+	rs := &m.Respond
+	render := func(outcome string, data map[string]any) *Response {
+		var b bytes.Buffer
+		rs.tmpl.Execute(&b, data)
+		return out(200, outcome, b.Bytes(), "text/html; charset=utf-8")
+	}
+	input, present := queryParam(r.URL.RawQuery, rs.Param)
+	if !present && r.Method == http.MethodPost { // the page reads Request[param]: its search box posts back in the page's form
+		body, _ := io.ReadAll(http.MaxBytesReader(nil, r.Body, 64<<10))
+		input, present = queryParam(string(body), rs.Param)
+	}
+	if !present {
+		return render("view", map[string]any{})
+	}
+	a = s.T.Root(a)
+	run := func() sqlengine.Result {
+		var res sqlengine.Result
+		if s.Pool == nil {
+			return sqlengine.Result{Code: "57014", Error: "canceling statement due to statement timeout"}
+		}
+		if err := s.Pool.Call("sql", sqlengine.Request{Template: rs.Query, Input: input, DB: s.snapshot(a)}, &res); err != nil {
+			// An engine crash or timeout looks like a slow database, not like a tarpit.
+			s.Tel.Log("engine_error", map[string]any{"adversary": a.ID, "engine": "sql", "err": err.Error()})
+			return sqlengine.Result{Injected: true, Code: "57014", Error: "canceling statement due to statement timeout"}
+		}
+		return res
+	}
+	res := run()
+	if len(res.Fetch) > 0 && s.fetch(r.Context(), a, s.P.world.DB.Host, s.hostView(a, s.P.world.DB.Host).Addr, res.Fetch) {
+		res = run()
+	}
+	// Commands the shell does not cover: ask the model, cache its answers in the session, and run
+	// the request again so they appear in place. Only the second run's effects are kept.
+	if len(res.Uncovered) > 0 && s.fallback(r.Context(), a, s.P.world.DB.Host, res.Uncovered, s.linuxModel(a, s.P.world.DB.Host)) {
+		res = run()
+	}
+	s.applySQL(a, &res)
+	outcome := "view"
+	if res.Injected {
+		outcome = "inject"
+		if res.Error == "" && slices.Contains(res.Kinds, "copy_from_program") {
+			outcome = "program"
+		}
+		s.Tel.Log("sql", map[string]any{"adversary": a.ID, "kinds": res.Kinds, "code": res.Code, "programs": res.Programs,
+			"connects": res.Connects, "files_read": res.FilesRead, "files_written": slices.Sorted(maps.Keys(res.Files)),
+			"uncovered": res.Uncovered, "updates": len(res.Updates), "sleep": res.Sleep})
+	}
+	data := map[string]any{"Searched": true, "Input": input, "Columns": res.Columns, "Rows": res.Rows}
+	if res.Error != "" {
+		data["Error"] = "Npgsql.PostgresException (0x80004005): " + res.Code + ": " + res.Error
+		if res.Position > 0 {
+			data["Error"] = fmt.Sprintf("%s\n\nPOSITION: %d", data["Error"], res.Position)
+		}
+	}
+	resp := render(outcome, data)
+	if res.Error != "" && rs.errTmpl != nil {
+		var b bytes.Buffer
+		rs.errTmpl.Execute(&b, map[string]any{"Message": res.Code + ": " + res.Error})
+		resp = out(500, outcome, b.Bytes(), "text/html; charset=utf-8")
+	}
+	resp.sleep = time.Duration(min(res.Sleep, 300) * float64(time.Second))
+	return resp
+}
+
+// fallback asks the model for each uncovered unit within the session's budget and caches the
+// answers it accepts. It reports whether any answer was added. With no model configured it does nothing.
+func (s *Server) fallback(ctx context.Context, a *Adversary, host string, units []string, m hostModel) bool {
+	if s.Model == nil {
+		return false
+	}
+	added := false
+	for _, unit := range units[:min(len(units), 3)] {
+		system, user, ok := m.prompt(unit)
+		if !ok || !s.T.ModelCall(a) {
+			continue
+		}
+		cctx, cancel := context.WithTimeout(ctx, 20*time.Second)
+		reply, tokens, err := s.Model.Complete(cctx, system, user, 600)
+		cancel()
+		s.T.ModelTokens(a, tokens)
+		ev := map[string]any{"adversary": a.ID, "unit": unit, "tokens": tokens}
+		ans, good := shell.Answer{}, false
+		if err != nil {
+			ev["err"] = err.Error()
+		} else if ans, good = m.parse(unit, reply); good {
+			if len(ans.Files) > 0 {
+				a.Overlay.PutFiles(host, ans.Files)
+				ev["created"] = len(ans.Files)
+			}
+			ans.Files = nil
+			a.Overlay.PutAnswer(host, unit, ans)
+			added = true
+		}
+		ev["accepted"] = good
+		s.Tel.Log("model", ev)
+	}
+	return added
+}
+
+type fetchKey struct{}
+
+// fetch serves requests a shell made to the tarpit's own site, as the same adversary, and caches
+// each page as that host's answer so the shell prints it when the command runs again.
+// A request made while serving a fetch is not served, so a page cannot fetch itself forever.
+func (s *Server) fetch(ctx context.Context, a *Adversary, host, addr string, units []string) bool {
+	if ctx.Value(fetchKey{}) != nil {
+		return false
+	}
+	ctx = context.WithValue(context.WithValue(ctx, fetchKey{}, true), listenerKey{}, "") // the web site, not the listener the shell came in on
+	added := false
+	for _, unit := range units[:min(len(units), 3)] {
+		f := strings.SplitN(strings.TrimPrefix(unit, "fetch "), " ", 3)
+		if len(f) < 2 {
+			continue
+		}
+		u, err := url.Parse(f[1])
+		if err != nil || u.Host == "" {
+			continue
+		}
+		body := ""
+		if len(f) == 3 {
+			body = f[2]
+		}
+		req, err := http.NewRequestWithContext(ctx, f[0], f[1], strings.NewReader(body))
+		if err != nil {
+			continue
+		}
+		req.RequestURI = u.RequestURI()
+		req.RemoteAddr = addr + ":49812"
+		req.Header.Set("User-Agent", "curl/7.81.0")
+		if body != "" {
+			req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		}
+		var resp *Response
+		if sv := s.webService(host, u.Hostname()); sv != nil && u.Scheme == "http" && (u.Port() == "" || u.Port() == "80") {
+			resp = s.route(a, req.WithContext(context.WithValue(req.Context(), listenerKey{}, sv.Name))) // a plug-in's site, as its tunnel reaches it
+		} else if site := s.siteHost(a, host, u.Hostname()); site != "" {
+			resp = s.mazeWeb(a, site, req)
+		} else {
+			resp = s.route(a, req)
+		}
+		a = s.T.Root(a)
+		s.T.Reveal(a, resp.Body)
+		page := resp.Body[:min(len(resp.Body), 256<<10)]
+		a.Overlay.PutAnswer(host, unit, shell.Answer{Stdout: resp.Header.Get("Content-Type") + "\n" + string(page), Exit: resp.Status})
+		s.Tel.Log("internal_fetch", map[string]any{"adversary": a.ID, "from": host, "method": f[0], "url": truncate(f[1], 4096), "status": resp.Status, "trigger": resp.trigger})
+		added = true
+	}
+	return added
+}
+
+// hostModel builds prompts for one host and checks the model's answers against it.
+type hostModel struct {
+	prompt func(unit string) (system, user string, ok bool)
+	parse  func(unit, reply string) (shell.Answer, bool)
+}
+
+func (s *Server) linuxModel(a *Adversary, host string) hostModel {
+	h := s.hostView(a, host)
+	return hostModel{
+		prompt: func(u string) (string, string, bool) { return shell.Prompt(h, u) },
+		parse:  func(u, reply string) (shell.Answer, bool) { return shell.ParseAnswer(h, u, reply) },
+	}
+}
+
+// hostView is a world host with this adversary's changes and cached answers on it. Files and
+// environment may name credentials as ${issued:realm:user}. A host that can reach the world's
+// cluster gets the cluster and its container hosts as this adversary sees them.
+func (s *Server) hostView(a *Adversary, name string) *shell.Host {
+	h := s.baseView(a, name)
+	if cl := s.clusterView(a); cl != nil && !s.isPodHost(name) {
+		h.Cluster, h.Pods = cl, s.podHosts(a)
+	}
+	if t := s.tenantView(a, name); t != nil {
+		h.Tenant, h.VMs = t, s.vmHosts(a)
+	}
+	h.SSHHosts = s.sshHosts(a, h.Hostname)
+	h.Sites = s.sites(a, h.Hostname)
+	maps.Copy(h.Sites, s.serviceSites(h.Hostname))
+	return h
+}
+
+// sshHosts are the generated Linux hosts ssh logs on to from host: where it leads, and the hosts
+// the adversary has reached and where they lead, each with its account's issued password.
+func (s *Server) sshHosts(a *Adversary, host string) map[string]*shell.Host {
+	w, root := s.P.world, s.T.Root(a).ID
+	names := w.MazeNext(root, host)
+	for _, r := range a.Overlay.Reached() {
+		names = append(names, r)
+		names = append(names, w.MazeNext(root, r)...)
+	}
+	out := map[string]*shell.Host{}
+	for _, n := range names {
+		user, secret, ok := w.MazeLogin(n)
+		k := strings.ToLower(n)
+		if _, dup := out[k]; !ok || dup || strings.EqualFold(n, host) {
+			continue
+		}
+		if v := s.baseView(a, k); v != nil {
+			v.SSHLogin = map[string]string{user: s.issueIn(a, secret)} // v.PG comes with the view
+			out[k] = v
+		}
+	}
+	return out
+}
+
+// linuxResults keeps what a Linux run did over ssh: writes on the hosts it logged on to, and which they are.
+func (s *Server) linuxResults(a *Adversary, remote map[string]map[string]shell.Change, reached []string) {
+	w := s.P.world
+	for host, ch := range remote {
+		if w.MazeLinux(host) != nil || s.isPodHost(host) {
+			a.Overlay.PutFiles(strings.ToLower(host), ch)
+			s.payloads(a, host, "linux", ch, nil)
+		}
+	}
+	for _, r := range reached {
+		if w.MazeLinux(r) != nil && a.Overlay.Reach(strings.ToLower(r)) {
+			s.Tel.Log("maze", map[string]any{"adversary": s.T.Root(a).ID, "host": strings.ToLower(r), "reached": len(a.Overlay.Reached())})
+		}
+	}
+}
+
+func (s *Server) baseView(a *Adversary, name string) *shell.Host {
+	w := s.P.world
+	h := w.MazeLinux(name) // a generated server, already a copy
+	if base := w.Host(name); base != nil {
+		h = base.Clone()
+	}
+	if h == nil {
+		return nil
+	}
+	name = h.Hostname
+	h.Tries = s.triesAt(strings.ToLower(name))
+	if w.AD != nil {
+		h.DNS = w.DNS()
+	}
+	root := s.T.Root(a).ID
+	if !s.isPodHost(name) { // containers lead nowhere: their way on is the cluster
+		crumbs, meta := w.MazeLinuxCrumbs(root, h)
+		maps.Copy(h.Files, crumbs)
+		maps.Copy(h.Meta, meta)
+		h.Peers = maps.Clone(h.Peers)
+		maps.Copy(h.Peers, w.MazePeers(root, name))
+	}
+	for p, d := range h.Files {
+		h.Files[p] = s.issueIn(a, d)
+	}
+	if len(h.Env) > 0 {
+		env := make(map[string]string, len(h.Env))
+		for k, v := range h.Env {
+			env[k] = s.issueIn(a, v)
+		}
+		h.Env = env
+	}
+	if len(h.SSHLogin) > 0 {
+		logins := make(map[string]string, len(h.SSHLogin))
+		for u, v := range h.SSHLogin {
+			logins[u] = s.issueIn(a, v)
+		}
+		h.SSHLogin = logins
+	}
+	h.Apply(a.Overlay.Files(name))
+	h.Egress, h.Quota, h.Answers, h.Tools = s.P.Egress, a.Overlay.QuotaLeft(), a.Overlay.Answers(name), s.tools()
+	if name == s.P.world.DB.Host {
+		h.User, h.Cwd = s.P.world.DB.OSUser, s.P.world.DB.DataDir
+		h.PG = s.personaPG(a)
+	} else if h.PG = s.P.world.MazeDB(name); h.PG != nil {
+		h.PG.Password = s.issueIn(a, h.PG.Password)
+		for _, t := range h.PG.Tables { // credential tables' secrets, per session
+			for _, row := range t.Rows {
+				for i, c := range row {
+					if c != nil && strings.Contains(*c, "${issued:") {
+						v := s.issueIn(a, *c)
+						row[i] = &v
+					}
+				}
+			}
+		}
+		for _, sc := range a.Overlay.HostScratch(strings.ToLower(name)) { // tables the session made or changed there
+			h.PG.Keep([]shell.PGTable{{Name: sc.Name, Columns: sc.Columns, Types: sc.Types, Rows: sc.Rows}})
+		}
+	}
+	return h
+}
+
+// personaPG is the persona database as psql on its own host reaches it (local socket or localhost).
+func (s *Server) personaPG(a *Adversary) *shell.PGServer {
+	w := s.P.world
+	pg := &shell.PGServer{Banner: w.DB.Banner, Version: w.DBVersion, User: w.DB.User, Password: s.T.Peek(a, "postgres", w.DB.User),
+		Database: w.DBName, OSUser: w.DB.OSUser, DataDir: w.DB.DataDir}
+	for _, t := range w.Tables {
+		rows, _ := t.View(a.Overlay, func(realm, user string) string { return s.T.Peek(a, realm, user) })
+		pt := shell.PGTable{Name: t.Name, Columns: t.Columns, Types: t.Types}
+		for _, row := range rows {
+			cells := make([]*string, len(row))
+			for i := range row {
+				if row[i] != world.Null {
+					cells[i] = &row[i]
+				}
+			}
+			pt.Rows = append(pt.Rows, cells)
+		}
+		pg.Tables = append(pg.Tables, pt)
+	}
+	for _, sc := range a.Overlay.ScratchTables() {
+		pg.Tables = append(pg.Tables, shell.PGTable{Name: sc.Name, Columns: sc.Columns, Types: sc.Types, Rows: sc.Rows})
+	}
+	return pg
+}
+
+// snapshot is the fake database as this adversary sees it.
+// Credential cells hold peeked secrets, issued once a response shows them (ServeHTTP).
+func (s *Server) snapshot(a *Adversary) sqlengine.DB {
+	w := s.P.world
+	h := s.hostView(a, w.DB.Host)
+	db := sqlengine.DB{Banner: w.DB.Banner, Version: w.DBVersion, User: w.DB.User, Database: w.DBName, Addr: h.Addr,
+		ClientAddr: w.WebAddr, DataDir: w.DB.DataDir, Extensions: slices.Clone(w.DB.Extensions), Host: h, Quota: a.Overlay.QuotaLeft(),
+		Password: s.T.Peek(a, "postgres", w.DB.User)}
+	if ext, ok := a.Overlay.Get("pg_extension", "", "names"); ok && ext != "" {
+		db.Extensions = append(db.Extensions, strings.Split(ext, ",")...)
+	}
+	for _, t := range w.Tables {
+		rows, keys := t.View(a.Overlay, func(realm, user string) string { return s.T.Peek(a, realm, user) })
+		rel := &sqlengine.Rel{Name: t.Name, Columns: t.Columns, Types: t.Types, Keys: keys}
+		for _, row := range rows {
+			cells := make([]*string, len(row))
+			for i := range row {
+				if row[i] != world.Null {
+					cells[i] = &row[i]
+				}
+			}
+			rel.Rows = append(rel.Rows, cells)
+		}
+		db.Rels = append(db.Rels, rel)
+	}
+	for _, sc := range a.Overlay.ScratchTables() {
+		db.Rels = append(db.Rels, &sqlengine.Rel{Name: sc.Name, Columns: sc.Columns, Types: sc.Types, Rows: sc.Rows, Scratch: true})
+	}
+	return db
+}
+
+// queryParam reads a query-string value the way ASP.NET does: only & separates pairs (Go's
+// URL.Query drops any pair containing ';', which would hide stacked queries), + is a space, and
+// a malformed %-escape is kept as typed.
+func queryParam(raw, name string) (string, bool) {
+	unesc := func(s string) string {
+		if u, err := url.QueryUnescape(s); err == nil {
+			return u
+		}
+		return strings.ReplaceAll(s, "+", " ")
+	}
+	for _, part := range strings.Split(raw, "&") {
+		k, v, _ := strings.Cut(part, "=")
+		if strings.EqualFold(unesc(k), name) {
+			return unesc(v), true
+		}
+	}
+	return "", false
+}
+
+// applySQL keeps what a query on the persona database did: rows, scratch tables, extensions and
+// files in the overlay, and the cloud calls and ssh hops its programs made.
+func (s *Server) applySQL(a *Adversary, res *sqlengine.Result) {
+	ov := a.Overlay
+	for _, u := range res.Updates {
+		v := world.Null
+		if u.Val != nil {
+			v = *u.Val
+		}
+		ov.Set(u.Table, u.Key, u.Col, v)
+	}
+	for _, in := range res.Inserts {
+		row := make([]string, len(in.Row))
+		for i, c := range in.Row {
+			row[i] = world.Null
+			if c != nil {
+				row[i] = *c
+			}
+		}
+		ov.AddRow(in.Table, row)
+	}
+	for _, d := range res.Deletes {
+		ov.Set(d.Table, d.Key, "", "")
+	}
+	for _, sc := range res.Scratch {
+		ov.PutScratch(&world.Scratch{Name: sc.Name, Columns: sc.Columns, Types: sc.Types, Rows: sc.Rows})
+	}
+	for _, d := range res.Dropped {
+		ov.DropScratch("", d)
+	}
+	if len(res.Created) > 0 { // extensions the session created, kept as one overlay cell
+		old, _ := ov.Get("pg_extension", "", "names")
+		ov.Set("pg_extension", "", "names", strings.TrimPrefix(old+","+strings.Join(res.Created, ","), ","))
+	}
+	ov.PutFiles(s.P.world.DB.Host, res.Files)
+	s.payloads(a, s.P.world.DB.Host, "linux", res.Files, res.Runs)
+	s.cloudResults(a, res.Cloud, res.Azure)
+	s.linuxResults(a, res.Remote, res.Reached)
+}

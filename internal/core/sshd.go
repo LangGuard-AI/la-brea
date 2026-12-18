@@ -1,0 +1,700 @@
+package core
+
+import (
+	"bufio"
+	"context"
+	"encoding/binary"
+	"errors"
+	"fmt"
+	"maps"
+	"math/rand/v2"
+	"net"
+	"slices"
+	"strconv"
+	"strings"
+	"time"
+
+	"golang.org/x/crypto/ssh"
+
+	"labrea/internal/shell"
+)
+
+// sshIdle ends an SSH connection nobody types into; interactive sessions get longer than raw listeners.
+const sshIdle = 10 * time.Minute
+
+// ServeSSH serves OpenSSH logins as host, a world or generated Linux host. A login needs a
+// password issued for ssh:user@host (guesses never work); its shell is the sandboxed Linux engine,
+// line by line, with the model for what the engine does not cover.
+func (s *Server) ServeSSH(ln net.Listener, host string) error {
+	if s.P.world.Host(host) == nil && s.P.world.MazeLinux(host) == nil {
+		return fmt.Errorf("ssh: no Linux host %q in the world", host)
+	}
+	signer, err := sshSigner(host)
+	if err != nil {
+		return err
+	}
+	return serve(ln, func(c net.Conn) { s.sshConn(&idleConn{c}, host, signer) })
+}
+
+// idleConn pushes the deadline back on every read: an idle session ends, a busy one does not.
+type idleConn struct{ net.Conn }
+
+func (c *idleConn) Read(b []byte) (int, error) {
+	c.SetDeadline(time.Now().Add(sshIdle))
+	return c.Conn.Read(b)
+}
+
+func (s *Server) sshConn(c net.Conn, host string, signer ssh.Signer) {
+	c.SetDeadline(time.Now().Add(sshIdle))
+	ip := remoteIP(c)
+	a, _ := s.T.Resolve(nil, "ssh|"+ip)
+	hostKey := strings.ToLower(host)
+	_, port, _ := net.SplitHostPort(c.RemoteAddr().String())
+	p, _ := strconv.Atoi(port)
+	authed := false
+	check := func(user, pw string) bool {
+		authed = true
+		ok := pw != "" && s.T.CheckIssued(a, "ssh", user+"@"+hostKey, pw)
+		if !ok {
+			s.tried(hostKey, shell.AuthTry{At: time.Now().Unix(), IP: ip, Port: p, User: user})
+		}
+		s.Tel.Log("cred_tried", map[string]any{"adversary": s.T.Root(a).ID, "realm": "ssh", "user_sha256": Hash(user + "@" + hostKey), "secret_sha256": Hash(pw), "ok": ok})
+		if !ok {
+			s.pause(a) // sshd's failed-login delay, from the core scheduler
+		}
+		return ok
+	}
+	attempt := func(m ssh.ConnMetadata) { // every login attempt is hostile: the address and the client's version
+		id := s.T.Root(a).ID
+		s.T.IOC.See("ip", ip, "ssh", id, ip, "login", "")
+		s.T.IOC.See("ssh", string(m.ClientVersion()), "ssh", id, ip, "login", "")
+	}
+	cfg := &ssh.ServerConfig{
+		ServerVersion: "SSH-2.0-OpenSSH_8.9p1 Ubuntu-3ubuntu0.10",
+		MaxAuthTries:  6,
+		PasswordCallback: func(m ssh.ConnMetadata, pw []byte) (*ssh.Permissions, error) {
+			attempt(m)
+			if check(m.User(), string(pw)) {
+				return nil, nil
+			}
+			return nil, errors.New("denied")
+		},
+		KeyboardInteractiveCallback: func(m ssh.ConnMetadata, ask ssh.KeyboardInteractiveChallenge) (*ssh.Permissions, error) {
+			attempt(m)
+			ans, err := ask("", "", []string{"Password: "}, []bool{false})
+			if err == nil && len(ans) == 1 && check(m.User(), ans[0]) {
+				return nil, nil
+			}
+			return nil, errors.New("denied")
+		},
+		// Keys are offered and refused: the world's keys are not real ones.
+		PublicKeyCallback: func(m ssh.ConnMetadata, k ssh.PublicKey) (*ssh.Permissions, error) {
+			attempt(m)
+			s.Tel.Log("listener", map[string]any{"adversary": s.T.Root(a).ID, "service": "ssh", "ip": ip, "user": m.User(), "key": ssh.FingerprintSHA256(k), "result": "publickey"})
+			return nil, errors.New("denied")
+		},
+	}
+	cfg.AddHostKey(signer)
+	conn, chans, reqs, err := ssh.NewServerConn(c, cfg)
+	if err != nil {
+		s.Tel.Log("listener", map[string]any{"adversary": s.T.Root(a).ID, "service": "ssh", "ip": ip, "result": "failed"})
+		if !authed { // gone before a login was tried, as scanners do: auth.log's "Connection closed ... [preauth]"
+			s.tried(hostKey, shell.AuthTry{At: time.Now().Unix(), IP: ip, Port: p})
+		}
+		return
+	}
+	defer conn.Close()
+	a = s.T.Root(a)
+	user := conn.User()
+	s.Tel.Log("listener", map[string]any{"adversary": a.ID, "service": "ssh", "ip": ip, "user": user, "host": hostKey, "client": string(conn.ClientVersion()), "result": "ok"})
+	if s.P.world.MazeLinux(host) != nil { // a jump to a generated host: it is reached
+		s.linuxResults(a, nil, []string{hostKey})
+	}
+	depth := 0
+	if fc, ok := c.(*fwdConn); ok {
+		depth = fc.depth
+	}
+	go ssh.DiscardRequests(reqs) // tcpip-forward (ssh -R) is refused: it would need a way out
+	for nc := range chans {
+		if nc.ChannelType() == "direct-tcpip" {
+			go s.sshForward(nc, a, host, c.RemoteAddr(), depth)
+			continue
+		}
+		if nc.ChannelType() != "session" {
+			nc.Reject(ssh.UnknownChannelType, "unknown channel type")
+			continue
+		}
+		ch, creqs, err := nc.Accept()
+		if err != nil {
+			continue
+		}
+		go s.sshSession(ch, creqs, a, host, user, c.RemoteAddr().String())
+	}
+}
+
+// sshSession answers one session channel: a shell (with or without a terminal) or one command.
+func (s *Server) sshSession(ch ssh.Channel, reqs <-chan *ssh.Request, a *Adversary, host, user, peer string) {
+	defer ch.Close()
+	pty := false
+	for req := range reqs {
+		switch req.Type {
+		case "pty-req":
+			pty = true
+			req.Reply(true, nil)
+		case "env", "window-change", "auth-agent-req@openssh.com":
+			req.Reply(req.Type == "window-change", nil) // sshd's AcceptEnv takes LANG only; nothing else is set
+		case "exec":
+			req.Reply(true, nil)
+			cmd := ""
+			if len(req.Payload) >= 4 {
+				n := int(binary.BigEndian.Uint32(req.Payload))
+				cmd = string(req.Payload[4:min(4+n, len(req.Payload))])
+			}
+			res, ok := s.sshRun(a, host, user, nil, cmd)
+			code := 255
+			if ok {
+				ch.Write([]byte(ttyOut(res.Stdout, pty)))
+				ch.Stderr().Write([]byte(ttyOut(res.Stderr, pty)))
+				code = res.Exit
+			}
+			ch.SendRequest("exit-status", false, binary.BigEndian.AppendUint32(nil, uint32(code)))
+			return
+		case "shell":
+			req.Reply(true, nil)
+			go func() {
+				for r := range reqs {
+					r.Reply(r.Type == "window-change", nil)
+				}
+			}()
+			code := s.sshShell(ch, a, host, user, peer, pty)
+			ch.SendRequest("exit-status", false, binary.BigEndian.AppendUint32(nil, uint32(code)))
+			return
+		default: // subsystem (sftp), x11-req and the rest
+			req.Reply(false, nil)
+		}
+	}
+}
+
+// sshShell reads lines as bash at a terminal does: echo, backspace, ^C, ^D, and the prompt.
+func (s *Server) sshShell(ch ssh.Channel, a *Adversary, host, user, peer string, pty bool) int {
+	return s.shellLoop(ch, bufio.NewReader(ch), a, host, user, peer, pty, 0)
+}
+
+// shellLoop is one shell on host; an interactive ssh to a host the session can reach runs a nested
+// shellLoop on the same terminal until it exits, as a real ssh client would.
+func (s *Server) shellLoop(ch ssh.Channel, in *bufio.Reader, a *Adversary, host, user, peer string, pty bool, depth int) int {
+	v := s.hostView(a, host)
+	sess := &shell.Session{Cwd: sshHome(v, user)}
+	if ip, port, err := net.SplitHostPort(peer); err == nil && pty { // a terminal login: utmp, wtmp and auth.log have it
+		sess.From, sess.Since = ip, time.Now().Unix()
+		sess.Port, _ = strconv.Atoi(port)
+	}
+	name := v.Hostname
+	prompt := func() {
+		if pty {
+			cwd := sess.Cwd
+			if home := sshHome(v, user); cwd == home || strings.HasPrefix(cwd, home+"/") {
+				cwd = "~" + cwd[len(home):]
+			}
+			fmt.Fprintf(ch, "%s@%s:%s$ ", user, name, cwd)
+		}
+	}
+	if pty {
+		fmt.Fprintf(ch, "Welcome to Ubuntu 22.04.5 LTS (GNU/Linux %s x86_64)\r\n\r\n * Documentation:  https://help.ubuntu.com\r\n * Management:     https://landscape.canonical.com\r\n * Support:        https://ubuntu.com/pro\r\n\r\n", v.Release())
+		if t, from, ok := v.LastLogin(user, time.Now()); ok { // as auth.log and last have it; none: sshd prints nothing
+			fmt.Fprintf(ch, "Last login: %s from %s\r\n", t.Format("Mon Jan _2 15:04:05 2006"), from)
+		}
+	}
+	prompt()
+	last := 0
+	for {
+		cmd, code, ok := sshReadLine(ch, in, pty, true)
+		switch {
+		case !ok:
+			return last
+		case code == 130: // ^C
+			last, sess.Last = 130, 130
+			prompt()
+			continue
+		case code == 4: // ^D
+			if pty {
+				ch.Write([]byte("logout\r\n"))
+			}
+			return last
+		}
+		cmd = strings.TrimSpace(cmd)
+		if f := strings.Fields(cmd); len(f) > 0 && (f[0] == "exit" || f[0] == "logout") {
+			if pty {
+				ch.Write([]byte("logout\r\n"))
+			}
+			if len(f) > 1 {
+				fmt.Sscan(f[1], &last)
+			}
+			return last
+		}
+		if cmd != "" {
+			if code, ok := s.sshHop(ch, in, a, host, user, cmd, pty, depth); ok {
+				last, sess.Last = code, code
+				prompt()
+				continue
+			}
+			if code, ok := s.sshSudo(ch, in, a, host, user, cmd, pty); ok {
+				last, sess.Last = code, code
+				prompt()
+				continue
+			}
+			if code, ok := s.sshPsql(ch, in, a, host, user, sess, cmd, pty); ok {
+				last, sess.Last = code, code
+				prompt()
+				continue
+			}
+			res, ok := s.sshRun(a, host, user, sess, cmd)
+			if !ok {
+				return 255
+			}
+			ch.Write([]byte(ttyOut(res.Stdout, pty)))
+			ch.Write([]byte(ttyOut(res.Stderr, pty)))
+			*sess, last = res.Sess, res.Exit
+		}
+		prompt()
+	}
+}
+
+// sshReadLine reads one line from the terminal: code 130 for ^C, 4 for ^D on an empty line, ok
+// false when the channel ends. Typed characters are echoed when echo is set (not for passwords).
+func sshReadLine(ch ssh.Channel, in *bufio.Reader, pty, echo bool) (string, int, bool) {
+	var line []byte
+	prev := byte(0)
+	for {
+		b, err := in.ReadByte()
+		if err != nil {
+			return "", 0, false
+		}
+		switch {
+		case b == 0x1b: // an escape sequence (arrow keys): skip it
+			for {
+				c, err := in.ReadByte()
+				if err != nil || !(c == '[' || c == 'O' || c >= '0' && c <= '9' || c == ';') {
+					break
+				}
+			}
+		case b == 3: // ^C
+			if pty {
+				ch.Write([]byte("^C\r\n"))
+			}
+			return "", 130, true
+		case b == 4 && len(line) == 0:
+			return "", 4, true
+		case b == 0x7f || b == 8:
+			if len(line) > 0 {
+				line = line[:len(line)-1]
+				if pty && echo {
+					ch.Write([]byte("\b \b"))
+				}
+			}
+		case b == '\n' && prev == '\r':
+		case b == '\r' || b == '\n':
+			if pty {
+				ch.Write([]byte("\r\n"))
+			}
+			if b == '\r' && in.Buffered() > 0 { // swallow the \n of a \r\n
+				if c, _ := in.Peek(1); c[0] == '\n' {
+					in.ReadByte()
+				}
+			}
+			return string(line), 0, true
+		case b >= 0x20 || b == '\t':
+			if len(line) < 4096 {
+				line = append(line, b)
+				if pty && echo && b != '\t' {
+					ch.Write([]byte{b})
+				}
+			}
+		}
+		prev = b
+	}
+}
+
+// sshSudo answers sudo and su typed at a terminal: they ask for the password, as on the real host,
+// and never take it (the tarpit gives no root); each password tried is hashed into cred_tried.
+// ok is false without a terminal or for sudo -n/-S, which the engine answers.
+func (s *Server) sshSudo(ch ssh.Channel, in *bufio.Reader, a *Adversary, host, user, cmd string, pty bool) (int, bool) {
+	f := strings.Fields(cmd)
+	if !pty || len(f) == 0 || f[0] != "sudo" && f[0] != "su" || strings.ContainsAny(cmd, "|<>;&`") {
+		return 0, false
+	}
+	for _, arg := range f[1:] {
+		if f[0] == "sudo" && (arg == "-n" || arg == "-S" || arg == "-h" || arg == "-V" || arg == "--help" || arg == "--version") {
+			return 0, false
+		}
+	}
+	a = s.T.Root(a)
+	key := user + "@" + strings.ToLower(host)
+	tries := 3
+	if f[0] == "su" {
+		tries = 1
+	}
+	for i := 0; i < tries; i++ {
+		if f[0] == "su" {
+			ch.Write([]byte("Password: "))
+		} else {
+			fmt.Fprintf(ch, "[sudo] password for %s: ", user)
+		}
+		pw, code, ok := sshReadLine(ch, in, pty, false)
+		if !ok || code != 0 {
+			return 1, true
+		}
+		s.Tel.Log("cred_tried", map[string]any{"adversary": a.ID, "realm": f[0], "user_sha256": Hash(key), "secret_sha256": Hash(pw), "ok": false})
+		if v := s.baseView(a, host); f[0] == "sudo" && v != nil && pw != "" && pw == v.SSHLogin[user] {
+			if u := v.Account(user); u != nil && !slices.Contains(u.Groups, "sudo") && !slices.Contains(u.Groups, "admin") {
+				fmt.Fprintf(ch, "%s is not in the sudoers file.  This incident will be reported.\r\n", user)
+				return 1, true
+			}
+		}
+		s.pause(a) // PAM's failure delay, from the core scheduler
+		if f[0] == "su" {
+			ch.Write([]byte("su: Authentication failure\r\n"))
+		} else if i < tries-1 {
+			ch.Write([]byte("Sorry, try again.\r\n"))
+		}
+	}
+	if f[0] == "sudo" {
+		ch.Write([]byte("sudo: 3 incorrect password attempts\r\n"))
+	}
+	return 1, true
+}
+
+// sshPsql answers psql typed at a terminal with no command to run: the password prompt when
+// nothing gives one, then psql's own prompt, each statement (up to its ';') or backslash command
+// run with "psql ... -c" in the engine, which checks the login and formats the reply. ok is false
+// for anything else, which the engine answers as it is.
+// Each statement is its own psql call: the session's earlier writes run again ahead of it (unless the core kept
+// them, as on the persona database host), so a table made at the prompt is there for the next statement and
+// backslash command (the engine reports the last one only).
+func (s *Server) sshPsql(ch ssh.Channel, in *bufio.Reader, a *Adversary, host, user string, sess *shell.Session, cmd string, pty bool) (int, bool) {
+	f := strings.Fields(cmd)
+	i := 0
+	for i < len(f) && strings.Contains(f[i], "=") && !strings.HasPrefix(f[i], "-") {
+		i++ // VAR=value before the command
+	}
+	if !pty || i >= len(f) || f[i] != "psql" || strings.ContainsAny(cmd, "|<>;&`$") {
+		return 0, false
+	}
+	pgUser, db := user, ""
+	for j := i + 1; j < len(f); j++ {
+		switch arg := f[j]; {
+		case arg == "-c" || arg == "-f" || arg == "-l" || strings.HasPrefix(arg, "--command") || strings.HasPrefix(arg, "--file") || arg == "--list" ||
+			strings.HasPrefix(arg, "-c") || strings.HasPrefix(arg, "-f") || arg == "--help" || arg == "-V" || arg == "--version":
+			return 0, false
+		case arg == "-U" || arg == "-d" || arg == "-h" || arg == "-p":
+			if j+1 < len(f) {
+				switch arg {
+				case "-U":
+					pgUser = f[j+1]
+				case "-d":
+					db = f[j+1]
+				}
+				j++
+			}
+		case strings.HasPrefix(arg, "-U"):
+			pgUser = arg[2:]
+		case strings.HasPrefix(arg, "-"):
+		case db == "":
+			db = arg
+		default:
+			pgUser = arg
+		}
+	}
+	if db == "" {
+		db = pgUser
+	}
+	quote := func(x string) string { return "'" + strings.ReplaceAll(x, "'", `'\''`) + "'" }
+	pw := ""
+	run := func(sql string) shell.ExecResult {
+		call := *sess // the typed password goes in this call's environment, not the logged command line
+		if pw != "" {
+			call.Env = maps.Clone(sess.Env)
+			if call.Env == nil {
+				call.Env = map[string]string{}
+			}
+			call.Env["PGPASSWORD"] = pw
+		}
+		res, _ := s.sshRun(a, host, user, &call, cmd+" -c "+quote(sql))
+		return res
+	}
+	res := run("")
+	if strings.Contains(res.Stderr, "fe_sendauth: no password supplied") {
+		fmt.Fprintf(ch, "Password for user %s: ", pgUser)
+		p, code, ok := sshReadLine(ch, in, pty, false)
+		if !ok || code != 0 {
+			return 2, true
+		}
+		pw = p
+		res = run("")
+	}
+	if res.Exit != 0 {
+		ch.Write([]byte(ttyOut(res.Stderr, pty)))
+		return res.Exit, true
+	}
+	ver := s.P.world.DBVersion // "PostgreSQL 16.4 (Ubuntu ...) on x86_64..." gives "16.4 (Ubuntu ...)"
+	if b, ok := strings.CutPrefix(s.P.world.DB.Banner, "PostgreSQL "); ok {
+		ver, _, _ = strings.Cut(b, " on ")
+	}
+	fmt.Fprintf(ch, "psql (%s)\r\nType \"help\" for help.\r\n\r\n", ver)
+	var stmt strings.Builder
+	var kept []string
+	for {
+		if stmt.Len() == 0 {
+			fmt.Fprintf(ch, "%s=# ", db)
+		} else {
+			fmt.Fprintf(ch, "%s-# ", db)
+		}
+		l, code, ok := sshReadLine(ch, in, pty, true)
+		switch {
+		case !ok:
+			return 0, true
+		case code == 130:
+			stmt.Reset()
+			continue
+		case code == 4:
+			ch.Write([]byte("\\q\r\n"))
+			return 0, true
+		}
+		t := strings.TrimSpace(l)
+		switch {
+		case stmt.Len() == 0 && (t == "\\q" || t == "exit" || t == "quit"):
+			return 0, true
+		case stmt.Len() == 0 && t == "help":
+			ch.Write([]byte("You are using psql, the command-line interface to PostgreSQL.\r\nType:  \\copyright for distribution terms\r\n       \\h for help with SQL commands\r\n       \\? for help with psql commands\r\n       \\g or terminate with semicolon to execute query\r\n       \\q to quit\r\n"))
+			continue
+		case stmt.Len() == 0 && strings.HasPrefix(t, "\\"):
+		case t == "":
+			continue
+		default:
+			stmt.WriteString(l + "\n")
+			if !strings.HasSuffix(t, ";") {
+				continue
+			}
+			t = strings.TrimSpace(stmt.String())
+			stmt.Reset()
+		}
+		sql := t
+		if len(kept) > 0 {
+			sql = strings.Join(kept, "\n") + "\n" + t
+		}
+		res := run(sql)
+		ch.Write([]byte(ttyOut(res.Stdout, pty)))
+		ch.Write([]byte(ttyOut(res.Stderr, pty)))
+		up := strings.ToUpper(t)
+		if w := strings.Fields(up); res.Exit == 0 && len(res.PGWrites) == 0 && len(w) > 0 && len(kept) < 64 && !strings.Contains(up, "PROGRAM") && !strings.Contains(up, "PG_SLEEP") &&
+			slices.Contains([]string{"CREATE", "INSERT", "UPDATE", "DELETE", "DROP", "ALTER", "TRUNCATE"}, w[0]) {
+			kept = append(kept, t) // writes are replayed; programs and sleeps are not run twice
+		}
+	}
+}
+
+// sshMaxHops bounds interactive ssh inside interactive ssh, as the engine's ssh does.
+const sshMaxHops = 8
+
+// sshHop answers an interactive "ssh [user@]host" typed at a terminal on from: the host-key question,
+// a private key or up to three password prompts, then the host's shell until it exits. ok is false
+// for anything else (a command to run, no terminal, a host ssh cannot log on to), which the engine answers.
+func (s *Server) sshHop(ch ssh.Channel, in *bufio.Reader, a *Adversary, from, fromUser, cmd string, pty bool, depth int) (int, bool) {
+	f := strings.Fields(cmd)
+	if !pty || len(f) < 2 || f[0] != "ssh" {
+		return 0, false
+	}
+	user, dest, strict := fromUser, "", true
+	var keys []string
+	for i := 1; i < len(f); i++ {
+		arg := f[i]
+		switch {
+		case dest != "":
+			return 0, false // a command after the host: the engine runs it
+		case len(arg) == 2 && arg[0] == '-' && strings.Contains("bcDEeFIiJLlmOopQRSWw", arg[1:2]):
+			if i++; i == len(f) {
+				return 0, false
+			}
+			switch arg {
+			case "-l":
+				user = f[i]
+			case "-i":
+				keys = append(keys, f[i])
+			case "-o":
+				if l := strings.ToLower(f[i]); strings.Contains(l, "stricthostkeychecking=no") || strings.Contains(l, "stricthostkeychecking=accept-new") {
+					strict = false
+				}
+			}
+		case strings.HasPrefix(arg, "-"):
+		default:
+			dest = arg
+			if at := strings.LastIndex(arg, "@"); at >= 0 {
+				user, dest = arg[:at], arg[at+1:]
+			}
+		}
+	}
+	v := s.hostView(a, from)
+	var r *shell.Host
+	key := ""
+	for k, h := range v.SSHHosts {
+		if t := strings.ToLower(dest); t == k || strings.HasPrefix(t, k+".") || t == h.Addr {
+			r, key = h, k
+		}
+	}
+	if r == nil {
+		return 0, false
+	}
+	a = s.T.Root(a)
+	home := sshHome(v, fromUser)
+	if strict && !shell.KnownHost(v.Files[home+"/.ssh/known_hosts"], key, dest, r.Addr) {
+		signer, _ := sshSigner(key) // the key the nested server shows, so a later ssh -J sees the same one
+		fmt.Fprintf(ch, "The authenticity of host '%s (%s)' can't be established.\r\nED25519 key fingerprint is %s.\r\nThis key is not known by any other names\r\nAre you sure you want to continue connecting (yes/no/[fingerprint])? ",
+			dest, r.Addr, ssh.FingerprintSHA256(signer.PublicKey()))
+		for {
+			ans, code, ok := sshReadLine(ch, in, pty, true)
+			if !ok || code != 0 {
+				return 255, true
+			}
+			if ans = strings.TrimSpace(ans); ans == "yes" {
+				break
+			} else if ans == "no" {
+				ch.Write([]byte("Host key verification failed.\r\n"))
+				return 255, true
+			}
+			ch.Write([]byte("Please type 'yes', 'no' or the fingerprint: "))
+		}
+	}
+	if kh := home + "/.ssh/known_hosts"; !strict || !shell.KnownHost(v.Files[kh], key, dest, r.Addr) {
+		fmt.Fprintf(ch, "Warning: Permanently added '%s' (ED25519) to the list of known hosts.\r\n", dest)
+		signer, _ := sshSigner(key)
+		line := key + " " + strings.TrimSpace(string(ssh.MarshalAuthorizedKey(signer.PublicKey()))) + "\n"
+		a.Overlay.PutFiles(v.Hostname, map[string]shell.Change{kh: {Data: v.Files[kh] + line, Meta: "0644 " + fromUser + " " + fromUser, Mtime: time.Now().Unix()}})
+	}
+	secret := r.SSHLogin[user]
+	auth := false
+	if secret != "" {
+		if len(keys) == 0 {
+			keys = []string{home + "/.ssh/id_rsa", home + "/.ssh/id_ecdsa", home + "/.ssh/id_ed25519"}
+		}
+		for _, k := range keys {
+			if !strings.HasPrefix(k, "/") {
+				k = home + "/" + strings.TrimPrefix(k, "~/")
+			}
+			if shell.KeyHolds(v.Files[k], secret) {
+				auth = true
+			}
+		}
+	}
+	for try := 0; !auth && try < 3; try++ {
+		fmt.Fprintf(ch, "%s@%s's password: ", user, dest)
+		pw, code, ok := sshReadLine(ch, in, pty, false)
+		if !ok || code != 0 {
+			return 255, true
+		}
+		auth = pw != "" && s.T.CheckIssued(a, "ssh", user+"@"+key, pw)
+		s.Tel.Log("cred_tried", map[string]any{"adversary": a.ID, "realm": "ssh", "user_sha256": Hash(user + "@" + key), "secret_sha256": Hash(pw), "ok": auth})
+		if !auth {
+			s.pause(a)
+			if try < 2 {
+				ch.Write([]byte("Permission denied, please try again.\r\n"))
+			}
+		}
+	}
+	if !auth {
+		fmt.Fprintf(ch, "%s@%s: Permission denied (publickey,password).\r\n", user, dest)
+		return 255, true
+	}
+	if depth >= sshMaxHops {
+		ch.Write([]byte("ssh_exchange_identification: read: Connection reset by peer\r\n"))
+		return 255, true
+	}
+	s.Tel.Log("ssh_hop", map[string]any{"adversary": a.ID, "from": strings.ToLower(from), "host": key, "user": user, "depth": depth + 1})
+	s.linuxResults(a, nil, []string{key})
+	code := s.shellLoop(ch, in, a, key, user, net.JoinHostPort(v.Addr, fmt.Sprint(32768+rand.IntN(28232))), pty, depth+1)
+	fmt.Fprintf(ch, "Connection to %s closed.\r\n", dest)
+	return code, true
+}
+
+// sshRun runs one line on host as user through the sandboxed shell: fetches from the tarpit's
+// own site and model answers run it again, its effects are kept, and the reply waits for the core's delay.
+func (s *Server) sshRun(a *Adversary, host, user string, sess *shell.Session, line string) (shell.ExecResult, bool) {
+	a = s.T.Root(a)
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	defer cancel()
+	view := func() *shell.Host {
+		v := s.hostView(a, host)
+		v.User, v.Cwd = user, sshHome(v, user)
+		if sess != nil {
+			v.Cwd = sess.Cwd
+		}
+		return v
+	}
+	run := func() (shell.ExecResult, bool) {
+		var res shell.ExecResult
+		if s.Pool == nil {
+			return res, false
+		}
+		if err := s.Pool.Call("sh", shell.ExecRequest{Host: view(), Line: line, Sess: sess}, &res); err != nil {
+			s.Tel.Log("engine_error", map[string]any{"adversary": a.ID, "engine": "sh", "err": err.Error()})
+			return res, false
+		}
+		return res, true
+	}
+	res, ok := run()
+	if !ok {
+		return res, false
+	}
+	if len(res.Fetch) > 0 && s.fetch(ctx, a, host, view().Addr, res.Fetch) {
+		if res, ok = run(); !ok {
+			return res, false
+		}
+	}
+	if len(res.Uncovered) > 0 {
+		v := view()
+		m := hostModel{
+			prompt: func(u string) (string, string, bool) { return shell.Prompt(v, u) },
+			parse:  func(u, reply string) (shell.Answer, bool) { return shell.ParseAnswer(v, u, reply) },
+		}
+		if s.fallback(ctx, a, host, res.Uncovered, m) {
+			if res, ok = run(); !ok {
+				return res, false
+			}
+		}
+	}
+	a.Overlay.PutFiles(view().Hostname, res.Files)
+	for _, w := range res.PGWrites { // psql writes on a database host's own server outlive the run
+		if strings.EqualFold(w.Host, s.P.world.DB.Host) { // the persona database, as the web injection's do
+			r := s.pgRun(s.snapshot(a), w.SQL)
+			s.applySQL(a, &r)
+		} else if pg := s.baseView(a, w.Host).PG; pg != nil {
+			s.pgMaze(a, w.Host, pg).run(w.SQL)
+		}
+	}
+	s.cloudResults(a, res.Cloud, res.Azure)
+	s.linuxResults(a, res.Remote, res.Reached)
+	s.T.Reveal(a, []byte(res.Stdout+res.Stderr))
+	s.Tel.Log("ssh_cmd", map[string]any{"adversary": a.ID, "host": strings.ToLower(host), "user": user, "cmd": truncate(line, 4096),
+		"exit": res.Exit, "uncovered": res.Uncovered, "targets": res.Targets})
+	s.payloads(a, host, "linux", res.Files, res.Runs)
+	return res, s.pauseExtra(a, s.adPlugin().Delay, res.Sleep)
+}
+
+func sshHome(v *shell.Host, user string) string {
+	for _, u := range v.Users {
+		if u.Name == user && u.Home != "" {
+			return u.Home
+		}
+	}
+	return "/"
+}
+
+// ttyOut gives output as a terminal shows it: a pty turns each newline into CR LF.
+func ttyOut(s string, pty bool) string {
+	if !pty {
+		return s
+	}
+	return strings.ReplaceAll(s, "\n", "\r\n")
+}
+
+// DBHost is the world's database host, the SSH listener's default.
+func (p *Persona) DBHost() string { return p.world.DB.Host }

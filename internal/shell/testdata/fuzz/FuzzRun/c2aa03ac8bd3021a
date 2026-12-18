@@ -1,0 +1,2 @@
+go test fuzz v1
+string("while;do case x *(k;t;esac ;dond")

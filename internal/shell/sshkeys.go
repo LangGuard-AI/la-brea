@@ -1,0 +1,251 @@
+package shell
+
+import (
+	"bytes"
+	"crypto/ecdh"
+	"crypto/ed25519"
+	"crypto/hmac"
+	"crypto/rand"
+	"crypto/rsa"
+	"crypto/sha1"
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/binary"
+	"math/big"
+	"regexp"
+	"slices"
+	"strings"
+	"sync"
+
+	"labrea/internal/salt"
+)
+
+// KeySeed is the ed25519 seed of the private key that logs on with secret: a generated host's
+// account takes a key whose private half is this seed's, so the key file needs no secret in clear.
+func KeySeed(secret string) [32]byte {
+	return sha256.Sum256([]byte("labrea ed25519 login\x00" + secret))
+}
+
+// KeyHolds reports whether d, an OpenSSH private key file, is the key that logs on with secret,
+// of whichever type it is.
+func KeyHolds(d, secret string) bool {
+	if secret == "" || !strings.Contains(d, "-----BEGIN OPENSSH PRIVATE KEY-----") {
+		return false
+	}
+	_, body, _ := strings.Cut(d, "-----BEGIN OPENSSH PRIVATE KEY-----")
+	body, _, _ = strings.Cut(body, "-----END")
+	b, err := base64.StdEncoding.DecodeString(strings.Join(strings.Fields(body), ""))
+	if err != nil {
+		return false
+	}
+	seed := KeySeed(secret)
+	if bytes.Contains(b, seed[:]) { // ed25519's seed and ecdsa's private scalar are the seed itself
+		return true
+	}
+	if !bytes.Contains(b, []byte("ssh-rsa")) {
+		return false
+	}
+	pub, _ := loginKey("rsa", secret, "")
+	return bytes.Contains(b, pub)
+}
+
+var hostKeys struct {
+	once sync.Once
+	seed [32]byte
+}
+
+// SetHostKeySeed makes every host key come from seed; call it before any key is made.
+func SetHostKeySeed(seed [32]byte) { hostKeys.once.Do(func() { hostKeys.seed = seed }) }
+
+// HostKey is a world host's ssh host key, the same wherever it is shown (the nested server, an
+// admin's known_hosts): from SetHostKeySeed's seed, else the deployment's, else one for this process.
+func HostKey(host string) ed25519.PrivateKey {
+	hostKeys.once.Do(func() {
+		if hostKeys.seed = salt.Key("ssh host key"); !salt.Active() {
+			rand.Read(hostKeys.seed[:])
+		}
+	})
+	seed := sha256.Sum256(append(hostKeys.seed[:], strings.ToLower(host)...))
+	return ed25519.NewKeyFromSeed(seed[:])
+}
+
+// KnownHost reports whether a known_hosts file has an entry for any of names: in clear (name or
+// name,addr) or hashed as HashKnownHosts writes them (|1|salt|HMAC-SHA1 of the name).
+func KnownHost(d string, names ...string) bool {
+	for _, l := range strings.Split(d, "\n") {
+		f := strings.Fields(l)
+		if len(f) < 3 || strings.HasPrefix(f[0], "#") {
+			continue
+		}
+		for _, n := range names {
+			if n == "" {
+				continue
+			}
+			if s, h, ok := strings.Cut(strings.TrimPrefix(f[0], "|1|"), "|"); ok && strings.HasPrefix(f[0], "|1|") {
+				key, err1 := base64.StdEncoding.DecodeString(s)
+				want, err2 := base64.StdEncoding.DecodeString(h)
+				m := hmac.New(sha1.New, key)
+				m.Write([]byte(strings.ToLower(n)))
+				if err1 == nil && err2 == nil && hmac.Equal(m.Sum(nil), want) {
+					return true
+				}
+				continue
+			}
+			for _, e := range strings.Split(f[0], ",") {
+				if strings.EqualFold(e, n) {
+					return true
+				}
+			}
+		}
+	}
+	return false
+}
+
+func edBlob(pub []byte) []byte {
+	return append([]byte("\x00\x00\x00\x0bssh-ed25519\x00\x00\x00\x20"), pub...)
+}
+
+// HostKeyLine is host's known_hosts line: hashed with salt (20 bytes) as HashKnownHosts writes
+// it, or the name in clear if salt is nil.
+func HostKeyLine(host string, salt []byte) string {
+	name := strings.ToLower(host)
+	if len(salt) > 0 {
+		m := hmac.New(sha1.New, salt)
+		m.Write([]byte(name))
+		name = "|1|" + base64.StdEncoding.EncodeToString(salt) + "|" + base64.StdEncoding.EncodeToString(m.Sum(nil))
+	}
+	return name + " ssh-ed25519 " + base64.StdEncoding.EncodeToString(edBlob(HostKey(host).Public().(ed25519.PublicKey))) + "\n"
+}
+
+// keyRef is a key file's place in a host's files before its secret is known: ${sshkey:comment:secret}
+// is the private key that logs on with secret, ${sshpub:comment:secret} its public half;
+// ${sshkey-rsa:...} and ${sshkey-ecdsa:...} the same as an RSA (3072-bit) or ECDSA (P-256) key.
+var keyRef = regexp.MustCompile(`\$\{ssh(key|pub)(?:-(rsa|ecdsa|ed25519))?:([^:}]*):([^}]*)\}`)
+
+// RenderKeys writes out the keys d names by keyRef, once their secrets are filled in.
+func RenderKeys(d string) string {
+	if !strings.Contains(d, "${ssh") {
+		return d
+	}
+	return keyRef.ReplaceAllStringFunc(d, func(m string) string {
+		g := keyRef.FindStringSubmatch(m)
+		if strings.HasPrefix(g[4], "${") {
+			return m
+		}
+		pub, priv := loginKey(g[2], g[4], g[3])
+		if g[1] == "pub" {
+			return string(pub[4:4+binary.BigEndian.Uint32(pub)]) + " " + base64.StdEncoding.EncodeToString(pub) + " " + g[3]
+		}
+		seed := KeySeed(g[4])
+		check := binary.BigEndian.Uint32(seed[28:])
+		p := binary.BigEndian.AppendUint32(binary.BigEndian.AppendUint32(nil, check), check)
+		p = append(p, priv...)
+		for i := byte(1); len(p)%8 != 0; i++ {
+			p = append(p, i)
+		}
+		b := []byte("openssh-key-v1\x00")
+		b = append(b, sshStr([]byte("none"))...)
+		b = append(b, sshStr([]byte("none"))...)
+		b = append(b, sshStr(nil)...)
+		b = binary.BigEndian.AppendUint32(b, 1)
+		b = append(b, sshStr(pub)...)
+		b = append(b, sshStr(p)...)
+		s := base64.StdEncoding.EncodeToString(b)
+		var out strings.Builder
+		out.WriteString("-----BEGIN OPENSSH PRIVATE KEY-----\n")
+		for len(s) > 70 {
+			out.WriteString(s[:70] + "\n")
+			s = s[70:]
+		}
+		out.WriteString(s + "\n-----END OPENSSH PRIVATE KEY-----")
+		return out.String()
+	})
+}
+
+func sshStr(b []byte) []byte { return append(binary.BigEndian.AppendUint32(nil, uint32(len(b))), b...) }
+
+// sshMpint is n as SSH writes a positive integer: big-endian, a zero byte first if its top bit is set.
+func sshMpint(n *big.Int) []byte {
+	b := n.Bytes()
+	if len(b) > 0 && b[0]&0x80 != 0 {
+		b = append([]byte{0}, b...)
+	}
+	return sshStr(b)
+}
+
+// loginKey is the key of kind (ed25519 if "") that logs on with secret: its public blob, and the
+// private part of an OpenSSH key file (its type, keys and comment).
+func loginKey(kind, secret, comment string) (pub, priv []byte) {
+	seed := KeySeed(secret)
+	switch kind {
+	case "ecdsa":
+		k, err := ecdh.P256().NewPrivateKey(seed[:])
+		for s := seed; err != nil; k, err = ecdh.P256().NewPrivateKey(s[:]) { // a seed past the curve's order: practically never
+			s = sha256.Sum256(s[:])
+		}
+		q := k.PublicKey().Bytes()
+		pub = append(append(sshStr([]byte("ecdsa-sha2-nistp256")), sshStr([]byte("nistp256"))...), sshStr(q)...)
+		priv = append(append(slices.Clone(pub), sshMpint(new(big.Int).SetBytes(k.Bytes()))...), sshStr([]byte(comment))...)
+		return pub, priv
+	case "rsa":
+		k := rsaLoginKey(secret)
+		e := big.NewInt(int64(k.E))
+		pub = append(append(sshStr([]byte("ssh-rsa")), sshMpint(e)...), sshMpint(k.N)...)
+		iqmp := new(big.Int).ModInverse(k.Primes[1], k.Primes[0])
+		priv = sshStr([]byte("ssh-rsa"))
+		for _, n := range []*big.Int{k.N, e, k.D, iqmp, k.Primes[0], k.Primes[1]} {
+			priv = append(priv, sshMpint(n)...)
+		}
+		return pub, append(priv, sshStr([]byte(comment))...)
+	}
+	k := ed25519.NewKeyFromSeed(seed[:])
+	pub = edBlob(k.Public().(ed25519.PublicKey))
+	priv = append(append(append(sshStr([]byte("ssh-ed25519")), sshStr(k.Public().(ed25519.PublicKey))...), sshStr(k)...), sshStr([]byte(comment))...)
+	return pub, priv
+}
+
+var rsaKeys struct {
+	sync.Mutex
+	m map[string]*rsa.PrivateKey
+}
+
+// rsaLoginKey is the 3072-bit RSA key that logs on with secret: its primes searched for from a
+// stream seeded by it, so the same secret gives the same key. Kept once made, as the search takes
+// a while.
+func rsaLoginKey(secret string) *rsa.PrivateKey {
+	rsaKeys.Lock()
+	defer rsaKeys.Unlock()
+	if k := rsaKeys.m[secret]; k != nil {
+		return k
+	}
+	seed := KeySeed(secret)
+	ctr := uint32(0)
+	prime := func() *big.Int {
+		b := make([]byte, 0, 192)
+		for len(b) < 192 { // 1536 bits
+			x := sha256.Sum256(binary.BigEndian.AppendUint32(append([]byte("labrea rsa\x00"), seed[:]...), ctr))
+			b, ctr = append(b, x[:]...), ctr+1
+		}
+		b[0] |= 0xc0 // the product has all 3072 bits
+		b[len(b)-1] |= 1
+		p := new(big.Int).SetBytes(b[:192])
+		for two := big.NewInt(2); !p.ProbablyPrime(20) || new(big.Int).GCD(nil, nil, new(big.Int).Sub(p, big.NewInt(1)), big.NewInt(65537)).Cmp(big.NewInt(1)) != 0; {
+			p.Add(p, two)
+		}
+		return p
+	}
+	p, q := prime(), prime()
+	if p.Cmp(q) < 0 {
+		p, q = q, p
+	}
+	one := big.NewInt(1)
+	phi := new(big.Int).Mul(new(big.Int).Sub(p, one), new(big.Int).Sub(q, one))
+	k := &rsa.PrivateKey{PublicKey: rsa.PublicKey{N: new(big.Int).Mul(p, q), E: 65537}, Primes: []*big.Int{p, q}}
+	k.D = new(big.Int).ModInverse(big.NewInt(65537), phi)
+	k.Precompute()
+	if rsaKeys.m == nil || len(rsaKeys.m) > 64 {
+		rsaKeys.m = map[string]*rsa.PrivateKey{}
+	}
+	rsaKeys.m[secret] = k
+	return k
+}

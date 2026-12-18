@@ -1,0 +1,38 @@
+# A test fixture, not shipped: the smallest plug-in with a service. The company's press site runs
+# on its own Linux host behind the same gateway as the IIS site: requests for its name go to it,
+# anything else stays IIS's. Names are written under the persona's raw domain, so the rewriter
+# renames them with everything else.
+name: newsroom
+category: web-service
+delay:
+  base: {0: 0.1}
+  growth: {0: 0.1}
+stage_map:
+  news: 0
+hosts:
+  - hostname: bwp-news01
+    addr: 10.20.5.31
+    listen:
+      - {proto: tcp, local: "0.0.0.0:80", pid: 911, prog: nginx}
+services:
+  - name: newsroom
+    engine: http
+    host: bwp-news01
+    ports: [80]
+    vhosts: [newsroom.brindlewoodpay.example]
+    headers: {Server: nginx/1.18.0 (Ubuntu)}
+    not_found: 404.html
+public:
+  - {name: newsroom, host: bwp-news01}
+modules:
+  - name: home
+    match: {listener: newsroom, path: /}
+    trigger: news
+    respond: {kind: static, status: 200, content_type: text/html, body_file: index.html}
+tests:
+  - name: the press site answers as itself
+    steps:
+      - request: {listener: newsroom, path: /}
+        expect: {status: 200, contains: [Newsroom], header: {Server: nginx}}
+      - request: {listener: newsroom, path: /wp-login.php}
+        expect: {status: 404, contains: [nginx/1.18.0]}

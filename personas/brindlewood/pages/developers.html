@@ -1,0 +1,28 @@
+{%define "content"%}
+    <p{%template "lead" "developers"%}>{%pick "dev_intro" "Connect your finance system, marketplace or ERP to Brindlewood Pay and make payments without logging in." "Our REST API lets you quote, book and track international payments from your own software." "Automate supplier payments and reconciliation with the Brindlewood Pay API."%}</p>
+    <h2>{%pick "dev_h1" "What you can do" "Features" "The API at a glance"%}</h2>
+    <ul>
+        <li>{%pick "dev_f1" "Get live quotes in" "Request firm quotes across" "Convert between"%} {%c "currencies"%} currencies</li>
+        <li>{%pick "dev_f2" "Create payees and book payments" "Book single and bulk payments" "Pay suppliers individually or in batches"%}</li>
+        <li>{%pick "dev_f3" "Receive webhooks when a payment status changes" (print "Track payments by their " (c "ref_prefix") " reference") "Get status callbacks to your own endpoint"%}</li>
+        <li>{%pick "dev_f4" "Download statements as CSV or JSON" "Export transactions for reconciliation" "Pull balances and statements"%}</li>
+    </ul>
+    <h2>{%pick "dev_h2" "Example" "A first request" "Booking a payment"%}</h2>
+    <pre><code>POST {%pick "api_base" "" "/api" "" "/public"%}/v{%pick "api_ver" "1" "2" "1"%}/{%pick "api_res" "payments" "transfers" "payments" "payouts"%} HTTP/1.1
+{%- if eq (num "api_host" 0 1) 1%}
+Host: api.brindlewoodpay.example{%end%}
+{%- if eq (num "api_hdr" 0 1) 1%}
+Content-Type: application/json
+Authorization: Bearer {%pick "api_tok" "&lt;access_token&gt;" "{token}" "YOUR_ACCESS_TOKEN" "eyJhbGciOi..."%}{%else%}
+Authorization: Bearer {%pick "api_tok" "&lt;access_token&gt;" "{token}" "YOUR_ACCESS_TOKEN" "eyJhbGciOi..."%}
+Content-Type: application/json{%end%}{%if eq (num "api_idem" 0 2) 1%}
+Idempotency-Key: {%rnd "api_idem_k" "hex" 8%}-{%rnd "api_idem_k2" "hex" 4%}-4{%rnd "api_idem_k3" "hex" 3%}-{%rnd "api_idem_k4" "89ab" 1%}{%rnd "api_idem_k5" "hex" 3%}-{%rnd "api_idem_k6" "hex" 12%}{%end%}
+
+{
+    "payee_id": "{%rnd "dev_payee" "hex" 8%}-{%rnd "dev_payee2" "hex" 4%}-4{%rnd "dev_payee3" "hex" 3%}-{%rnd "dev_payee4" "89ab" 1%}{%rnd "dev_payee5" "hex" 3%}-{%rnd "dev_payee6" "hex" 12%}",
+    "amount": "{%num "dev_amt" 120 9800%}.{%pick "dev_pence" "00" "50" "00" "40" "75"%}",
+    "currency": "{%pick "dev_ccy" "EUR" "USD" "EUR" "CNY" "PLN" "AED" "USD"%}",
+    "reference": "{%pick "dev_inv" "INV-" "INV" "PO-" "Invoice " "SUP-"%}{%num "dev_inv_n" 1040 9870%}"
+}</code></pre>{%template "lo" "developers dev_docs"%}
+    <p>{%pick "dev_auth" "Requests are authenticated with OAuth 2.0 client credentials. Tokens expire after 60 minutes." "All requests use TLS 1.2 or later and an OAuth 2.0 bearer token." "Authenticate with your API key pair to get a short-lived access token."%}</p>
+    <p>{%pick "dev_access" "Full documentation and sandbox credentials are available to verified customers." "API access is available once your business has been verified." "We provide sandbox access and documentation on request."%} {%pick "dev_contact" "Email" "Contact" "Write to"%} <a href="mailto:{%pick "dev_email" "developers" "api" "integrations"%}@brindlewoodpay.example">{%pick "dev_email" "developers" "api" "integrations"%}@brindlewoodpay.example</a> {%pick "dev_contact_end" "to get started." "with your customer number." "and tell us what you are building."%}</p>{%template "lo" "developers dev_sandbox"%}{%end%}{%if ne (c "pg_developers") "no"%}{%template "site" "developers"%}{%end%}

@@ -1,0 +1,1096 @@
+<p align="center">
+  <img src="assets/labrea-logo-outline.webp" alt="La Brea, tarpit framework" width="280">
+</p>
+
+# La Brea
+
+La Brea (Lure Autonomous Bots into Recursive Emulated Attacks) is a vulnerability tarpit. It
+emulates a whole fake company: a public web site, a Windows domain, Linux servers, a Kubernetes
+cluster and an Azure tenant. Each part has real weaknesses that an autonomous attack bot can find
+and exploit. Every exploit works just well enough to lead to the next one, and every step is
+slowed down. The bot spends its time and money on a company that does not exist. La Brea records
+everything it does.
+
+**An endless maze.** Behind the company's own servers sits a network the bot never gets to the end
+of. Each time it breaks into a host, the host's files (shell histories, scripts, notes,
+`/etc/hosts`, inventories, saved passwords) point it to one or two more servers. Those are
+generated on demand, as the bot reaches them: a web server, a file share, a database with fake
+customer data, a git server, a child domain's DC. Each one has working logins and crumbs that lead
+further in. Each session gets its own consistent slice, and a host stays the same once found: it
+resolves in DNS, answers on its ports and keeps its files. See [the maze](#the-maze-of-generated-hosts).
+
+**Where generative AI is used.** In one place, and it is optional: the
+[model fallback](#the-model-fallback). The emulators answer most commands from data. When a bot runs
+a command none of them covers, La Brea can ask a language model (any OpenAI-compatible API, hosted
+or local) to write that command's output for the host. The model gets the host's records. Its answer is
+checked against the world and dropped if it invents an address, host, account, path or process
+the world does not hold. The answer is cached for the session, and is never turned into world data
+or run. Everything else, including the company, its site, its files and every maze host, comes from
+seeded data and templates, not from a model. So the same seed always gives the same world, and with
+the fallback off, no attacker text reaches any model.
+
+Safety guarantees:
+
+- It never executes attacker input. Shells, SQL, web shells, injected code and dropped programs
+  are all emulated from data.
+- There is no real egress, and the tarpit never hosts a payload. Outbound attempts fail inside the
+  emulation, the host firewall drops new outbound traffic, and an uploaded file is kept only as its
+  size and hash.
+- Fake credentials are issued per session. Guessed passwords never work.
+- Telemetry hashes the credentials attackers bring. It never logs an attacker's password in
+  plaintext.
+- Only the core delay scheduler sets delays, and no reply waits more than Dmax, 23 s.
+- The tarpit gives no root. `sudo` never succeeds and privilege-escalation exploits fail.
+- Parsers run sandboxed, in seccomp-confined child processes, and they are fuzzed.
+- Plug-ins are data only. They hold YAML, recordings and files, never code.
+- Secrets come from the environment, never from flags.
+
+## Quick start
+
+You need Go 1.24.7 or later and Linux (the parser sandbox needs seccomp).
+
+```
+go build -o labrea ./cmd/labrea
+./labrea -h
+go test ./...
+```
+
+`go test ./...` takes several minutes.
+
+Print the company this deployment is. `-seed-file` creates the seed on first use and reuses it after:
+
+```
+./labrea -seed-file deploy_seed -identity
+```
+
+```
+brand     Marlworth (initials mwp)
+domain    marlworthpay.co.uk (AD domain corp.marlworthpay.co.uk)
+...
+warning: marlworthpay.co.uk was made up for this deployment and may be registered by someone else: ...
+```
+
+Run it on loopback and fetch the home page. Telemetry goes to stdout:
+
+```
+./labrea -seed-file deploy_seed -listen 127.0.0.1:8080
+curl -i http://127.0.0.1:8080/
+```
+
+Replay a recorded attack in memory. It walks stages 0 to 5 and checks each step:
+
+```
+./labrea -replay testdata/replay/full-attack.yaml -telemetry /dev/null
+```
+
+```
+  1  GET /                                                                   200  stage 0
+  ...
+ 26  POST /uploads/kyc/CUS-133738/sh.ASHX                                    200  stage 5
+replay full-attack: 26 steps, all expectations met
+```
+
+There is no separate self-test command. Every start runs each enabled plug-in's `tests:` first. A
+plug-in that fails is refused and logged, and the start line lists the plug-ins that passed:
+
+```
+persona brindlewood serving plug-ins [exposed-backups login-bruteforce ... monitoring linux-tools] on 127.0.0.1:8080
+```
+
+## How it works
+
+### The persona and the world
+
+A persona is one fake company, in `personas/<name>/`. The shipped persona is the original
+"Brindlewood Pay", a UK payments firm. Its files:
+
+- `persona.yaml`: the identity block, the enabled plug-ins, variables, the web server's headers and
+  pages, and the egress profile (`timeout`: outbound attempts time out, as on a filtered network).
+- `world.yaml`: the world store. Windows and Linux hosts with their files, users, processes and
+  sockets; the database; the AD domain; the k3s cluster; the Azure tenant; DNS; and the maze roles.
+- `choices.yaml` and `choices-hosts.yaml`: the seeded choices. Persona files use them through
+  template tags such as `{% c "name" %}` and `{% pick "key" "a" "b" %}`. They decide the site's
+  master page, page set, paths, copy, CSS and scripts, and the hosts' notes, histories and configs.
+- `layouts/` and `pages/`: the site's templates and pages.
+
+The deployment seed makes the persona a different company per deployment. `-seed-file` keeps 32
+random bytes. The identity rewriter then renames everything the `identity` block names, in every
+file the persona loads (world, pages, plug-ins), before anything is parsed:
+
+- the brand and initials (Brindlewood Pay and `bwp-db01` become, say, Marlworth Pay and `mwp-db01`),
+  partners, staff names and logins, and the internal address plan;
+- the world's own values: SIDs, GUIDs, reference numbers and phone numbers;
+- everything derived by hashing: MACs, machine IDs, file times, uptimes, generated customers and
+  maze hosts;
+- the site's paths and layout (`/admin/` may become `/backoffice/`), consistently in links, redirects,
+  files on disk and plug-in tests;
+- in some deployments, up to half of the servers `world.yaml`'s `host_names: own` lists, which take a
+  themed name instead of the pattern (`BWP-WEB01` may become `HOGWARTS`, `bwp-k8s01` `gondor`),
+  in every file, case and FQDN, and in AD, DNS, Azure and the cluster alike.
+
+Dates move together so the world's newest dated day is the day it runs. The same seed always gives
+the same company, so a returning attacker sees what they saw before. Without `-seed-file` each start
+is a new company, and La Brea warns. A deployment seeded before themed server names came in renames
+some servers when it upgrades: up to two of its own, and generated hosts not yet given away (those
+the zone has given away keep their names). Output that real software prints the same everywhere (IIS error
+pages, `kubectl` layouts, Ubuntu's base files) stays as the software prints it.
+
+The site shows a phone number only if you pass `-phone` with a number you own and answer. An
+invented number could be a real person's.
+
+### Adversaries, stages and linked sessions
+
+The tracker keys each client by its fingerprint and address (for example `ua:curl/8.5.0|192.0.2.7`
+or `ssh|192.0.2.7`). On the web, the fingerprint also holds the TLS client hello when there is one.
+The site binds an `ASP.NET_SessionId` cookie too, so a client that keeps its cookie stays the same
+adversary when its address changes. Each adversary climbs stages, and a stage never goes down:
+
+| Stage | Meaning | Examples |
+|---|---|---|
+| 0 | Recon | crawling the site, probing for files |
+| 1 | Attack attempts | guessed logins, an injection probe, an unauthenticated logon |
+| 2 | Code execution | a command through SQL injection or an injected payload |
+| 3 | Credentials and discovery | a backup dump, a working admin login, a web shell |
+| 4 | Lateral movement | SMB, Kerberos, WinRM or RDP logons with stolen credentials, hops |
+| 5 | Domain and crown jewels | Domain Admin hashes, forged tickets, the DC's NTDS |
+
+The first move past recon logs `adversary_detected`. Every secret an adversary sees is issued to it
+alone. When another session uses that secret, the tracker links the two (a `link` event) and merges
+their state. A bot fleet that spreads one attack over many addresses becomes one adversary.
+
+### The delay scheduler
+
+Every reply waits for the core's scheduler. Plug-ins only give per-stage parameters, and the core
+clamps them:
+
+```
+d = min(Dmax, L · w · (b + k · ln(1 + n))) · (1 − 0.25 · u)
+```
+
+- `b` and `k`: the stage's base delay and growth, from the plug-in's `delay:` block (at most 5 s and 3).
+- `n`: steps taken in the current stage. Growth is logarithmic, so the cap is rarely reached.
+- `w`: the module's cost (`cost`, or `cost_per_mb` for dumps), at most 10.
+- `L`: shared load, so the whole server looks busy.
+- `u`: jitter, so even capped replies vary.
+- Dmax is 23 s, under the 24 s at which a real bot run first gave up on a slow request.
+
+Each adversary gets at most 2 requests served at once. Past 64 held requests or 64 MB, its oldest
+request is closed.
+
+### The emulators
+
+- **IIS site.** The public site on IIS 10 and ASP.NET 4.x, in the persona's pages and IIS's own error
+  pages and headers. Plug-in modules answer their paths: backup files, the admin login, SQL
+  injection, the KYC upload filter and the web shells uploaded through it.
+- **Linux shell.** A `sh -c` parser over an Ubuntu 22.04 base and over 100 commands, answered from
+  the host's records. File writes, permissions and umask are kept per session.
+- **Windows web shell.** A `cmd.exe` parser with about 40 programs and basic PowerShell. It reads an
+  uploaded handler to find what it does (run a command, put, read or fetch a file). A domain engine
+  answers `net use`, `winrs`, `nltest`, `ntdsutil`, mimikatz, Rubeus and Certify.
+- **SQL engine.** PostgreSQL 16 emulation: lexer, parser, evaluator, error messages, catalogs and
+  `COPY ... FROM PROGRAM`, which goes to the Linux shell on the database host.
+- **AD listeners.** SMB2 (shares, PsExec-style services, DCERPC pipes), Kerberos over TCP and UDP
+  (roasting, forged tickets), LDAP and the global catalog (BloodHound-style collection), WinRM (cmd
+  and PowerShell remoting), RDP network level authentication (logon only, no desktop) and DNS. Only
+  passwords, NT hashes and tickets La Brea issued log on.
+- **SSH server.** A real SSH server whose shell is an emulated Linux host (`-ssh-host`, default the
+  database host). Logins need a password the session was shown. `ssh -J`, `-L` and `-D` reach the
+  hosts the session has found. Nothing is ever dialed: the tarpit answers as the target.
+- **Kubernetes.** The k3s API server and kubelet, on their own listeners and from fake hosts. A real
+  `kubectl` can discover the API, read tables and exec into pods.
+- **Azure.** IMDS, Entra ID logins, Resource Manager, Key Vault, blob storage and Graph. They answer
+  only from fake hosts' shells. Tokens taken off the box fail at real Azure.
+
+### The maze of generated hosts
+
+The persona's `maze:` roles describe kinds of host: web servers, file servers, SQL servers, build
+agents, PostgreSQL servers, git servers, monitoring servers and child-domain DCs. Hosts of these
+kinds are generated per session, on demand, from the persona's own hosts. Crumbs (shell histories,
+scripts, notes, `/etc/hosts`, `.pgpass`, inventories) lead on: a persona host's to one or two
+generated hosts, each generated host's to two more. Tiers put the
+crown jewels a few hops in: tier 1 is ordinary, tier 3 holds fake customer and card data, tier 4
+the child-domain DCs. A host leads to kinds at most one tier above its own. The hosts are reached
+with winrs, `net use`, PsExec, tickets, `ssh` (also through the SSH listener's `-J`/`-L`/`-D`) and
+`psql`. Every login is issued per session.
+
+Generated hosts are named by a role prefix and a number (`PAY-SQL-PRD07`, `bwp-git05`). With a
+deployment seed, about 15-30% of them go by a themed name instead, as one admin's habit: the
+deployment takes one or two of `host_names`' themes (Tolkien, wizarding, science fiction, Game of
+Thrones), and a role's names fit it (the monitoring box `eye-of-sauron`, the backup server `tardis`,
+the git server `rivendell`). A theme holds about 200 names, so a one-theme deployment names about
+15%. A themed name maps back to its kind and number, and is the same in DNS, `/etc/hosts`, AD and
+every crumb. Without a seed (tests, replays) every host keeps its pattern name.
+
+The data is fake by construction: drama phone ranges, example domains, test card BINs.
+
+### World DNS
+
+One resolver (`internal/dnsz`) answers for the whole world. It serves `dig`, `host`, `nslookup`,
+`getent` and `ping` in the shells, the DNS listener and LDAP's AD-integrated DNS partitions, so every
+view agrees. It never makes a real lookup: internet names get SERVFAIL. Azure's endpoint names are
+answered from a recording, as non-authoritative answers.
+
+- **The domain.** `-domain-tld` is optional. Without it, each deployment picks a TLD from the
+  persona's `identity.tlds`, and the name may belong to someone else. Register it, or pass the TLD of
+  a domain you hold.
+- **The AD zone.** `corp.<domain>` by default. `-dns-zone ad` makes it `ad.<domain>`. You delegate it
+  to the DNS listener (`-dns-listen`). From outside, the listener gives the DC names and the public
+  names the public address (`-dns-dc-addr`); other hosts get their world address.
+- **The records to publish.** `-dns-records -public-ip ADDR` prints a BIND zone file for your DNS
+  provider: the site's names, MX (fill in your mail host), SPF, DMARC, and the AD zone's delegation
+  with its glue.
+- **The registry of revealed hosts.** A generated host enters the zone only once the maze has given
+  it to a real adversary. After that it resolves for everyone. The registry is kept in `dns-hosts`
+  beside the seed file. Self-tests and replays add nothing to it. Other names get NXDOMAIN, zone
+  transfers and names outside the zone get REFUSED.
+- **Reverse zones.** Whether the DCs hold reverse zones (PTR records) is a seeded choice of the
+  persona (`dns.reverse`), made in about two of three deployments. Without them, PTR queries get
+  REFUSED.
+
+### Dropped payloads
+
+Files an attacker writes over SSH, uploads to the web site or copies over SMB are inspected when
+written. They are never run. The inspection runs in the sandbox, is bounded and is fuzzed. It
+records the ELF or PE architecture, interpreter, needed libraries and indicators (hosts, URLs,
+`IP:port`). Telemetry logs `payload_drop` (programs, and archives uploaded or copied over SMB) and
+`payload_run` with the path, SHA-256 and size, never the bytes. An uploaded binary is served back as zero bytes of the same size.
+
+- **Implant behaviour.** An unknown program acts like an implant on a filtered network. In the
+  foreground it hangs, then gives up within Dmax. In the background (`&`, `nohup`, `start /b`) it
+  returns at once. It shows in `ps`, `top`, `tasklist` and `Get-Process`, `ss` shows its SYN-SENT
+  socket, and `kill` stops it.
+- **Real errors.** A wrong-architecture ELF, a missing library, a bad interpreter or a Windows
+  program on Linux fails with the error the real system prints.
+- **Tool profiles.** Known tools are recognised by hash, a marker string or name, and answered
+  from a profile: linpeas, LinEnum, pspy, chisel, ligolo-ng, socat, PwnKit, Dirty Pipe and Baron
+  Samedit. Client modes fail as the egress profile says; listen modes show LISTEN in `ss`.
+- **noexec and AppLocker.** A Linux host with `noexec_tmp: true` mounts `/tmp`, `/var/tmp` and
+  `/dev/shm` noexec. A Windows host with `applocker: true` enforces the AppLocker default rules.
+  Brindlewood sets the first on its database host and the second on its DC and file server.
+
+### The model fallback
+
+The shells cover most commands. For the rest, an optional model fallback asks a language model. It
+is off unless `-model-url` is set. It speaks the OpenAI-compatible `/chat/completions` API, so most
+providers, gateways and local servers work. The key comes from `LABREA_MODEL_KEY`, and the client
+can reach only the configured host.
+
+The request carries `max_completion_tokens` (600, hidden reasoning included) and no `temperature`,
+since current models reject any but their default. `-model-body` adds or overrides fields, as a JSON
+object, and `null` removes one:
+
+- `{"reasoning_effort":"low"}` keeps a reasoning model's hidden reasoning inside the 600 tokens.
+- `{"temperature":0}` for a model that still accepts it.
+- `{"max_completion_tokens":null,"max_tokens":600}` for a server that knows only `max_tokens` and
+  rejects unknown fields.
+
+Under systemd, put the JSON in `LABREA_MODEL_BODY='...'` on its own line of
+`/etc/labrea/labrea.conf`: systemd splits `$LABREA_FLAGS` at whitespace and removes its quotes,
+the JSON's own among them.
+
+The model runs outside the sandbox. The engine reports the commands it did not cover, the core asks
+the model, checks the answer, caches it in the session and runs the request again. An answer is
+dropped if it is not the JSON asked for, or if it contradicts the world: an IPv4 address, host name,
+account, home folder, persona path, process name, file owner or `key=value` file line the world does
+not hold. Addresses every host prints (loopback, link-local, multicast, netmasks) and version numbers
+such as `WALinuxAgent-2.11.1.12` are not taken for world addresses. The model's text never becomes
+world data. Each session gets 40 calls and 80k tokens. Past that, or with the fallback off, an
+uncovered command prints `sh: 1: X: not found`.
+
+### The sandbox
+
+The parsing engines (SQL, the shells, the protocol parsers, file inspection, injected code, Vite,
+Drupal, Kubernetes) run in a pool of child processes. A child is the same binary, re-executed with a
+clean environment. Before it reads any input it sets resource limits and a seccomp filter: no
+sockets, no exec, no file writes. The parent refuses to use the pool if a self-check shows the
+filter is not working, and plug-ins that need it are then refused. `-crash-dir` keeps each input
+that crashed, hung or panicked an engine, for triage and as fuzz seeds. Each parser package has Go
+fuzz targets (`go test -fuzz`).
+
+### Telemetry
+
+- **Events.** One JSON object per line, to `-telemetry` (default stdout). Events include
+  `adversary_new`, `adversary_detected`, `stage`, `link`, `request`, `cred_tried`, `cred_issued`,
+  `lure_used`, `ssh_cmd`, `ssh_forward`, `sql`, `webshell`, `upload`, `payload_drop`, `payload_run`,
+  `maze`, `dns_query` and `model`. `request` carries the client's User-Agent (`ua`, cut at 512
+  bytes). Credentials an attacker tries are logged as `user_sha256` and `secret_sha256`. The fake
+  secrets La Brea issued are logged as issued, so you can follow them.
+- **Export.** `-export-url` sends every event to a collector as batched NDJSON, with the bearer token
+  in `LABREA_EXPORT_TOKEN`.
+- **Webhook.** `-webhook-url` posts selected events (`-webhook-events`, default `adversary_detected`)
+  as raw JSON, chat text, a PagerDuty alert or a Teams card (`-webhook-format`). The token is in
+  `LABREA_WEBHOOK_TOKEN`. With `LABREA_WEBHOOK_SECRET`, each POST carries `X-Labrea-Timestamp` and
+  `X-Labrea-Signature: sha256=` HMAC-SHA256 of `timestamp.body`.
+- **Spool.** `-telemetry-spool DIR` keeps batches the receiver refused and resends them every 30 s.
+  Queues never hold up a reply.
+- **Status page.** `-admin-listen ADDR` with `LABREA_ADMIN_TOKEN` (16 characters or more) serves the
+  operator's page: adversaries with their stage and first contact, listeners, plug-ins, queues,
+  event counts and the last 200 events. `GET /api/status` with `Authorization: Bearer` gives the same
+  as JSON. It is plain HTTP: keep it on loopback or a management address. La Brea refuses an admin
+  IP that a tarpit listener is bound to. It only warns when the listeners or the admin page listen on
+  every address.
+
+### Threat intelligence feed (STIX 2.1 / TAXII 2.1)
+
+La Brea turns what attackers bring into a STIX 2.1 feed your threat intelligence platform can pull.
+The listeners feed an in-process store: per observable its first and last sighting, count,
+services, the adversaries that used it and their highest stage. With `-seed-file` the store is kept
+in `iocs.json` beside it (rewritten atomically within 30 s of a change, and at shutdown). Without
+it, the store lives in memory. Self-tests and `-replay` add nothing.
+
+What is reported, only for hostile adversaries (past recon, or one that tried a login on any
+listener, used a lure or dropped a payload):
+
+- **Source addresses**, IPv4 and IPv6, with their autonomous system and hosting provider when
+  `-asn-db` is set. An address indicator expires 30 days after it was last seen.
+- **Unusual User-Agents.** Attack tools and scripting clients (the token list in
+  `internal/core/feed-ua.txt`), empty or malformed strings, and strings that are not a mainstream
+  browser's and that only hostile clients sent. A browser's string is never reported on its own:
+  scanners spoof them.
+- **SSH client strings** other than mainstream OpenSSH and PuTTY builds, as `software:name`. STIX has
+  no SSH object, and the string names the client's software.
+- **SHA-256 of dropped programs** (ELF, PE, `#!` scripts, web shells, uploaded archives) and of
+  what runs them. Not every text file, and not a copy of a file the host already holds, nor a host's
+  own script run where it lies.
+- **URLs, domains and `IP:port`** read from dropped programs, at confidence 15 with type `unknown`,
+  described as attacker-controlled and unverified: the program never ran, and they may be decoys. A
+  URL is cut to its scheme, host and port: its user name, password, path and query are free text and
+  may hold what the attacker read. Well-known infrastructure (`internal/core/feed-benign.txt`: code
+  and package hosts, public resolvers, address checks) is never reported from a program.
+
+Each is an indicator with a sighting (first seen, last seen, count, this sensor). Indicators expire:
+addresses 30 days after they were last seen, hashes and client strings a year. Each adversary
+gets a grouping of what it used (context `suspicious-activity`). Object IDs are stable for the
+deployment, so a re-export updates objects instead of duplicating them. Address and AS objects use
+STIX's own deterministic IDs. What leaves the feed (an address you then ignore, an adversary merged
+into another, an old entry dropped from the store) is sent again with `revoked: true`. Changing
+`-feed-tlp`, `-asn-db` or the sensor tag sends every object again as a new version.
+
+One client network (a /24, or an IPv6 /48) can add only so many entries of each kind, so a client
+flooding the tarpit with made-up user agents or programs does not push out the rest.
+
+Never reported: private, loopback, link-local, multicast, documentation, shared, benchmarking and
+other reserved ranges; the world's own addresses and names; anything in `-feed-ignore`, the
+`-public-ip` and `-dns-dc-addr` addresses and those the tarpit's listeners are bound to; anything
+only those sources sent; passwords, password hashes, issued fake credentials, world or persona data,
+and tracker IDs. Behind NAT (an EC2 Elastic IP) the tarpit does not know its public address: add it
+to `-feed-ignore`, with any name you point at it (a lure host), or attackers' scripts that name
+their target put your sensor in the feed.
+
+- **AS and hosting provider.** `-asn-db FILE` reads iptoasn.com's table (`ip2asn-combined.tsv.gz`
+  for IPv4 and IPv6, or `ip2asn-v4.tsv.gz`), plain or gzipped, from https://iptoasn.com. It is read
+  from disk at start. La Brea makes no whois, RDAP or DNS lookups. Download it again now and then and
+  restart. Without the file, the feed has no AS data.
+- **TLP.** `-feed-tlp` sets the marking on every object. The default is `white`: anyone may share
+  the feed without restriction, so every address, user agent and hash in it can end up in public
+  blocklists. Set `amber` (or stricter) if the feed should not say where your sensors are or what
+  they saw. `white` (TLP 2.0 calls it `clear`; both names work), `green`, `amber` and `red` use the
+  TLP marking definitions built into STIX 2.1. Every STIX 2.1 tool knows their fixed IDs (OpenCTI
+  gives its TLP 2.0 markings the same ones, MISP maps them to its `tlp:` tags).
+  `amber+strict` exists only in TLP 2.0, so it uses the OASIS TLP 2.0 extension's marking, which
+  OpenCTI and MISP also read.
+- **TAXII 2.1.** With `LABREA_FEED_TOKEN` (16 characters or more), the status page's listener
+  (`-admin-listen`) also serves a read-only TAXII 2.1 server: discovery at `/taxii2/`, one API root
+  at `/taxii2/feed/`, and one collection, whose ID is fixed for the deployment's seed and printed at
+  start. Objects take `added_after`, `limit` (at most 1000, with `next`), `match[type]` and
+  `match[id]`; the manifest and single objects are served too. The token goes in
+  `Authorization: Bearer`, or as the password of HTTP Basic with any user name. The status page's
+  token does not open the feed, nor the other way round. Without `LABREA_FEED_TOKEN` the feed's paths
+  do not exist. They are never served on a tarpit listener.
+- **One bundle.** `GET /stix/bundle.json` on the same listener, with the same token, returns the
+  whole feed as `application/stix+json;version=2.1`. `labrea -seed-file FILE -feed-export OUT` writes
+  it offline from the stored `iocs.json` and exits.
+- **OpenCTI.** Data, Ingestion, TAXII feeds: URL `http://<admin address>:9090/taxii2/feed/`, version
+  2.1, the collection ID from the start-up log, and authentication Bearer with the token (or Basic,
+  with any user and the token as password). OpenCTI resumes with `X-TAXII-Date-Added-Last`.
+- **MISP** has no TAXII 2.1 poller of its own. Post the bundle to its STIX 2 import on a timer:
+  `curl -sf -H "Authorization: Bearer $LABREA_FEED_TOKEN" http://<admin address>:9090/stix/bundle.json |
+  curl -sf -H "Authorization: $MISP_KEY" -H "Content-Type: application/json" --data-binary @-
+  https://<misp>/events/upload_stix/2`. Each post makes a new event.
+
+The feed is plain HTTP, like the status page. Keep it on the management address, and put a TLS
+proxy in front if the platform pulling it is not on that network.
+
+### The lure kit
+
+A lure kit is a fake leaked `.env` file you serve from your own web site, on paths only scanners
+ask for. Its credentials point at this deployment's back office (and its SSH listener) under a DNS
+name you control. They log in only at La Brea. Each scanner that uses a leak is tracked as its own
+adversary, and each use logs `lure_used`. See [Deploy: the lure kit](#the-lure-kit-1).
+
+## Architecture
+
+```mermaid
+flowchart TB
+  bots([Attack bots on the internet])
+  listeners["Listeners<br/>HTTP/TLS · SSH · SMB · Kerberos · LDAP<br/>WinRM · RDP · DNS · plug-in services"]
+
+  router[Core: plug-in router]
+  tracker[Adversary tracker]
+  delay["Delay scheduler<br/>holds each reply, then drip-feeds it<br/>(never more than 23 s)"]
+
+  pool["Sandbox pool: seccomp child processes<br/>Linux and Windows shells · SQL engine · AD and protocol parsers<br/>Kubernetes and Azure · plug-in engines"]
+
+  model[Model fallback, optional:<br/>commands no emulator covers]
+  check{Answer checked<br/>against the world}
+  tel[Telemetry: events, export + spool]
+  ops[Webhook, status page]
+
+  subgraph world [World]
+    direction TB
+    persona[Persona + seed]
+
+    subgraph maze [The maze: hosts generated on demand, each session its own slice]
+      direction LR
+      subgraph own [The company's own servers]
+        web01[BWP-WEB01<br/>IIS web site]
+        fs01[BWP-FS01<br/>file server]
+        db01[bwp-db01<br/>PostgreSQL]
+      end
+      subgraph t1 [Tier 1]
+        web05[BWP-WEB05<br/>web server]
+        fs03[FIN-FS03<br/>finance share]
+        mon[eye-of-sauron<br/>monitoring]
+        bak[erebor<br/>backups]
+      end
+      subgraph t2 [Tier 2]
+        app[PAY-APP06<br/>app server]
+        kyc[kyc-pg32<br/>customer DB]
+        standby[bwp-db04<br/>Postgres standby]
+        git[gitea29<br/>git server]
+        ci[CI-AGENT04<br/>build agent]
+      end
+      subgraph t3 [Tier 3: crown jewels]
+        csql[CARD-SQL07<br/>SQL Server]
+        vault[cardvault-db31<br/>fake card data]
+      end
+      subgraph t4 [Tier 4]
+        cdc[EU-DC02<br/>child-domain DC]
+      end
+      more([...and on: each host's files<br/>lead to two more])
+
+      web01 -->|web.config| web05
+      web01 -->|mapped drive| fs03
+      fs01 -->|share| fs03
+      db01 -->|/etc/hosts| mon
+      db01 -->|.pgpass| standby
+      db01 -->|handover notes| git
+      standby -->|cron job| bak
+      fs03 -->|net use| app
+      mon -->|inventory| kyc
+      bak -->|ssh key| kyc
+      git -->|deploy script| ci
+      app -->|connection string| csql
+      kyc -->|psql| vault
+      csql -->|Kerberos ticket| cdc
+      web05 --> more
+      ci --> more
+      vault --> more
+      cdc --> more
+    end
+
+    dnsreg[DNS registry:<br/>hosts given away resolve for everyone]
+  end
+
+  bots --> listeners --> router
+  router --> tracker --> delay
+  delay -->|reply| bots
+  router --> pool --> maze
+  persona --> maze
+  maze -. new hosts .-> dnsreg
+  router -. uncovered commands .-> model
+  model -.-> check
+  check -. kept, cached for the session .-> router
+  tracker --> tel --> ops
+```
+
+The maze's host names and links are examples (`eye-of-sauron` and `erebor` are themed names, as one
+admin's habit). Each deployment names its own hosts, and each session
+is led along its own routes through them. A host's crumbs lead only to kinds at most one tier above
+its own, so the card data and the child domains sit a few hops in.
+
+A request, end to end:
+
+1. The listener hands it to the tracker. The tracker finds the adversary by its session cookie, its
+   TLS and client fingerprint, and its address.
+2. The router picks the plug-in module (or vhost service) that matches. Its responder answers from
+   the world. Anything parsed is parsed in the sandbox.
+3. The tracker records what the answer revealed and raises the stage.
+4. The scheduler computes the delay. Telemetry logs `request` with it.
+5. The adversary waits for one of its 2 slots.
+6. The reply holds most of the delay before the first byte, then drip-feeds the body over the rest.
+
+| Path | What |
+|---|---|
+| `cmd/labrea` | The binary: flags, listeners, offline tools (`-identity`, `-dns-records`, `-lure`, `-replay`, `-build-world`) |
+| `internal/core` | Front end, tracker, delay scheduler, responders, plug-in loader and self-test, SSH server and tunnels, plug-in services, lure kit, telemetry, status page, egress guard |
+| `internal/world` | World store, per-session overlay, identity rewriter and seeded choices, the maze and its crumbs |
+| `internal/salt` | The deployment seed |
+| `internal/dnsz` | The world's DNS zones and its one resolver |
+| `internal/sandbox` | The pool of confined child processes |
+| `internal/shell` | Linux shell emulator, payload inspection, tool profiles, model answer checks |
+| `internal/winshell` | Windows shell emulator, web shell reader, domain engine, implants |
+| `internal/sqlengine` | PostgreSQL 16 emulation |
+| `internal/proto` | SMB2, DCERPC, Kerberos, LDAP, DNS, CredSSP, NTLM, SPNEGO, WS-Management and PSRP parsers and builders |
+| `internal/k8s`, `internal/azure` | Kubernetes API and kubelet; Azure and Entra ID endpoints and recorded Azure DNS |
+| `internal/vite`, `internal/drupal`, `internal/vmdir` | Engines of the gated CVE plug-ins |
+| `internal/model` | Model fallback client |
+| `internal/outbound` | HTTP clients pinned to one host, for the model, export and webhook |
+| `internal/content` | Offline world builder: sanitizes a captured world (`-build-world`) |
+| `personas/<name>/` | One company: persona, world, choices, layouts, pages |
+| `plugins/<name>/` | One plug-in: `plugin.yaml` and its files. Data only |
+| `deploy/` | Firewall, Docker egress rule, EC2 guide, package and installer, systemd unit |
+| `testdata/replay/` | Replay fixtures: recorded request and logon sequences with expected stages |
+| `assets/` | Project logos. Never served by the tarpit, never copied into its image or package |
+
+## Deploy
+
+### Docker
+
+The image is a static binary on distroless, about 41 MB. It runs as a non-root user and has no shell.
+It holds the binary, `personas/`, `plugins/` and `testdata/replay/`, nothing else (`Dockerfile`).
+`assets/` is excluded from the build context (`.dockerignore`).
+
+```
+docker compose up -d --build
+docker compose logs -f labrea
+sudo deploy/docker-egress.sh
+docker compose exec labrea /app/labrea -seed-file /var/lib/labrea/deploy_seed -identity
+docker run --rm labrea -replay testdata/replay/full-attack.yaml -telemetry /dev/null
+```
+
+What `compose.yaml` sets up:
+
+- **Listeners and ports.** Web (host 80 to container 8080), SMB 445, Kerberos 88 TCP and UDP, LDAP
+  389, RDP 3389, WinRM 5985, Kubernetes API 6443 and kubelet 10250. All are published on
+  `LABREA_PUBLIC_IP` (default every address). SSH 22, DNS 53 and the status page 9090 are off. To
+  turn one on, uncomment its flag in `command:` and its port lines in `ports:`. The status page is
+  published on `LABREA_ADMIN_IP` (default host loopback). DNS also needs `-dns-dc-addr=<public IP>`.
+  Kerberos is published on 88 UDP as well as TCP. UDP can be used for reflection, up to the shared
+  cap of 512; drop the `88:88/udp` line if that matters.
+- **The `state` volume** at `/var/lib/labrea` holds the deployment seed (`deploy_seed`), the SSH host
+  key seed (`ssh_host_seed`), the DNS registry (`dns-hosts`), the threat intelligence feed's store
+  (`iocs.json`), the telemetry spool (`spool/`) and crash inputs (`crashes/`). Keep it: it is what makes this deployment the same company after a
+  restart.
+- **Confinement.** Read-only root filesystem, all capabilities dropped, `no-new-privileges`, 512
+  processes, 1 GB of memory. `net.ipv4.ip_unprivileged_port_start=0` lets the non-root user bind low
+  ports. The parser sandbox works under Docker's default seccomp profile.
+- **Secrets.** `LABREA_MODEL_KEY`, `LABREA_EXPORT_TOKEN`, `LABREA_WEBHOOK_TOKEN`,
+  `LABREA_WEBHOOK_SECRET`, `LABREA_ADMIN_TOKEN`, `LABREA_FEED_TOKEN` and `LABREA_LURE_KEY` pass through from your
+  environment. `LABREA_DOMAIN_TLD` and `LABREA_DNS_ZONE` do too.
+- **Egress.** Docker forwards container traffic past the host's `deploy/nftables.conf`.
+  `deploy/docker-egress.sh` drops new outbound connections from the compose network (fixed at
+  `172.30.53.0/24`) in `DOCKER-USER`. Run it after each boot. Allow a collector or model gateway
+  there, one line each.
+
+Telemetry goes to the container's stdout (`docker compose logs`).
+
+### AWS EC2
+
+[deploy/aws.md](deploy/aws.md) has the full layout. In short:
+
+- **Two network interfaces.** The tarpit's interface is in a public subnet with an Elastic IP. The
+  management interface is in a private subnet and carries only the status page and your SSH. Each has
+  its own security group.
+- **Security group ports.** Inbound on the tarpit interface: 80, 445, 88 TCP and UDP, 389, 3389,
+  5985, 6443, 10250, 53 TCP and UDP, and 22 if you serve SSH. No outbound rules. Leave out 88 UDP
+  if reflection matters (see [Limits and status](#limits-and-status)).
+- **Package.** `deploy/package.sh` builds `dist/labrea-<version>-linux-<arch>.tar.gz` for amd64 and
+  arm64 from the last commit. It holds the binary, personas, plug-ins, `install.sh`, the systemd unit,
+  the firewall and `aws.md`. The instance downloads nothing.
+- **Install.** `sudo ./install.sh` in the unpacked package. It adds a `labrea` user, installs to
+  `/opt/labrea`, writes the flags to `/etc/labrea/labrea.conf` and new `LABREA_ADMIN_TOKEN` and
+  `LABREA_LURE_KEY` values to `/etc/labrea/secrets.env` (root only). It loads the no-egress firewall,
+  then starts `labrea.service`. State is in `/var/lib/labrea`. Running a newer package's `install.sh`
+  upgrades the program and keeps the configuration, the seed and the firewall as you left them.
+- **Install variables.** `LABREA_PUBLIC_IP` and `LABREA_ADMIN_IP` name the two interfaces' addresses.
+  `LABREA_SSH=1` serves SSH on the tarpit address and moves the host's sshd to the management address.
+  `LABREA_DNS_ADDR` is the public address DNS gives the DC: set it to the Elastic IP, or the DNS
+  listener stays off. `LABREA_DOMAIN_TLD` and `LABREA_DNS_ZONE` become `-domain-tld` and `-dns-zone`.
+- **The systemd unit.** The same confinement as the container: its own user, read-only system, only
+  `CAP_NET_BIND_SERVICE`, no new privileges. It is bound to `nftables.service`: no firewall, no tarpit.
+- **The egress lock.** `deploy/nftables.conf` drops all new outbound traffic. It allows only DHCP,
+  IPv6 neighbour discovery, AWS's time service and instance metadata for root. Add one rule per fixed
+  address for a collector, a webhook or a model gateway.
+- **Telemetry** goes to the journal: `journalctl -u labrea -o cat -f`.
+
+### DNS for a real domain
+
+The company needs real DNS to be believed. La Brea serves the AD zone; you publish the rest.
+
+1. Register the domain `-identity` prints, or install with `LABREA_DOMAIN_TLD` for a domain you hold.
+2. Print the records with the deployment's own flags and seed, and your public address:
+
+   ```
+   labrea -seed-file deploy_seed -dns-records -public-ip 203.0.113.10
+   ```
+
+   ```
+   $ORIGIN marlworthpay.co.uk.
+   @                        3600   IN  A     203.0.113.10
+   www                      3600   IN  A     203.0.113.10
+   ...
+   corp                     3600   IN  NS    mwp-dc01.corp  ; delegation of the AD zone ...
+   mwp-dc01.corp            3600   IN  A     203.0.113.10  ; glue
+   ```
+
+3. Fill in the MX host. Import the zone at your provider, for example Route 53: Hosted zones, the
+   domain, Import zone file (without the comment lines). Publish no DS record for the AD zone: it is
+   unsigned.
+4. Serve the zone: `-dns-listen <tarpit IP>:53 -dns-dc-addr <public IP>`, and allow 53 TCP and UDP
+   inbound. The NS record and its glue send resolvers there.
+5. Set the public address's reverse DNS to the `www` name.
+
+On an installed host, run step 2 as [deploy/aws.md](deploy/aws.md) shows, so it uses the installed
+flags and seed.
+
+### Telemetry export and webhook
+
+```
+LABREA_EXPORT_TOKEN=... LABREA_WEBHOOK_TOKEN=... LABREA_WEBHOOK_SECRET=... \
+  labrea -seed-file deploy_seed -export-url https://collector.example/ingest \
+    -webhook-url https://hooks.example/labrea -webhook-events adversary_detected,lure_used \
+    -telemetry-spool /var/lib/labrea/spool
+```
+
+The firewall must allow each destination's fixed address. La Brea warns when export and webhook go
+to different hosts.
+
+### The lure kit
+
+1. Choose a `LABREA_LURE_KEY` of 16 characters or more and keep it. `install.sh` makes one. The kit's
+   passwords are derived from it, so changing it retires every kit.
+2. Make a kit with the same `-seed-file`, `-persona`, `-plugins`, `-ssh-listen` and `-ssh-host` as the
+   running deployment. `-lure-host` is the DNS name you point at La Brea's public address:
+
+   ```
+   LABREA_LURE_KEY=... labrea -seed-file deploy_seed -ssh-listen :22 -lure shop -lure-host backoffice.example.com
+   ```
+
+   This writes `./lure-shop/` (or `-lure-out DIR`): `env` (the leak, in Laravel, Node or Django
+   style), `robots.txt`, snippets for nginx, Apache, Caddy, Express, ASP.NET Core and Flask that serve
+   it on `/.env` and its backup names, and `README.txt` with the steps.
+
+   A kit made with any other seed file is for a different company, and its logins never work. That
+   command works from a source checkout. In the two deployments above:
+
+   - **Docker.** The root filesystem is read-only, so write the kit to the state volume and copy it
+     out. Leave out `-ssh-listen :22` if you do not serve SSH:
+
+     ```
+     docker compose exec labrea /app/labrea -seed-file /var/lib/labrea/deploy_seed -ssh-listen :22 -lure shop -lure-host backoffice.example.com -lure-out /var/lib/labrea/lure-shop
+     docker compose cp labrea:/var/lib/labrea/lure-shop ./lure-shop
+     ```
+
+     For step 4, uncomment `- -lures=shop` in `compose.yaml` and run `docker compose up -d`.
+   - **Installed host.** Run it as the service user, with the installed flags and key:
+
+     ```
+     sudo sh -c '. /etc/labrea/labrea.conf; set -a; . /etc/labrea/secrets.env; set +a; cd /opt/labrea && runuser -u labrea -- bin/labrea $LABREA_FLAGS -lure shop -lure-host backoffice.example.com -lure-out /var/lib/labrea/lure-shop'
+     ```
+
+     The kit is in `/var/lib/labrea/lure-shop`, readable only by root and `labrea`. For step 4, add
+     `-lures=shop` to `LABREA_FLAGS` in `/etc/labrea/labrea.conf` and run
+     `sudo systemctl restart labrea`.
+3. Point an A record for the lure host at La Brea's public address. Serve the site on 443 with a
+   certificate for that name (`-listen :443 -tls-cert -tls-key`).
+4. Run La Brea with `-lures shop` (names separated by commas) and the same key and seed.
+5. Add the snippet and the robots line to your site. Tell your own scanners and bug bounty programme
+   about the paths.
+
+Each use logs `lure_used` with the adversary, lure, realm, user and `secret_sha256`. Add it to
+`-webhook-events` to be alerted. The status page shows "via lure NAME". Remove a name from `-lures`
+to retire that kit. The SSH credentials log in, but SFTP is not served.
+
+## Configuration reference
+
+All flags, from `labrea -h`:
+
+| Group | Flag | What |
+|---|---|---|
+| Core | `-persona FILE` | Persona file (default `personas/brindlewood/persona.yaml`) |
+| | `-plugins DIR` | Plug-in folder (default `plugins`) |
+| | `-listen ADDR` | Web listener (default `:8080`) |
+| | `-tls-cert FILE`, `-tls-key FILE` | Serve the web listener over TLS |
+| | `-seed-file FILE` | This deployment's seed, created if missing. Empty makes a new company each start |
+| | `-phone NUMBER` | The company's phone number on the site: one you own and answer |
+| | `-crash-dir DIR` | Keep inputs that crashed, hung or panicked a parsing engine |
+| Identity and DNS | `-identity` | Print what the seed makes of the persona, and exit |
+| | `-domain-tld TLD` | End the company's domain in this TLD (falls back to `LABREA_DOMAIN_TLD`) |
+| | `-dns-zone LABELS` | The AD zone, as labels under the domain, e.g. `ad` (falls back to `LABREA_DNS_ZONE`; default `corp`) |
+| | `-dns-records` | Print the records to publish as a BIND zone file, and exit. Needs `-public-ip` |
+| | `-public-ip ADDR` | The public address, for `-dns-records` |
+| | `-dns-listen ADDR` | Serve the domain's DNS, TCP and UDP |
+| | `-dns-dc-addr ADDR` | The public address the DC's name resolves to |
+| AD listeners | `-smb-listen ADDR` | SMB2 logons and shares |
+| | `-kerberos-listen ADDR` | Kerberos KDC, TCP and UDP |
+| | `-ldap-listen ADDR` | LDAP |
+| | `-gc-listen ADDR` | Global catalog |
+| | `-rdp-listen ADDR` | RDP network level authentication, logon only |
+| | `-winrm-listen ADDR` | WinRM |
+| Kubernetes | `-k8s-api-listen ADDR` | The cluster's API server |
+| | `-kubelet-listen ADDR` | The self node's kubelet |
+| SSH | `-ssh-listen ADDR` | A real SSH server whose shell is an emulated Linux host |
+| | `-ssh-host NAME` | The world host it poses as (default the database host) |
+| | `-ssh-key FILE` | Seed for every SSH host key, so keys survive restarts |
+| Plug-in services | `-plugin-listen NAME=ADDR[,...]` | Serve plug-in services on addresses of their own |
+| | `-plugin-tls NAME=CERT:KEY[,...]` | Serve those services over TLS with your certificate |
+| Telemetry | `-telemetry FILE` | Events file, `-` for stdout (default) |
+| | `-export-url URL` | Send every event to a collector as batched NDJSON |
+| | `-webhook-url URL` | POST selected events |
+| | `-webhook-events LIST` | Events for the webhook (default `adversary_detected`) |
+| | `-webhook-format FORMAT` | `json` (default), `text`, `pagerduty` or `teams` |
+| | `-telemetry-spool DIR` | Keep refused batches and resend them every 30 s |
+| | `-admin-listen ADDR` | The operator's status page, and the TAXII feed with `LABREA_FEED_TOKEN` |
+| Threat intelligence feed | `-asn-db FILE` | iptoasn.com's IP-to-ASN table, plain or `.gz`, for AS and hosting provider |
+| | `-feed-ignore LIST` | Never report these: addresses, CIDRs (your own scanners) and domain suffixes |
+| | `-feed-tlp TLP` | `white` (default; `clear` is the same), `green`, `amber`, `amber+strict` or `red` |
+| | `-feed-export FILE` | Write the feed as one STIX 2.1 bundle from the store beside `-seed-file`, and exit |
+| Model fallback | `-model-url URL` | OpenAI-compatible base URL. Empty turns the fallback off |
+| | `-model NAME` | Model name |
+| | `-model-key-header NAME` | Send the key in this header instead of `Authorization: Bearer` |
+| | `-model-body JSON` | Request fields to add or override, e.g. `{"reasoning_effort":"low"}`; `null` removes one (falls back to `LABREA_MODEL_BODY`) |
+| Lures | `-lure NAME` | Write a lure kit and exit |
+| | `-lure-host NAME` | For `-lure`: the DNS name pointed at this deployment |
+| | `-lure-out DIR` | For `-lure`: the kit's folder (default `./lure-NAME`) |
+| | `-lures LIST` | Accept the credentials of these kits |
+| Offline | `-replay FILE` | Run a fixture against the persona in memory, and exit |
+| | `-build-world FILE` | Sanitize a captured world YAML into `-world-out`, and exit |
+| | `-world-map FILE` | Renaming table for `-build-world` |
+| | `-world-out FILE` | Output of `-build-world` (default `world.yaml`) |
+
+Environment variables. Secrets are read only from the environment, never from flags:
+
+| Variable | Read by | What |
+|---|---|---|
+| `LABREA_MODEL_KEY` | labrea | The model fallback's key |
+| `LABREA_EXPORT_TOKEN` | labrea | Bearer token for `-export-url` |
+| `LABREA_WEBHOOK_TOKEN` | labrea | Bearer token for `-webhook-url` (PagerDuty: the routing key) |
+| `LABREA_WEBHOOK_SECRET` | labrea | HMAC key for the webhook signature |
+| `LABREA_ADMIN_TOKEN` | labrea | The status page's token, 16 characters or more |
+| `LABREA_FEED_TOKEN` | labrea | The threat intelligence feed's token (TAXII and bundle), 16 characters or more |
+| `LABREA_LURE_KEY` | labrea | Signs lure kits, 16 characters or more |
+| `LABREA_DOMAIN_TLD` | labrea, install.sh | Used when `-domain-tld` is unset |
+| `LABREA_DNS_ZONE` | labrea, install.sh | Used when `-dns-zone` is unset |
+| `LABREA_MODEL_BODY` | labrea | Used when `-model-body` is unset |
+| `LABREA_PUBLIC_IP`, `LABREA_ADMIN_IP` | compose.yaml, install.sh | The tarpit's and the management interface's addresses |
+| `LABREA_SSH` | install.sh | `1` serves SSH on the tarpit address |
+| `LABREA_DNS_ADDR` | install.sh | The public address DNS gives the DC |
+| `ARCHES` | package.sh | Architectures to build (default `amd64 arm64`) |
+| `SUBNET` | docker-egress.sh | The compose network (default `172.30.53.0/24`) |
+
+## Extending La Brea with modules
+
+New modules make new hosts, which appear in the world. This section shows how.
+
+### Plug-in anatomy
+
+A plug-in is a folder `plugins/<name>/` with a `plugin.yaml` and the files it names. It is data
+only. The persona enables it by listing its name in `plugins:`. The top-level keys:
+
+- `name`: must match the folder name.
+- `category`: `attack-type` (a weakness: SQL injection, uploads, AD), `web-service` (a product with
+  its own CVE) or `hosts` (only adds kinds of host to the maze).
+- `modules`: each has a `match` (`listener`, `methods`, `path` or `path_regex`), a `respond` (a core
+  responder `kind` such as `static`, `dump`, `login`, `page`, `sql`, `upload`, `webshell`, `k8s`,
+  `winrm`, `vite`, `drupal`, `vmdir` or `vcenter`, with its settings), a `trigger`, and optionally
+  `cost` or `cost_per_mb`.
+- `stage_map`: trigger and outcome to stage, e.g. `backup.download: 3`.
+- `delay`: per-stage `base` and `growth`, which the core clamps.
+- `tests`: steps (`request`, `expect`) run at every start. A plug-in with modules and no tests is
+  refused. A plug-in with only hosts or tool profiles needs no tests.
+- `maze`: kinds of generated host (below).
+- `hosts`, `trees`, `crumbs`, `services`, `public`, `dns_records`, `active_directory`: named hosts
+  and what leads to them (below).
+- `tools`: tool profiles (below).
+- `paths: own`: the product's URL paths are its own, so the persona site's path renames skip them.
+
+Values in a plug-in go through the same rewriting as the persona: `{% pick %}` choices, `${var}`
+persona variables, and the identity rename. Write names as the persona has them (`bwp-db01`,
+`brindlewoodpay.example`); each deployment renames them.
+
+### Worked example: a new kind of host
+
+This plug-in adds rsnapshot backup servers to the maze. The database host's crumbs lead to them,
+and their config names the hosts they lead to.
+
+1. Create `plugins/rsnapshot/plugin.yaml`:
+
+   ```yaml
+   # rsnapshot backup server: a kind of host in the maze. Its config names the hosts its crumbs lead to.
+   name: rsnapshot
+   category: hosts
+   maze:
+     - role: rsnapshot
+       template: linux     # a copy of the persona's first Linux server with a login account
+       tier: 1             # 1 ordinary .. 3 crown jewels (4 child-domain DCs)
+       near: [bwp-db01]    # db01's crumbs lead to this kind or another kind near it
+       names: [{% pick "rsnap_n" "rsnap" "snapshot" %}{% pick "maze_lsep" "" "-" %}]
+       host:
+         dirs: [/var/cache/rsnapshot]
+         files:
+           /etc/rsnapshot.conf: |
+             config_version	1.2
+             snapshot_root	/var/cache/rsnapshot/
+             cmd_ssh	/usr/bin/ssh
+             retain	daily	7
+             retain	weekly	4
+             logfile	/var/log/rsnapshot.log
+             # ${host} keeps /etc of each host it backs up
+             backup	root@${next}:/etc/	${next}/
+   ```
+
+   rsnapshot's config fields are separated by tabs, as in the real file.
+
+2. Enable it. Add `rsnapshot` to the `plugins:` list in `personas/brindlewood/persona.yaml`:
+
+   ```yaml
+   plugins: [exposed-backups, login-bruteforce, sqli-os-command, upload-webshell, kubernetes, azure, active-directory, monitoring, linux-tools, rsnapshot]
+   ```
+
+3. Check it loads. Build, make a lure kit to get an SSH login, and start the SSH and DNS listeners
+   on loopback:
+
+   ```
+   go build -o labrea ./cmd/labrea
+   export LABREA_LURE_KEY=$(openssl rand -hex 16)
+   ./labrea -seed-file deploy_seed -ssh-listen 127.0.0.1:2222 -lure demo -lure-host backoffice.example.com
+   ./labrea -seed-file deploy_seed -listen 127.0.0.1:8080 -ssh-listen 127.0.0.1:2222 -dns-listen 127.0.0.1:5353 -lures demo
+   ```
+
+   Run the second command in its own terminal: it keeps serving. Use another terminal for the steps
+   below. The start line lists `rsnapshot`. A bad role stops the start with an error that names the
+   file:
+
+   ```
+   personas/brindlewood/world.yaml: plugins/rsnapshot/plugin.yaml: maze role rsnapshot: name "bkp-" used twice
+   ```
+
+4. Log in and follow the crumbs. The SSH user and password are the last lines of `lure-demo/env`
+   (`..._SSH_USER` or `..._SSH_USERNAME`, and `..._SSH_PASSWORD`). The user is the renamed admin,
+   for example `mwpadmin`. The crumbs that name the next hosts also carry their logins. Where they
+   are differs by deployment and by session: a notes file in a tool folder under `/opt`, `/srv` or
+   `/usr/local` (`NOTES.md`, `README.txt`, `hosts.txt`, `docs/hosts.md`, `ACCESS`), scripts in
+   `/usr/local/bin` or `/usr/local/sbin`, `/etc/hosts`, cron jobs in `/etc/cron.d`, and shell
+   histories. Look first, then `cat` the notes file you find, for example:
+
+   ```
+   ssh -p 2222 mwpadmin@127.0.0.1 'tail -5 /etc/hosts; ls /opt /srv /usr/local'
+   ssh -p 2222 mwpadmin@127.0.0.1 'cat /srv/mwpay-ops/NOTES.md'
+   ```
+
+   ```
+   rsnap-08 (10.123.3.64)
+     user: mwpadmin
+     pass: ...
+     ssh, password auth
+   ```
+
+   Each session sees its own slice of the maze. The database host leads to one or two hosts, picked
+   from every kind near it, so many sessions find none of this kind. If you find no `rsnap` or
+   `snapshot` host, log in from another source address: each one is a new adversary. On Linux every
+   `127.0.0.x` is local: `ssh -b 127.0.0.2 -p 2222 ...`.
+
+5. See it in DNS. The host entered the zone when the maze gave it away:
+
+   ```
+   dig @127.0.0.1 -p 5353 +short rsnap-08.corp.marlworthpay.co.uk
+   dig @127.0.0.1 -p 5353 +short -x 10.123.3.64
+   ```
+
+   A name no session has been given gets NXDOMAIN. The PTR answer exists only if this deployment has
+   reverse zones, a seeded choice made in about two of three deployments. Otherwise the query is
+   REFUSED.
+
+6. Reach it through the SSH listener. `-J` jumps to it. `-L` forwards a port to it; here it is the
+   session from `127.0.0.2`, which was given `rsnap-03`:
+
+   ```
+   ssh -J mwpadmin@127.0.0.1:2222 mwpadmin@rsnap-08 'cat /etc/rsnapshot.conf'
+
+   ssh -b 127.0.0.2 -N -L 2203:rsnap-03:22 -p 2222 mwpadmin@127.0.0.1 &
+   ssh -p 2203 mwpadmin@127.0.0.1 'cat /etc/rsnapshot.conf'
+   ```
+
+   ```
+   ...
+   # rsnap-03 keeps /etc of each host it backs up
+   backup	root@rsnap-20:/etc/	rsnap-20/
+   backup	root@mwp-fs11:/etc/	mwp-fs11/
+   ```
+
+   The `${next}` line was written once for each host this one leads to.
+
+The maze role fields:
+
+- `template`: a persona host name, or a class: `linux` (the first Linux server with a login account;
+  the copy keeps its image and admin login) or `windows` (the first member server other than the web
+  host). There is no class for DCs.
+- `tier`: 1 ordinary up to 3 crown jewels, 4 for child-domain DCs. A host leads to kinds at most one
+  tier above its own.
+- `names`: name prefixes. The maze numbers them from 02. Linux names are lower case, Windows names
+  upper case. A name another role uses is refused. With a seed some hosts go by a themed name from
+  `world.yaml`'s `host_names` instead: names listed under the role's name first, then `any`.
+- `near`: persona hosts whose crumbs lead to this kind first.
+- Optional: `postgres`, `data` (`customers`, `cards`, `source`), `repos`, `databases`, `dc`, `domains`.
+- `host`: fields laid over the template: `users`, `groups`, `dirs`, `meta` (`"mode owner group"`),
+  `env`, `umask`, `bins` (path to size), `procs`, `listen` and `files`. `users` and `groups` are
+  added to the template's. Every other field replaces the template's, so list all of it you want.
+- In files, `${host}` is the generated host's name, and a line with `${next}` repeats once per host
+  this one leads to (it is dropped if there are none). Credentials are written
+  `${issued:maze:<what>.<user>@${host}}`, so each session gets its own.
+- The persona must have a maze: an `active_directory` section and a Windows member server.
+
+For a real host kind, copy the software's files verbatim from its packages, at their default paths.
+Give binaries and files the admin cannot read a size in `bins:` only. `plugins/monitoring` does this
+for Prometheus and Grafana: it is the shipped example to copy.
+
+### Named hosts, services and public names
+
+A plug-in can also add one named host, with what leads to it and what it serves:
+
+- `hosts:` hosts in world.yaml's schema, e.g. `bwp-news01` at `10.20.5.31`.
+- `trees:` folders of the plug-in copied onto a host (`from`, `host`, `to`, `owner`, `verbatim` for
+  files not to rename, `system: true` for package modes).
+- `crumbs:` text appended to world hosts' files that leads to the new host, e.g. a line in
+  `bwp-db01`'s `pg_hba.conf` or `.bash_history`.
+- `dns_records:` static A records in the AD zone. `active_directory:` added `users` and `groups`.
+- `services:` network services on world hosts:
+
+  ```yaml
+  services:
+    - name: cms              # unique; not a core listener's name
+      engine: http           # http (the plug-in's modules answer), vite or vmdir
+      host: bwp-news01       # a world host
+      ports: [80]            # ssh -L and -J to host:port reach it
+      vhosts: ['{% pick "cms_vhost" "newsroom" "developer" %}.brindlewoodpay.example'] # http only
+      headers: {Server: nginx/1.18.0 (Ubuntu)}     # http only: in place of IIS's
+      not_found: recordings/nginx-404.html         # http only
+      # tls: true            # the core terminates TLS with a certificate made for the host
+  ```
+
+  A module answers a service with `match: {listener: cms}`. A request on the web listener whose
+  `Host` matches a vhost is answered entirely by that service. `-plugin-listen cms=ADDR` also serves
+  it on the tarpit's own address, posing as a port forward. `-plugin-tls cms=CERT:KEY` adds your
+  certificate.
+- `public:` names in the company's domain, e.g. `{name: newsroom, host: bwp-news01}`. `-dns-records`
+  publishes them at the public address; inside the world they resolve to their host.
+
+### Tool profiles
+
+`tools:` in a plug-in profiles programs an attacker drops on a host. See
+`plugins/linux-tools/plugin.yaml` and the comments in `internal/shell/tools.go`:
+
+- recognition: `names`, `markers` (strings in the bytes), `sha256`, and `kind` (`script` or `elf`);
+- output: `banner`, `default`, `args` rules (a regexp on an argument, first match wins), `exit`, and
+  `steps` (emulated commands and their output, as the script would run them);
+- behaviour: `hold` (seconds it runs; the core caps the reply), `runs` (`always`, or an egress
+  condition such as `timeout`), `listen` and `port` for a server mode, `engine` for a core engine;
+- Windows tools also take `detect` (Defender quarantines it) and `class` (`discover` or `lateral`).
+
+### CVE plug-ins from lab recordings
+
+A `web-service` plug-in emulates one product and its CVE. They are built like this:
+
+1. Install the vulnerable version in a lab. Record every exchange: probes, scanners, the public
+   exploits, error pages, patched behaviour. The recordings go in the plug-in (`recordings/`).
+2. Port the product's own logic into an engine package (`internal/vite`, `internal/drupal`,
+   `internal/vmdir`) that parses and evaluates without running anything. The Vite and Drupal engines
+   run in the sandbox. vmdir's directory logic runs in the core, on LDAP parsed in the sandbox.
+3. Prove it: a replay test plays every recording through the engine and compares the bytes, fuzz
+   targets cover each parser, and the plug-in's `tests:` cover the chain and show guessed passwords
+   fail.
+4. Gate it. Until every reply is a lab recording, the plug-in stays out of the persona's `plugins:`
+   list, with a comment in `persona.yaml` saying why, and the missing captures are listed in
+   [IMPROVEMENTS.md](IMPROVEMENTS.md).
+
+A gated plug-in stays gated because a reply that differs from the real product is a tell a careful
+attacker can find.
+
+### Adding a persona
+
+1. Copy `personas/brindlewood/` to `personas/<name>/`.
+2. In `persona.yaml`, set `name`, the `identity` block (brand, initials, partners, people, nets, TLDs
+   and site paths), `plugins`, `vars` and the `server` section.
+3. Rewrite `world.yaml`: hosts, database, AD, cluster, tenant, DNS and the maze. Keep the
+   `${issued:...}` placeholders for every secret. `-build-world` turns a captured environment into a
+   world with its secrets replaced by placeholders.
+4. Adjust `choices.yaml`, `layouts/` and `pages/`. The first alternative of each choice is the
+   persona as written.
+5. Run it with `-persona personas/<name>/persona.yaml`, check `-identity`, and make sure every
+   plug-in still passes its tests at start.
+
+## Shipped plug-ins
+
+| Plug-in | Category | What it emulates | State |
+|---|---|---|---|
+| `exposed-backups` | attack-type | A database dump left in the site's backup folder; `web.config` refused | enabled |
+| `login-bruteforce` | attack-type | The back-office login: only issued or leaked passwords work | enabled |
+| `sqli-os-command` | attack-type | SQL injection in the tracking page, to `COPY FROM PROGRAM` on the database host | enabled |
+| `upload-webshell` | attack-type | The KYC upload's case-sensitive filter and the web shells uploaded through it | enabled |
+| `kubernetes` | attack-type | The k3s API server and kubelet, `kubectl` from the database host | enabled |
+| `azure` | attack-type | IMDS, Entra ID, Resource Manager, Key Vault, storage and Graph from fake hosts | enabled |
+| `active-directory` | attack-type | The domain: shares, winrs, mimikatz, Rubeus, Certify, ntdsutil, and the SMB, Kerberos, LDAP, DNS, RDP and WinRM listeners | enabled |
+| `monitoring` | hosts | Prometheus and Grafana servers in the maze | enabled |
+| `linux-tools` | attack-type | Tool profiles: linpeas, LinEnum, pspy, chisel, ligolo-ng, socat, PwnKit, Dirty Pipe, Baron Samedit | enabled |
+| `iis-nemesiis` | web-service | IIS and ASP.NET NemesIIS, CVE-2026-142748 | gated |
+| `vite-dev-server` | web-service | A Vite 7.3.7 dev server, CVE-2026-140097 | gated |
+| `drupal-newsroom` | web-service | A Drupal JSON:API newsroom, CVE-2026-154269 | gated |
+| `vcenter-vmdir` | web-service | vCenter 8.0 U3's directory service, CVE-2026-123903 | gated |
+
+Gated means built and tested, but not in the persona's `plugins:` list. To enable one, add its name
+to that list. Enabling one means some of its replies are not lab recordings yet, so a careful
+attacker may tell it from the real product:
+
+- `iis-nemesiis`: its replies are hand-made.
+- `vite-dev-server`: the app files and probes replay lab recordings; replies beyond them are emulated.
+  Serve it with `-plugin-listen vite=ADDR`, or reach it with `ssh -L` to the dev host's port 5173.
+- `drupal-newsroom`: pages are recordings, but filtered JSON:API documents are composed from
+  recorded objects. It answers on its vhost, `ssh -L` to port 80 of its host, or `-plugin-listen cms=ADDR`.
+- `vcenter-vmdir`: the SRP exchange replays lab recordings; the HTTPS and VAMI replies are not
+  captured from an appliance yet. Its services are `vmdir`, `vmdir-ldaps`, `vcenter` and
+  `vcenter-vami` (`-plugin-listen vmdir=:389,vmdir-ldaps=:636,vcenter=:443,vcenter-vami=:5480`).
+
+## Limits and status
+
+The core, the listeners, the maze, DNS, telemetry, the lure kit and the enabled plug-ins are done
+and tested. [IMPROVEMENTS.md](IMPROVEMENTS.md) lists every known limit, either blocked on data we
+don't have or kept on purpose, with the reason. The main ones:
+
+- The IIS error and login pages are hand-written approximations, and HTTP.sys's URL limit is not
+  measured. They must be replaced by lab recordings before a serious deployment.
+- The four CVE plug-ins stay gated until their replies are all lab recordings.
+- RDP stops after the logon: no desktop is drawn.
+- The SSH listener serves no SFTP subsystem.
+- `-kerberos-listen` always serves TCP and UDP. UDP can be used for reflection, up to the shared cap
+  of 512 connections and datagrams. On an internet-facing deployment where that matters, leave 88 UDP
+  unpublished: drop the `88:88/udp` line in `compose.yaml`, or the 88 UDP rule in the security group.
+
+Decisions taken while building:
+
+- Go for the core, the parsers and the listeners: one static binary.
+- The parsers run in a re-execution of the same binary under seccomp, not a separate binary: one
+  artifact to ship.
+- RDP is network level authentication only: the smallest parser surface for the logon, which is what
+  the listener is for.
+- Query strings are split on `&` only, as ASP.NET does, so stacked queries with `;` reach the SQL
+  engine.
+- The model fallback is provider-agnostic and off by default. It runs outside the sandbox, and its
+  answers are checked against the world before they are shown or cached.
+- Uploaded binaries keep only their size, hash and matched tool, and are served as zero bytes: the
+  tarpit never hosts a payload.
+- Guessed AD passwords do not count against lockout: locking a bot out would end its stay.
+- The shipped persona is original. A real attack run's recording stays outside the repository
+  because of its licence; the shipped replay fixture is synthetic.
+
+## Licence and attribution
+
+- La Brea is licensed under the Server Side Public License, version 1 (SSPL): see `LICENSE`.
+- Brindlewood Pay, its people and its data are invented. The data is fake by construction: drama
+  phone ranges, example domains, test card numbers.
+- Some plug-in files are copied from upstream software so that they match the real thing: Ubuntu's
+  Prometheus packages and Grafana's package (`monitoring`), Drupal core files (`drupal-newsroom`) and
+  a Vite project (`vite-dev-server`). They stay under their upstream licences. Each plug-in's header
+  says where its files come from.
+- The logos in `assets/` are the project's own. The tarpit never serves them, and they are not in
+  the image or the package.

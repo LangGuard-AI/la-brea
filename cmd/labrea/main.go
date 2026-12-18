@@ -1,0 +1,545 @@
+// Command labrea runs one persona of the La Brea tarpit.
+package main
+
+import (
+	"crypto/tls"
+	"encoding/json"
+	"flag"
+	"fmt"
+	"io"
+	"labrea/internal/content"
+	"labrea/internal/model"
+	"labrea/internal/world"
+	"log"
+	"maps"
+	"net"
+	"net/http"
+	"net/netip"
+	"os"
+	"os/signal"
+	"path/filepath"
+	"slices"
+	"strings"
+	"syscall"
+	"time"
+
+	"labrea/internal/outbound"
+
+	"labrea/internal/core"
+	"labrea/internal/salt"
+	"labrea/internal/sandbox"
+)
+
+func main() {
+	persona := flag.String("persona", "personas/brindlewood/persona.yaml", "persona file")
+	plugins := flag.String("plugins", "plugins", "plug-in folder")
+	listen := flag.String("listen", ":8080", "listen address")
+	cert := flag.String("tls-cert", "", "TLS certificate (enables HTTPS)")
+	key := flag.String("tls-key", "", "TLS key")
+	telPath := flag.String("telemetry", "-", "telemetry file, - for stdout")
+	modelKeyHeader := flag.String("model-key-header", "", "header that carries $LABREA_MODEL_KEY as is, e.g. api-key for Azure OpenAI's /openai/v1 endpoint; empty sends it as Authorization: Bearer")
+	modelURL := flag.String("model-url", "", "OpenAI-compatible base URL for the shell's model fallback, e.g. https://api.openai.com/v1; empty turns the fallback off. The key is read from $LABREA_MODEL_KEY")
+	modelName := flag.String("model", "", "model name for -model-url")
+	modelBody := flag.String("model-body", "", `request fields for -model-url to add or override, as a JSON object, e.g. {"reasoning_effort":"low"} or {"temperature":0}; null removes one: {"max_completion_tokens":null,"max_tokens":600} for a server that knows only max_tokens. Unset, $LABREA_MODEL_BODY`)
+	exportURL := flag.String("export-url", "", "send every telemetry event to this collector as batched NDJSON; bearer token from $LABREA_EXPORT_TOKEN")
+	hookURL := flag.String("webhook-url", "", "POST selected events to this URL, one JSON object each; bearer token from $LABREA_WEBHOOK_TOKEN, HMAC signature keyed by $LABREA_WEBHOOK_SECRET")
+	hookFormat := flag.String("webhook-format", "json", "json (the raw event), text ({\"text\": ...} for Slack, Mattermost, Google Chat and Teams incoming webhooks), pagerduty (Events API v2; routing key from $LABREA_WEBHOOK_TOKEN) or teams (adaptive card for a Teams Workflows webhook)")
+	hookEvents := flag.String("webhook-events", "adversary_detected", "comma-separated events for -webhook-url")
+	k8sAPI := flag.String("k8s-api-listen", "", "serve the world cluster's Kubernetes API server on this address, e.g. :6443 (kubernetes plug-in)")
+	smbL := flag.String("smb-listen", "", "serve SMB2 logons for the world's domain on this address, e.g. :445 (active-directory plug-in)")
+	krbL := flag.String("kerberos-listen", "", "serve the domain's Kerberos KDC on this address, TCP and UDP, e.g. :88 (active-directory plug-in); a KDC on the web host's address is a tell, so use it only where the address poses as a DC")
+	gcL := flag.String("gc-listen", "", "serve the global catalog on this address, e.g. :3268: the same directory as -ldap-listen (child domains' entries are not merged in)")
+	ldapL := flag.String("ldap-listen", "", "serve the domain's LDAP on this address, e.g. :389 (active-directory plug-in); like the KDC, use it only where the address poses as a DC")
+	dnsL := flag.String("dns-listen", "", "serve the domain's DNS on this address, TCP and UDP, e.g. :53: SRV records for the DC and A records for the persona's hosts (active-directory plug-in)")
+	dnsAddr := flag.String("dns-dc-addr", "", "the address the DC's name resolves to: the public address attackers reach the DC listeners on (default: the address a query arrives on, when -dns-listen names one)")
+	rdpL := flag.String("rdp-listen", "", "serve RDP network level authentication (login only) on this address, e.g. :3389 (active-directory plug-in)")
+	winrmL := flag.String("winrm-listen", "", "serve WinRM (WS-Management over HTTP) on this address, e.g. :5985 (active-directory plug-in)")
+	buildIn := flag.String("build-world", "", "offline: sanitize this captured world YAML into -world-out (secrets become ${issued:...} placeholders, names and addresses mapped by -world-map), print the report and exit")
+	buildMap := flag.String("world-map", "", "renaming table for -build-world: names (real -> persona) and nets (IPv4 prefix -> prefix)")
+	buildOut := flag.String("world-out", "world.yaml", "output of -build-world")
+	replay := flag.String("replay", "", "run a recorded sequence (fixture YAML) against the persona in memory, print each step's status and stage, and exit; nonzero if an expectation fails")
+	spool := flag.String("telemetry-spool", "", "keep export and webhook batches the receiver refused in this folder and resend them every 30 s (at-least-once delivery)")
+	crashDir := flag.String("crash-dir", "", "save each input that crashed, timed out or panicked a parsing engine to this folder, for triage and fuzz seeds")
+	sshL := flag.String("ssh-listen", "", "serve OpenSSH logins on this address, e.g. :22: a real SSH server whose shell is the emulated Linux host -ssh-host")
+	phone := flag.String("phone", "", "the company's phone number as its site shows it: a number you own and answer; none by default (an invented one could be a real person's)")
+	tld := flag.String("domain-tld", "", "end the generated company's domain in this TLD (e.g. co.uk), for a domain you have registered (-identity prints it); unset, each deployment takes one of the persona's TLDs, a name that may be someone else's")
+	dnsZone := flag.String("dns-zone", "", "the AD (internal DNS) domain, a subdomain of the company's domain you delegate to -dns-listen, as labels under it: e.g. ad for ad.<domain> (default: the persona's, corp)")
+	dnsRecords := flag.Bool("dns-records", false, "print the records to publish for the company's domain (public names, mail, and the delegation of -dns-zone with its glue) as a BIND zone file, and exit; needs -public-ip")
+	publicIP := flag.String("public-ip", "", "the public address La Brea is reached on, for -dns-records")
+	sshKey := flag.String("ssh-key", "", "keep the seed every SSH host key is made from in this file (created if missing), so host keys survive restarts; empty makes new keys each start")
+	sshHost := flag.String("ssh-host", "", "the world Linux host the SSH listener poses as (default: the database host)")
+	adminL := flag.String("admin-listen", "", "serve the operator's status page on this address, e.g. 127.0.0.1:9090 or the management interface's IP (never one a tarpit listener uses); needs $LABREA_ADMIN_TOKEN")
+	seedFile := flag.String("seed-file", "", "keep this deployment's seed in this file (created if missing): it makes the persona a different company, with its own names, addresses and IDs, from every other deployment. Empty makes a new one each start")
+	showIdentity := flag.Bool("identity", false, "print what this deployment's seed makes of the persona and exit")
+	lures := flag.String("lures", "", "accept the credentials of these lure kits (comma-separated names, see -lure); needs $LABREA_LURE_KEY")
+	lure := flag.String("lure", "", "offline: write the lure kit NAME (a leaked .env for your own site that points scanners here, and snippets to serve it) to -lure-out and exit; needs $LABREA_LURE_KEY, -seed-file and -lure-host, and the -persona, -plugins, -ssh-listen and -ssh-host this deployment runs with")
+	lureHost := flag.String("lure-host", "", "for -lure: the DNS name you point at this deployment's public address")
+	lureOut := flag.String("lure-out", "", "for -lure: the kit's folder (default ./lure-NAME)")
+	pluginL := flag.String("plugin-listen", "", "serve plug-ins' services on addresses of their own: NAME=ADDR[,NAME=ADDR], e.g. vite=:5173 (the vite-dev-server plug-in's dev server); each address poses as the service's host port forwarded (a NAT rule, or a tunnel left up)")
+	pluginTLS := flag.String("plugin-tls", "", "serve these -plugin-listen services over TLS: NAME=CERT:KEY[,NAME=CERT:KEY] (PEM files); a service whose plug-in says it speaks TLS presents its host's own certificate without one")
+	kubelet := flag.String("kubelet-listen", "", "serve the kubelet of the cluster's self node on this address, e.g. :10250 (kubernetes plug-in)")
+	asnDB := flag.String("asn-db", "", "IP-to-ASN table for the threat intelligence feed's AS and hosting provider: iptoasn.com's ip2asn-v4.tsv or ip2asn-combined.tsv, plain or .gz; read from disk, never looked up online")
+	feedIgnore := flag.String("feed-ignore", "", "never report these in the threat intelligence feed: comma-separated addresses, CIDRs (your own scanners) and domain suffixes")
+	feedTLP := flag.String("feed-tlp", "white", "the threat intelligence feed's TLP marking: white (or clear), green, amber, amber+strict or red")
+	feedExport := flag.String("feed-export", "", "offline: write the threat intelligence feed (a STIX 2.1 bundle) from the store beside -seed-file to this file, and exit")
+	sandbox.MaybeChild() // a parser sandbox child never gets past this line
+	flag.Parse()
+	if *buildIn != "" {
+		found, err := content.Build(*buildIn, *buildMap, *buildOut)
+		if err != nil {
+			log.Fatal(err)
+		}
+		counts := map[string]int{}
+		for _, f := range found {
+			counts[f.Rule]++
+			if f.Hash != "" {
+				fmt.Printf("%-28s %-60s sha256:%s\n", f.Rule, f.Path, f.Hash)
+			}
+		}
+		fmt.Printf("wrote %s: %v\n", *buildOut, counts)
+		if _, err := world.Load(*buildOut); err != nil {
+			fmt.Printf("not yet a loadable world (finish it by hand): %v\n", err)
+		}
+		return
+	}
+
+	core.BlockEgress()
+
+	var out io.Writer = os.Stdout
+	if *telPath != "-" {
+		f, err := os.OpenFile(*telPath, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
+		if err != nil {
+			log.Fatal(err)
+		}
+		defer f.Close()
+		out = f
+	}
+	tel := core.NewTelemetry(out)
+
+	if *replay == "" { // a replay fixture names the shipped company, so it runs without a seed
+		seed, err := salt.Load(*seedFile)
+		if err != nil {
+			log.Fatal(err)
+		}
+		salt.Set(seed)
+		if *seedFile == "" {
+			log.Printf("warning: no -seed-file: this start is a new company; a returning attacker will notice")
+		}
+	}
+	if *tld == "" { // containers and services pass these by environment
+		*tld = os.Getenv("LABREA_DOMAIN_TLD")
+	}
+	if *dnsZone == "" {
+		*dnsZone = os.Getenv("LABREA_DNS_ZONE")
+	}
+	world.PublicTLD = strings.TrimPrefix(*tld, ".")
+	world.DNSZone = *dnsZone
+	world.Phone = *phone
+	if *seedFile != "" { // the generated hosts the zone has given away live beside the seed
+		world.DNSHostsFile = filepath.Join(filepath.Dir(*seedFile), "dns-hosts")
+	}
+	p, err := core.LoadPersona(*persona, *plugins)
+	if err != nil {
+		log.Fatal(err)
+	}
+	if *showIdentity {
+		g := p.Generated()
+		if g == nil {
+			log.Fatal("the persona has no identity block")
+		}
+		fmt.Printf("brand     %s (initials %s)\ndomain    %s (AD domain %s)\naddresses %v\npartners  %v\npeople    %v\nhosts     %v\ndates     %d days earlier\n", g.Brand, g.Initials, g.Domain, g.AD, g.Nets, g.Partners, g.People, g.Hosts, g.DateShift)
+		if w := g.Warning(*seedFile != ""); w != "" {
+			fmt.Println(w)
+		}
+		return
+	}
+	var lureKey []byte
+	if *lure != "" || *lures != "" {
+		if lureKey = []byte(os.Getenv("LABREA_LURE_KEY")); len(lureKey) < core.LureKeyMin {
+			log.Fatalf("lures need $LABREA_LURE_KEY, at least %d characters", core.LureKeyMin)
+		}
+	}
+	if *lures != "" && *seedFile == "" {
+		log.Fatal("-lures needs the -seed-file the kits were made with: they name its accounts")
+	}
+	if *lure != "" {
+		if !core.LureName.MatchString(*lure) {
+			log.Fatalf("-lure %q: use lowercase letters, digits and -", *lure)
+		}
+		if *seedFile == "" {
+			log.Fatal("-lure needs the -seed-file this deployment runs with: the kit names its company")
+		}
+		if err := core.LureHost(*lureHost); err != nil {
+			log.Fatal(err)
+		}
+		sh, port := "", ""
+		if *sshL != "" {
+			if sh = *sshHost; sh == "" {
+				sh = p.DBHost()
+			}
+			if _, port, err = net.SplitHostPort(*sshL); err != nil {
+				log.Fatal(err)
+			}
+		}
+		k, err := p.Lure(lureKey, *lure, *lureHost, sh, port)
+		if err != nil {
+			log.Fatal(err)
+		}
+		dir := *lureOut
+		if dir == "" {
+			dir = "lure-" + *lure
+		}
+		if err := core.WriteLureKit(dir, k); err != nil {
+			log.Fatal(err)
+		}
+		fmt.Printf("wrote lure kit %s to %s: read %s/README.txt, then run La Brea with -lures %s\n", *lure, dir, dir, *lure)
+		return
+	}
+	if *dnsRecords {
+		ip, err := netip.ParseAddr(*publicIP)
+		if err != nil || !ip.Is4() {
+			log.Fatal("-dns-records needs -public-ip, the IPv4 address La Brea is reached on")
+		}
+		if w := p.Generated().Warning(*seedFile != ""); w != "" {
+			fmt.Println("; " + w)
+		}
+		fmt.Print(p.PublicZone(ip.String()))
+		return
+	}
+	iocPath := ""
+	if *seedFile != "" { // the feed's store lives beside the seed too, so the feed survives restarts
+		iocPath = filepath.Join(filepath.Dir(*seedFile), "iocs.json")
+	}
+	iocs, err := core.LoadIOCs(iocPath, p)
+	if err != nil {
+		log.Fatalf("feed store: %v (move it aside to start a new one)", err)
+	}
+	if err := iocs.SetTLP(*feedTLP); err != nil {
+		log.Fatal(err)
+	}
+	own := []string{*feedIgnore, *dnsAddr, *publicIP} // the tarpit's own addresses too
+	for _, l := range []string{*listen, *sshL, *smbL, *krbL, *ldapL, *gcL, *dnsL, *rdpL, *winrmL, *k8sAPI, *kubelet} {
+		if h, _, err := net.SplitHostPort(l); err == nil {
+			own = append(own, h)
+		}
+	}
+	if err := iocs.SetIgnore(strings.Join(own, ",")); err != nil {
+		log.Fatal(err)
+	}
+	iocs.Fresh = 30 * time.Second // a platform paging through the feed reads one build
+	if *asnDB != "" {
+		if iocs.ASN, err = core.LoadASN(*asnDB); err != nil {
+			log.Fatal(err)
+		}
+		log.Printf("ASN table %s: %d ranges", *asnDB, iocs.ASN.Rows())
+	}
+	if *feedExport != "" {
+		if *seedFile == "" {
+			log.Fatal("-feed-export needs the -seed-file whose feed store it reads")
+		}
+		b, err := iocs.Bundle()
+		if err == nil {
+			err = os.WriteFile(*feedExport, b, 0o600)
+		}
+		if err != nil {
+			log.Fatal(err)
+		}
+		fmt.Printf("wrote the feed (%d objects) to %s\n", len(iocs.Feed()), *feedExport)
+		return
+	}
+	if w := p.Generated().Warning(*seedFile != ""); w != "" && (*dnsL != "" || *dnsZone != "") {
+		log.Print(w + " (-dns-listen and -dns-zone answer for it)")
+	} else if w != "" && world.Reserved(p.Generated().Domain) {
+		log.Print(w)
+	}
+	if *dnsL != "" { // resolvers on the internet follow the DC's name back to this address
+		dc := *dnsAddr
+		if dc == "" {
+			dc, _, _ = net.SplitHostPort(*dnsL)
+		}
+		if a, err := netip.ParseAddr(dc); err == nil && (a.IsPrivate() || netip.MustParsePrefix("100.64.0.0/10").Contains(a)) {
+			log.Printf("warning: DNS gives the DC's name the private address %s: resolvers on the internet cannot follow it back; set -dns-dc-addr to the public address", dc)
+		}
+	}
+	tel.Tags = map[string]any{"persona": p.Name}
+	iocs.Sensor, _ = tel.Tags["sensor"].(string)
+	if *exportURL != "" {
+		if err := tel.Export(*exportURL, os.Getenv("LABREA_EXPORT_TOKEN")); err != nil {
+			log.Fatal(err)
+		}
+	}
+	if *hookURL != "" {
+		if err := tel.Webhook(*hookURL, os.Getenv("LABREA_WEBHOOK_TOKEN"), strings.Split(*hookEvents, ",")); err != nil {
+			log.Fatal(err)
+		}
+		if sec := os.Getenv("LABREA_WEBHOOK_SECRET"); sec != "" {
+			tel.SignWebhook(sec)
+		}
+		switch *hookFormat {
+		case "json", "text", "teams":
+		case "pagerduty":
+			tel.HookKey = os.Getenv("LABREA_WEBHOOK_TOKEN") // the integration's routing key goes in the body
+		default:
+			log.Fatalf("-webhook-format: %q is not json, text, pagerduty or teams", *hookFormat)
+		}
+		tel.HookFormat = *hookFormat
+		if *exportURL != "" && outbound.Host(*exportURL) != outbound.Host(*hookURL) {
+			log.Printf("warning: export and webhook go to different hosts; the firewall must allow both (deploy/nftables.conf)")
+		}
+	}
+	if *spool != "" {
+		if err := tel.Spool(*spool); err != nil {
+			log.Fatal(err)
+		}
+	}
+	go func() {
+		c := make(chan os.Signal, 1)
+		signal.Notify(c, os.Interrupt, syscall.SIGTERM)
+		<-c
+		tel.Flush(5 * time.Second)
+		if err := iocs.Save(); err != nil {
+			log.Printf("feed store: %v", err)
+		}
+		os.Exit(0)
+	}()
+	s := core.NewServer(p, tel)
+	if *lures != "" {
+		s.T.LureKey, s.T.Lures = lureKey, strings.Split(*lures, ",")
+		for _, n := range s.T.Lures {
+			if !core.LureName.MatchString(n) {
+				log.Fatalf("-lures: %q: use lowercase letters, digits and -", n)
+			}
+		}
+		log.Printf("accepting the credentials of lure kits %v", s.T.Lures)
+	}
+	if s.Pool, err = sandbox.Start(4, 3*time.Second); err != nil {
+		log.Printf("parser sandbox unavailable, plug-ins that need it will be refused: %v", err)
+	} else if *crashDir != "" {
+		if err := os.MkdirAll(*crashDir, 0o700); err != nil {
+			log.Fatal(err)
+		}
+		s.Pool.CrashDir = *crashDir
+	}
+	if *modelURL != "" {
+		if s.Model, err = model.New(*modelURL, *modelName, os.Getenv("LABREA_MODEL_KEY")); err != nil {
+			log.Fatal(err)
+		}
+		s.Model.KeyHeader = *modelKeyHeader
+		if *modelBody == "" { // systemd splits $LABREA_FLAGS honouring, then removing, quotes (systemd.service, Command lines): JSON's own are lost
+			*modelBody = os.Getenv("LABREA_MODEL_BODY")
+		}
+		if *modelBody != "" {
+			if err := json.Unmarshal([]byte(*modelBody), &s.Model.Extra); err != nil {
+				log.Fatalf("-model-body: %v", err)
+			}
+		}
+		log.Printf("shell model fallback on: %s at %s", *modelName, *modelURL)
+	}
+	for _, r := range s.SelfTest() {
+		log.Print(r)
+	}
+	if *replay != "" {
+		f, err := core.LoadFixture(*replay)
+		if err != nil {
+			log.Fatal(err)
+		}
+		res, err := s.Replay(f.Steps)
+		for _, r := range res {
+			fmt.Printf("%3d  %-70s %4d  stage %d\n", r.Step, r.What, r.Status, r.Stage)
+		}
+		tel.Flush(5 * time.Second)
+		if err != nil {
+			log.Fatalf("replay %s: %v", f.Name, err)
+		}
+		fmt.Printf("replay %s: %d steps, all expectations met\n", f.Name, len(res))
+		return
+	}
+	if len(s.Enabled()) == 0 {
+		log.Fatal("no plug-in passed its tests")
+	}
+	s.T.IOC = iocs // after the self-tests and any replay, which feed nothing
+	log.Printf("persona %s serving plug-ins %v on %s", p.Name, s.Enabled(), *listen)
+
+	go func() {
+		for range time.Tick(10 * time.Minute) {
+			s.T.Sweep()
+		}
+	}()
+
+	var up []core.Listening // for the admin page
+	server := func(addr string, h http.Handler) *http.Server {
+		return &http.Server{
+			Addr:              addr,
+			Handler:           h,
+			ConnState:         s.ConnState,
+			ReadHeaderTimeout: 30 * time.Second, // the tarpit holds connections; attackers don't get to hold ours
+			IdleTimeout:       120 * time.Second,
+			MaxHeaderBytes:    64 << 10,
+		}
+	}
+	for _, l := range []struct {
+		name, addr string
+		kubelet    bool
+	}{{"k8s-api", *k8sAPI, false}, {"kubelet", *kubelet, true}} {
+		if l.addr == "" {
+			continue
+		}
+		cl := p.Cluster()
+		if cl == nil || !slices.Contains(s.Enabled(), "kubernetes") {
+			log.Fatalf("-%s-listen needs a world cluster and the kubernetes plug-in serving", l.name)
+		}
+		cert, err := core.KubeTLS(cl, l.kubelet)
+		if err != nil {
+			log.Fatal(err)
+		}
+		ls := server(l.addr, s.Listener(l.name))
+		ls.TLSConfig = s.TLSConfig()
+		ls.TLSConfig.Certificates = []tls.Certificate{cert}
+		log.Printf("%s listening on %s", l.name, l.addr)
+		up = append(up, core.Listening{Name: l.name, Addr: l.addr})
+		go func() { log.Fatal(ls.ListenAndServeTLS("", "")) }()
+	}
+	if *smbL+*krbL+*ldapL+*gcL+*dnsL+*rdpL+*winrmL != "" && !s.ADEnabled() {
+		log.Fatal("-smb-listen, -kerberos-listen, -ldap-listen, -gc-listen, -dns-listen, -rdp-listen and -winrm-listen need a world domain, the sandbox and the active-directory plug-in serving")
+	}
+	raw := func(name, addr string, serveFn func(net.Listener) error) {
+		if addr == "" {
+			return
+		}
+		ln, err := net.Listen("tcp", addr)
+		if err != nil {
+			log.Fatal(err)
+		}
+		log.Printf("%s listening on %s", name, addr)
+		up = append(up, core.Listening{Name: name, Addr: addr})
+		go func() { log.Fatal(serveFn(ln)) }()
+	}
+	svcL, err := core.ParsePairs(*pluginL)
+	if err != nil {
+		log.Fatalf("-plugin-listen: %v", err)
+	}
+	svcTLS, err := core.ParsePairs(*pluginTLS)
+	if err != nil {
+		log.Fatalf("-plugin-tls: %v", err)
+	}
+	for name := range svcTLS {
+		if svcL[name] == "" {
+			log.Fatalf("-plugin-tls: %s is not in -plugin-listen", name)
+		}
+	}
+	for _, name := range slices.Sorted(maps.Keys(svcL)) {
+		if !slices.Contains(s.Services(), name) {
+			log.Fatalf("-plugin-listen: no serving plug-in has a service %q (serving: %v; a plug-in that failed its tests or needs the sandbox is not)", name, s.Services())
+		}
+		var cfg *tls.Config
+		if ck := svcTLS[name]; ck != "" {
+			cert, key, _ := strings.Cut(ck, ":")
+			kp, err := tls.LoadX509KeyPair(cert, key)
+			if err != nil {
+				log.Fatalf("-plugin-tls %s: %v", name, err)
+			}
+			cfg = s.TLSConfig()
+			cfg.Certificates = []tls.Certificate{kp}
+		} else {
+			cfg = s.ServiceTLS(name) // a TLS service without a certificate given: its host's own
+		}
+		raw(name, svcL[name], func(ln net.Listener) error {
+			if cfg != nil {
+				ln = tls.NewListener(ln, cfg)
+			}
+			return s.ServePlugin(name, ln)
+		})
+	}
+	raw("smb", *smbL, s.ServeSMB)
+	raw("ldap", *ldapL, s.ServeLDAP)
+	raw("gc", *gcL, s.ServeLDAP)
+	raw("dns", *dnsL, func(ln net.Listener) error {
+		pc, err := net.ListenPacket("udp", *dnsL)
+		if err != nil {
+			return err
+		}
+		return s.ServeDNS(ln, pc, *dnsAddr)
+	})
+	raw("kerberos", *krbL, func(ln net.Listener) error {
+		pc, err := net.ListenPacket("udp", *krbL)
+		if err != nil {
+			return err
+		}
+		return s.ServeKerberos(ln, pc)
+	})
+	if *rdpL != "" {
+		rc, err := p.RDPTLS()
+		if err != nil {
+			log.Fatal(err)
+		}
+		raw("rdp", *rdpL, func(ln net.Listener) error { return s.ServeRDP(ln, rc) })
+	}
+	if *sshL != "" {
+		if s.Pool == nil {
+			log.Fatal("-ssh-listen needs the sandbox")
+		}
+		if *sshKey != "" {
+			if err := core.SSHKeyFile(*sshKey); err != nil {
+				log.Fatal(err)
+			}
+		}
+		h := *sshHost
+		if h == "" {
+			h = p.DBHost()
+		}
+		ln, err := net.Listen("tcp", *sshL)
+		if err != nil {
+			log.Fatal(err)
+		}
+		log.Printf("ssh listening on %s as %s", *sshL, h)
+		up = append(up, core.Listening{Name: "ssh as " + h, Addr: *sshL})
+		go func() { log.Fatal(s.ServeSSH(ln, h)) }()
+	}
+	if *winrmL != "" {
+		ws := server(*winrmL, s.Listener("winrm"))
+		log.Printf("winrm listening on %s", *winrmL)
+		up = append(up, core.Listening{Name: "winrm", Addr: *winrmL})
+		go func() { log.Fatal(ws.ListenAndServe()) }()
+	}
+	srv := server(*listen, s)
+	var webTLS *tls.Config
+	if *cert != "" {
+		kp, err := tls.LoadX509KeyPair(*cert, *key)
+		if err != nil {
+			log.Fatal(err)
+		}
+		webTLS = s.TLSConfig()
+		webTLS.Certificates = []tls.Certificate{kp}
+	}
+	ln, err := net.Listen("tcp", *listen)
+	if err != nil {
+		log.Fatal(err)
+	}
+	up = append(up, core.Listening{Name: "web", Addr: *listen})
+	if *adminL != "" {
+		tok := os.Getenv("LABREA_ADMIN_TOKEN")
+		if len(tok) < 16 {
+			log.Fatal("-admin-listen needs $LABREA_ADMIN_TOKEN, at least 16 characters")
+		}
+		warn, err := core.CheckAdminAddr(*adminL, up)
+		if err != nil {
+			log.Fatal(err)
+		}
+		if warn != "" {
+			log.Printf("warning: %s", warn)
+		}
+		feedTok := os.Getenv("LABREA_FEED_TOKEN")
+		if feedTok != "" && len(feedTok) < 16 {
+			log.Fatal("$LABREA_FEED_TOKEN must be at least 16 characters")
+		}
+		as := &http.Server{Addr: *adminL, Handler: s.Admin(tok, feedTok, &up), ReadHeaderTimeout: 10 * time.Second}
+		log.Printf("admin status page on http://%s", *adminL)
+		if feedTok != "" {
+			log.Printf("threat intelligence feed: TAXII 2.1 at http://%s/taxii2/, collection %s; STIX bundle at http://%s/stix/bundle.json", *adminL, iocs.CollectionID(), *adminL)
+		}
+		go func() { log.Fatal(as.ListenAndServe()) }()
+	} else if os.Getenv("LABREA_FEED_TOKEN") != "" {
+		log.Print("warning: $LABREA_FEED_TOKEN is set but -admin-listen is not: the feed is served on the admin listener only")
+	}
+	log.Fatal(core.ServeIIS(ln, srv, webTLS))
+}

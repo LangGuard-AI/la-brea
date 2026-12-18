@@ -1,0 +1,1260 @@
+{%- /* The public site's stylesheet, as this deployment's developer wrote it: their reset (or none),
+     section order and headings, units, greys and breakpoint, and for most rules one of a few ways
+     of writing it. It styles every class and ID the masters and pages of this deployment use, each
+     component only in the markup this deployment gives it, and keeps a leftover or two of the kind
+     real stylesheets keep (a retired home page section, an old rule, a commented-out block). */ -%}
+{%- $p := fields (c "palette") -%}{%- $dark := index $p 0 -%}{%- $acc := index $p 1 -%}{%- $tint := index $p 2 -%}{%- $text := index $p 3 -%}
+{%- $font := c "font" -%}{%- $hf := c "heading_font" -%}{%- if eq $hf "same"%}{%$hf = $font%}{%end -%}
+{%- $r := c "radius" -%}{%- $vh := eq (pick "css_vendor" "no" "yes" "no" "no") "yes" -%}
+{%- /* the sections that grew their own layouts (layouts/sections.html): $hm is whether any marketing page exists */ -%}
+{%- $ml := c "mkt_layout" -%}{%- $ll := c "legal_layout" -%}{%- $hm := false -%}{%- range fields "about pricing security developers careers"%}{%if ne (c (print "pg_" .)) "no"%}{%$hm = true%}{%end%}{%end -%}{%- $w := c "max_width" -%}{%- $tone := c "header_tone" -%}{%- $m := c "site_master" -%}{%- $lg := c "logo" -%}
+{%- $wh := pick "css_white" "#fff" "#fff" "#FFFFFF" "#ffffff" "#FFF" -%}
+{%- $hbg := $dark -%}{%- $hfg := $wh -%}{%- if eq $tone "light"%}{%$hbg = $wh%}{%$hfg = $dark%}{%else if eq $tone "accent"%}{%$hbg = $acc%}{%end -%}
+{%- $gb := pick "gray_border" "#ccc" "#CCC" "#d0d0d0" "#cfd4da" "#BBBBBB" "#ddd" -%}
+{%- $gm := pick "gray_muted" "#777" "#6c757d" "#666" "#757575" "#888888" "#707070" -%}
+{%- $gl := pick "gray_line" "#e2e2e2" "#eee" "#E5E5E5" "#dee2e6" "#e8e8e8" "#EBEBEB" -%}
+{%- $bp := pick "bp" "768px" "640px" "767px" "800px" "991px" "48em" -%}
+{%- $mq := pick "mq" "@media (max-width: " "@media screen and (max-width: " "@media only screen and (max-width: " "@media (max-width:" -%}
+{%- $u := num "css_units" 1 3 -%}
+{%- $s1 := pick "s1px" "8px" "10px" "6px" -%}{%- $s2 := pick "s2px" "16px" "15px" "20px" "12px" -%}{%- $s3 := pick "s3px" "32px" "30px" "40px" "24px" -%}
+{%- if eq $u 2%}{%$s1 = pick "s1em" ".5em" "0.5em" ".6em"%}{%$s2 = "1em"%}{%$s3 = pick "s3em" "2em" "1.75em" "2.5em"%}{%else if eq $u 3%}{%$s1 = pick "s1rem" ".5rem" "0.5rem" ".625rem"%}{%$s2 = "1rem"%}{%$s3 = pick "s3rem" "2rem" "1.875rem" "2.5rem"%}{%end -%}
+{%- $order := pick "css_order" "base layout home forms pages msgs js print" "base forms msgs layout home pages js" "base layout forms home pages msgs js print" "base home pages layout forms js msgs" -%}
+{%- /* rules for the home page sections it shows, and now and then those of one it no longer does */ -%}
+{%- $stale := pick "css_stale" "" "" "" "steps" "stats" "quotes" -%}
+{%- $h := num "css_head" 1 5 -%}
+{%- /* a date in the header is before the web server's install_date in world.yaml: every file on its
+     disk is newer than that (Last-Modified), and the world's dates only ever move forward */ -%}
+{%- if eq $h 1%}/* {%c "css_file"%} */
+{%- else if eq $h 2%}/*
+ * Brindlewood Pay - main stylesheet
+ * {%pick "css_by" "Web team" "Digital" "IT" "Front end"%}, {%pick "css_when" "Feb 2024" "updated Jan 2024" "rev. 2023-10" "v2.1" "Nov 2022"%}
+ */
+{%- else if eq $h 3%}/* ==========================================================================
+   Brindlewood Pay
+   ========================================================================== */
+{%- else if eq $h 4%}@charset "utf-8";
+/* Brindlewood Pay styles */
+{%- else%}@charset "UTF-8";
+{%- end%}
+{%- range $sec := fields $order%}
+{%- if eq $sec "base"%}
+{%- $rs := num "css_reset" 1 5%}
+{%- if eq $rs 1%}
+
+html, body {
+    margin: 0;
+    padding: 0;
+}
+{%- else if eq $rs 2%}
+
+*, *::before, *::after {{%if $vh%}
+    -webkit-box-sizing: border-box;
+    -moz-box-sizing: border-box;{%end%}
+    box-sizing: border-box;
+}
+
+body {
+    margin: 0;
+}
+{%- else if eq $rs 3%}
+{%- template "css_cmt" (pick "cmt_reset" "Reset" "Normalise" "Basics")%}
+
+html {
+    -webkit-text-size-adjust: 100%;
+    -ms-text-size-adjust: 100%;
+}
+
+body {
+    margin: 0;
+}
+
+img {
+    border: 0;
+}
+
+button, input {
+    font-family: inherit;
+    font-size: 100%;
+    line-height: 1.15;
+}
+{%- else if eq $rs 4%}
+{%- template "css_cmt" (pick "cmt_reset" "Reset" "Normalise" "Basics")%}
+
+html, body, div, span, h1, h2, h3, h4, p, a, ul, ol, li, dl, dt, dd, form, label, table, tr, th, td, blockquote {
+    margin: 0;
+    padding: 0;
+    border: 0;
+}
+
+p, ul, ol, dl, table, blockquote {
+    margin-bottom: {%$s2%};
+}
+
+h1, h2, h3, h4 {
+    margin-bottom: {%$s1%};
+}
+{%- end%}
+{%- template "css_cmt" (pick "cmt_base" "Base" "General" "Defaults" "Elements")%}
+{%- if eq (num "po_body" 1 2) 1%}
+
+body {
+    font-family: {%$font%};
+    font-size: {%c "font_size"%};
+    line-height: {%pick "line_height" "1.5" "1.6" "1.45" "20px" "1.55"%};
+    color: {%$text%};
+    background{%if eq (num "css_bgshort" 0 1) 0%}-color{%end%}: {%if eq $m "navbar"%}{%$tint%}{%else%}{%$wh%}{%end%};
+}
+{%- else%}
+
+body {
+    background: {%if eq $m "navbar"%}{%$tint%}{%else%}{%$wh%}{%end%};
+    color: {%$text%};
+    font: {%c "font_size"%}/{%pick "line_height" "1.5" "1.6" "1.45" "20px" "1.55"%} {%$font%};
+}
+{%- end%}
+
+h1, h2, h3{%if ne $hf $font%}, h4{%end%} {
+{%- if ne $hf $font%}
+    font-family: {%$hf%};{%end%}
+    font-weight: {%pick "hweight" "600" "700" "normal" "600" "bold"%};
+    color: {%$dark%};
+{%- if eq (num "h_lh" 0 1) 1%}
+    line-height: 1.2;{%end%}
+}
+
+h1 {
+    font-size: {%pick "h1size" "2em" "2.2em" "28px" "1.9em" "2rem" "30px"%};
+{%- if eq (num "h1_margin" 0 1) 1%}
+    margin: 0 0 {%$s2%};{%end%}
+}
+{%- if eq (num "css_h2" 0 2) 1%}
+
+h2 {
+    font-size: {%pick "h2size" "1.5em" "1.4em" "22px" "1.6em"%};
+}
+{%- end%}
+
+a{%if eq (num "css_alink" 0 1) 1%}, a:link, a:visited{%end%} {
+    color: {%$acc%};
+    text-decoration: {%pick "a_deco" "none" "underline" "none" "none"%};
+}
+
+a:hover{%if eq (num "css_afocus" 0 1) 1%}, a:focus{%end%} {
+    {%if eq (pick "a_deco" "1" "2" "3" "4") "2"%}text-decoration: none;{%else if eq (pick "a_deco" "1" "2" "3" "4") "4"%}color: {%$dark%};{%else%}text-decoration: underline;{%end%}
+}
+{%- if eq (num "css_img" 0 2) 1%}
+
+img {
+    max-width: 100%;
+    height: auto;
+}
+{%- end%}
+{%- if eq (num "css_hr" 0 2) 1%}
+
+hr {
+    height: 1px;
+    border: 0;
+    background: {%$gl%};
+}
+{%- end%}
+{%- $iv := num "css_inputs" 1 3%}
+{%- if eq $iv 1%}
+
+input[type=text], input[type=password], input[type=file] {
+    padding: {%pick "in_pad" "6px 8px" "5px 7px" "8px 10px" "7px"%};
+    border: 1px solid {%$gb%};{%template "css_radius" $r%}
+    font: inherit;
+}
+
+input[type=submit], button {
+    padding: {%pick "sub_pad" "6px 16px" "7px 18px" "8px 14px"%};
+    border: 0;{%template "css_radius" $r%}
+    background-color: {%$acc%};
+    color: {%$wh%};
+    font: inherit;
+    cursor: pointer;
+}
+{%- else if eq $iv 2%}
+
+input, button, select, textarea {
+    font-family: inherit;
+    font-size: inherit;
+}
+
+input[type="text"],
+input[type="password"] {
+    border: 1px solid {%$gb%};{%template "css_radius" $r%}
+    height: {%pick "in_h" "34px" "32px" "36px" "2.2em"%};
+    padding: 0 {%pick "in_pad2" "8px" "10px" ".5em"%};
+}
+
+input[type="submit"],
+button {
+    background: {%$acc%};
+    border: 1px solid {%$acc%};{%template "css_radius" $r%}
+    color: {%$wh%};
+    cursor: pointer;
+    padding: {%pick "sub_pad2" ".4em 1.2em" "6px 14px" "0.5em 1em"%};
+}
+{%- else%}
+
+input.text, input[type=text], input[type=password] {
+    width: {%pick "in_w" "220px" "16em" "240px" "60%"%};
+    padding: {%$s1%};
+    border: solid 1px {%$gb%};
+}
+
+input[type=submit], input[type=button], button {
+    padding: {%$s1%} {%$s2%};
+    background: {%$acc%};
+    border: none;
+    color: {%$wh%};
+    font-weight: bold;
+}
+
+input[type=submit]:hover, button:hover {
+    background: {%$dark%};
+}
+{%- end%}
+{%- /* something the developer left behind on all but a tidy site: Boilerplate's old-browser bar, a
+     notice bar they commented out when it came down, a retired carousel, a seasonal banner, the old
+     home page promo strip (its markup is commented out there), a COVID-19 notice, an old menu style */%}
+{%- $old := ""%}{%if ne (c "site_mess") "tidy"%}{%$old = pick "css_old" "" "" "browser" "" "notice" "carousel" "xmas" "promo" "covid" "oldnav"%}{%end%}
+{%- if eq $old "browser"%}
+
+.browserupgrade {
+    margin: 0.2em 0;
+    background: #ccc;
+    color: #000;
+    padding: 0.2em 0;
+}
+{%- else if eq $old "notice"%}
+
+/* {%pick "css_old_why" "notice bar - not used at the moment" "old announcement banner, keep for now" "site notice (switched off)"%}
+.site-notice {
+    padding: {%$s1%} 0;
+    background-color: {%pick "css_old_bg" "#fff3cd" "#fcf8e3" "#ffeeba"%};
+    color: {%pick "css_old_fg" "#664d03" "#8a6d3b" "#856404"%};
+    text-align: center;
+}
+*/
+{%- else if eq $old "carousel"%}
+
+.carousel {
+    position: relative;
+    overflow: hidden;
+    height: {%pick "car_h" "360px" "320px" "400px"%};
+}
+
+.carousel .slide {
+    position: absolute;
+    top: 0;
+    left: 0;
+    width: 100%;
+    opacity: 0;
+    -webkit-transition: opacity 1s ease-in-out;
+    transition: opacity 1s ease-in-out;
+}
+{%- else if eq $old "xmas"%}
+
+/* {%pick "xmas_why" "Christmas opening hours banner" "xmas banner - switch off in January" "holiday hours notice"%} */
+.{%pick "cls_xmas" "xmas-banner" "holiday-notice" "christmas-bar"%} {
+    padding: {%$s1%} 0;
+    background-color: {%pick "xmas_bg" "#b3121d" "#c62828" "#a51c30"%};
+    color: #fff;
+    font-weight: bold;
+    text-align: center;
+}
+{%- else if eq $old "promo"%}
+
+.{%template "cls_promo"%} {
+    padding: {%$s1%} {%$s2%};
+    background-color: {%$tint%};
+    border-bottom: 1px solid {%$gl%};
+    text-align: center;
+}
+{%- else if eq $old "covid"%}
+
+/* {%pick "covid_why" "COVID-19 notice - remove when the office reopens" "covid banner" "Coronavirus update bar (2020)"%} */
+.{%pick "cls_covid" "covid-notice" "covid-banner" "coronavirus-alert"%} {
+    padding: {%$s1%} {%$s2%};
+    background-color: {%pick "covid_bg" "#fff3cd" "#fcf8e3" "#ffeeba"%};
+    border-bottom: 1px solid {%pick "covid_bd" "#ffe69c" "#faebcc" "#f5d77f"%};
+    font-size: 0.9em;
+    text-align: center;
+}
+{%- else if eq $old "oldnav"%}
+
+/* {%pick "oldnav_why" "old menu style" "previous nav - keep until sign-off" "menu v1"%}
+.{%c "cls_nav"%} a {
+    font-size: 12px;
+    letter-spacing: 1px;
+    text-transform: uppercase;
+}
+*/
+{%- end%}
+{%- else if eq $sec "layout"%}
+{%- template "css_cmt" (pick "cmt_layout" "Layout" "Structure" "Page layout" "Header, content and footer")%}
+{%- if eq $m "html5"%}
+
+header {
+    padding: {%pick "h5_hpad" "14px 24px" "12px 20px" "1em 1.5em" "16px 30px"%};
+    background-color: {%$hbg%};
+    border-bottom: 1px solid {%if eq $tone "light"%}{%$gl%}{%else%}{%$dark%}{%end%};
+{%- if eq (num "h5_hflex" 0 1) 1%}
+    display: flex;
+    align-items: center;{%end%}
+}
+
+.{%c "cls_brand"%} {
+    font-size: {%pick "brand_size" "1.4em" "1.5em" "22px" "1.3em"%};
+    font-weight: 700;
+    color: {%$hfg%};
+}
+{%- if eq $lg "split"%}
+
+.{%c "cls_brand"%} span {
+    font-weight: 400;
+}
+{%- else if eq $lg "mark"%}
+
+.{%c "cls_brand"%} svg {
+    vertical-align: {%pick "svg_va" "middle" "-6px" "text-bottom"%};
+}
+{%- end%}
+
+.{%c "cls_nav"%} {
+    display: inline-block;
+    margin-left: {%pick "h5_navml" "32px" "2em" "40px" "24px"%};
+}
+
+.{%c "cls_nav"%} a {
+    margin-right: {%pick "h5_navmr" "18px" "1em" "20px" "14px"%};
+    color: {%$hfg%};
+}
+
+.{%c "cls_nav"%} .{%c "cls_active"%} {
+{%- if eq (num "h5_active" 0 1) 0%}
+    font-weight: 700;{%else%}
+    border-bottom: 2px solid {%if eq $tone "accent"%}{%$wh%}{%else%}{%$acc%}{%end%};{%end%}
+}
+
+.{%c "cls_login"%} {
+    float: right;
+    color: {%$hfg%};
+    font-weight: 600;
+}
+
+main {
+    max-width: {%$w%};
+    margin: {%$s3%} auto;
+    padding: 0 {%pick "h5_mainpad" "24px" "20px" "1.5em" "15px"%};
+}
+
+footer {
+    max-width: {%$w%};
+    margin: {%pick "h5_footm" "48px auto 24px" "3em auto 1.5em" "40px auto 20px"%};
+    padding: 0 {%pick "h5_mainpad" "24px" "20px" "1.5em" "15px"%};
+    color: {%$gm%};
+    font-size: {%pick "foot_size" "0.9em" "13px" ".85em" "12px"%};
+}
+
+footer a {
+    color: {%$gm%};
+}
+
+.{%c "cls_legal"%} {
+    font-size: {%pick "legal_size" "0.85em" ".9em" "11px" "0.8em"%};
+}
+{%- else if eq $m "xhtml"%}
+
+#{%template "x_page"%} {
+    width: {%$w%};
+    margin: 0 auto;
+    background: {%$wh%};
+}
+
+#{%template "x_header"%} {
+    position: relative;
+    height: {%pick "x_hh" "72px" "80px" "68px" "90px"%};
+    padding: 0 20px;
+    background: {%$hbg%};
+}
+
+#{%template "x_logo"%} {
+    float: left;
+    padding-top: {%pick "x_lpt" "22px" "24px" "20px" "28px"%};
+    font-size: {%pick "x_lfs" "22px" "24px" "20px" "1.6em"%};
+    font-weight: bold;
+}
+
+#{%template "x_logo"%} a {
+    color: {%$hfg%};
+    text-decoration: none;
+}
+{%- if eq $lg "split"%}
+
+#{%template "x_logo"%} span {
+    color: {%if eq $tone "accent"%}{%$wh%}{%else%}{%$acc%}{%end%};
+}
+{%- end%}
+
+.{%c "cls_login"%} {
+    position: absolute;
+    top: 6px;
+    right: 20px;
+    font-size: 11px;
+}
+
+.{%c "cls_login"%} a {
+    color: {%$hfg%};
+}
+
+#{%template "x_menu"%} {
+    float: right;
+    margin: 0;
+    padding: {%pick "x_mpt" "26px 0 0" "30px 0 0" "28px 0 0"%};
+    list-style: none;
+}
+
+#{%template "x_menu"%} li {
+    display: inline;
+    margin-left: {%pick "x_mli" "14px" "12px" "18px" "10px"%};
+}
+
+#{%template "x_menu"%} a {
+    color: {%$hfg%};
+}
+
+#{%template "x_menu"%} .{%c "cls_active"%} a {
+    border-bottom: 2px solid {%if eq $tone "accent"%}{%$wh%}{%else%}{%$acc%}{%end%};
+}
+
+#{%template "x_content"%} {
+    clear: both;
+    padding: {%pick "x_cpad" "24px 20px" "20px" "25px 20px 30px"%};
+    min-height: {%pick "x_cmin" "360px" "400px" "300px"%};
+}
+
+#{%template "x_footer"%} {
+    padding: 12px 20px;
+    border-top: 1px solid {%$gl%};
+    color: {%$gm%};
+    font-size: {%pick "x_ffs" "11px" "12px" "0.8em"%};
+}
+
+#{%template "x_footer"%} a {
+    color: {%$gm%};
+}
+
+.{%c "cls_legal"%} {
+    color: {%pick "x_legal" "#999" "#999999" "#aaa" "#8a8a8a"%};
+}
+{%- else if eq $m "utility"%}
+
+.{%c "cls_wrap"%} {
+    max-width: {%$w%};
+    margin: 0 auto;
+    padding: 0 {%pick "u_wpad" "20px" "15px" "24px" "1.25em"%};
+}
+
+.{%c "cls_topbar"%} {
+    padding: {%pick "u_tpad" "6px 0" "5px 0" "8px 0" ".4em 0"%};
+    background-color: {%$dark%};
+    color: {%pick "u_tcol" "#ddd" "#ccc" "#e0e0e0" "#d5d5d5"%};
+    font-size: {%pick "u_tfs" "0.85em" "13px" "12px" ".8em"%};
+}
+
+.{%c "cls_topbar"%} .{%c "cls_wrap"%} {
+    display: flex;
+    justify-content: space-between;
+}
+
+.{%c "cls_topbar"%} a {
+    color: {%$wh%};
+}
+
+.{%c "cls_login"%} {
+    font-weight: 700;
+}
+
+header {
+    padding: {%pick "u_hpad" "16px 0" "20px 0" "14px 0" "1em 0"%};
+    background-color: {%if eq $tone "dark"%}{%$wh%}{%else%}{%$hbg%}{%end%};
+    border-bottom: 1px solid {%$gl%};
+}
+
+header .{%c "cls_wrap"%} {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+}
+
+.{%c "cls_brand"%} {
+    font-size: {%pick "brand_size" "1.4em" "1.5em" "22px" "1.3em"%};
+    font-weight: 700;
+    color: {%if eq $tone "dark"%}{%$dark%}{%else%}{%$hfg%}{%end%};
+}
+{%- if eq $lg "split"%}
+
+.{%c "cls_brand"%} span {
+    color: {%if eq $tone "accent"%}{%$wh%}{%else%}{%$acc%}{%end%};
+}
+{%- else if eq $lg "mark"%}
+
+.{%c "cls_brand"%} svg {
+    vertical-align: {%pick "svg_va" "middle" "-6px" "text-bottom"%};
+    color: {%if eq $tone "accent"%}{%$wh%}{%else%}{%$acc%}{%end%};
+}
+{%- end%}
+
+.{%c "cls_nav"%} {
+    display: flex;
+    margin: 0;
+    padding: 0;
+    list-style: none;
+}
+
+.{%c "cls_nav"%} li {
+    margin-left: {%pick "u_nli" "24px" "20px" "1.5em" "28px"%};
+}
+
+.{%c "cls_nav"%} a {
+    color: {%if eq $tone "dark"%}{%$text%}{%else%}{%$hfg%}{%end%};
+    font-weight: 600;
+}
+
+.{%c "cls_nav"%} .{%c "cls_active"%} {
+    color: {%if eq $tone "accent"%}{%$wh%}{%else%}{%$acc%}{%end%};{%if eq $tone "accent"%}
+    text-decoration: underline;{%end%}
+}
+
+.{%template "cls_pagehead"%} {
+    padding: {%pick "u_phpad" "28px 0" "24px 0" "2em 0" "36px 0"%};
+    background-color: {%$tint%};
+}
+
+.{%template "cls_pagehead"%} h1 {
+    margin: 0;
+}
+
+main {
+    padding-top: {%pick "u_mpt" "24px" "30px" "2em"%};
+    padding-bottom: {%pick "u_mpb" "40px" "48px" "3em"%};
+}
+
+footer {
+    padding: {%pick "u_fpad" "32px 0" "40px 0" "2.5em 0" "30px 0 20px"%};
+    background-color: {%$dark%};
+    color: {%pick "u_fcol" "#bbb" "#b5b5b5" "#c8c8c8" "#aaa"%};
+    font-size: {%pick "foot_size" "0.9em" "13px" ".85em" "12px"%};
+}
+
+footer a {
+    color: {%$wh%};
+}
+
+footer h4 {
+    margin: 0 0 {%$s1%};
+    color: {%$wh%};
+}
+
+.{%template "cls_footcols"%} {
+    display: flex;
+    flex-wrap: wrap;
+}
+
+.{%c "cls_col"%} {
+    flex: 1 1 {%pick "u_colw" "180px" "200px" "160px" "12em"%};
+    margin-bottom: {%$s2%};
+}
+
+.{%c "cls_col"%} ul {
+    margin: 0;
+    padding: 0;
+    list-style: none;
+}
+
+.{%c "cls_legal"%} {
+    font-size: {%pick "legal_size" "0.85em" ".9em" "11px" "0.8em"%};
+    color: {%pick "u_legal" "#999" "#8c8c8c" "#a0a0a0"%};
+}
+{%- else%}
+
+.{%template "cls_navbar"%} {
+    margin-bottom: {%pick "n_nbmb" "20px" "24px" "30px"%};
+    background-color: {%$hbg%};
+    border-bottom: 1px solid {%if eq $tone "light"%}{%$gl%}{%else%}{%$dark%}{%end%};
+}
+
+.{%template "cls_navbar"%} .{%c "cls_wrap"%} {
+    overflow: hidden;{%if $vh%}
+    *zoom: 1;{%end%}
+}
+
+.{%c "cls_wrap"%} {
+    max-width: {%$w%};
+    margin-right: auto;
+    margin-left: auto;
+    padding-right: {%pick "n_wpad" "15px" "15px" "20px" "12px"%};
+    padding-left: {%pick "n_wpad" "15px" "15px" "20px" "12px"%};
+}
+
+.{%c "cls_brand"%} {
+    float: left;
+    padding: 15px 0;
+    font-size: {%pick "n_bfs" "18px" "20px" "1.3em"%};
+    line-height: 20px;
+    color: {%$hfg%};
+}
+{%- if eq $lg "split"%}
+
+.{%c "cls_brand"%} span {
+    opacity: .75;{%if $vh%}
+    filter: alpha(opacity=75);{%end%}
+}
+{%- else if eq $lg "mark"%}
+
+.{%c "cls_brand"%} svg {
+    vertical-align: {%pick "svg_va" "middle" "-6px" "text-bottom"%};
+}
+{%- end%}
+
+.{%c "cls_nav"%} {
+    float: right;
+    margin: 0;
+    padding: 0;
+    list-style: none;
+}
+
+.{%c "cls_nav"%} li {
+    float: left;
+}
+
+.{%c "cls_nav"%} li a {
+    display: block;
+    padding: 15px {%pick "n_lipad" "15px" "12px" "18px" "10px"%};
+    line-height: 20px;
+    color: {%$hfg%};
+}
+
+.{%c "cls_nav"%} .{%c "cls_active"%} a {
+    background-color: {%if eq $tone "light"%}{%$gl%}{%else%}rgba(0, 0, 0, .2){%end%};
+}
+
+.{%c "cls_login"%} {
+    float: right;
+    margin: 15px 0 0 {%pick "n_lipad" "15px" "12px" "18px" "10px"%};
+    line-height: 20px;
+    color: {%$hfg%};
+    font-weight: bold;
+}
+
+.{%template "cls_body"%} {
+    padding-bottom: 20px;
+    background: {%$wh%};
+}
+
+.{%template "cls_cols"%} {
+    overflow: hidden;{%if $vh%}
+    *zoom: 1;{%end%}
+}
+
+.{%template "cls_maincol"%} {
+    float: left;
+    width: {%pick "n_mainw" "68%" "70%" "66%" "65%"%};
+}
+
+.{%c "cls_sidebar"%} {
+    float: right;
+    width: {%pick "n_sidew" "28%" "26%" "30%" "31%"%};
+}
+
+.{%c "cls_sidebar"%} ul {
+    margin: 0 0 20px;
+    padding: 0;
+    list-style: none;
+    border-top: 1px solid {%$gl%};
+}
+
+.{%c "cls_sidebar"%} li a {
+    display: block;
+    padding: 8px 0;
+    border-bottom: 1px solid {%$gl%};
+}
+
+.{%template "cls_sidebox"%} {
+    padding: 12px 15px;
+    background-color: {%$tint%};{%template "css_radius" $r%}
+}
+
+.{%template "cls_sidebox"%} h4 {
+    margin-top: 0;
+}
+
+footer {
+    color: {%$gm%};
+    font-size: {%pick "n_ffs" "12px" "13px" "0.85em"%};
+}
+
+.{%c "cls_legal"%} {
+    color: {%pick "n_legal" "#999" "#999999" "#aaa"%};
+}
+{%- end%}
+{%- else if eq $sec "home"%}
+{%- template "css_cmt" (pick "cmt_home" "Home page" "Homepage" "Front page" "Landing")%}
+{%- /* the XHTML master's pages have buttons only in the home page's band */%}
+{%- if or (ne $m "xhtml") (eq (c "home_band") "yes") (and $hm (eq $ml "cta"))%}
+{%- if eq (num "po_btn" 1 2) 1%}
+
+.{%c "cls_btn"%} {
+    display: inline-block;
+    padding: {%pick "btn_pad" "10px 22px" "8px 18px" "12px 26px" "9px 20px" ".75em 1.5em"%};
+    background-color: {%$acc%};
+    border: 1px solid {%$acc%};{%template "css_radius" $r%}
+    color: {%$wh%};
+    font-weight: 600;
+    text-decoration: none;
+}
+{%- else%}
+
+.{%c "cls_btn"%} {
+    background: {%$acc%};
+    border: 0;{%template "css_radius" $r%}
+    color: {%$wh%} !important;
+    display: inline-block;
+    font-weight: bold;
+    padding: {%pick "btn_pad" "10px 22px" "8px 18px" "12px 26px" "9px 20px" ".75em 1.5em"%};
+}
+{%- end%}
+
+.{%c "cls_btn"%}:hover {
+    background-color: {%$dark%};
+{%- if eq (num "po_btn" 1 2) 1%}
+    border-color: {%$dark%};{%end%}
+    text-decoration: none;
+}
+{%- end%}
+{%- if eq $m "utility"%}
+
+.{%c "cls_btn2"%} {
+    background{%if eq (num "po_btn" 1 2) 1%}-color{%end%}: transparent;
+    color: {%if eq $m "utility"%}{%$wh%}{%else%}{%$acc%}{%end%}{%if eq (num "po_btn" 1 2) 2%} !important{%end%};
+    border: {%if eq (num "po_btn" 1 2) 2%}2px solid currentColor{%else%}1px solid currentColor{%end%};
+}
+{%- end%}
+{%- if or (eq $m "utility") (eq $m "navbar") (eq $m "xhtml")%}
+
+.{%c "cls_hero"%} {
+{%- if eq $m "utility"%}
+    padding: {%pick "hero_pad" "64px 0" "80px 0" "56px 0" "4em 0"%};
+    background-color: {%$dark%};
+    color: {%$wh%};
+{%- else if eq $m "navbar"%}
+    margin-bottom: 30px;
+    padding: {%pick "hero_padn" "48px 60px" "40px 48px" "3em 4em"%};
+    background-color: {%$tint%};{%template "css_radius" $r%}
+{%- else%}
+    padding: {%pick "hero_pad5" "24px 0" "2em 0" "30px 0 20px"%};
+    border-bottom: 1px solid {%$gl%};
+{%- end%}
+}
+
+.{%c "cls_hero"%} h1 {
+    font-size: {%pick "hero_size" "2.6em" "2.4em" "36px" "2.8em" "40px"%};
+{%- if eq $m "utility"%}
+    color: {%$wh%};
+{%- end%}
+{%- if eq (num "hero_ls" 0 2) 1%}
+    letter-spacing: -0.5px;
+{%- end%}
+}
+{%- end%}
+{%- if or (eq $m "utility") (eq $m "navbar") (and $hm (eq $ml "lead"))%}
+
+.{%c "cls_lead"%} {
+    font-size: {%pick "lead_size" "1.25em" "1.2em" "18px" "1.3em"%};
+    font-weight: {%pick "lead_w" "300" "normal" "400"%};
+}
+{%- end%}
+{%- /* the features in the one markup the home page uses (feat_markup): items, or terms and descriptions */%}
+{%- $fm := c "feat_markup"%}{%- $fi := print "." (c "cls_feature")%}{%if eq $fm "list"%}{%$fi = print "." (c "cls_features") " li"%}{%end%}
+{%- if eq $fm "dl"%}
+
+.{%c "cls_features"%} {
+    margin: {%$s2%} 0 {%$s3%};
+}
+
+.{%c "cls_features"%} dt {
+    font-weight: 700;
+    color: {%$dark%};
+}
+
+.{%c "cls_features"%} dd {
+    margin: 0 0 {%$s2%};
+}
+{%- else if eq (num "css_feat" 1 2) 1%}
+
+.{%c "cls_features"%} {
+    display: flex;
+    flex-wrap: wrap;
+    margin: {%$s3%} -{%pick "feat_gut" "12px" "10px" "15px"%};{%if eq $fm "list"%}
+    padding: 0;
+    list-style: none;{%end%}
+}
+{%- if eq $fm "section"%}
+
+.{%c "cls_features"%} > h2 {
+    flex: 0 0 100%;
+    margin: 0 {%pick "feat_gut" "12px" "10px" "15px"%} {%$s2%};
+}
+{%- end%}
+
+{%$fi%} {
+    flex: 1 1 {%pick "feat_min" "220px" "200px" "240px" "260px"%};
+    margin: 0 {%pick "feat_gut" "12px" "10px" "15px"%} {%$s3%};
+}
+{%- else%}
+
+.{%c "cls_features"%} {
+    overflow: hidden;
+    margin: {%$s2%} 0 {%$s3%};{%if eq $fm "list"%}
+    padding: 0;
+    list-style: none;{%end%}
+}
+
+{%$fi%} {
+    float: left;
+    box-sizing: border-box;
+    width: {%if eq (c "feat_count") "4"%}25%{%else%}33.33%{%end%};
+    padding-right: {%pick "feat_pr" "20px" "2%" "1.5em"%};
+}
+{%- end%}
+{%- if ne $fm "dl"%}
+
+{%if eq $fm "cols"%}.{%c "cls_feature"%} h2{%else%}.{%c "cls_features"%} h3{%end%} {
+    font-size: {%pick "feat_h" "1.2em" "1.15em" "18px" "1.1em"%};
+}
+{%- end%}
+{%- if or (eq (c "home_steps") "yes") (eq $stale "steps")%}
+
+.{%c "cls_steps"%} {
+    padding-left: {%pick "steps_pl" "1.4em" "20px" "1.5em" "24px" "2em"%};
+}
+
+.{%c "cls_steps"%} li {
+    margin-bottom: {%$s1%};
+}
+{%- end%}
+{%- if or (eq (c "home_stats") "yes") (eq $stale "stats")%}
+
+.{%c "cls_stats"%} {
+    display: flex;
+    justify-content: space-around;
+    margin: {%$s3%} 0;
+    padding: {%$s2%} 0;
+    list-style: none;
+    background-color: {%$tint%};
+    text-align: center;
+}
+
+.{%c "cls_stats"%} strong {
+    display: block;
+    font-size: {%pick "stat_size" "2em" "32px" "2.2em" "1.8em"%};
+    color: {%$acc%};
+}
+{%- end%}
+{%- if or (eq (c "home_quote") "few") (and (eq $stale "quotes") (eq (c "home_quote") "no"))%}
+
+.{%c "cls_quotes"%} {
+    display: flex;
+    gap: {%$s2%};
+}
+{%- end%}
+{%- if or (ne (c "home_quote") "no") (eq $stale "quotes")%}
+
+.{%c "cls_quote"%} {
+    margin: {%$s3%} 0;
+    padding: {%$s2%} {%pick "quote_pr" "24px" "20px" "1.5em"%};
+    border-left: {%pick "quote_bl" "4px" "3px" "5px"%} solid {%$acc%};
+    background-color: {%$tint%};
+{%- if eq (num "quote_it" 0 1) 1%}
+    font-style: italic;{%end%}
+}
+
+.{%c "cls_quote"%} cite {
+    display: block;
+    margin-top: {%$s1%};
+    font-style: normal;
+    font-size: 0.9em;
+}
+{%- end%}
+{%- if or (eq (c "home_band") "yes") (and $hm (eq $ml "cta"))%}
+
+.{%c "cls_band"%} {
+    margin: {%pick "band_m" "40px 0" "48px 0" "3em 0" "2.5em 0"%};
+    padding: {%pick "band_p" "32px" "30px 40px" "2em" "40px"%};
+    background-color: {%$acc%};{%template "css_radius" $r%}
+    color: {%$wh%};
+    text-align: center;
+}
+
+.{%c "cls_band"%} h2 {
+    color: {%$wh%};
+}
+
+.{%c "cls_band"%} .{%c "cls_btn"%} {
+    background-color: {%$wh%};
+    color: {%$acc%}{%if eq (num "po_btn" 1 2) 2%} !important{%end%};
+}
+{%- end%}
+{%- else if eq $sec "forms"%}
+{%- template "css_cmt" (pick "cmt_forms" "Forms" "Form elements" "Track and upload" "Forms and fields")%}
+{%- if ne $m "xhtml"%}{%/* the XHTML master's Track page lays its field out in a table */%}
+
+.{%c "cls_row"%} {
+    margin-bottom: {%$s1%};
+}
+
+.{%c "cls_row"%} label {
+    display: block;
+    margin-bottom: {%pick "lbl_mb" "4px" "5px" ".25em" "3px"%};
+    font-weight: {%pick "lbl_w" "600" "bold" "600"%};
+}
+{%- end%}
+
+.{%c "cls_hint"%} {
+    color: {%$gm%};
+    font-size: {%pick "hint_size" "0.9em" "12px" ".85em" "13px"%};
+}
+
+.{%c "cls_page"%} {
+    max-width: {%pick "page_max" "640px" "600px" "680px" "36em"%};
+    margin: {%if eq $m "html5"%}{%pick "page_m5" "40px auto" "2em auto" "30px 0"%}{%else%}0 0 {%$s3%}{%end%};
+    padding: {%pick "page_pad" "24px" "20px" "1.5em" "20px 24px"%};
+    background-color: {%$wh%};
+    border: 1px solid {%$gl%};{%template "css_radius" $r%}
+}
+
+.{%c "cls_page"%} input {
+    margin-bottom: {%$s1%};
+}
+{%- else if eq $sec "pages"%}
+{%- template "css_cmt" (pick "cmt_pages" "Content pages" "Content" "Inner pages" "Pages")%}
+{%- $tw := pick "th_weight" "600" "bold" "700" "600"%}
+
+.{%c "cls_table"%} {
+    border-collapse: collapse;
+    margin-top: {%$s2%};
+{%- if eq (num "tbl_w" 0 1) 1%}
+    width: 100%;{%end%}
+}
+
+.{%c "cls_table"%} th, .{%c "cls_table"%} td {
+    padding: {%pick "td_pad" "6px 12px" "8px 10px" ".5em .75em" "6px 10px"%};
+    border-bottom: 1px solid {%$gl%};
+    text-align: left;
+}
+{%- if eq (num "tbl_th" 0 1) 1%}
+
+.{%c "cls_table"%} th {
+    background-color: {%$tint%};
+}
+{%- end%}
+{%- if or (ne (c "pg_pricing") "no") (ne (c "pg_cookies") "no")%}
+{%- if eq (num "ctbl" 1 2) 1%}
+
+.{%c "cls_ctable"%} {
+    width: 100%;
+    margin: {%$s2%} 0;
+    border-collapse: collapse;
+}
+
+.{%c "cls_ctable"%} th,
+.{%c "cls_ctable"%} td {
+    padding: {%pick "ctd_pad" "8px" "6px 10px" ".5em" "10px 8px"%};
+    border: 1px solid {%$gl%};
+    vertical-align: top;
+}
+
+.{%c "cls_ctable"%} th {
+    background: {%$tint%};
+    text-align: left;
+}
+{%- else%}
+
+.{%c "cls_ctable"%} {
+    border-spacing: 0;
+    margin-bottom: {%$s3%};
+    max-width: {%pick "ctbl_max" "720px" "100%" "46em"%};
+}
+
+.{%c "cls_ctable"%} td, .{%c "cls_ctable"%} th {
+    border-bottom: 1px solid {%$gb%};
+    padding: {%$s1%} {%$s2%} {%$s1%} 0;
+}
+
+.{%c "cls_ctable"%} th {
+    color: {%$dark%};
+    font-weight: {%$tw%};
+    text-align: left;
+}
+{%- end%}
+{%- end%}
+{%- if ne (c "pg_help") "no"%}
+{%- $fq := pick "faq_markup" "h3" "details" "h3" "strong"%}{%if eq $m "xhtml"%}{%$fq = "dl"%}{%end%}
+{%- $fs := pick "faq_size" "1.05em" "1.1em" "16px" "1em"%}
+
+.{%c "cls_faq"%} {
+    margin: {%$s2%} 0;
+}
+{%- if eq $fq "h3"%}
+
+.{%c "cls_faq"%} h3 {
+    margin: {%$s3%} 0 {%pick "faq_hm" "4px" "6px" ".25em" "0"%};
+    font-size: {%$fs%};
+}
+{%- else if eq $fq "details"%}
+
+.{%c "cls_faq"%} details {
+    padding: {%$s1%} 0;
+    border-bottom: 1px solid {%$gl%};
+}
+
+.{%c "cls_faq"%} summary {
+    cursor: pointer;
+    font-weight: {%$tw%};
+{%- if eq (num "faq_sc" 0 1) 1%}
+    color: {%$dark%};{%end%}
+}
+{%- else if eq $fq "dl"%}
+
+.{%c "cls_faq"%} dt {
+    font-weight: {%if eq $tw "600"%}bold{%else%}{%$tw%}{%end%};
+    margin-top: {%$s2%};
+}
+
+.{%c "cls_faq"%} dd {
+    margin: {%pick "faq_ddm" "4px 0 0" "0" ".25em 0 0 1em"%};
+}
+{%- else%}
+
+.{%c "cls_faq"%} strong {
+    color: {%$dark%};
+    font-size: {%$fs%};
+}
+{%- end%}
+{%- end%}
+{%- if ne (c "pg_contact") "no"%}
+{%- $cq := pick "contact_markup" "dl" "p" "address" "table"%}
+{%- if eq $cq "dl"%}
+
+.{%c "cls_contact"%} {
+    overflow: hidden;
+}
+
+.{%c "cls_contact"%} dt {
+    float: left;
+    clear: left;
+    width: {%pick "cdt_w" "140px" "9em" "160px"%};
+    font-weight: {%$tw%};
+}
+
+.{%c "cls_contact"%} dd {
+    margin: 0 0 {%$s1%} {%pick "cdt_w" "140px" "9em" "160px"%};
+}
+{%- else if eq $cq "table"%}
+
+.{%c "cls_contact"%} th {
+    padding: 0 {%$s2%} {%$s1%} 0;
+    text-align: left;
+    vertical-align: top;
+}
+
+.{%c "cls_contact"%} td {
+    padding-bottom: {%$s1%};
+}
+{%- else if eq $cq "address"%}
+
+.{%c "cls_contact"%} {
+    font-style: normal;
+    line-height: {%pick "addr_lh" "1.7" "1.8" "1.6"%};
+{%- if eq (num "addr_box" 0 1) 1%}
+    padding: {%$s2%};
+    background: {%$tint%};{%end%}
+}
+{%- else%}
+
+.{%c "cls_contact"%} p {
+    margin-bottom: {%$s2%};
+}
+{%- end%}
+{%- end%}
+{%- if eq $ll "nested"%}
+
+.{%c "cls_subnav"%} {{%if ne $m "navbar"%}
+    float: right;
+    width: {%pick "subnav_w" "220px" "240px" "200px" "25%"%};
+    margin: 0 0 {%$s2%} {%$s3%};{%else%}
+    margin: 0 0 {%$s2%};{%end%}
+    padding: {%$s1%} {%$s2%};
+    background-color: {%$tint%};
+}
+
+.{%c "cls_subnav"%} h4 {
+    margin: 0 0 {%$s1%};
+}
+
+.{%c "cls_subnav"%} ul {
+    margin: 0;
+    padding: 0;
+    list-style: none;
+}
+
+.{%c "cls_subnav"%} li {
+    padding: {%pick "subnav_li" "4px 0" "3px 0" ".25em 0"%};
+}
+
+.{%c "cls_doc"%} {
+    overflow: hidden;
+}
+{%- end%}
+{%- if ne $ll "plain"%}
+
+.{%c "cls_updated"%} {
+    color: {%$gm%};
+    font-size: {%pick "upd_size" "0.9em" "13px" ".85em"%};{%if eq (num "upd_it" 0 1) 1%}
+    font-style: italic;{%end%}
+}
+{%- end%}
+{%- if and $hm (eq $ml "crumbs")%}
+
+.{%c "cls_crumbs"%} {
+    margin: 0 0 {%$s2%};
+    color: {%$gm%};
+    font-size: {%pick "crumb_size" "0.85em" "12px" ".9em"%};
+}
+{%- end%}
+{%- if and (ne (c "pg_help") "no") (eq (c "help_box") "yes") (ne $m "navbar")%}
+
+.{%template "cls_sidebox"%} {
+    margin: {%$s3%} 0 {%$s2%};
+    padding: {%$s1%} {%$s2%};
+    background-color: {%$tint%};{%template "css_radius" $r%}
+}
+
+.{%template "cls_sidebox"%} h4 {
+    margin-top: 0;
+}
+{%- end%}
+{%- else if eq $sec "msgs"%}
+{%- template "css_cmt" (pick "cmt_msgs" "Messages" "Alerts" "Notifications" "Errors")%}
+{%- $eb := fields (pick "err_cls" "alert alert-danger" "error-box" "callout callout-error" "notice notice-error")%}
+
+.{%index $eb 0%} {
+    margin-top: {%$s2%};
+    padding: {%pick "err_pad" "10px 14px" "12px 16px" ".75em 1em" "8px 12px"%};
+{%- if eq (len $eb) 1%}
+    color: {%template "css_err_fg"%};
+    background-color: {%template "css_err_bg"%};
+    border: 1px solid {%template "css_err_bd"%};{%end%}{%template "css_radius" $r%}
+}
+{%- if eq (len $eb) 2%}
+
+.{%index $eb 1%} {
+    color: {%template "css_err_fg"%};
+    background-color: {%template "css_err_bg"%};
+    border: 1px solid {%template "css_err_bd"%};
+}
+{%- end%}
+
+.{%template "msg_err"%} {
+    color: {%template "css_field_err"%};
+{%- if eq (num "msg_w" 0 1) 1%}
+    font-weight: bold;{%end%}
+}
+
+.{%template "msg_ok"%} {
+    color: {%template "css_ok"%};
+}
+{%- else if eq $sec "js"%}
+{%- $tg := and (eq (c "nav_toggle") "yes") (ne (c "script_path") "none") (ne $m "xhtml")%}{%$ck := and (eq (c "cookie_banner") "yes") (ne (c "script_path") "none")%}
+{%- /* the heading names what follows: the menu toggle, the cookie notice, or both */%}
+{%- if and $tg $ck%}{%template "css_cmt" (pick "cmt_js" "Mobile menu and cookie notice" "Scripted elements" "JavaScript" "Menu, cookies")%}
+{%- else if $tg%}{%template "css_cmt" (pick "cmt_js" "Mobile menu" "Menu toggle" "JavaScript" "Responsive menu")%}
+{%- else if $ck%}{%template "css_cmt" (pick "cmt_js" "Cookie notice" "Cookie banner" "JavaScript" "Cookies")%}{%end%}
+{%- if $tg%}
+
+.{%c "cls_toggle"%} {
+    display: none;
+    background: transparent;
+    border: 1px solid currentColor;
+    color: {%if and (eq $m "utility") (eq $tone "dark")%}{%$dark%}{%else%}{%$hfg%}{%end%};
+}
+
+{%$mq%}{%$bp%}) {
+    .{%c "cls_toggle"%} {
+        display: inline-block;
+    }
+
+    #{%template "id_nav"%} {
+        display: none;
+    }
+
+    #{%template "id_nav"%}.{%pick "open_cls" "open" "is-open" "show" "expanded"%} {
+        display: block;
+    }
+}
+{%- end%}
+{%- if $ck%}
+{%- if eq (num "po_cookie" 1 2) 1%}
+
+.{%c "cls_notice"%} {
+    position: fixed;
+    right: 0;
+    bottom: 0;
+    left: 0;
+    padding: {%pick "ck_pad" "12px 20px" "1em" "15px 20px" "10px 16px"%};
+    background-color: {%$dark%};
+    color: {%$wh%};
+    font-size: {%pick "ck_fs" "0.9em" "14px" "13px"%};
+    z-index: {%pick "ck_z" "100" "1000" "999" "50" "9999"%};
+}
+{%- else%}
+
+.{%c "cls_notice"%} {
+    background: rgba(0, 0, 0, {%pick "ck_alpha" ".85" "0.8" ".9"%});
+    bottom: 0;
+    color: {%$wh%};
+    left: 0;
+    padding: {%pick "ck_pad" "12px 20px" "1em" "15px 20px" "10px 16px"%};
+    position: fixed;
+    text-align: center;
+    width: 100%;
+    z-index: {%pick "ck_z" "100" "1000" "999" "50" "9999"%};
+}
+{%- end%}
+
+.{%c "cls_notice"%} p {
+    display: inline;
+    margin: 0 {%$s2%} 0 0;
+}
+{%- if ne (c "pg_cookies") "no"%}
+
+.{%c "cls_notice"%} a {
+    color: {%$wh%};
+    text-decoration: underline;
+}
+{%- end%}
+{%- end%}
+{%- else if eq $sec "print"%}
+{%- if eq (num "css_print" 0 2) 1%}
+
+@media print {
+    header, footer, nav{%if eq $m "utility"%}, .{%c "cls_topbar"%}{%end%} {
+        display: none;
+    }
+}
+{%- end%}
+{%- end%}
+{%- end%}

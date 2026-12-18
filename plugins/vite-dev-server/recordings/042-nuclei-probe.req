@@ -1,0 +1,6 @@
+GET /@id/__vite-browser-external:labrea-nuclei-31kq%60 HTTP/1.1
+Host: 127.0.0.1:5173
+Accept: */*
+User-Agent: Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36
+Connection: close
+

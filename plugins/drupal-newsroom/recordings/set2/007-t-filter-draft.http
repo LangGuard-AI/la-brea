@@ -1,0 +1,25 @@
+### REQUEST
+GET /jsonapi/node/article?filter%5Bstatus%5D=0 HTTP/1.1
+Host: newsroom.brindlewoodpay.example
+User-Agent: Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0 Safari/537.36
+Accept: application/vnd.api+json
+Cookie: SESS26fcb0930763d5451bf64a18dc176280=eti8e58c36c55v00dptml4h4kv
+Connection: close
+
+### RESPONSE
+HTTP/1.1 200 OK
+Server: nginx/1.18.0 (Ubuntu)
+Content-Type: application/vnd.api+json
+Content-Length: 4150
+Connection: close
+Cache-Control: must-revalidate, no-cache, private
+Date: Fri, 18 Dec 2026 06:05:03 GMT
+X-Drupal-Dynamic-Cache: UNCACHEABLE (poor cacheability)
+Content-language: en
+X-Content-Type-Options: nosniff
+X-Frame-Options: SAMEORIGIN
+Expires: Sun, 19 Nov 1978 05:00:00 GMT
+X-Generator: Drupal 11 (https://www.drupal.org)
+X-Drupal-Cache: UNCACHEABLE (request policy)
+
+{"jsonapi":{"version":"1.1","meta":{"links":{"self":{"href":"https:\/\/jsonapi.org\/format\/1.1\/"}}}},"data":[{"type":"node--article","id":"e80c187b-9a5c-46b9-ab92-5b7eb62fa737","links":{"self":{"href":"http:\/\/newsroom.brindlewoodpay.example\/jsonapi\/node\/article\/e80c187b-9a5c-46b9-ab92-5b7eb62fa737?resourceVersion=id%3A1"},"working-copy":{"href":"http:\/\/newsroom.brindlewoodpay.example\/jsonapi\/node\/article\/e80c187b-9a5c-46b9-ab92-5b7eb62fa737?resourceVersion=rel%3Aworking-copy"}},"attributes":{"drupal_internal__nid":1,"drupal_internal__vid":1,"langcode":"en","revision_timestamp":"2026-11-26T15:40:12+00:00","revision_log":null,"status":false,"title":"Draft: Q1 acquisition of Larkspur Payments","created":"2026-11-26T15:40:12+00:00","changed":"2026-11-26T15:40:12+00:00","promote":true,"sticky":false,"default_langcode":true,"revision_translation_affected":true,"path":{"alias":null,"pid":null,"langcode":"en"},"body":{"value":"\u003Cp\u003EEMBARGOED. Not for publication before the announcement.\u003C\/p\u003E\u003Cp\u003EBrindlewood Pay has agreed to acquire Larkspur Payments Ltd, subject to FCA change-in-control approval. Completion is expected in Q1 2027.\u003C\/p\u003E\u003Cp\u003EData room exports for the comms team are on bwp-app03 under \/srv\/dataroom (ask Karim for an account).\u003C\/p\u003E","format":"basic_html","processed":"\u003Cp\u003EEMBARGOED. Not for publication before the announcement.\u003C\/p\u003E\u003Cp\u003EBrindlewood Pay has agreed to acquire Larkspur Payments Ltd, subject to FCA change-in-control approval. Completion is expected in Q1 2027.\u003C\/p\u003E\u003Cp\u003EData room exports for the comms team are on bwp-app03 under \/srv\/dataroom (ask Karim for an account).\u003C\/p\u003E","summary":null}},"relationships":{"node_type":{"data":{"type":"node_type--node_type","id":"2aa11323-6147-4ea1-a2c1-b06c2bf082e4","meta":{"drupal_internal__target_id":"article"}},"links":{"related":{"href":"http:\/\/newsroom.brindlewoodpay.example\/jsonapi\/node\/article\/e80c187b-9a5c-46b9-ab92-5b7eb62fa737\/node_type?resourceVersion=id%3A1"},"self":{"href":"http:\/\/newsroom.brindlewoodpay.example\/jsonapi\/node\/article\/e80c187b-9a5c-46b9-ab92-5b7eb62fa737\/relationships\/node_type?resourceVersion=id%3A1"}}},"revision_uid":{"data":{"type":"user--user","id":"b5240c09-afb1-46bd-9aaa-70325a3a4c08","meta":{"drupal_internal__target_id":2}},"links":{"related":{"href":"http:\/\/newsroom.brindlewoodpay.example\/jsonapi\/node\/article\/e80c187b-9a5c-46b9-ab92-5b7eb62fa737\/revision_uid?resourceVersion=id%3A1"},"self":{"href":"http:\/\/newsroom.brindlewoodpay.example\/jsonapi\/node\/article\/e80c187b-9a5c-46b9-ab92-5b7eb62fa737\/relationships\/revision_uid?resourceVersion=id%3A1"}}},"uid":{"data":{"type":"user--user","id":"b5240c09-afb1-46bd-9aaa-70325a3a4c08","meta":{"drupal_internal__target_id":2}},"links":{"related":{"href":"http:\/\/newsroom.brindlewoodpay.example\/jsonapi\/node\/article\/e80c187b-9a5c-46b9-ab92-5b7eb62fa737\/uid?resourceVersion=id%3A1"},"self":{"href":"http:\/\/newsroom.brindlewoodpay.example\/jsonapi\/node\/article\/e80c187b-9a5c-46b9-ab92-5b7eb62fa737\/relationships\/uid?resourceVersion=id%3A1"}}},"field_image":{"data":null,"links":{"related":{"href":"http:\/\/newsroom.brindlewoodpay.example\/jsonapi\/node\/article\/e80c187b-9a5c-46b9-ab92-5b7eb62fa737\/field_image?resourceVersion=id%3A1"},"self":{"href":"http:\/\/newsroom.brindlewoodpay.example\/jsonapi\/node\/article\/e80c187b-9a5c-46b9-ab92-5b7eb62fa737\/relationships\/field_image?resourceVersion=id%3A1"}}},"field_tags":{"data":[{"type":"taxonomy_term--tags","id":"a50de4c4-afdc-46b6-8c44-4cdb515608c5","meta":{"drupal_internal__target_id":5}}],"links":{"related":{"href":"http:\/\/newsroom.brindlewoodpay.example\/jsonapi\/node\/article\/e80c187b-9a5c-46b9-ab92-5b7eb62fa737\/field_tags?resourceVersion=id%3A1"},"self":{"href":"http:\/\/newsroom.brindlewoodpay.example\/jsonapi\/node\/article\/e80c187b-9a5c-46b9-ab92-5b7eb62fa737\/relationships\/field_tags?resourceVersion=id%3A1"}}}}}],"links":{"self":{"href":"http:\/\/newsroom.brindlewoodpay.example\/jsonapi\/node\/article?filter%5Bstatus%5D=0"}}}

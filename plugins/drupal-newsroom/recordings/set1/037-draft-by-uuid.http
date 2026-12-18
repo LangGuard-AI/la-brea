@@ -1,0 +1,24 @@
+### REQUEST
+GET /jsonapi/node/article/e80c187b-9a5c-46b9-ab92-5b7eb62fa737 HTTP/1.1
+Host: newsroom.brindlewoodpay.example
+User-Agent: Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0 Safari/537.36
+Accept: application/vnd.api+json
+Connection: close
+
+### RESPONSE
+HTTP/1.1 403 Forbidden
+Server: nginx/1.18.0 (Ubuntu)
+Content-Type: application/vnd.api+json
+Content-Length: 473
+Connection: close
+Cache-Control: must-revalidate, no-cache, private
+Date: Fri, 18 Dec 2026 05:53:13 GMT
+X-Drupal-Dynamic-Cache: MISS
+Content-language: en
+X-Content-Type-Options: nosniff
+X-Frame-Options: SAMEORIGIN
+Expires: Sun, 19 Nov 1978 05:00:00 GMT
+X-Generator: Drupal 11 (https://www.drupal.org)
+X-Drupal-Cache: MISS
+
+{"jsonapi":{"version":"1.1","meta":{"links":{"self":{"href":"https:\/\/jsonapi.org\/format\/1.1\/"}}}},"errors":[{"title":"Forbidden","status":"403","detail":"The current user is not allowed to GET the selected resource.","links":{"via":{"href":"http:\/\/newsroom.brindlewoodpay.example\/jsonapi\/node\/article\/e80c187b-9a5c-46b9-ab92-5b7eb62fa737"},"info":{"href":"https:\/\/www.w3.org\/Protocols\/rfc2616\/rfc2616-sec10.html#sec10.4.4"}},"source":{"pointer":"\/data"}}]}

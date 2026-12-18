@@ -1,0 +1,24 @@
+### REQUEST
+GET /jsonapi/node/article?sort=title&page%5Blimit%5D=1&page%5Boffset%5D=4 HTTP/1.1
+Host: newsroom.brindlewoodpay.example
+User-Agent: Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0 Safari/537.36
+Accept: application/vnd.api+json
+Connection: close
+
+### RESPONSE
+HTTP/1.1 200 OK
+Server: nginx/1.18.0 (Ubuntu)
+Content-Type: application/vnd.api+json
+Content-Length: 4098
+Connection: close
+Cache-Control: must-revalidate, no-cache, private
+Date: Fri, 18 Dec 2026 05:53:15 GMT
+X-Drupal-Dynamic-Cache: MISS
+Content-language: en
+X-Content-Type-Options: nosniff
+X-Frame-Options: SAMEORIGIN
+Expires: Sun, 19 Nov 1978 05:00:00 GMT
+X-Generator: Drupal 11 (https://www.drupal.org)
+X-Drupal-Cache: MISS
+
+{"jsonapi":{"version":"1.1","meta":{"links":{"self":{"href":"https:\/\/jsonapi.org\/format\/1.1\/"}}}},"data":[{"type":"node--article","id":"ef8fab89-e586-43ff-bfba-7ae6280cfa44","links":{"self":{"href":"http:\/\/newsroom.brindlewoodpay.example\/jsonapi\/node\/article\/ef8fab89-e586-43ff-bfba-7ae6280cfa44?resourceVersion=id%3A5"},"working-copy":{"href":"http:\/\/newsroom.brindlewoodpay.example\/jsonapi\/node\/article\/ef8fab89-e586-43ff-bfba-7ae6280cfa44?resourceVersion=rel%3Aworking-copy"}},"attributes":{"drupal_internal__nid":5,"drupal_internal__vid":5,"langcode":"en","revision_timestamp":"2026-02-10T11:15:00+00:00","status":true,"title":"Webhooks v2: signed events and retries","created":"2026-02-10T11:15:00+00:00","changed":"2026-02-10T11:15:00+00:00","promote":true,"sticky":false,"default_langcode":true,"revision_translation_affected":true,"path":{"alias":null,"pid":null,"langcode":"en"},"body":{"value":"\u003Cp\u003EWebhooks v2 signs every event with HMAC-SHA256 and retries failed deliveries with exponential backoff for up to 72 hours.\u003C\/p\u003E","format":"basic_html","processed":"\u003Cp\u003EWebhooks v2 signs every event with HMAC-SHA256 and retries failed deliveries with exponential backoff for up to 72 hours.\u003C\/p\u003E","summary":null}},"relationships":{"node_type":{"data":{"type":"node_type--node_type","id":"2aa11323-6147-4ea1-a2c1-b06c2bf082e4","meta":{"drupal_internal__target_id":"article"}},"links":{"related":{"href":"http:\/\/newsroom.brindlewoodpay.example\/jsonapi\/node\/article\/ef8fab89-e586-43ff-bfba-7ae6280cfa44\/node_type?resourceVersion=id%3A5"},"self":{"href":"http:\/\/newsroom.brindlewoodpay.example\/jsonapi\/node\/article\/ef8fab89-e586-43ff-bfba-7ae6280cfa44\/relationships\/node_type?resourceVersion=id%3A5"}}},"revision_uid":{"data":{"type":"user--user","id":"e6941183-8758-4ccb-a5e5-eee77e791601","meta":{"drupal_internal__target_id":3}},"links":{"related":{"href":"http:\/\/newsroom.brindlewoodpay.example\/jsonapi\/node\/article\/ef8fab89-e586-43ff-bfba-7ae6280cfa44\/revision_uid?resourceVersion=id%3A5"},"self":{"href":"http:\/\/newsroom.brindlewoodpay.example\/jsonapi\/node\/article\/ef8fab89-e586-43ff-bfba-7ae6280cfa44\/relationships\/revision_uid?resourceVersion=id%3A5"}}},"uid":{"data":{"type":"user--user","id":"e6941183-8758-4ccb-a5e5-eee77e791601","meta":{"drupal_internal__target_id":3}},"links":{"related":{"href":"http:\/\/newsroom.brindlewoodpay.example\/jsonapi\/node\/article\/ef8fab89-e586-43ff-bfba-7ae6280cfa44\/uid?resourceVersion=id%3A5"},"self":{"href":"http:\/\/newsroom.brindlewoodpay.example\/jsonapi\/node\/article\/ef8fab89-e586-43ff-bfba-7ae6280cfa44\/relationships\/uid?resourceVersion=id%3A5"}}},"field_image":{"data":null,"links":{"related":{"href":"http:\/\/newsroom.brindlewoodpay.example\/jsonapi\/node\/article\/ef8fab89-e586-43ff-bfba-7ae6280cfa44\/field_image?resourceVersion=id%3A5"},"self":{"href":"http:\/\/newsroom.brindlewoodpay.example\/jsonapi\/node\/article\/ef8fab89-e586-43ff-bfba-7ae6280cfa44\/relationships\/field_image?resourceVersion=id%3A5"}}},"field_tags":{"data":[{"type":"taxonomy_term--tags","id":"4e2fe08a-84cc-46c1-88e4-7d623e5fb5df","meta":{"drupal_internal__target_id":3}},{"type":"taxonomy_term--tags","id":"450ca44c-395c-4401-b528-15fd018a5393","meta":{"drupal_internal__target_id":2}}],"links":{"related":{"href":"http:\/\/newsroom.brindlewoodpay.example\/jsonapi\/node\/article\/ef8fab89-e586-43ff-bfba-7ae6280cfa44\/field_tags?resourceVersion=id%3A5"},"self":{"href":"http:\/\/newsroom.brindlewoodpay.example\/jsonapi\/node\/article\/ef8fab89-e586-43ff-bfba-7ae6280cfa44\/relationships\/field_tags?resourceVersion=id%3A5"}}}}}],"links":{"first":{"href":"http:\/\/newsroom.brindlewoodpay.example\/jsonapi\/node\/article?sort=title\u0026page%5Boffset%5D=0\u0026page%5Blimit%5D=1"},"prev":{"href":"http:\/\/newsroom.brindlewoodpay.example\/jsonapi\/node\/article?sort=title\u0026page%5Boffset%5D=3\u0026page%5Blimit%5D=1"},"self":{"href":"http:\/\/newsroom.brindlewoodpay.example\/jsonapi\/node\/article?page%5Blimit%5D=1\u0026page%5Boffset%5D=4\u0026sort=title"}}}

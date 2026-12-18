@@ -1,0 +1,10 @@
+GET / HTTP/1.1
+Host: 127.0.0.1:5173
+User-Agent: curl/8.5.0
+Accept: */*
+
+GET /favicon.ico HTTP/1.1
+Host: 127.0.0.1:5173
+User-Agent: curl/8.5.0
+Accept: */*
+

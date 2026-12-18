@@ -1,0 +1,2 @@
+go test fuzz v1
+string("\\Temp\\r Asktgt /user:\x84\x84\x84\x84")

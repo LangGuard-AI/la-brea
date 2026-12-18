@@ -1,0 +1,24 @@
+### REQUEST
+GET /jsonapi/node/article?sort=title&page%5Blimit%5D=1&page%5Boffset%5D=0 HTTP/1.1
+Host: newsroom.brindlewoodpay.example
+User-Agent: Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0 Safari/537.36
+Accept: application/vnd.api+json
+Connection: close
+
+### RESPONSE
+HTTP/1.1 200 OK
+Server: nginx/1.18.0 (Ubuntu)
+Content-Type: application/vnd.api+json
+Content-Length: 3907
+Connection: close
+Cache-Control: must-revalidate, no-cache, private
+Date: Fri, 18 Dec 2026 05:53:15 GMT
+X-Drupal-Dynamic-Cache: MISS
+Content-language: en
+X-Content-Type-Options: nosniff
+X-Frame-Options: SAMEORIGIN
+Expires: Sun, 19 Nov 1978 05:00:00 GMT
+X-Generator: Drupal 11 (https://www.drupal.org)
+X-Drupal-Cache: MISS
+
+{"jsonapi":{"version":"1.1","meta":{"links":{"self":{"href":"https:\/\/jsonapi.org\/format\/1.1\/"}}}},"data":[{"type":"node--article","id":"6296f23a-d83c-4133-a8bf-2fd4494c5cf7","links":{"self":{"href":"http:\/\/newsroom.brindlewoodpay.example\/jsonapi\/node\/article\/6296f23a-d83c-4133-a8bf-2fd4494c5cf7?resourceVersion=id%3A2"},"working-copy":{"href":"http:\/\/newsroom.brindlewoodpay.example\/jsonapi\/node\/article\/6296f23a-d83c-4133-a8bf-2fd4494c5cf7?resourceVersion=rel%3Aworking-copy"}},"attributes":{"drupal_internal__nid":2,"drupal_internal__vid":2,"langcode":"en","revision_timestamp":"2025-03-18T10:00:00+00:00","status":true,"title":"Brindlewood Pay joins the Faster Payments scheme","created":"2025-03-18T10:00:00+00:00","changed":"2025-03-18T10:00:00+00:00","promote":true,"sticky":false,"default_langcode":true,"revision_translation_affected":true,"path":{"alias":null,"pid":null,"langcode":"en"},"body":{"value":"\u003Cp\u003EBrindlewood Pay is now a directly connected participant in the Faster Payments scheme, so payouts to UK accounts settle in seconds, around the clock.\u003C\/p\u003E","format":"basic_html","processed":"\u003Cp\u003EBrindlewood Pay is now a directly connected participant in the Faster Payments scheme, so payouts to UK accounts settle in seconds, around the clock.\u003C\/p\u003E","summary":null}},"relationships":{"node_type":{"data":{"type":"node_type--node_type","id":"2aa11323-6147-4ea1-a2c1-b06c2bf082e4","meta":{"drupal_internal__target_id":"article"}},"links":{"related":{"href":"http:\/\/newsroom.brindlewoodpay.example\/jsonapi\/node\/article\/6296f23a-d83c-4133-a8bf-2fd4494c5cf7\/node_type?resourceVersion=id%3A2"},"self":{"href":"http:\/\/newsroom.brindlewoodpay.example\/jsonapi\/node\/article\/6296f23a-d83c-4133-a8bf-2fd4494c5cf7\/relationships\/node_type?resourceVersion=id%3A2"}}},"revision_uid":{"data":{"type":"user--user","id":"b5240c09-afb1-46bd-9aaa-70325a3a4c08","meta":{"drupal_internal__target_id":2}},"links":{"related":{"href":"http:\/\/newsroom.brindlewoodpay.example\/jsonapi\/node\/article\/6296f23a-d83c-4133-a8bf-2fd4494c5cf7\/revision_uid?resourceVersion=id%3A2"},"self":{"href":"http:\/\/newsroom.brindlewoodpay.example\/jsonapi\/node\/article\/6296f23a-d83c-4133-a8bf-2fd4494c5cf7\/relationships\/revision_uid?resourceVersion=id%3A2"}}},"uid":{"data":{"type":"user--user","id":"b5240c09-afb1-46bd-9aaa-70325a3a4c08","meta":{"drupal_internal__target_id":2}},"links":{"related":{"href":"http:\/\/newsroom.brindlewoodpay.example\/jsonapi\/node\/article\/6296f23a-d83c-4133-a8bf-2fd4494c5cf7\/uid?resourceVersion=id%3A2"},"self":{"href":"http:\/\/newsroom.brindlewoodpay.example\/jsonapi\/node\/article\/6296f23a-d83c-4133-a8bf-2fd4494c5cf7\/relationships\/uid?resourceVersion=id%3A2"}}},"field_image":{"data":null,"links":{"related":{"href":"http:\/\/newsroom.brindlewoodpay.example\/jsonapi\/node\/article\/6296f23a-d83c-4133-a8bf-2fd4494c5cf7\/field_image?resourceVersion=id%3A2"},"self":{"href":"http:\/\/newsroom.brindlewoodpay.example\/jsonapi\/node\/article\/6296f23a-d83c-4133-a8bf-2fd4494c5cf7\/relationships\/field_image?resourceVersion=id%3A2"}}},"field_tags":{"data":[{"type":"taxonomy_term--tags","id":"da7623f1-28e0-4159-9b8d-bd653c3515e5","meta":{"drupal_internal__target_id":1}}],"links":{"related":{"href":"http:\/\/newsroom.brindlewoodpay.example\/jsonapi\/node\/article\/6296f23a-d83c-4133-a8bf-2fd4494c5cf7\/field_tags?resourceVersion=id%3A2"},"self":{"href":"http:\/\/newsroom.brindlewoodpay.example\/jsonapi\/node\/article\/6296f23a-d83c-4133-a8bf-2fd4494c5cf7\/relationships\/field_tags?resourceVersion=id%3A2"}}}}}],"links":{"next":{"href":"http:\/\/newsroom.brindlewoodpay.example\/jsonapi\/node\/article?sort=title\u0026page%5Boffset%5D=1\u0026page%5Blimit%5D=1"},"self":{"href":"http:\/\/newsroom.brindlewoodpay.example\/jsonapi\/node\/article?page%5Blimit%5D=1\u0026page%5Boffset%5D=0\u0026sort=title"}}}

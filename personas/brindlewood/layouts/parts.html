@@ -1,0 +1,321 @@
+{%/* Pieces every master and page shares: page titles, URLs, link lists, ASP.NET's hidden fields,
+     script tags. A page is named by its key: home, track, upload, about, pricing, help, contact,
+     developers, security, careers, privacy, terms, cookies, complaints. */%}
+
+{%define "t_home"%}{%c "home_title"%}{%end%}
+{%define "t_track"%}{%c "track_heading"%}{%end%}
+{%define "t_upload"%}{%c "upload_title"%}{%end%}
+{%define "t_about"%}{%pick "t_about" "About us" "About Brindlewood Pay" "Our story" "Company"%}{%end%}
+{%define "t_pricing"%}{%pick "t_pricing" "Pricing" "Fees and charges" "Our fees" "Pricing and fees"%}{%end%}
+{%define "t_help"%}{%pick "t_help" "Help and FAQs" "Frequently asked questions" "Help centre" "Support"%}{%end%}
+{%define "t_contact"%}{%pick "t_contact" "Contact us" "Get in touch" "Contact"%}{%end%}
+{%define "t_developers"%}{%pick "t_developers" "Developers" "API and integrations" "Payments API"%}{%end%}
+{%define "t_security"%}{%pick "t_security" "Security" "How we keep your money safe" "Safeguarding and security"%}{%end%}
+{%define "t_careers"%}{%pick "t_careers" "Careers" "Jobs at Brindlewood Pay" "Work with us"%}{%end%}
+{%define "t_privacy"%}{%pick "t_privacy" "Privacy policy" "Privacy notice" "Privacy"%}{%end%}
+{%define "t_terms"%}{%pick "t_terms" "Terms and conditions" "Terms of use" "Website terms"%}{%end%}
+{%define "t_cookies"%}{%pick "t_cookies" "Cookie policy" "Cookies" "How we use cookies"%}{%end%}
+{%define "t_complaints"%}{%pick "t_complaints" "Complaints" "Making a complaint" "Complaints procedure"%}{%end%}
+
+{%define "ptitle"%}{%if eq . "home"%}{%template "t_home"%}{%else if eq . "track"%}{%template "t_track"%}{%else if eq . "upload"%}{%template "t_upload"%}{%else if eq . "about"%}{%template "t_about"%}{%else if eq . "pricing"%}{%template "t_pricing"%}{%else if eq . "help"%}{%template "t_help"%}{%else if eq . "contact"%}{%template "t_contact"%}{%else if eq . "developers"%}{%template "t_developers"%}{%else if eq . "security"%}{%template "t_security"%}{%else if eq . "careers"%}{%template "t_careers"%}{%else if eq . "privacy"%}{%template "t_privacy"%}{%else if eq . "terms"%}{%template "t_terms"%}{%else if eq . "cookies"%}{%template "t_cookies"%}{%else if eq . "complaints"%}{%template "t_complaints"%}{%end%}{%end%}
+
+{%/* the <title> text: the master's code-behind adds the brand to the page's Title */%}
+{%define "doctitle"%}{%$f := c "title_format"%}{%if eq $f "brand | page"%}{%template "brand"%} | {%template "ptitle" .%}{%else if eq $f "brand - page"%}{%template "brand"%} - {%template "ptitle" .%}{%else if eq $f "page | brand"%}{%template "ptitle" .%} | {%template "brand"%}{%else if eq $f "page :: brand"%}{%template "ptitle" .%} :: {%template "brand"%}{%else if eq $f "page &ndash; brand"%}{%template "ptitle" .%} &ndash; {%template "brand"%}{%else%}{%template "ptitle" .%} - {%template "brand"%}{%end%}{%end%}
+
+{%/* the page's file, as its form posts back to it */%}
+{%define "action"%}{%if eq . "home"%}Default.aspx{%else if eq . "track"%}Track.aspx{%else if eq . "upload"%}Upload.aspx{%else%}{%c (print "path_" .)%}.aspx{%end%}{%end%}
+
+{%define "has_js"%}{%if ne (c "script_path") "none"%}yes{%end%}{%end%}
+
+{%/* links: dot is "current-page where style depth [wrapper]".
+     where: nav (the main menu), footer (one row of links), company, support, legal (the columns of
+     a multi-column footer), side (the sidebar: pages that exist, not the current one), top (the
+     utility bar) and bottom (the staff link beside the copyright line).
+     style: a, li, lia (li with the class on the link), pipe, dot, br, pre and post (a separator
+     before or after each link).
+     wrapper: p, ul, col (a footer column with a heading); rendered only when there are links.
+     The menu and the footer follow this developer's order (nav_order, foot_order). The menu takes
+     the pages meant for it, then fills up from the footer pages (not the legal ones) to nav_size
+     (3 to 8 links with the staff link); a page meant for the menu that does not fit goes to the
+     footer, so every page that exists is linked from somewhere. On a site that has been let go a
+     little, a link to a page that is gone is still there, commented out, in the menu or the footer. */%}
+{%define "links" -%}
+{%- $a := fields . -%}{%- $cur := index $a 0 -%}{%- $where := index $a 1 -%}{%- $style := index $a 2 -%}{%- $d := index $a 3 -%}
+{%- $wrap := "" -%}{%- if gt (len $a) 4 %}{%$wrap = index $a 4%}{%end -%}
+{%- $ind := "" -%}
+{%- if eq $d "1"%}{%$ind = "    "%}{%else if eq $d "2"%}{%$ind = "        "%}{%else if eq $d "3"%}{%$ind = "            "%}{%else if eq $d "4"%}{%$ind = "                "%}{%else if eq $d "5"%}{%$ind = "                    "%}{%else if eq $d "6"%}{%$ind = "                        "%}{%else if eq $d "7"%}{%$ind = "                            "%}{%else if eq $d "8"%}{%$ind = "                                "%}{%end -%}
+{%- $m := c "site_master" -%}
+{%- $tp := c "track_place" -%}{%- if and (eq $tp "top") (ne $m "utility")%}{%$tp = "footer"%}{%end -%}
+{%- $up := c "upload_place" -%}
+{%- $sp := c "staff_link" -%}{%- if and (eq $sp "top") (ne $m "utility")%}{%$sp = "bottom"%}{%else if and (eq $sp "nav") (eq $m "utility")%}{%$sp = "top"%}{%else if and (eq $sp "footer") (eq $m "utility")%}{%$sp = "bottom"%}{%end -%}
+{%- $rep := eq (c "foot_repeat") "yes" -%}
+{%- $max := 5 -%}{%- $ns := c "nav_size" -%}
+{%- if eq $ns "3"%}{%$max = 3%}{%else if eq $ns "4"%}{%$max = 4%}{%else if eq $ns "6"%}{%$max = 6%}{%else if eq $ns "7"%}{%$max = 7%}{%else if eq $ns "8"%}{%$max = 8%}{%end -%}
+{%- if and (eq $sp "nav") (eq $max 8)%}{%$max = 7%}{%end -%}
+{%- $picked := "" -%}
+{%- range $fill := fields "nav footer" -%}
+    {%- range fields (c "nav_order") -%}
+        {%- $p := "" -%}
+        {%- if eq . "home"%}{%$p = c "nav_home"%}{%if eq $fill "footer"%}{%$p = "no"%}{%end%}{%else if eq . "track"%}{%$p = $tp%}{%else if eq . "upload"%}{%$p = $up%}{%else%}{%$p = c (print "pg_" .)%}{%end -%}
+        {%- if eq $p "yes"%}{%$p = "nav"%}{%end -%}
+        {%- if and (eq $p $fill) (lt (len (fields $picked)) $max)%}{%$picked = print $picked " " .%}{%end -%}
+    {%- end -%}
+{%- end -%}
+{%- $nav := "" -%}
+{%- range $id := fields (c "nav_order") -%}{%- range fields $picked%}{%if eq . $id%}{%$nav = print $nav " " $id%}{%end%}{%end -%}{%- end -%}
+{%- if lt (len (fields $nav)) 3%}{%if eq (c "nav_home") "no"%}{%$nav = print "home " $nav%}{%end%}{%end -%}
+{%- if lt (len (fields $nav)) 3%}{%if ne $tp "nav"%}{%$nav = print $nav " track"%}{%end%}{%end -%}
+{%- if lt (len (fields $nav)) 3%}{%if ne $up "nav"%}{%$nav = print $nav " upload"%}{%end%}{%end -%}
+{%- $ids := "" -%}
+{%- if eq $where "nav" -%}
+    {%- $ids = $nav -%}{%- if eq $sp "nav"%}{%$ids = print $ids " staff"%}{%end -%}
+{%- else if eq $where "top" -%}
+    {%- if eq $tp "top"%}{%$ids = "track"%}{%end -%}{%- if eq $sp "top"%}{%$ids = print $ids " staff"%}{%end -%}
+{%- else if eq $where "bottom" -%}
+    {%- if eq $sp "bottom"%}{%$ids = "staff"%}{%end -%}
+{%- else if eq $where "side" -%}
+    {%- range fields "track upload help pricing security contact" -%}
+        {%- $p := "nav" -%}{%- if eq . "upload"%}{%$p = $up%}{%else if ne . "track"%}{%$p = c (print "pg_" .)%}{%end -%}
+        {%- if and (ne $p "no") (ne . $cur)%}{%$ids = print $ids " " .%}{%end -%}
+    {%- end -%}
+{%- else -%}
+    {%- /* what the footer lists: footer pages, menu pages that did not fit, and (when the developer
+          repeats them) the two customer pages; the utility master splits them into columns */ -%}
+    {%- $foot := "" -%}{%- $company := "" -%}
+    {%- range $id := fields (c "foot_order") -%}
+        {%- $in := false -%}{%- range fields $nav%}{%if eq . $id%}{%$in = true%}{%end%}{%end -%}
+        {%- $p := "" -%}
+        {%- if eq $id "staff"%}{%$p = $sp%}{%else if eq $id "track"%}{%$p = $tp%}{%else if eq $id "upload"%}{%$p = $up%}{%else%}{%$p = c (print "pg_" $id)%}{%end -%}
+        {%- $show := or (eq $p "footer") (and (eq $p "nav") (not $in) (ne $id "staff")) (and $rep $in (eq $id "track" "upload")) -%}
+        {%- if eq $m "utility" -%}
+            {%- if eq $id "track" "upload"%}{%$show = ne $p "top"%}{%end -%}{%- if eq $id "staff"%}{%$show = false%}{%end -%}
+            {%- if and $show (eq $id "about" "pricing" "security" "developers" "careers")%}{%$company = print $company " " $id%}{%end -%}
+        {%- end -%}
+        {%- if $show%}{%$foot = print $foot " " $id%}{%end -%}
+    {%- end -%}
+    {%- $split := ge (len (fields $company)) 2 -%}
+    {%- range $id := fields $foot -%}
+        {%- $col := "support" -%}
+        {%- if eq $id "privacy" "terms" "cookies" "complaints"%}{%$col = "legal"%}{%else if and $split (eq $id "about" "pricing" "security" "developers" "careers")%}{%$col = "company"%}{%end -%}
+        {%- if or (eq $where "footer") (eq $where $col)%}{%$ids = print $ids " " $id%}{%end -%}
+    {%- end -%}
+{%- end -%}
+{%- $dw := pick "dead_where" "nav" "nav" "footer"%}{%if eq $m "utility"%}{%$dw = "nav"%}{%end -%}
+{%- $dn := num "dead_n" 0 2%}{%$ms := c "site_mess" -%}
+{%- if and (eq $where $dw) (or (and (eq $ms "messy") (ne $dn 0)) (and (eq $ms "some") (eq $dn 0))) -%}
+    {%- $at := num "dead_at" 1 4%}{%$with := ""%}{%range $i, $id := fields $ids%}{%if eq $i $at%}{%$with = print $with " dead"%}{%end%}{%$with = print $with " " $id%}{%end -%}
+    {%- if ge $at (len (fields $ids))%}{%$with = print $with " dead"%}{%end%}{%$ids = $with -%}
+{%- end -%}
+{%- if fields $ids -%}
+{%- $ii := $ind -%}
+{%- if eq $wrap "ul"%}{%$ii = print $ind "    "%}
+{%$ind%}<ul>
+{%- else if eq $wrap "col"%}{%$ii = print $ind "        "%}
+{%$ind%}<div class="{%c "cls_col"%}">
+{%$ind%}    <h4>{%if eq $where "company"%}{%pick "col_company" "Company" "About" "Brindlewood Pay" "Company"%}{%else if eq $where "support"%}{%pick "col_support" "Help" "Customers" "Support" "Help &amp; support"%}{%else%}{%pick "col_legal" "Legal" "Policies" "Legal information"%}{%end%}</h4>
+{%$ind%}    <ul>
+{%- else if eq $wrap "p"%}
+{%$ind%}<p>
+{%- end -%}
+{%- range $i, $id := fields $ids -%}
+    {%- if eq $id "dead"%}{%$du := pick "dead_page" "/News.aspx" "/blog/" "https://blog.brindlewoodpay.example/" "/Partners.aspx" "/Business.aspx" "/Events.aspx" "/Press.aspx" "/Insights.aspx"%}{%$dl := pick "dead_page" "Latest news" "Blog" "Blog" "Partners" "Business account" "Webinars" "Press" "Insights"%}
+        {%- if eq $style "a"%}
+{%$ii%}<!--<a href="{%$du%}">{%$dl%}</a>-->
+        {%- else if eq $style "li" "lia"%}
+{%$ii%}<!--<li><a href="{%$du%}">{%$dl%}</a></li>-->
+        {%- else if eq $style "pipe"%}<!--{%if $i%} | {%end%}<a href="{%$du%}">{%$dl%}</a>-->
+        {%- else if eq $style "dot"%}<!--{%if $i%} &middot; {%end%}<a href="{%$du%}">{%$dl%}</a>-->
+        {%- end -%}
+    {%- continue -%}{%- end -%}
+    {%- $url := "" -%}
+    {%- if eq $id "home"%}{%$url = c "home_href"%}{%else if eq $id "track"%}{%$url = "/Track.aspx"%}{%else if eq $id "upload"%}{%$url = "/kyc/Upload.aspx"%}{%else if eq $id "staff"%}{%$url = "/admin/Default.aspx"%}{%else%}{%$url = print "/" (c (print "path_" $id)) ".aspx"%}{%end -%}
+    {%- $lbl := c (print "lbl_" $id) -%}{%- $on := eq $id $cur -%}
+    {%- if eq $style "a"%}
+{%$ii%}<a href="{%$url%}"{%if $on%} class="{%c "cls_active"%}"{%end%}>{%$lbl%}</a>
+    {%- else if eq $style "li"%}
+{%$ii%}<li{%if $on%} class="{%c "cls_active"%}"{%end%}><a href="{%$url%}">{%$lbl%}</a></li>
+    {%- else if eq $style "lia"%}
+{%$ii%}<li><a href="{%$url%}"{%if $on%} class="{%c "cls_active"%}"{%end%}>{%$lbl%}</a></li>
+    {%- else if eq $style "pipe"%}{%if $i%} | {%end%}<a href="{%$url%}">{%$lbl%}</a>
+    {%- else if eq $style "dot"%}{%if $i%} &middot; {%end%}<a href="{%$url%}">{%$lbl%}</a>
+    {%- else if eq $style "pre"%}{%pick "link_sep" " | " " &middot; " " &nbsp;|&nbsp; " " - "%}<a href="{%$url%}">{%$lbl%}</a>
+    {%- else if eq $style "post"%}<a href="{%$url%}">{%$lbl%}</a>{%pick "link_sep" " | " " &middot; " " &nbsp;|&nbsp; " " - "%}
+    {%- else if eq $style "br"%}{%if $i%}<br />{%end%}
+{%$ii%}<a href="{%$url%}">{%$lbl%}</a>
+    {%- end -%}
+{%- end -%}
+{%- if eq $wrap "ul"%}
+{%$ind%}</ul>
+{%- else if eq $wrap "col"%}
+{%$ind%}    </ul>
+{%$ind%}</div>
+{%- else if eq $wrap "p"%}</p>
+{%- end -%}
+{%- end -%}
+{%- end%}
+
+{%/* the customers' own sign-in, on the account host (another site: the crawler does not follow it) */%}
+{%define "app_url"%}https://{%c "app_host"%}.brindlewoodpay.example/{%end%}
+{%define "lbl_login"%}{%pick "lbl_login" "Log in" "Sign in" "Customer login" "Online account" "Login" "Account login"%}{%end%}
+
+{%/* the logo: text, the brand split in two, or a small inline SVG mark before it, drawn and
+     sized the way this developer exported it. Dot is the quote to write attributes with: none for
+     the page, \" for the master's source in world.yaml. */%}
+{%define "logo"%}{%$l := c "logo"%}{%if eq $l "split"%}Brindlewood<span>Pay</span>{%else if eq $l "mark"%}{%template "logo_svg" .%} Brindlewood Pay{%else%}Brindlewood Pay{%end%}{%end%}
+{%/* the mark is drawn on a grid of 8 units (u = 3 to 12, so the viewBox is 24 to 96 wide), each
+     point a little off the grid where the designer nudged it. lg "k name" is k units plus that
+     point's nudge (0 to 2) when it has a name; logo_u lists u, and the lists that share its name
+     are values for the same u. */%}
+{%define "lg"%}{%$a := fields .%}{%$k := 0%}{%range $i := 9%}{%if eq (print $i) (index $a 0)%}{%$k = $i%}{%end%}{%end -%}
+{%- $U := pick "logo_u" "xxxx" "xxx" "xxxxxx" "xxxxx" "xxxxxxxx" "xxxxxxxxxxxx" "xxxxxxx"%}{%$s := ""%}{%range $k%}{%$s = print $s $U%}{%end -%}
+{%- if gt (len $a) 1%}{%$s = print $s (slice "xx" 0 (num (print "lgj_" (index $a 1)) 0 2))%}{%end%}{%len $s%}{%end%}
+{%define "lg_sw"%}{%pick "logo_u" "2.5" "2" "3.5" "3" "5" "7" "4"%}{%end%}
+{%define "lg_end"%}{%$e := pick "svg_close" "/>" "></x>" " />"%}{%if eq $e "></x>"%}></{%.%}>{%else%}{%$e%}{%end%}{%end%}
+{%define "logo_svg"%}{%$q := "\""%}{%if .%}{%$q = .%}{%end%}{%$z := pick "logo_size" "26" "24" "28" "32" "22" "30"%}{%$v := num "svg_attrs" 1 4%}
+{%- if eq $v 1%}<svg width={%$q%}{%$z%}{%$q%} height={%$q%}{%$z%}{%$q%} viewBox={%$q%}0 0 {%template "lg" "8"%} {%template "lg" "8"%}{%$q%} aria-hidden={%$q%}true{%$q%} focusable={%$q%}false{%$q%}>
+{%- else if eq $v 2%}<svg xmlns={%$q%}http://www.w3.org/2000/svg{%$q%} viewBox={%$q%}0 0 {%template "lg" "8"%} {%template "lg" "8"%}{%$q%} width={%$q%}{%$z%}{%$q%} height={%$q%}{%$z%}{%$q%}>
+{%- else if eq $v 3%}<svg role={%$q%}img{%$q%} aria-label={%$q%}Brindlewood Pay logo{%$q%} width={%$q%}{%$z%}{%$q%} height={%$q%}{%$z%}{%$q%} viewBox={%$q%}0 0 {%template "lg" "8"%} {%template "lg" "8"%}{%$q%}>
+{%- else%}<svg viewBox={%$q%}0 0 {%template "lg" "8"%} {%template "lg" "8"%}{%$q%} style={%$q%}width:{%$z%}px;height:{%$z%}px{%$q%} aria-hidden={%$q%}true{%$q%}>{%end%}
+{%- $k := c "logo_mark"%}
+{%- if eq $k "square"%}<rect width={%$q%}{%template "lg" "8"%}{%$q%} height={%$q%}{%template "lg" "8"%}{%$q%} rx={%$q%}{%template "lg" "1 sq_rx"%}{%$q%} fill={%$q%}currentColor{%$q%}{%template "lg_end" "rect"%}<path d={%$q%}M{%template "lg" "3 sq_x"%} {%template "lg" "2 sq_y"%}h{%template "lg" "1"%}a{%template "lg" "2"%} {%template "lg" "2"%} 0 0 1 0 {%template "lg" "4"%}h-{%template "lg" "1"%}z{%$q%} fill={%$q%}none{%$q%} stroke={%$q%}#fff{%$q%} stroke-width={%$q%}{%template "lg_sw"%}{%$q%}{%template "lg_end" "path"%}
+{%- else if eq $k "circle"%}<circle cx={%$q%}{%template "lg" "4"%}{%$q%} cy={%$q%}{%template "lg" "4"%}{%$q%} r={%$q%}{%template "lg" "4"%}{%$q%} fill={%$q%}currentColor{%$q%}{%template "lg_end" "circle"%}<circle cx={%$q%}{%template "lg" "4"%}{%$q%} cy={%$q%}{%template "lg" "3 ci_y"%}{%$q%} r={%$q%}{%template "lg" "1 ci_r"%}{%$q%} fill={%$q%}none{%$q%} stroke={%$q%}#fff{%$q%} stroke-width={%$q%}{%template "lg_sw"%}{%$q%}{%template "lg_end" "circle"%}
+{%- else if eq $k "chevron"%}<path d={%$q%}M{%template "lg" "1 ch_x"%} {%template "lg" "1"%}l{%template "lg" "3"%} {%template "lg" "3"%}-{%template "lg" "3"%} {%template "lg" "3"%}M{%template "lg" "4 ch_x2"%} {%template "lg" "1"%}l{%template "lg" "3"%} {%template "lg" "3"%}-{%template "lg" "3"%} {%template "lg" "3"%}{%$q%} fill={%$q%}none{%$q%} stroke={%$q%}currentColor{%$q%} stroke-width={%$q%}{%template "lg_sw"%}{%$q%} stroke-linejoin={%$q%}round{%$q%}{%template "lg_end" "path"%}
+{%- else if eq $k "bars"%}<path d={%$q%}M0 {%template "lg" "5 ba_1"%}h{%template "lg" "2"%}V{%template "lg" "8"%}H0zM{%template "lg" "3"%} {%template "lg" "3 ba_2"%}h{%template "lg" "2"%}V{%template "lg" "8"%}h-{%template "lg" "2"%}zM{%template "lg" "6"%} {%template "lg" "0 ba_3"%}h{%template "lg" "2"%}V{%template "lg" "8"%}h-{%template "lg" "2"%}z{%$q%} fill={%$q%}currentColor{%$q%}{%template "lg_end" "path"%}
+{%- else if eq $k "leaf"%}<path d={%$q%}M{%template "lg" "1"%} {%template "lg" "7"%}C{%template "lg" "1 lf_a"%} {%template "lg" "3"%} {%template "lg" "4"%} {%template "lg" "1 lf_b"%} {%template "lg" "7"%} {%template "lg" "1"%}c0 {%template "lg" "4 lf_c"%}-{%template "lg" "3"%} {%template "lg" "6"%}-{%template "lg" "6"%} {%template "lg" "6"%}z{%$q%} fill={%$q%}currentColor{%$q%}{%template "lg_end" "path"%}<path d={%$q%}M{%template "lg" "2"%} {%template "lg" "6"%}L{%template "lg" "5 lf_d"%} {%template "lg" "3"%}{%$q%} stroke={%$q%}#fff{%$q%} stroke-width={%$q%}{%template "lg_sw"%}{%$q%}{%template "lg_end" "path"%}
+{%- else if eq $k "diamond"%}<path d={%$q%}M{%template "lg" "4"%} 0L{%template "lg" "8"%} {%template "lg" "4"%} {%template "lg" "4"%} {%template "lg" "8"%} 0 {%template "lg" "4"%}z{%$q%} fill={%$q%}currentColor{%$q%}{%template "lg_end" "path"%}<path d={%$q%}M{%template "lg" "4"%} {%template "lg" "2 di_y"%}l{%template "lg" "2"%} {%template "lg" "2"%}-{%template "lg" "2"%} {%template "lg" "2"%}-{%template "lg" "2"%}-{%template "lg" "2"%}z{%$q%} fill={%$q%}#fff{%$q%}{%template "lg_end" "path"%}
+{%- else if eq $k "arrows"%}<path d={%$q%}M{%template "lg" "1"%} {%template "lg" "2 ar_y"%}H{%template "lg" "7"%}M{%template "lg" "5"%} 0l{%template "lg" "2"%} {%template "lg" "2"%}-{%template "lg" "2"%} {%template "lg" "2"%}M{%template "lg" "7"%} {%template "lg" "6"%}H{%template "lg" "1 ar_x"%}M{%template "lg" "3"%} {%template "lg" "4"%}l-{%template "lg" "2"%} {%template "lg" "2"%} {%template "lg" "2"%} {%template "lg" "2"%}{%$q%} fill={%$q%}none{%$q%} stroke={%$q%}currentColor{%$q%} stroke-width={%$q%}{%template "lg_sw"%}{%$q%} stroke-linecap={%$q%}round{%$q%} stroke-linejoin={%$q%}round{%$q%}{%template "lg_end" "path"%}
+{%- else%}<rect width={%$q%}{%template "lg" "8"%}{%$q%} height={%$q%}{%template "lg" "8"%}{%$q%} rx={%$q%}{%template "lg" "1 mo_rx"%}{%$q%} fill={%$q%}currentColor{%$q%}{%template "lg_end" "rect"%}<text x={%$q%}{%template "lg" "4"%}{%$q%} y={%$q%}{%template "lg" "5 mo_y"%}{%$q%} text-anchor={%$q%}middle{%$q%} font-family={%$q%}{%pick "mo_font" "Arial, sans-serif" "Helvetica, Arial, sans-serif" "Verdana, sans-serif" "Georgia, serif"%}{%$q%} font-size={%$q%}{%template "lg" "3"%}{%$q%} font-weight={%$q%}bold{%$q%} fill={%$q%}#fff{%$q%}>BWP</text>{%end%}</svg>{%end%}
+
+{%/* every master has the one server form, around the whole body: method post, back to the page.
+     Dot is the page key. With the form's ID left as ASP.NET's own aspnetForm (3.5 rendering) client
+     IDs keep the master's ctl00_ in front (cid is that prefix and the content placeholder's) and the
+     hidden fields' divs have no aspNetHidden class. */%}
+{%define "formtag"%}<form method="post" action="./{%template "action" .%}" id="{%c "form_id"%}"{%if eq . "upload"%} enctype="multipart/form-data"{%end%}>{%end%}
+{%define "cid"%}{%if eq (c "form_id") "aspnetForm"%}ctl00_{%end%}{%c "cph"%}_{%end%}
+{%define "aspnet" -%}
+{%- /* the upload page's state is the form's enctype, which the FileUpload sets: the form is the
+     master's 4th child (Controls[0].Controls[3]: text, head, text, form). layouts/source.html is
+     that master. Its postback controls are the button and, where the customer types their
+     reference, that text box. */ -%}
+{%- $st := ""%}{%$ev := 0%}{%if eq . "upload"%}{%$st = "D2QWAmYPZBYCAgMPFgIeB2VuY3R5cGUFE211bHRpcGFydC9mb3JtLWRhdGFkZA=="%}{%$ev = 3%}{%if eq (pick "upl_ref_mode" "type" "after") "type"%}{%$ev = 4%}{%end%}{%end%}
+{%- $div := "<div class=\"aspNetHidden\">"%}{%if eq (c "form_id") "aspnetForm"%}{%$div = "<div>"%}{%end%}
+{%$div%}
+<input type="hidden" name="__VIEWSTATE" id="__VIEWSTATE" value="{%viewstate . $st%}" />
+</div>
+
+{%$div%}
+
+	<input type="hidden" name="__VIEWSTATEGENERATOR" id="__VIEWSTATEGENERATOR" value="{%rnd (print "vsgen-" .) "HEX" 8%}" />{%if $ev%}
+	<input type="hidden" name="__EVENTVALIDATION" id="__EVENTVALIDATION" value="{%evalidation . $ev%}" />{%end%}
+</div>
+{%- end%}
+
+{%/* the page's head tags, written into its head placeholder (head_tags in sections.html): legal
+     pages and the two forms never have any */%}
+{%define "meta_desc"%}{%template "head_tags" .%}{%end%}
+{%define "desc"%}{%if eq . "home"%}{%template "pitch"%}
+{%- else if eq . "about"%}{%$n := num "d_about" 1 3%}{%if eq $n 1%}{%template "brand"%} is an FCA-authorised {%template "firm_type"%} based in {%template "office_city"%}, helping UK businesses pay and get paid abroad since {%template "founded"%}.{%else if eq $n 2%}Who we are and why we started {%template "brand"%}: international payments for small and medium-sized UK businesses.{%else%}About {%template "brand"%}, {%template "a_office_city"%} payments company founded in {%template "founded"%}.{%end%}
+{%- else if eq . "pricing"%}{%$n := num "d_pricing" 1 3%}{%if eq $n 1%}Our fees: {%template "fee"%} per international payment and {%c "fx_margin"%} over the mid-market rate. No monthly fees.{%else if eq $n 2%}Transparent pricing for international business payments. See our fees and exchange rate margin before you sign up.{%else%}What it costs to send and receive international payments with {%template "brand"%}.{%end%}
+{%- else if eq . "help"%}{%pick "d_help" "Answers to common questions about international payments, tracking a payment, verification and fees." "Help with payments, payment references, verification documents and your account." "Frequently asked questions about sending money abroad with Brindlewood Pay."%}
+{%- else if eq . "contact"%}{%$n := num "d_contact" 1 3%}{%if eq $n 1%}Contact {%template "brand"%}: email our customer team or write to us at our {%template "office_city"%} office.{%else if eq $n 2%}How to get in touch with our customer team. We are open {%c "hours"%}.{%else%}Contact details for {%template "legal"%}, {%template "office_city"%}.{%end%}
+{%- else if eq . "developers"%}{%pick "d_dev" "The Brindlewood Pay API: quotes, payments and status updates for your own software." "Integrate international payments into your finance system or marketplace with our REST API." "API and integrations for automating supplier payments and reconciliation."%}
+{%- else if eq . "security"%}{%pick "d_sec" "How Brindlewood Pay safeguards customer money and keeps your account secure." "Safeguarding, account security and how to protect yourself from payment fraud." "How we protect your money and your data, and how to report a security issue."%}
+{%- else if eq . "careers"%}{%$n := num "d_careers" 1 3%}{%if eq $n 1%}Jobs at {%template "brand"%} in {%template "office_city"%}.{%else if eq $n 2%}Join our team: current vacancies at {%template "brand"%}.{%else%}Careers in payments, engineering and compliance at {%template "brand"%}.{%end%}{%end%}{%end%}
+
+{%/* script tags; dot is "style depth": x writes type="text/javascript" */%}
+{%define "scripts" -%}
+{%- $a := fields . -%}{%- $x := eq (index $a 0) "x" -%}{%- $d := index $a 1 -%}
+{%- $ind := "" -%}{%- if eq $d "1"%}{%$ind = "    "%}{%else if eq $d "2"%}{%$ind = "        "%}{%else if eq $d "3"%}{%$ind = "            "%}{%else if eq $d "4"%}{%$ind = "                "%}{%end -%}
+{%- if ne (c "jquery") "none"%}
+{%$ind%}<script {%if $x%}type="text/javascript" {%end%}src="{%c "jquery"%}"></script>
+{%- end -%}
+{%- if ne (c "script_path") "none"%}
+{%$ind%}<script {%if $x%}type="text/javascript" {%end%}src="{%c "script_path"%}"></script>
+{%- end -%}
+{%- end%}
+
+{%/* analytics as the vendor gives it. Dot, when given, starts each line (the master's source,
+     indented in world.yaml). */%}
+{%define "analytics" -%}
+{%- $a := c "analytics" -%}{%- $p := "" -%}{%- if .%}{%$p = .%}{%end -%}
+{%- if eq $a "ga4"%}
+{%$p%}<!-- Google tag (gtag.js) -->
+{%$p%}<script async src="https://www.googletagmanager.com/gtag/js?id=G-{%rnd "ga4" "alnum" 10%}"></script>
+{%$p%}<script>
+{%$p%}  window.dataLayer = window.dataLayer || [];
+{%$p%}  function gtag(){dataLayer.push(arguments);}
+{%$p%}  gtag('js', new Date());
+
+{%$p%}  gtag('config', 'G-{%rnd "ga4" "alnum" 10%}');
+{%$p%}</script>
+{%- else if eq $a "gtm"%}
+{%$p%}<!-- Google Tag Manager -->
+{%$p%}<script>(function(w,d,s,l,i){w[l]=w[l]||[];w[l].push({'gtm.start':
+{%$p%}new Date().getTime(),event:'gtm.js'});var f=d.getElementsByTagName(s)[0],
+{%$p%}j=d.createElement(s),dl=l!='dataLayer'?'&l='+l:'';j.async=true;j.src=
+{%$p%}'https://www.googletagmanager.com/gtm.js?id='+i+dl;f.parentNode.insertBefore(j,f);
+{%$p%}})(window,document,'script','dataLayer','GTM-{%rnd "gtm" "alnum" 7%}');</script>
+{%$p%}<!-- End Google Tag Manager -->
+{%- else if eq $a "ua"%}{%/* a gtag.js set up for Universal Analytics, its GA4 property added when UA ended */%}
+{%$p%}<!-- Global site tag (gtag.js) - Google Analytics -->
+{%$p%}<script async src="https://www.googletagmanager.com/gtag/js?id=UA-{%pick "ua_head" "4" "5" "6" "7" "8" "9"%}{%rnd "ua" "digit" 7%}-1"></script>
+{%$p%}<script>
+{%$p%}  window.dataLayer = window.dataLayer || [];
+{%$p%}  function gtag(){dataLayer.push(arguments);}
+{%$p%}  gtag('js', new Date());
+
+{%$p%}  gtag('config', 'UA-{%pick "ua_head" "4" "5" "6" "7" "8" "9"%}{%rnd "ua" "digit" 7%}-1');
+{%$p%}  gtag('config', 'G-{%rnd "ga4" "alnum" 10%}');
+{%$p%}</script>
+{%- end -%}
+{%- end%}
+{%define "analytics_body" -%}
+{%- $p := "" -%}{%- if .%}{%$p = .%}{%end -%}
+{%- if eq (c "analytics") "gtm"%}
+{%$p%}<!-- Google Tag Manager (noscript) -->
+{%$p%}<noscript><iframe src="https://www.googletagmanager.com/ns.html?id=GTM-{%rnd "gtm" "alnum" 7%}"
+{%$p%}height="0" width="0" style="display:none;visibility:hidden"></iframe></noscript>
+{%$p%}<!-- End Google Tag Manager (noscript) -->
+{%- end -%}
+{%- end%}
+
+{%/* element IDs the site script looks for */%}
+{%define "id_nav"%}{%pick "nav_ids" "site-nav" "mainNav" "primary-nav" "navigation"%}{%end%}
+{%define "id_toggle"%}{%pick "toggle_ids" "nav-toggle" "menuToggle" "btnMenu" "menu-button"%}{%end%}
+{%define "id_cookie"%}{%pick "cookie_ids" "cookie-notice" "cookieBar" "cookie-banner" "cookieConsent"%}{%end%}
+{%define "id_cookie_btn"%}{%pick "cookie_ids" "cookie-accept" "btnAcceptCookies" "accept-cookies" "cookieConsentOk"%}{%end%}
+{%define "consent_cookie"%}{%pick "consent_cookie" "cookie_consent" "cookies_accepted" "bwp_cookies" "CookieConsent"%}{%end%}
+{%define "id_year"%}{%pick "year_ids" "year" "copyYear" "footer-year" "currentYear"%}{%end%}
+{%define "id_track_input"%}{%pick "track_ids" "ref" "txtRef" "trackRef" "reference"%}{%end%}
+{%define "id_upl_status"%}{%template "cid"%}{%template "upl_status_id"%}{%end%}
+{%define "upl_status_id"%}{%pick "upl_status" "lblStatus" "lblMessage" "lblResult" "lblUploadStatus"%}{%end%}
+{%define "id_upl_file"%}{%template "cid"%}{%c "upload_file_id"%}{%end%}
+{%define "id_track_hint"%}{%pick "track_ids" "ref-hint" "refHint" "trackHint" "reference-help"%}{%end%}
+
+{%define "year"%}{%if and (eq (c "js_year") "yes") (ne (c "script_path") "none")%}<span id="{%template "id_year"%}">2026</span>{%else%}2026{%end%}{%end%}
+
+{%/* the cookie notice the site script shows until it is accepted */%}
+{%define "cookie_notice" -%}
+{%- $p := "" -%}{%- if .%}{%$p = .%}{%end -%}
+{%- if and (eq (c "cookie_banner") "yes") (ne (c "script_path") "none")%}
+{%$p%}<div id="{%template "id_cookie"%}" class="{%c "cls_notice"%}" style="display: none;">
+{%$p%}    <p>{%if eq (c "analytics") "none"%}{%pick "cookie_text" "We only use the cookies this site needs to work." "This website uses essential cookies to keep it secure and working." "We use a small number of strictly necessary cookies to run this site." "Our site uses cookies so that it works properly and remembers your preferences."%}{%else%}{%pick "cookie_text" "We use cookies to make this site work and to understand how it is used." "This website uses cookies. Some are essential; others help us improve the site." "We use essential cookies to run this site and analytics cookies to improve it." "Our site uses cookies so that we can remember you and understand how you use it."%}{%end%}{%if ne (c "pg_cookies") "no"%} <a href="/{%c "path_cookies"%}.aspx">{%pick "cookie_more" "Read our cookie policy" "Find out more" "More information" "Learn more"%}</a>{%end%}</p>
+{%$p%}    <button type="button" id="{%template "id_cookie_btn"%}">{%pick "cookie_ok" "Accept" "OK" "Got it" "Accept cookies"%}</button>
+{%$p%}</div>
+{%- end -%}
+{%- end%}
+
+{%define "copyline"%}{%$s := c "copyright"%}{%if eq $s "year"%}&copy; {%template "year"%} {%template "legal"%}.{%else if eq $s "range"%}&copy; {%template "founded"%}&ndash;{%template "year"%} {%template "legal"%}.{%else%}Copyright &copy; {%template "year"%} {%template "brand"%}. All rights reserved.{%end%}{%end%}
+
+{%/* the Track page's error box and the upload page's result message: names this developer used */%}
+{%define "err_box"%}{%pick "err_cls" "alert alert-danger" "error-box" "callout callout-error" "notice notice-error"%}{%end%}
+{%define "msg_ok"%}{%pick "msg_cls" "ok" "success" "msg-ok" "confirm"%}{%end%}
+{%define "msg_err"%}{%pick "msg_cls" "error" "error-message" "msg-error" "validation"%}{%end%}
+
+{%/* the upload limit, one fact: the page, the script, web.config and the plug-in's max_bytes */%}
+{%define "upload_kb"%}{%$m := c "upload_mb"%}{%if eq $m "5"%}5120{%else if eq $m "8"%}8192{%else if eq $m "10"%}10240{%else%}4096{%end%}{%end%}
+{%define "upload_bytes"%}{%$m := c "upload_mb"%}{%if eq $m "5"%}5242880{%else if eq $m "8"%}8388608{%else if eq $m "10"%}10485760{%else%}4194304{%end%}{%end%}
+
+{%/* the upload page's own messages, in place of the code-behind's stock wording */%}
+{%define "upl_none_msg"%}{%pick "upl_none" "Please select a document to upload." "Please choose a file to upload." "No file selected. Choose a document and try again." "Select a file before pressing upload."%}{%end%}
+{%define "upl_bad_msg"%}{%pick "upl_bad" "Invalid file type. Allowed documents: PDF, JPG, PNG." "Sorry, we cannot accept that type of file. Please upload a PDF, JPG or PNG." "That file type is not supported. Upload a PDF or an image (JPG or PNG)." "This file type is not allowed. Accepted formats are PDF, JPG and PNG."%}{%end%}

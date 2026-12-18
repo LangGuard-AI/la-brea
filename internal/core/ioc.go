@@ -1,0 +1,425 @@
+package core
+
+import (
+	"encoding/json"
+	"errors"
+	"io/fs"
+	"log"
+	"maps"
+	"net/netip"
+	"os"
+	"slices"
+	"sort"
+	"strings"
+	"sync"
+	"time"
+	"unicode"
+	"unicode/utf8"
+)
+
+// IOCs is what attackers showed of themselves, kept for the threat intelligence feed (stix.go,
+// taxii.go): their addresses, user agents and SSH clients, the programs they dropped and ran, and
+// the addresses inside those programs. It sits on the serving tracker only: self-tests and replays
+// make trackers of their own, so they add nothing. All methods are no-ops on nil.
+type IOCs struct {
+	mu       sync.Mutex
+	created  time.Time
+	obs      map[string]*Observable // kind\x00value
+	n        map[string]int         // observables per kind, and per kind\x00source
+	adv      map[string]*advIOC     // tracker root ID
+	pub      map[string]*pubRec     // what the feed has published, by STIX ID
+	settings string                 // what the export settings were (settingsKey)
+	epoch    time.Time              // when they last changed: every object is newer than that
+	path     string                 // "" keeps it in memory only
+	pending  bool                   // a save is scheduled
+	ver      uint64                 // bumped at each change
+	saveMu   sync.Mutex
+	now      func() time.Time
+
+	buildMu sync.Mutex // one feed build at a time
+	feed    []feedObj  // the last build, of the store at feedVer
+	feedVer uint64
+	feedAt  time.Time
+	Fresh   time.Duration // a build younger than this is served even if the store changed since
+
+	// Export settings, set before serving.
+	TLP      string         // clear, green, amber, amber+strict or red
+	Sensor   string         // added to the producer identity's name
+	Ignore   []netip.Prefix // -feed-ignore's addresses
+	IgnoreDN []string       // -feed-ignore's domain suffixes
+	ASN      *ASNTable      // nil: no AS data
+	ownNets  []netip.Prefix
+	ownNames []string
+}
+
+// Observable is one value attackers showed, with when, where and by whom.
+type Observable struct {
+	Kind     string    `json:"kind"` // ip, ua, ssh, file, url, domain, addr
+	Value    string    `json:"value"`
+	First    time.Time `json:"first"`
+	Last     time.Time `json:"last"`
+	Count    int       `json:"count"`
+	Services []string  `json:"services"`
+	Advs     []string  `json:"advs"`           // tracker root IDs, the first iocAdvMax
+	More     bool      `json:"more,omitempty"` // more adversaries used it than Advs holds
+	Stage    int       `json:"stage"`
+	Hostile  bool      `json:"hostile,omitempty"` // seen in a login attempt or with a payload
+	Note     string    `json:"note,omitempty"`    // file: what it is; addresses from a payload: the program's SHA-256
+	Src      string    `json:"src,omitempty"`     // who added it, for iocCaps: a client network, or an adversary
+}
+
+// advIOC is what one adversary did that makes all it used hostile.
+type advIOC struct {
+	Stage int       `json:"stage"`
+	Why   []string  `json:"why,omitempty"` // login, lure, payload
+	Last  time.Time `json:"last"`
+}
+
+// iocCaps bounds each kind of observable: how many the store keeps, and how many new ones one source
+// may add (a client's /24 or IPv6 /48; for what programs hold, the adversary that dropped them), so
+// one flooding client cannot crowd out the rest. shortcut: past a kind's cap its oldest tenth (by
+// last seen) is dropped, so a flood from many networks still can; move to a database, with
+// per-source quotas over time, if a deployment fills them.
+var iocCaps = map[string][2]int{"ip": {30000, 256}, "ua": {2000, 32}, "ssh": {1000, 16}, "file": {4000, 256},
+	"url": {4000, 256}, "domain": {4000, 256}, "addr": {4000, 256}}
+
+// shortcut: past advMax the adversaries no observable names go first, then the oldest; an
+// observable keeps the first iocAdvMax adversaries only. pubMax bounds the published-object records:
+// revoked ones go oldest first, and a re-reported observable could then get a revoked ID back.
+const (
+	advMax     = 20000
+	pubMax     = 120000
+	iocAdvMax  = 32
+	iocSvcMax  = 16
+	iocTextMax = 1024 // bytes kept of an attacker's string
+)
+
+// iocSaveEvery debounces the store's rewrite. shortcut: a crash loses up to this much; Save on
+// shutdown covers a clean stop.
+var iocSaveEvery = 30 * time.Second
+
+type iocFile struct {
+	Created     time.Time          `json:"created"`
+	Observables []*Observable      `json:"observables"`
+	Adversaries map[string]*advIOC `json:"adversaries"`
+	Published   map[string]*pubRec `json:"published,omitempty"`
+	Settings    string             `json:"settings,omitempty"`
+	Epoch       time.Time          `json:"epoch,omitzero"`
+}
+
+// LoadIOCs opens the store kept in path (created on the first save), or one in memory for path "".
+// p gives the world's own names and addresses, which are never reported.
+func LoadIOCs(path string, p *Persona) (*IOCs, error) {
+	c := &IOCs{created: time.Now().UTC(), obs: map[string]*Observable{}, n: map[string]int{}, adv: map[string]*advIOC{}, pub: map[string]*pubRec{},
+		path: path, now: time.Now, TLP: "white"}
+	if p != nil && p.world != nil {
+		c.ownNets, c.ownNames = p.world.Own()
+	}
+	if path == "" {
+		return c, nil
+	}
+	b, err := os.ReadFile(path)
+	if errors.Is(err, fs.ErrNotExist) {
+		return c, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	var f iocFile
+	if err := json.Unmarshal(b, &f); err != nil {
+		return nil, err // never overwrite a store we cannot read
+	}
+	if !f.Created.IsZero() {
+		c.created = f.Created
+	}
+	c.settings, c.epoch = f.Settings, f.Epoch
+	for _, o := range f.Observables {
+		if o == nil || c.n[o.Kind] >= iocCaps[o.Kind][0] || c.obs[o.Kind+"\x00"+o.Value] != nil {
+			continue
+		}
+		c.obs[o.Kind+"\x00"+o.Value] = o
+		c.n[o.Kind]++
+		c.n[o.Kind+"\x00"+o.Src]++
+	}
+	for id, a := range f.Adversaries {
+		if a != nil && len(c.adv) < advMax {
+			c.adv[id] = a
+		}
+	}
+	for id, r := range f.Published {
+		if r != nil && len(c.pub) < pubMax {
+			c.pub[id] = r
+		}
+	}
+	return c, nil
+}
+
+// clean bounds an attacker's string to n bytes of valid UTF-8 without control characters (tab aside).
+func clean(s string, n int) string {
+	s = strings.Map(func(r rune) rune {
+		if unicode.IsControl(r) && r != '\t' {
+			return utf8.RuneError
+		}
+		return r
+	}, strings.ToValidUTF8(s, "\uFFFD"))
+	if len(s) <= n {
+		return s
+	}
+	for n > 0 && !utf8.RuneStart(s[n]) {
+		n--
+	}
+	return s[:n]
+}
+
+// srcNet is the network a client address stands for in iocCaps: its /24, or its /48 for IPv6.
+func srcNet(a netip.Addr) string {
+	a = a.Unmap()
+	p, _ := a.Prefix(map[bool]int{true: 24, false: 48}[a.Is4()])
+	return p.String()
+}
+
+// See records one observation of value. from is the client's address ("" for what a program holds).
+// why is what makes it hostile ("" for nothing yet): a login attempt, or a payload. note describes it
+// for the feed (see Observable).
+func (c *IOCs) See(kind, value, service, adv, from, why, note string) {
+	lim, ok := iocCaps[kind]
+	if c == nil || !ok {
+		return
+	}
+	if kind == "ip" {
+		a, err := netip.ParseAddr(value)
+		if err != nil {
+			return
+		}
+		value = a.Unmap().WithZone("").String() // one spelling per address: one indicator ID
+	}
+	value = clean(value, iocTextMax)
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	now := c.now().UTC()
+	k := kind + "\x00" + value
+	o := c.obs[k]
+	if o == nil {
+		src := adv
+		if a, err := netip.ParseAddr(from); err == nil {
+			src = srcNet(a)
+		}
+		if c.n[kind+"\x00"+src] >= lim[1] { // this source's share is full: what it did still counts
+			if why != "" {
+				c.flagLocked(adv, why)
+				c.dirty()
+			}
+			return
+		}
+		if c.n[kind] >= lim[0] {
+			c.trim(kind)
+		}
+		o = &Observable{Kind: kind, Value: value, First: now, Note: clean(note, 256), Src: src}
+		c.obs[k] = o
+		c.n[kind]++
+		c.n[kind+"\x00"+src]++
+	}
+	o.Last, o.Count = now, o.Count+1
+	if !slices.Contains(o.Services, service) && len(o.Services) < iocSvcMax {
+		o.Services = append(o.Services, service)
+	}
+	if !slices.Contains(o.Advs, adv) {
+		if len(o.Advs) < iocAdvMax {
+			o.Advs = append(o.Advs, adv)
+		} else {
+			o.More = true
+		}
+	}
+	if why != "" {
+		o.Hostile = true
+		c.flagLocked(adv, why)
+	}
+	if a := c.adv[adv]; a != nil {
+		o.Stage = max(o.Stage, a.Stage)
+	}
+	c.dirty()
+}
+
+// dropped reports whether a program of this SHA-256 was dropped (payloads).
+func (c *IOCs) dropped(sum string) bool {
+	if c == nil {
+		return false
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	o := c.obs["file\x00"+sum]
+	return o != nil && slices.Contains(o.Services, "drop")
+}
+
+// stage records the stage an adversary reached (Tracker.Advance).
+func (c *IOCs) stage(adv string, stage int) {
+	if c == nil {
+		return
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if a := c.advOf(adv); stage > a.Stage {
+		a.Stage, a.Last = stage, c.now().UTC()
+		c.dirty()
+	}
+}
+
+// flag records hostile activity of an adversary that names no observable: a lure credential used.
+func (c *IOCs) flag(adv, why string) {
+	if c == nil {
+		return
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.flagLocked(adv, why)
+	c.dirty()
+}
+
+func (c *IOCs) flagLocked(adv, why string) {
+	if a := c.advOf(adv); !slices.Contains(a.Why, why) {
+		a.Why, a.Last = append(a.Why, why), c.now().UTC()
+	}
+}
+
+// advOf is adv's record, made if missing. Caller holds c.mu.
+func (c *IOCs) advOf(adv string) *advIOC {
+	a := c.adv[adv]
+	if a == nil {
+		if len(c.adv) >= advMax {
+			c.trimAdv()
+		}
+		a = &advIOC{Last: c.now().UTC()}
+		c.adv[adv] = a
+	}
+	return a
+}
+
+// merge moves what from did to to, as the tracker merges adversaries (a link).
+func (c *IOCs) merge(from, to string) {
+	if c == nil || from == to {
+		return
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if f := c.adv[from]; f != nil {
+		t := c.advOf(to)
+		t.Stage, t.Last = max(t.Stage, f.Stage), maxTime(t.Last, f.Last)
+		for _, w := range f.Why {
+			if !slices.Contains(t.Why, w) {
+				t.Why = append(t.Why, w)
+			}
+		}
+		delete(c.adv, from)
+	}
+	for _, o := range c.obs {
+		if i := slices.Index(o.Advs, from); i >= 0 {
+			o.Advs = slices.Delete(o.Advs, i, i+1)
+			if !slices.Contains(o.Advs, to) {
+				o.Advs = append(o.Advs, to)
+			}
+		}
+	}
+	c.dirty()
+}
+
+func maxTime(a, b time.Time) time.Time {
+	if b.After(a) {
+		return b
+	}
+	return a
+}
+
+// trim drops the oldest tenth of kind's observables. Caller holds c.mu.
+func (c *IOCs) trim(kind string) {
+	var keys []string
+	for k, o := range c.obs {
+		if o.Kind == kind {
+			keys = append(keys, k)
+		}
+	}
+	sort.Slice(keys, func(i, j int) bool { return c.obs[keys[i]].Last.Before(c.obs[keys[j]].Last) })
+	for _, k := range keys[:max(len(keys)/10, 1)] {
+		c.n[kind]--
+		c.n[kind+"\x00"+c.obs[k].Src]--
+		delete(c.obs, k)
+	}
+}
+
+// trimAdv drops a tenth of the adversaries: first those no observable names (a flood of one-request
+// clients), then the oldest. Caller holds c.mu.
+func (c *IOCs) trimAdv() {
+	named := map[string]bool{}
+	for _, o := range c.obs {
+		for _, x := range o.Advs {
+			named[x] = true
+		}
+	}
+	ids := slices.Collect(maps.Keys(c.adv))
+	sort.Slice(ids, func(i, j int) bool {
+		if named[ids[i]] != named[ids[j]] {
+			return !named[ids[i]]
+		}
+		return c.adv[ids[i]].Last.Before(c.adv[ids[j]].Last)
+	})
+	for _, k := range ids[:advMax/10] {
+		delete(c.adv, k)
+	}
+}
+
+// dirty notes a change and schedules a save. Caller holds c.mu.
+func (c *IOCs) dirty() {
+	c.ver++
+	if c.path == "" || c.pending {
+		return
+	}
+	c.pending = true
+	time.AfterFunc(iocSaveEvery, func() {
+		if err := c.Save(); err != nil {
+			log.Printf("feed store: %v", err)
+		}
+	})
+}
+
+// Save rewrites the store's file at once (atomically: a new file renamed over the old).
+func (c *IOCs) Save() error {
+	if c == nil || c.path == "" {
+		return nil
+	}
+	c.saveMu.Lock()
+	defer c.saveMu.Unlock()
+	c.mu.Lock()
+	f := c.snapshot()
+	c.pending = false
+	c.mu.Unlock()
+	b, err := json.Marshal(f)
+	if err != nil {
+		return err
+	}
+	if err := os.WriteFile(c.path+".tmp", b, 0o600); err != nil {
+		return err
+	}
+	return os.Rename(c.path+".tmp", c.path)
+}
+
+// snapshot copies the store, so that a save or a feed build runs without holding c.mu (the
+// listeners wait on it). Caller holds c.mu. shortcut: the copy itself holds it for about 50 ms with
+// every kind at its cap; make the store copy-on-write if that shows in the tarpit's latency.
+func (c *IOCs) snapshot() iocFile {
+	f := iocFile{Created: c.created, Observables: make([]*Observable, 0, len(c.obs)), Adversaries: make(map[string]*advIOC, len(c.adv)),
+		Published: make(map[string]*pubRec, len(c.pub)), Settings: c.settings, Epoch: c.epoch}
+	for _, o := range c.obs {
+		x := *o
+		x.Services, x.Advs = slices.Clone(o.Services), slices.Clone(o.Advs)
+		f.Observables = append(f.Observables, &x)
+	}
+	for id, a := range c.adv {
+		x := *a
+		x.Why = slices.Clone(a.Why)
+		f.Adversaries[id] = &x
+	}
+	for id, r := range c.pub {
+		x := *r
+		f.Published[id] = &x
+	}
+	return f
+}

@@ -1,0 +1,69 @@
+# Brindlewood Pay: an original fictional payments company (not derived from Mizan Chain;
+# design open question 10). IIS 10 / ASP.NET 4.x portal backed by PostgreSQL.
+# The error pages here are hand-written approximations of IIS 10; replace with lab recordings.
+name: brindlewood
+world: world.yaml
+egress: timeout
+# A deployment seed (labrea -seed-file) turns these into a different company per deployment; see
+# labrea -identity for what this deployment's seed makes of them.
+identity:
+  brand: Brindlewood
+  initials: bwp
+  partners: [Northgate]
+  people: [Nkem Okafor, Karim Haddad, Sophie Marsh, Tunde Adeyemi, Owen Hartley, Priya Lindqvist]
+  nets: ["10.20."]
+  web_root: 'C:\inetpub\bwpay'
+  tlds: [co.uk, co.uk, co.uk, co.uk, com, com, uk, io] # a UK payments firm's own name, without -domain-tld
+  paths: {Track.aspx: track, Upload.aspx: upload, kyc: verify, admin: admin, uploads: uploads, backups: backups, Content: assets}
+plugins: [exposed-backups, login-bruteforce, sqli-os-command, upload-webshell, kubernetes, azure, active-directory, monitoring, linux-tools]
+# iis-nemesiis (CVE-2026-142748) is built and tested but stays off until its replies are lab recordings.
+# vite-dev-server (CVE-2026-140097) likewise: its app files and probes replay lab recordings, but the
+# replies it emulates beyond them are not all recorded yet.
+# drupal-newsroom (CVE-2026-154269) likewise: its pages are lab recordings, but filtered JSON:API
+# documents are composed by the emulation, not replayed whole.
+# vcenter-vmdir (CVE-2026-123903) likewise: its SRP exchange replays the lab recordings, but its HTTPS
+# and VAMI replies and vCenter 8's directory and diagnostics are not captured from an appliance yet.
+vars:
+  backup_file: bwpay_db_2026-11-28.sql
+  admin_login: /admin/Default.aspx
+  admin_home: '/admin/{%template "admin_pg" "Home"%}.aspx'
+server:
+  case_insensitive: true
+  cookie: ASP.NET_SessionId
+  # shortcut: HTTP.sys's real URL limit is not measured (plug-in open question); 16384 until the lab says otherwise.
+  max_url: 16384
+  not_found: pages/404.html
+  url_too_long: pages/414.html
+  # IIS's and ASP.NET's own, less what this deployment's web.config turns off, plus the
+  # customHeaders it adds (choices hdr_*; world.yaml web.config says the same)
+  headers:
+    Server: Microsoft-IIS/10.0
+{%- if eq (c "hdr_powered") "yes"%}
+    X-Powered-By: ASP.NET{%end%}
+{%- if eq (c "hdr_aspnet") "yes"%}
+    X-AspNet-Version: 4.0.30319{%end%}
+    Cache-Control: private
+{%- $h := c "hdr_harden"%}{%if ne $h "none"%}
+    X-Frame-Options: SAMEORIGIN{%end%}{%if eq $h "basic" "full"%}
+    X-Content-Type-Options: nosniff{%end%}{%if eq $h "full"%}
+    Strict-Transport-Security: max-age={%pick "hsts_age" "31536000" "31536000; includeSubDomains" "15768000" "63072000; includeSubDomains"%}{%end%}
+  # The company's own pages. Paths and which pages exist are this deployment's choices
+  # (choices.yaml); a page whose file comes out empty is not on this deployment's site.
+  pages:
+    /: pages/home.html
+    /Default.aspx: pages/home.html
+    '/{%c "path_about"%}.aspx': pages/about.html
+    '/{%c "path_pricing"%}.aspx': pages/pricing.html
+    '/{%c "path_help"%}.aspx': pages/help.html
+    '/{%c "path_contact"%}.aspx': pages/contact.html
+    '/{%c "path_developers"%}.aspx': pages/developers.html
+    '/{%c "path_security"%}.aspx': pages/security.html
+    '/{%c "path_careers"%}.aspx': pages/careers.html
+    '/{%c "path_privacy"%}.aspx': pages/privacy.html
+    '/{%c "path_terms"%}.aspx': pages/terms.html
+    '/{%c "path_cookies"%}.aspx': pages/cookies.html
+    '/{%c "path_complaints"%}.aspx': pages/complaints.html
+    # static files, also in the site's folder on disk
+    '/Content/{%c "css_file"%}': pages/site.css
+    '/Content/{%c "admin_css_file"%}': pages/admin.css
+    '{%c "script_path"%}': pages/site.js

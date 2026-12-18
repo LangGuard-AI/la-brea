@@ -1,0 +1,8 @@
+HTTP/1.1 200 OK
+Vary: Origin
+Content-Type: text/html
+Cache-Control: no-cache
+Etag: W/"280-Ed5nEXntM/3KukeRRASR98rcqbI"
+Date: Fri, 18 Dec 2026 04:11:07 GMT
+Connection: close
+

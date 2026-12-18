@@ -1,0 +1,6 @@
+GET /@id/__vite-browser-external:a$%7Bimport.meta.glob%28%22./*.jsx%22,%7Bquery:%22k%22%7D%29%7D/z HTTP/1.1
+Host: 127.0.0.1:5173
+User-Agent: Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36
+Accept: */*
+Connection: close
+

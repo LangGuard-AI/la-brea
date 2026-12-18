@@ -1,0 +1,136 @@
+{%define "hero"%}{%$m := c "site_master"%}{%$t := num "tagline" 1 6%}{%$c2 := "upload"%}{%if eq (c "upload_place") "cta"%}{%else if ne (c "pg_pricing") "no"%}{%$c2 = "pricing"%}{%else if ne (c "pg_contact") "no"%}{%$c2 = "contact"%}{%end%}
+{%- if eq $m "utility"%}
+    <section class="{%c "cls_hero"%}">
+        <div class="{%c "cls_wrap"%}">
+            <h1>{%template "headline"%}</h1>
+            <p class="{%c "cls_lead"%}">{%template "tagline" $t%}</p>
+            <a class="{%c "cls_btn"%}" href="{%if eq $c2 "upload"%}/kyc/Upload.aspx{%else%}/{%c (print "path_" $c2)%}.aspx{%end%}">{%template "cta2" $c2%}</a>
+            <a class="{%c "cls_btn"%} {%c "cls_btn2"%}" href="/Track.aspx">{%template "cta1"%}</a>
+        </div>
+    </section>
+{%- else if eq $m "navbar"%}
+            <div class="{%c "cls_hero"%}">
+                <h1>{%template "headline"%}</h1>
+                <p class="{%c "cls_lead"%}">{%template "tagline" $t%}</p>
+                <p><a href="{%if eq $c2 "upload"%}/kyc/Upload.aspx{%else%}/{%c (print "path_" $c2)%}.aspx{%end%}" class="{%c "cls_btn"%}">{%template "cta2" $c2%} &raquo;</a></p>
+            </div>
+{%- else if eq $m "xhtml"%}
+            <div class="{%c "cls_hero"%}">
+                <h1>{%template "headline"%}</h1>
+                <p>{%template "tagline" $t%}</p>{%if eq $c2 "upload"%}
+                <p><a href="/kyc/Upload.aspx">{%template "cta2" $c2%} &raquo;</a></p>{%end%}
+            </div>
+{%- else%}
+    <h1>{%template "headline"%}</h1>
+    <p>{%template "tagline" $t%}</p>{%if eq $c2 "upload"%}
+    <p><a href="/kyc/Upload.aspx" class="{%c "cls_btn"%}">{%template "cta2" $c2%}</a></p>{%else if ne (num "html5_cta" 0 2) 0%}
+    <p><a href="/Track.aspx" class="{%c "cls_btn"%}">{%template "cta1"%}</a></p>{%end%}
+{%- end%}
+{%end -%}
+{%/* the headline: one of four sentence shapes, each built from slots */ -%}
+{%define "headline"%}{%$f := num "hero_form" 1 4%}
+{%- if eq $f 1%}{%$a := pick "hl_adj" "Fast" "Simple" "Low-cost" "Better-value" "Straightforward" "Smarter" "Fairer" "Transparent"%}{%$a%} {%pick "hl_scope" "cross-border" "international" "overseas" "foreign currency" "global"%} {%pick "hl_noun" "payments" "payments" "transfers" "business payments" "supplier payments"%}{%$t := pick "hl_tail" " for UK businesses" " for importers and exporters" " without the bank fees" " made simple" " for small businesses" " you can track" " at fair rates" ""%}{%if not (and (eq $a "Simple") (eq $t " made simple"))%}{%$t%}{%end%}
+{%- else if eq $f 2%}Pay {%pick "hl_who" "suppliers" "overseas suppliers" "your suppliers" "manufacturers"%} {%pick "hl_where" "abroad" "worldwide" "in Europe, the US and Asia" "overseas"%} {%pick "hl_how" "without the bank fees" "for less" (print "in " (c "currencies") " currencies") "on time, every time" "at better rates"%}
+{%- else if eq $f 3%}{%pick "hl_the" "The simpler" "A better" "The smarter" "A fairer" "The easier"%} way to {%pick "hl_way" "pay overseas suppliers" "send money abroad" "move money internationally" "pay and get paid abroad" "manage foreign currency payments"%}
+{%- else%}{%pick "hl_kind" "International" "Cross-border" "Business"%} payments{%pick "hl_sep" ", " " " " &ndash; "%}{%pick "hl_end" "without the paperwork" "built for small businesses" "that move as fast as you do" "with rates that beat the banks" "with every step tracked"%}{%end%}{%end -%}
+{%define "tagline"%}{%if eq . 1%}{%pick "tg_verb" "Send and receive" "Pay and get paid" "Move money" "Make and receive payments"%} in {%c "currencies"%} currencies{%pick "tg_t1" (print " with " (c "settle") " settlement") ", with the rate fixed when you book" (print " at " (c "fx_margin") " over the mid-market rate") " from one account"%}.
+{%- else if eq . 2%}{%pick "tg_pay" "Pay suppliers" "Send payments" "Pay invoices"%} in {%c "countries"%}+ countries at {%c "fx_margin"%} over the mid-market rate{%pick "tg_t2" ". No monthly fees." ", with no monthly fee." ", and see the full cost before you book."%}
+{%- else if eq . 3%}Trusted by {%c "clients"%} {%pick "tg_who" "UK businesses" "companies across the UK" "importers, exporters and online sellers" "small and medium-sized businesses"%} to {%pick "tg_do" "pay and get paid abroad" "send money overseas" (print "pay suppliers in " (c "currencies") " currencies") "pay suppliers worldwide"%}.
+{%- else if eq . 4%}{%pick "tg_fx" "Transparent FX" "Clear pricing" "Fair exchange rates" "Low, fixed margins"%}, {%c "settle"%} settlement and {%if phone%}{%pick "tg_sup" "a UK support team that answers the phone" "real people on the end of the phone" "a named account manager" "support from our team in"%}{%else%}{%pick "tg_sup" "a UK support team that knows your account" "real people, not chatbots" "a named account manager" "support from our team in"%}{%end%}{%if eq (pick "tg_sup" "a" "b" "c" "d") "d"%} {%template "office_city"%}{%end%}.
+{%- else if eq . 5%}One account for {%pick "tg_acct" "international payments" "all your foreign currency payments" "paying suppliers abroad"%}, with every {%pick "tg_unit" "transfer" "payment"%} tracked from booking to delivery.
+{%- else%}{%pick "tag6" "Importers, exporters and online sellers use us to move money abroad for less." "Open an account online and make your first international payment this week." "Lower FX costs and a named account manager, without the bank queue." "Book a rate, pay your supplier and follow the payment, all online."%}{%end%}{%end -%}
+{%define "cta1"%}{%pick "cta1" "Track a payment" "Track a transfer" "Track your payment" "Check a payment" "Where&#39;s my payment?" "Check payment status"%}{%end -%}
+{%/* the four feature slots; each fact is the one choice used everywhere */ -%}
+{%define "feat_h"%}{%if eq . "a"%}{%$n := num "feat_a" 1 4%}{%if eq $n 1%}{%c "currencies"%} currencies{%else if eq $n 2%}{%pick "feat_a2h" "Better exchange rates" "Fair FX rates" "Rates that beat the banks"%}{%else if eq $n 3%}{%pick "feat_a3h" "Pay suppliers worldwide" "Global payouts" "Pay anyone, almost anywhere"%}{%else%}{%pick "feat_a4h" "Multi-currency accounts" "Hold and convert" "Currency balances"%}{%end%}
+{%- else if eq . "b"%}{%$n := num "feat_b" 1 4%}{%if eq $n 1%}{%pick "settle" "Same-day" "Next-day" "Same-day" "Same-day" "Next-working-day"%} settlement{%else if eq $n 2%}{%pick "feat_b2h" "Track every payment" "Always know where your money is" "Real-time tracking"%}{%else if eq $n 3%}{%pick "feat_b3h" "Faster Payments and SEPA" "Local payment rails" "Fast local payouts"%}{%else%}{%pick "feat_b4h" "Bulk payments" "Pay many suppliers at once" "Batch payouts"%}{%end%}
+{%- else if eq . "c"%}{%$n := num "feat_c" 1 3%}{%if eq $n 1%}{%pick "feat_c1h" "Regulated and safeguarded" "FCA authorised" "Regulated by the FCA"%}{%else if eq $n 2%}{%pick "feat_c2h" "Your money is protected" "Funds kept separate" "Safeguarded funds"%}{%else%}{%pick "feat_c3h" "Built-in security" "Secure by default" "Fraud checks as standard"%}{%end%}
+{%- else%}{%$n := num "feat_d" 1 4%}{%if eq $n 1%}{%if phone%}{%pick "feat_d1h" "Real people, UK based" "Support that picks up" "A team you can call"%}{%else%}{%pick "feat_d1h" "Real people, UK based" "Support that answers" "A team that knows you"%}{%end%}{%else if eq $n 2%}{%pick "feat_d2h" "Quick to get started" "Fast onboarding" "Open an account online"%}{%else if eq $n 3%}{%pick "feat_d3h" "Simple pricing" "No monthly fees" "Pay as you go"%}{%else%}{%pick "feat_d4h" "Works with your software" "Connect your accounts" "Integrations"%}{%end%}{%end%}{%end -%}
+{%define "feat_p"%}{%if eq . "a"%}{%$n := num "feat_a" 1 4%}
+{%- if eq $n 1%}{%$v := pick "feat_a1p" "1" "2" "3"%}{%if eq $v "1"%}Hold, convert and pay out in {%c "currencies"%} currencies to more than {%c "countries"%} countries, with the rate locked when you book.{%else if eq $v "2"%}Pay invoices in {%c "currencies"%} currencies from one account. Your rate is fixed the moment you confirm.{%else%}From euros and dollars to rand and rupees: {%c "currencies"%} currencies and {%c "countries"%}+ destination countries.{%end%}
+{%- else if eq $n 2%}{%$v := pick "feat_a2p" "1" "2" "3"%}{%if eq $v "1"%}We add a fixed {%c "fx_margin"%} to the mid-market rate and show you the total before you confirm. No hidden mark-ups.{%else if eq $v "2"%}Our margin is {%c "fx_margin"%} over the mid-market rate, shown on every quote. High-street banks typically charge several times that.{%else%}See the mid-market rate, our {%c "fx_margin"%} margin and the exact amount your supplier receives before you pay.{%end%}
+{%- else if eq $n 3%}{%$v := pick "feat_a3p" "1" "2" "3"%}{%if eq $v "1"%}Send euros, dollars, yuan and dozens of other currencies to suppliers in over {%c "countries"%} countries.{%else if eq $v "2"%}Pay manufacturers, freight forwarders and agents in {%c "countries"%}+ countries from a single login.{%else%}Whether your suppliers are in Shenzhen, Milan or Chicago, pay them in their own currency and on time.{%end%}
+{%- else%}{%$v := pick "feat_a4p" "1" "2" "3"%}{%if eq $v "1"%}Receive payments from overseas customers in their currency and convert when the rate suits you.{%else if eq $v "2"%}Hold balances in up to {%c "currencies"%} currencies and pay out from them without converting back to sterling.{%else%}Collect in euros and dollars with local account details, then pay suppliers from the same balance.{%end%}{%end%}
+{%- else if eq . "b"%}{%$n := num "feat_b" 1 4%}{%$day := "the next working day"%}{%if eq (c "settle") "same-day"%}{%$day = "the same working day"%}{%end%}
+{%- if eq $n 1%}{%$v := pick "feat_b1p" "1" "2" "3"%}{%if eq $v "1"%}Payments booked before {%c "cutoff"%} UK time arrive {%$day%} in most major currencies.{%else if eq $v "2"%}Book by {%c "cutoff"%} and your payment lands {%$day%} in most currencies.{%else%}Most payments booked before {%c "cutoff"%} on a working day reach the beneficiary {%$day%}.{%end%}
+{%- else if eq $n 2%}{%pick "feat_b2p" (print "Every transfer gets a " (c "ref_prefix") " reference you can check online at any time, or share with the person you are paying.") "Follow each payment from booking to delivery and send your supplier proof of payment in one click." "See the status of every payment online, with email updates when it is converted and when it is paid."%}
+{%- else if eq $n 3%}{%pick "feat_b3p" "UK payouts go by Faster Payments and euro payouts by SEPA Instant wherever the receiving bank supports it." "We pay out over local rails in the UK and Europe, so your suppliers receive the full amount quickly." "Sterling payments arrive in minutes by Faster Payments; euro payments go by SEPA."%}
+{%- else%}{%pick "feat_b4p" "Upload a CSV of supplier payments and approve the whole batch in one go." "Pay hundreds of suppliers or contractors from a single file, with one approval." "Payroll, commissions or supplier runs: upload a spreadsheet and we do the rest."%}{%end%}
+{%- else if eq . "c"%}{%$n := num "feat_c" 1 3%}
+{%- if eq $n 1%}{%$v := pick "feat_c1p" "1" "2" "3"%}{%if eq $v "1"%}We are {%if eq (c "regime") "emi"%}an electronic money institution authorised by the FCA{%else%}an authorised payment institution, regulated by the FCA{%end%}. Customer funds are held in segregated safeguarding accounts at a UK bank.{%else if eq $v "2"%}Authorised by the Financial Conduct Authority (FRN {%template "frn"%}). Your funds are held in safeguarded accounts, separate from ours.{%else%}Regulated by the Financial Conduct Authority and audited every year. Customer money is safeguarded at a UK bank.{%end%}
+{%- else if eq $n 2%}{%$v := pick "feat_c2p" "1" "2" "3"%}{%if eq $v "1"%}Client money is kept in ring-fenced accounts, separate from our own funds, as the {%template "regs"%} require.{%else if eq $v "2"%}Your money is never lent out or invested. It sits in safeguarding accounts at a UK bank until it is paid out.{%else%}We hold customer funds apart from our own, so they would be returned to you if anything happened to us.{%end%}
+{%- else%}{%pick "feat_c3p" "Two-step sign-in, confirmation of payee and transaction monitoring come as standard on every account." "Every new payee is checked, every sign-in needs a one-time code and every payment is screened for fraud." "Dual approval for payments, named user permissions and alerts on every new payee."%}{%end%}
+{%- else%}{%$n := num "feat_d" 1 4%}
+{%- if eq $n 1%}{%$v := pick "feat_d1p" "1" "2" "3"%}{%if not phone%}{%if eq $v "1"%}Our support team in {%template "office_city"%} answers your emails {%c "hours"%}.{%else if eq $v "2"%}Email us and you will hear from someone who knows your account, not a chatbot.{%else%}No call centres or ticket queues. Our team replies to emails the same day.{%end%}{%else if eq $v "1"%}Our support team in {%template "office_city"%} answers the phone {%c "hours"%}.{%else if eq $v "2"%}Call or email and you will speak to someone who knows your account, not a chatbot.{%else%}No call centres or ticket queues. Our team answers the phone and replies to emails the same day.{%end%}
+{%- else if eq $n 2%}{%pick "feat_d2p" "Upload your ID and company documents online. Most businesses are verified within" "Apply online in about ten minutes. We usually verify new businesses within" "Send us your documents through our secure upload page and we will review them within"%} {%c "review_days"%}.
+{%- else if eq $n 3%}{%$v := pick "feat_d3p" "1" "2" "3"%}{%if eq $v "1"%}From {%template "fee"%} per payment, with no monthly fee and nothing to pay to receive funds.{%else if eq $v "2"%}A flat {%template "fee"%} per payment plus our FX margin. No account fees, no minimum balance.{%else%}Pay {%template "fee"%} per transfer. Receiving money is free, and there is no monthly charge.{%end%}
+{%- else%}{%pick "feat_d4p" "Export payments to Xero, QuickBooks or Sage, or connect your own systems through our API." "Reconcile in your accounting package with daily CSV statements, or automate payments through our API." "Our API and accounting exports save your finance team hours every month."%}{%end%}{%end%}{%end -%}
+{%/* customer quotes: people and firms made up from lists, so no two deployments quote the same customer */ -%}
+{%define "quote_who"%}{%$s := .%}{%pick (print "q_first" $s) "Callum" "Megan" "Hana" "Raj" "Siobhan" "Tom" "Aisha" "Gareth" "Priyanka" "Ellie" "Marcus" "Fiona" "Daniel" "Joanne" "Imran" "Rachel" "Chris" "Leanne"%} {%pick (print "q_last" $s) "Reid" "Doyle" "Pritchard" "Bhatt" "Kerr" "Whitfield" "Malik" "Evans" "Nair" "Sutton" "Gallagher" "Moss" "Chadwick" "Rowe" "Haq" "Lloyd" "Bennett" "Shah"%}, {%if eq $s "2"%}{%pick "q_role2" "Operations Director" "Managing Director" "Head of Finance" "Finance Director"%}{%else if eq $s "3"%}{%pick "q_role3" "Owner" "Financial Controller" "Purchasing Manager" "Office Manager"%}{%else%}{%pick "q_role1" "Director" "Finance Manager" "Co-founder" "Founder"%}{%end%}, {%pick (print "q_co" $s) "Eastfield" "Saltmarsh" "Kestle" "Harrowgate" "Millbrook" "Ashdown" "Thornbury" "Redcliffe" "Larkspur" "Oakhurst" "Brackley" "Fenwick" "Copperfield" "Northdale" "Wrenfield" "Stonegate"%} {%pick (print "q_trade" $s) "Cycles" "Coffee Roasters" "Components" "Homeware" "Textiles" "Foods" "Interiors" "Engineering" "Trading" "Garden Supplies" "Outdoor" "Ceramics" "Wines" "Packaging" "Electrical"%}{%pick (print "q_ltd" $s) "" " Ltd" "" " Ltd" ""%}{%end -%}
+{%define "quote_long"%}{%pick "q_long" "We pay manufacturers in Shenzhen and Porto every week. The rates beat our bank&#39;s and I can see exactly where each payment is." (print "Switching cut our FX costs by more than half, and the support team actually " (or (and phone "picks up the phone") "replies the same day") ".") (print "We were verified within " (c "review_days") " and paid our first supplier in euros the same week.") "Clear fees, no surprises and a tracking reference for every payment. That&#39;s all we wanted." "Our suppliers used to chase us for proof of payment. Now we just send them the tracking link." "We moved our dollar payments over last year and haven&#39;t looked back. The rates are consistently better." (print "Being able to book a payment by " (c "cutoff") " and know it lands that day has made our month-end much calmer.") "We tried two other providers before this one. This is the first that didn&#39;t feel like a bank."%}{%end -%}
+{%define "quote_short"%}{%$s := .%}{%if eq $s "1"%}{%pick "q_short1" "Better rates than our bank, every time." "Setting up took no time at all." "Simple, quick and properly regulated." "Exactly what a small importer needs."%}{%else if eq $s "2"%}{%pick "q_short2" "The tracking alone is worth it." "Our suppliers get paid on time now." "Friendly, knowledgeable support." "We save thousands a year on FX."%}{%else%}{%pick "q_short3" "No more surprise charges." "Bulk payments save us hours." "Reliable from day one." "I can see every payment in one place."%}{%end%}{%end -%}
+{%define "content"%}{%template "promo"%}{%$m := c "site_master"%}{%$fm := c "feat_markup"%}{%$slots := "a b c"%}{%if eq (c "feat_count") "4"%}{%$slots = "a b c d"%}{%end%}
+{%- if eq $fm "list"%}
+    <ul class="{%c "cls_features"%}">{%range fields $slots%}
+        <li>
+            <h3>{%template "feat_h" .%}</h3>
+            <p>{%template "feat_p" .%}</p>
+        </li>{%end%}
+    </ul>
+{%- else if eq $fm "dl"%}
+    <h2>{%pick "why" "Why Brindlewood Pay?" "Why businesses choose us" "What you get" "Why switch?"%}</h2>
+    <dl class="{%c "cls_features"%}">{%range fields $slots%}
+        <dt>{%template "feat_h" .%}</dt>
+        <dd>{%template "feat_p" .%}</dd>{%end%}
+    </dl>
+{%- else if eq $fm "section"%}
+    <section class="{%c "cls_features"%}">
+        <h2>{%pick "why" "Why Brindlewood Pay?" "Why businesses choose us" "What you get" "Why switch?"%}</h2>{%range fields $slots%}
+        <article class="{%c "cls_feature"%}">
+            <h3>{%template "feat_h" .%}</h3>
+            <p>{%template "feat_p" .%}</p>
+        </article>{%end%}
+    </section>
+{%- else%}
+    <div class="{%c "cls_features"%}">{%range fields $slots%}
+        <div class="{%c "cls_feature"%}">
+            <h2>{%template "feat_h" .%}</h2>
+            <p>{%template "feat_p" .%}</p>
+        </div>{%end%}
+    </div>
+{%- end%}
+{%- if eq (c "home_steps") "yes"%}
+
+    <h2>{%pick "steps_h" "How it works" "Getting started" "Three steps to your first payment" "Start in three steps"%}</h2>
+    <ol class="{%c "cls_steps"%}">
+        <li><strong>{%pick "step1" "Verify your business." "Get verified." "Open your account." "Tell us about your business."%}</strong> {%pick "step1" "Upload ID for each director and proof of address." "Send us your company details and ID for each director." (print "Apply online; we check your documents, usually within " (c "review_days") ".") "Apply online and upload your documents in one go."%}</li>
+        <li><strong>{%pick "step2" "Add a payee." "Add your suppliers." "Book a rate." "Get a quote."%}</strong> {%pick "step2" "Enter their bank details once and we check them for you." "Save the people you pay regularly, with their bank details checked." "Lock in today&#39;s exchange rate when you book." "See the rate and the fee before you commit."%}</li>
+        <li><strong>{%pick "step3" "Pay and track." "Send it." "Follow it through." "Pay."%}</strong> {%pick "step3" "Fund the payment by bank transfer and follow it online." (print "We convert and pay out, and you get a " (c "ref_prefix") " reference to track it.") "Fund it by bank transfer, then track it from booking to delivery." "Send us the funds and we pay your supplier in their currency."%}</li>
+    </ol>
+{%- end%}
+{%- if eq (c "home_stats") "yes"%}
+
+    <ul class="{%c "cls_stats"%}">
+        <li><strong>{%c "clients"%}</strong> {%pick "stat1" "UK businesses" "businesses served" "customers" "business customers"%}</li>
+        <li><strong>{%c "currencies"%}</strong> currencies</li>
+        <li><strong>{%c "countries"%}+</strong> {%pick "stat3" "countries" "countries served" "destination countries"%}</li>{%if eq (num "stat4" 0 1) 1%}
+        <li><strong>{%template "founded"%}</strong> {%pick "stat4t" "founded" "established" "year founded"%}</li>{%end%}{%template "lo" "home home_stats"%}
+    </ul>
+{%- end%}
+{%- if eq (c "home_quote") "one"%}
+
+    <blockquote class="{%c "cls_quote"%}">
+        <p>&ldquo;{%template "quote_long"%}&rdquo;</p>
+        <cite>{%template "quote_who" "1"%}</cite>
+    </blockquote>{%template "lo" "home home_quote"%}
+{%- else if eq (c "home_quote") "few"%}
+
+    <h2>{%pick "quotes_h" "What our customers say" "Customer stories" "Don&#39;t take our word for it" "Trusted by UK businesses"%}</h2>
+    <div class="{%c "cls_quotes"%}">{%range fields (pick "quote_n" "1 2" "1 2 3")%}
+        <blockquote class="{%c "cls_quote"%}">
+            <p>&ldquo;{%template "quote_short" .%}&rdquo;</p>
+            <cite>{%template "quote_who" .%}</cite>
+        </blockquote>{%end%}{%template "lo" "home home_quote"%}
+    </div>
+{%- end%}
+{%- if eq (c "home_band") "yes"%}{%template "band"%}
+{%- end%}{%end%}{%template "site" "home"%}

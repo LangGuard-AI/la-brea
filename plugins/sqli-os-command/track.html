@@ -1,0 +1,39 @@
+{%/* The Track page inside this deployment's site master. Its search box is a plain input in the
+     master's server form, which posts back to the page; the code-behind reads Request["ref"] (query
+     string or form) and concatenates it into its SQL, so links to Track.aspx?ref= work too. {{ }}
+     is filled in on each request. */ -%}
+{%define "content"%}
+    <p>{%template "track_intro"%}</p>
+{%- if eq (c "site_master") "xhtml"%}
+    <table>
+        <tr>
+            <td><label for="{%template "id_track_input"%}">{%c "track_label"%}</label></td>
+            <td><input type="text" id="{%template "id_track_input"%}" name="{%c "track_param"%}" value="{{.Input}}" /></td>
+            <td><input type="submit" value="{%c "track_button"%}" /></td>
+        </tr>
+    </table>
+{%- else%}
+    <div class="{%c "cls_row"%}">
+        <label for="{%template "id_track_input"%}">{%c "track_label"%}</label>
+        <input type="text" id="{%template "id_track_input"%}" name="{%c "track_param"%}" value="{{.Input}}" placeholder="{%template "track_ph"%}" />
+        <input type="submit" class="{%c "cls_btn"%}" value="{%c "track_button"%}" />
+    </div>
+{%- end%}
+    <p class="{%c "cls_hint"%}" id="{%template "id_track_hint"%}">{%template "track_hint"%}</p>
+{{- if .Error}}
+    <div class="{%template "err_box"%}">{%pick "track_err" "An error occurred while looking up your payment." "Sorry, we could not look up that payment right now." "Something went wrong. Please try again later."%}<br /><small>{{.Error}}</small></div>
+{{- else if .Searched}}{{if .Rows}}
+    <table class="{%c "cls_table"%}">
+        <tr>
+            <th>{%pick "trk_c1" "Reference" "Payment reference" "Reference"%}</th>
+            <th>{%pick "trk_c2" "Amount (GBP)" "Amount (&pound;)" "Amount"%}</th>
+            <th>{%pick "trk_c3" "Created" "Date booked" "Booked"%}</th>
+        </tr>
+{{- range .Rows}}
+        <tr>{{range .}}<td>{{if .}}{{.}}{{end}}</td>{{end}}</tr>
+{{- end}}
+    </table>
+{{- else}}
+    <p>{%pick "track_none" "No payment found with reference" "We could not find a payment with reference" "There is no payment with the reference"%} {{.Input}}.</p>
+{{- end}}{{end}}
+{%end%}{%template "site" "track"%}

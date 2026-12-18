@@ -1,0 +1,36 @@
+{%define "content"%}{%$n := num "about_copy" 1 3%}
+{%- if eq $n 1%}
+    <p{%template "lead" "about"%}>{%template "brand"%} was founded in {%template "founded"%} in {%template "office_city"%} to make international payments simpler for small and medium-sized businesses. Banks charge SMEs some of the worst exchange rates in the market and tell them very little once a payment has left. We set out to fix both.</p>
+    <p>Today we help {%c "clients"%} UK businesses pay suppliers and receive funds in {%c "currencies"%} currencies. We are {%if eq (c "regime") "emi"%}an electronic money institution authorised{%else%}an authorised payment institution regulated{%end%} by the Financial Conduct Authority (FRN {%template "frn"%}).</p>
+{%- else if eq $n 2%}
+    <p{%template "lead" "about"%}>We are {%template "a_office_city"%}-based payments company working with importers, exporters, wholesalers and online sellers. Since {%template "founded"%} we have built our own platform for foreign exchange and cross-border payouts, connected directly to banking partners in the UK and Europe.</p>
+    <p>Our team brings together people from banking, card schemes and software. We keep our pricing simple and our support local: {%if phone%}when you call us, you speak to someone{%else%}when you contact us, you deal with someone{%end%} in {%template "office_city"%}, not a call centre.</p>
+{%- else%}
+    <p{%template "lead" "about"%}>{%template "brand"%} started in {%template "founded"%}, when our founders got tired of paying their own overseas suppliers through a high-street bank: poor rates, unclear fees and no way of knowing where a payment had got to.</p>
+    <p>So we built the service we wanted. Clear pricing, {%c "settle"%} settlement in most currencies and a tracking reference for every payment. More than {%c "clients"%} businesses now use it.</p>
+{%- end%}
+{%- if eq (num "about_team" 0 2) 1%}
+
+    <h2>{%pick "team_h" "Our team" "Leadership" "Who you will deal with"%}</h2>
+    <ul>
+        <li><strong>{%pick "ceo_f" "Catherine" "James" "Anjali" "Daniel" "Helen" "Marcus" "Ruth" "Simon" "Yasmin" "Andrew"%} {%pick "ceo_l" "Whitmore" "Achebe" "Lowther" "Fairbairn" "Desai" "Kowalski" "Pemberton" "Okoro" "Lindsay" "Carver"%}</strong>, {%pick "ceo_t" "Chief Executive and co-founder" "CEO and founder" "Chief Executive Officer" "Co-founder and CEO" "Managing Director"%}</li>
+{%- if ne (num "lead_cfo" 0 2) 0%}
+        <li><strong>{%pick "cfo_f" "Claire" "Ravi" "Joanna" "Stephen" "Nadia" "Peter" "Gemma" "Hassan"%} {%pick "cfo_l" "Mistry" "Hollis" "Sinclair" "Tan" "Rashid" "Ellwood" "Gray" "Forsyth"%}</strong>, {%pick "cfo_t" "Chief Financial Officer" "Finance Director" "CFO"%}</li>{%end%}
+{%- if eq (num "lead_cto" 0 2) 1%}
+        <li><strong>{%pick "cto_f" "Tom" "Aisha" "Lukasz" "Ben" "Shreya" "Euan"%} {%pick "cto_l" "Hendry" "Bello" "Nowak" "Ashworth" "Patel" "Munro"%}</strong>, {%pick "cto_t" "Chief Technology Officer" "CTO and co-founder" "Technology Director"%}</li>{%end%}
+{%- if eq (num "lead_coo" 0 2) 2%}
+        <li><strong>{%pick "coo_f" "Louise" "Mark" "Farah" "Graham" "Zoe"%} {%pick "coo_l" "Kendall" "Osei" "Blackwood" "Rennie" "Chandler"%}</strong>, {%pick "coo_t" "Chief Operating Officer" "Head of Operations" "COO"%}</li>{%end%}
+{%- if ne (num "lead_mlro" 0 3) 0%}
+        <li><strong>Tunde Adeyemi</strong>, {%pick "mlro_t" "Compliance Officer and MLRO" "Head of Compliance and MLRO" "Money Laundering Reporting Officer"%}</li>{%end%}{%template "lo" "about about_team"%}
+    </ul>
+{%- else if eq (num "about_team" 0 2) 2%}
+
+    <h2>{%pick "values_h" "What we believe" "How we work" "Our principles"%}</h2>
+    <ul>
+        <li>{%pick "value1" "Fees you can see before you pay." "No hidden FX mark-ups." "Pricing anyone can understand."%}</li>
+        <li>{%pick "value2" "Your money kept separate from ours." "Client funds safeguarded, always." "Regulated, audited and transparent."%}</li>
+        <li>{%pick "value3" "Support from people who know your account." (or (and phone "A UK team you can phone.") "A UK team that knows you.") "Answers in hours, not days."%}</li>
+    </ul>
+{%- end%}{%template "lo" "about about_press"%}
+
+    <p>{%template "registered"%}</p>{%end%}{%if ne (c "pg_about") "no"%}{%template "site" "about"%}{%end%}

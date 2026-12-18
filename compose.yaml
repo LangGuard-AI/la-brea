@@ -1,0 +1,70 @@
+# docker compose up -d --build. Telemetry goes to stdout (docker compose logs -f labrea).
+# Egress: run deploy/docker-egress.sh on the host once; Docker's NAT bypasses deploy/nftables.conf.
+# Two addresses (deploy/aws.md): LABREA_PUBLIC_IP is the attacker-facing interface's IP, LABREA_ADMIN_IP the
+# management interface's. Unset, the tarpit takes every address and the admin page host loopback.
+services:
+  labrea:
+    build: .
+    image: labrea:latest
+    restart: unless-stopped
+    command:
+      - -listen=:8080
+      - -smb-listen=:445
+      - -kerberos-listen=:88
+      - -ldap-listen=:389
+      # - -dns-listen=:53            # with -dns-dc-addr=<public IP> and the 53 port lines below: the AD zone (aws.md, DNS)
+      - -rdp-listen=:3389
+      - -winrm-listen=:5985
+      - -k8s-api-listen=:6443
+      - -kubelet-listen=:10250
+      - -telemetry-spool=/var/lib/labrea/spool # used only with -export-url / -webhook-url
+      - -crash-dir=/var/lib/labrea/crashes
+      # - -ssh-listen=:22                       # and the 22 port line below
+      - -ssh-key=/var/lib/labrea/ssh_host_seed  # host keys survive restarts; used only with -ssh-listen
+      - -seed-file=/var/lib/labrea/deploy_seed # this deployment's company: names, addresses and IDs no other deployment shares
+      # - -admin-listen=:9090                   # operator status page; needs LABREA_ADMIN_TOKEN and the 127.0.0.1:9090 port below
+      # - -lures=shop                           # accept the credentials of these lure kits; needs LABREA_LURE_KEY
+      # - -asn-db=/var/lib/labrea/ip2asn-combined.tsv.gz # the feed's AS and hosting provider (iptoasn.com), read from disk
+    environment:
+      # read only if the matching flags are set; never put keys on the command line
+      LABREA_MODEL_KEY: ${LABREA_MODEL_KEY:-}
+      LABREA_MODEL_BODY: ${LABREA_MODEL_BODY:-} # request fields for -model-url, as JSON (-model-body)
+      LABREA_EXPORT_TOKEN: ${LABREA_EXPORT_TOKEN:-}
+      LABREA_WEBHOOK_TOKEN: ${LABREA_WEBHOOK_TOKEN:-}
+      LABREA_WEBHOOK_SECRET: ${LABREA_WEBHOOK_SECRET:-}
+      LABREA_ADMIN_TOKEN: ${LABREA_ADMIN_TOKEN:-}
+      LABREA_FEED_TOKEN: ${LABREA_FEED_TOKEN:-} # with -admin-listen: serves the threat intelligence feed (TAXII 2.1) to this token
+      LABREA_LURE_KEY: ${LABREA_LURE_KEY:-} # with -lures: the key your apps' lure leaks are signed with (labrea -lure)
+      LABREA_DOMAIN_TLD: ${LABREA_DOMAIN_TLD:-} # the TLD of the company's domain you registered (-domain-tld); unset, one is picked
+      LABREA_DNS_ZONE: ${LABREA_DNS_ZONE:-}     # the AD zone you delegate to -dns-listen, as labels under the domain (-dns-zone, e.g. ad); unset, corp
+    ports:
+      - "${LABREA_PUBLIC_IP:-0.0.0.0}:80:8080"
+      - "${LABREA_PUBLIC_IP:-0.0.0.0}:445:445"
+      - "${LABREA_PUBLIC_IP:-0.0.0.0}:88:88/tcp"
+      - "${LABREA_PUBLIC_IP:-0.0.0.0}:88:88/udp"
+      - "${LABREA_PUBLIC_IP:-0.0.0.0}:389:389"
+      - "${LABREA_PUBLIC_IP:-0.0.0.0}:3389:3389"
+      - "${LABREA_PUBLIC_IP:-0.0.0.0}:5985:5985"
+      - "${LABREA_PUBLIC_IP:-0.0.0.0}:6443:6443"
+      - "${LABREA_PUBLIC_IP:-0.0.0.0}:10250:10250"
+      # - "${LABREA_PUBLIC_IP:-0.0.0.0}:22:22"      # with -ssh-listen
+      # - "${LABREA_PUBLIC_IP:-0.0.0.0}:53:53/udp"  # with -dns-listen
+      # - "${LABREA_PUBLIC_IP:-0.0.0.0}:53:53/tcp"
+      # - "${LABREA_ADMIN_IP:-127.0.0.1}:9090:9090" # admin page: the management IP, or host loopback
+    sysctls:
+      net.ipv4.ip_unprivileged_port_start: 0 # bind real ports as the non-root user, without capabilities
+    read_only: true
+    volumes:
+      - state:/var/lib/labrea
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    pids_limit: 512
+    mem_limit: 1g
+    networks: [tarpit]
+volumes:
+  state:
+networks:
+  tarpit:
+    ipam:
+      config:
+        - subnet: 172.30.53.0/24 # fixed, so deploy/docker-egress.sh can match it

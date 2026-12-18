@@ -1,0 +1,37 @@
+HTTP/1.1 200 OK
+Vary: Origin
+Content-Length: 614
+Content-Type: application/json
+Last-Modified: Fri, 18 Dec 2026 04:00:33 GMT
+ETag: W/"614-1797566433684"
+Cache-Control: no-cache
+Date: Fri, 18 Dec 2026 04:11:07 GMT
+Connection: close
+
+{
+  "name": "merchant-dashboard",
+  "private": true,
+  "version": "0.0.0",
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "build": "vite build",
+    "lint": "eslint .",
+    "preview": "vite preview"
+  },
+  "dependencies": {
+    "react": "^19.1.1",
+    "react-dom": "^19.1.1"
+  },
+  "devDependencies": {
+    "@eslint/js": "^9.36.0",
+    "@types/react": "^19.1.13",
+    "@types/react-dom": "^19.1.9",
+    "@vitejs/plugin-react": "^5.0.3",
+    "eslint": "^9.36.0",
+    "eslint-plugin-react-hooks": "^5.2.0",
+    "eslint-plugin-react-refresh": "^0.4.20",
+    "globals": "^16.4.0",
+    "vite": "7.3.7"
+  }
+}

@@ -1,0 +1,19 @@
+### REQUEST
+GET /update.php HTTP/1.1
+Host: newsroom.brindlewoodpay.example
+User-Agent: Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0 Safari/537.36
+Connection: close
+
+### RESPONSE
+HTTP/1.1 403 Forbidden
+Server: nginx/1.18.0 (Ubuntu)
+Content-Type: text/plain;charset=UTF-8
+Transfer-Encoding: chunked
+Connection: close
+Cache-Control: no-cache, private
+Date: Fri, 18 Dec 2026 05:53:12 GMT
+
+9d
+In order to run update.php you need to either have "Administer software updates" permission or have set $settings['update_free_access'] in your settings.php.
+0
+

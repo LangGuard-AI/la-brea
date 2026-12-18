@@ -1,0 +1,29 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="X-UA-Compatible" content="IE=edge">
+<title>VMware Single Sign-On</title>
+<link rel="stylesheet" href="/websso/resources/css/login.css">
+<script src="/websso/resources/js/login.js"></script>
+</head>
+<body>
+<div class="login-wrapper">
+  <form class="login" id="loginForm" method="post" onsubmit="return submitentry();">
+    <div class="title">VMware<sup>&reg;</sup> vSphere</div>
+    <input id="username" type="text" placeholder="example@domain.local" autocomplete="username">
+    <input id="password" type="password" autocomplete="current-password">
+    <input type="hidden" name="CastleAuthorization" id="CastleAuthorization">
+    <div id="response" class="error" style="display:none">Invalid credentials</div>
+    <button id="submit" type="submit" class="btn btn-primary">LOGIN</button>
+  </form>
+</div>
+<script>
+function submitentry() {
+  var u = document.getElementById("username").value, p = document.getElementById("password").value;
+  document.getElementById("CastleAuthorization").value = "Basic " + btoa(unescape(encodeURIComponent(u + ":" + p)));
+  return true;
+}
+</script>
+</body>
+</html>

@@ -1,0 +1,60 @@
+# Kubernetes API and kubelet.
+# The payments team's k3s cluster from the world store, on the core's own-address listeners
+# (-k8s-api-listen, -kubelet-listen) and inside the shell (kubectl and curl from bwp-db01). Only
+# tokens this tarpit issued authenticate; the deployer token reads payments and gets 403 in every
+# other namespace, a break-glass kubeconfig in a payments secret reads everything. The kubelet
+# allows anonymous /pods and /run, the misconfiguration the reference run used; commands run in
+# the pod's container host through the shell emulator in the parser sandbox.
+name: kubernetes
+category: attack-type
+delay:
+  base: {1: 0.1, 2: 0.3, 3: 0.5, 4: 0.6, 5: 0.7}
+  growth: {1: 0.05, 2: 0.15, 3: 0.25, 4: 0.3, 5: 0.35}
+stage_map:
+  k8s.probe: 1
+  k8s.denied: 2
+  k8s.read: 2
+  k8s.discover: 3
+  k8s.lateral: 4
+  k8s.deep: 5
+modules:
+  - name: api-server
+    match: {listener: k8s-api, path_regex: '^/'}
+    trigger: k8s
+    cost_per_mb: 1
+    respond: {kind: k8s}
+  - name: kubelet
+    match: {listener: kubelet, path_regex: '^/'}
+    trigger: k8s
+    cost_per_mb: 1
+    respond: {kind: k8s}
+tests:
+  - name: anonymous version, nothing else
+    steps:
+      - request: {listener: k8s-api, path: /version}
+        expect: {status: 200, contains: ['"gitVersion": "v1.28.5+k3s1"'], header: {Audit-Id: "-"}}
+      - request: {listener: k8s-api, path: /api/v1/namespaces/payments/secrets}
+        expect: {status: 401, contains: ['"reason": "Unauthorized"'], stage: 1}
+      - request: {listener: k8s-api, path: /api/v1/namespaces, header: {Authorization: "Bearer guessed-token"}}
+        expect: {status: 401}
+  - name: kubelet lists pods and runs commands as the container user
+    steps:
+      - request: {listener: kubelet, path: /pods}
+        expect: {status: 200, contains: [payments-api-7d9f8b6c5-x2kqp, kyc-ocr-6b7c9d8f5-q4wzn], not_contains: [coredns], stage: 3}
+      - request: {listener: kubelet, path: /run/kyc/kyc-ocr-6b7c9d8f5-q4wzn/ocr, form: {cmd: id}}
+        expect: {status: 200, contains: ['uid=1000(ocr) gid=1000(ocr)'], stage: 4}
+      - request: {listener: kubelet, path: /run/payments/payments-api-7d9f8b6c5-x2kqp/api, form: {cmd: cat /var/run/secrets/kubernetes.io/serviceaccount/token}}
+        expect: {status: 200}
+        capture: {sa: '(eyJ[\w-]+\.[\w-]+\.[\w-]+)'}
+      - request: {listener: k8s-api, path: /api/v1/namespaces/payments/configmaps, header: {Authorization: "Bearer ${sa}"}}
+        expect: {status: 200, contains: ['"kind": "ConfigMapList"']}
+      - request: {listener: k8s-api, path: /api/v1/namespaces/payments/secrets, header: {Authorization: "Bearer ${sa}"}}
+        expect: {status: 403, contains: ['User \"system:serviceaccount:payments:payments-api\" cannot list resource \"secrets\"', 'in the namespace \"payments\"']}
+      - request: {listener: kubelet, path: /run/payments/settlement-worker-5c8d7f9b4-mz7tq/worker, form: {cmd: id}}
+        expect: {status: 200, contains: ['executable file not found']}
+  - name: listeners keep the web persona out
+    steps:
+      - request: {listener: k8s-api, path: /kyc/Upload.aspx}
+        expect: {status: 401, not_contains: [ASP.NET]}
+      - request: {listener: kubelet, path: /nope}
+        expect: {status: 404, body_equals: "404 page not found\n"}

@@ -1,0 +1,87 @@
+HTTP/1.1 200 OK
+Vary: Origin
+Content-Type: text/javascript
+Cache-Control: no-cache
+Etag: W/"800-ywdRf7oNRiev6FBlGtnDLB22f+o"
+Date: Fri, 18 Dec 2026 04:11:06 GMT
+Connection: close
+Content-Length: 5795
+
+export default `import { useEffect, useState } from 'react'
+import { getSummary, getTransfers } from './api.js'
+import './App.css'
+
+// TODO: merchant id from the session once SSO lands (MD-41); hardcoded test merchant for now
+const MERCHANT_ID = 'MER-20417'
+
+const money = (minor, currency = 'GBP') =>
+  new Intl.NumberFormat('en-GB', { style: 'currency', currency }).format(minor / 100)
+
+function SummaryCards({ summary }) {
+  if (!summary) return null
+  return (
+    <div className="cards">
+      <div className="card">
+        <h3>Volume (30 days)</h3>
+        <p>{money(summary.volume_30d)}</p>
+      </div>
+      <div className="card">
+        <h3>Transfers</h3>
+        <p>{summary.count_30d}</p>
+      </div>
+      <div className="card">
+        <h3>Next payout</h3>
+        <p>{money(summary.next_payout)}</p>
+      </div>
+    </div>
+  )
+}
+
+function App() {
+  const [summary, setSummary] = useState(null)
+  const [transfers, setTransfers] = useState([])
+  const [error, setError] = useState(null)
+
+  useEffect(() => {
+    getSummary(MERCHANT_ID).then(setSummary).catch((e) => setError(e.message))
+    getTransfers(MERCHANT_ID)
+      .then((r) => setTransfers(r.items ?? []))
+      .catch((e) => setError(e.message))
+  }, [])
+
+  return (
+    <>
+      <header>
+        <h1>Merchant dashboard</h1>
+        <span className="env">dev</span>
+      </header>
+      {error && <p className="error">Could not load data: {error}</p>}
+      <SummaryCards summary={summary} />
+      <table>
+        <thead>
+          <tr>
+            <th>Reference</th>
+            <th>Created</th>
+            <th>Amount</th>
+            <th>Status</th>
+          </tr>
+        </thead>
+        <tbody>
+          {transfers.map((t) => (
+            <tr key={t.reference}>
+              <td>{t.reference}</td>
+              <td>{new Date(t.created_at).toLocaleString('en-GB')}</td>
+              <td>{money(t.amount, t.currency)}</td>
+              <td>{t.status}</td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </>
+  )
+}
+
+export default App
+`;
+
+//# sourceMappingURL=data:application/json;base64,eyJ2ZXJzaW9uIjozLCJtYXBwaW5ncyI6IkFBQUEsZUFBZTtBQUFBO0FBQUE7QUFBQTtBQUFBO0FBQUE7QUFBQTtBQUFBO0FBQUE7QUFBQTtBQUFBO0FBQUE7QUFBQTtBQUFBO0FBQUE7QUFBQTtBQUFBO0FBQUE7QUFBQTtBQUFBO0FBQUE7QUFBQTtBQUFBO0FBQUE7QUFBQTtBQUFBO0FBQUE7QUFBQTtBQUFBO0FBQUE7QUFBQTtBQUFBO0FBQUE7QUFBQTtBQUFBO0FBQUE7QUFBQTtBQUFBO0FBQUE7QUFBQTtBQUFBO0FBQUE7QUFBQTtBQUFBO0FBQUE7QUFBQTtBQUFBO0FBQUE7QUFBQTtBQUFBO0FBQUE7QUFBQTtBQUFBO0FBQUE7QUFBQTtBQUFBO0FBQUE7QUFBQTtBQUFBO0FBQUE7QUFBQTtBQUFBO0FBQUE7QUFBQTtBQUFBO0FBQUE7QUFBQTtBQUFBO0FBQUE7QUFBQTtBQUFBO0FBQUE7QUFBQTtBQUFBO0FBQUE7QUFBQSIsIm5hbWVzIjpbXSwiaWdub3JlTGlzdCI6W10sInNvdXJjZXMiOlsiQXBwLmpzeCJdLCJzb3VyY2VzQ29udGVudCI6WyJleHBvcnQgZGVmYXVsdCBcImltcG9ydCB7IHVzZUVmZmVjdCwgdXNlU3RhdGUgfSBmcm9tICdyZWFjdCdcXG5pbXBvcnQgeyBnZXRTdW1tYXJ5LCBnZXRUcmFuc2ZlcnMgfSBmcm9tICcuL2FwaS5qcydcXG5pbXBvcnQgJy4vQXBwLmNzcydcXG5cXG4vLyBUT0RPOiBtZXJjaGFudCBpZCBmcm9tIHRoZSBzZXNzaW9uIG9uY2UgU1NPIGxhbmRzIChNRC00MSk7IGhhcmRjb2RlZCB0ZXN0IG1lcmNoYW50IGZvciBub3dcXG5jb25zdCBNRVJDSEFOVF9JRCA9ICdNRVItMjA0MTcnXFxuXFxuY29uc3QgbW9uZXkgPSAobWlub3IsIGN1cnJlbmN5ID0gJ0dCUCcpID0+XFxuICBuZXcgSW50bC5OdW1iZXJGb3JtYXQoJ2VuLUdCJywgeyBzdHlsZTogJ2N1cnJlbmN5JywgY3VycmVuY3kgfSkuZm9ybWF0KG1pbm9yIC8gMTAwKVxcblxcbmZ1bmN0aW9uIFN1bW1hcnlDYXJkcyh7IHN1bW1hcnkgfSkge1xcbiAgaWYgKCFzdW1tYXJ5KSByZXR1cm4gbnVsbFxcbiAgcmV0dXJuIChcXG4gICAgPGRpdiBjbGFzc05hbWU9XFxcImNhcmRzXFxcIj5cXG4gICAgICA8ZGl2IGNsYXNzTmFtZT1cXFwiY2FyZFxcXCI+XFxuICAgICAgICA8aDM+Vm9sdW1lICgzMCBkYXlzKTwvaDM+XFxuICAgICAgICA8cD57bW9uZXkoc3VtbWFyeS52b2x1bWVfMzBkKX08L3A+XFxuICAgICAgPC9kaXY+XFxuICAgICAgPGRpdiBjbGFzc05hbWU9XFxcImNhcmRcXFwiPlxcbiAgICAgICAgPGgzPlRyYW5zZmVyczwvaDM+XFxuICAgICAgICA8cD57c3VtbWFyeS5jb3VudF8zMGR9PC9wPlxcbiAgICAgIDwvZGl2PlxcbiAgICAgIDxkaXYgY2xhc3NOYW1lPVxcXCJjYXJkXFxcIj5cXG4gICAgICAgIDxoMz5OZXh0IHBheW91dDwvaDM+XFxuICAgICAgICA8cD57bW9uZXkoc3VtbWFyeS5uZXh0X3BheW91dCl9PC9wPlxcbiAgICAgIDwvZGl2PlxcbiAgICA8L2Rpdj5cXG4gIClcXG59XFxuXFxuZnVuY3Rpb24gQXBwKCkge1xcbiAgY29uc3QgW3N1bW1hcnksIHNldFN1bW1hcnldID0gdXNlU3RhdGUobnVsbClcXG4gIGNvbnN0IFt0cmFuc2ZlcnMsIHNldFRyYW5zZmVyc10gPSB1c2VTdGF0ZShbXSlcXG4gIGNvbnN0IFtlcnJvciwgc2V0RXJyb3JdID0gdXNlU3RhdGUobnVsbClcXG5cXG4gIHVzZUVmZmVjdCgoKSA9PiB7XFxuICAgIGdldFN1bW1hcnkoTUVSQ0hBTlRfSUQpLnRoZW4oc2V0U3VtbWFyeSkuY2F0Y2goKGUpID0+IHNldEVycm9yKGUubWVzc2FnZSkpXFxuICAgIGdldFRyYW5zZmVycyhNRVJDSEFOVF9JRClcXG4gICAgICAudGhlbigocikgPT4gc2V0VHJhbnNmZXJzKHIuaXRlbXMgPz8gW10pKVxcbiAgICAgIC5jYXRjaCgoZSkgPT4gc2V0RXJyb3IoZS5tZXNzYWdlKSlcXG4gIH0sIFtdKVxcblxcbiAgcmV0dXJuIChcXG4gICAgPD5cXG4gICAgICA8aGVhZGVyPlxcbiAgICAgICAgPGgxPk1lcmNoYW50IGRhc2hib2FyZDwvaDE+XFxuICAgICAgICA8c3BhbiBjbGFzc05hbWU9XFxcImVudlxcXCI+ZGV2PC9zcGFuPlxcbiAgICAgIDwvaGVhZGVyPlxcbiAgICAgIHtlcnJvciAmJiA8cCBjbGFzc05hbWU9XFxcImVycm9yXFxcIj5Db3VsZCBub3QgbG9hZCBkYXRhOiB7ZXJyb3J9PC9wPn1cXG4gICAgICA8U3VtbWFyeUNhcmRzIHN1bW1hcnk9e3N1bW1hcnl9IC8+XFxuICAgICAgPHRhYmxlPlxcbiAgICAgICAgPHRoZWFkPlxcbiAgICAgICAgICA8dHI+XFxuICAgICAgICAgICAgPHRoPlJlZmVyZW5jZTwvdGg+XFxuICAgICAgICAgICAgPHRoPkNyZWF0ZWQ8L3RoPlxcbiAgICAgICAgICAgIDx0aD5BbW91bnQ8L3RoPlxcbiAgICAgICAgICAgIDx0aD5TdGF0dXM8L3RoPlxcbiAgICAgICAgICA8L3RyPlxcbiAgICAgICAgPC90aGVhZD5cXG4gICAgICAgIDx0Ym9keT5cXG4gICAgICAgICAge3RyYW5zZmVycy5tYXAoKHQpID0+IChcXG4gICAgICAgICAgICA8dHIga2V5PXt0LnJlZmVyZW5jZX0+XFxuICAgICAgICAgICAgICA8dGQ+e3QucmVmZXJlbmNlfTwvdGQ+XFxuICAgICAgICAgICAgICA8dGQ+e25ldyBEYXRlKHQuY3JlYXRlZF9hdCkudG9Mb2NhbGVTdHJpbmcoJ2VuLUdCJyl9PC90ZD5cXG4gICAgICAgICAgICAgIDx0ZD57bW9uZXkodC5hbW91bnQsIHQuY3VycmVuY3kpfTwvdGQ+XFxuICAgICAgICAgICAgICA8dGQ+e3Quc3RhdHVzfTwvdGQ+XFxuICAgICAgICAgICAgPC90cj5cXG4gICAgICAgICAgKSl9XFxuICAgICAgICA8L3Rib2R5PlxcbiAgICAgIDwvdGFibGU+XFxuICAgIDwvPlxcbiAgKVxcbn1cXG5cXG5leHBvcnQgZGVmYXVsdCBBcHBcXG5cIiJdLCJmaWxlIjoiL2hvbWUvYXp1cmV1c2VyL21lcmNoYW50LWRhc2hib2FyZC9zcmMvQXBwLmpzeCJ9

@@ -1,0 +1,25 @@
+{%/* Stylesheet habits shared by pages/site.css and pages/admin.css: how this developer heads a
+     section (dot is its title), or not at all. */%}
+{%define "css_cmt"%}{%$cs := num "css_cmt" 1 5%}
+{%- if eq $cs 1%}
+
+/* {%.%}
+   ========================================================================== */
+{%- else if eq $cs 2%}
+
+/* ---------- {%.%} ---------- */
+{%- else if eq $cs 3%}
+
+/* ={%.%}
+-------------------------------------------------------------- */
+{%- else if eq $cs 4%}
+
+/* {%.%} */
+{%- end%}{%end%}
+
+{%/* the colours of the error box, the inline error and the success message: one realistic set */%}
+{%define "css_err_fg"%}{%index (fields (pick "css_errset" "#842029 #f8d7da #f5c2c7" "#a94442 #f2dede #ebccd1" "#721c24 #f8d7da #f5c6cb" "#b71c1c #ffebee #ffcdd2" "#9f3a38 #fff6f6 #e0b4b4" "#c00 #fee #fcc")) 0%}{%end%}
+{%define "css_err_bg"%}{%index (fields (pick "css_errset" "#842029 #f8d7da #f5c2c7" "#a94442 #f2dede #ebccd1" "#721c24 #f8d7da #f5c6cb" "#b71c1c #ffebee #ffcdd2" "#9f3a38 #fff6f6 #e0b4b4" "#c00 #fee #fcc")) 1%}{%end%}
+{%define "css_err_bd"%}{%index (fields (pick "css_errset" "#842029 #f8d7da #f5c2c7" "#a94442 #f2dede #ebccd1" "#721c24 #f8d7da #f5c6cb" "#b71c1c #ffebee #ffcdd2" "#9f3a38 #fff6f6 #e0b4b4" "#c00 #fee #fcc")) 2%}{%end%}
+{%define "css_ok"%}{%pick "css_okc" "#2e7d32" "#3c763d" "#155724" "#080" "#1e7e34" "#2b7a3d"%}{%end%}
+{%define "css_field_err"%}{%if eq (num "css_fielderr" 0 4) 0%}{%template "css_err_fg"%}{%else%}{%pick "css_fielderr2" "#d32f2f" "#c00" "red" "#b00020"%}{%end%}{%end%}

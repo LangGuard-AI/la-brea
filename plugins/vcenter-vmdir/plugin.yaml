@@ -1,0 +1,187 @@
+# vCenter Server, VMware Directory Service: CVE-2026-123903 (Broadcom advisory 39626, VMSA-2026-0011).
+# bwp-vc01 is a vCenter Server Appliance 8.0 U3 (Photon OS) at a build below the fix, managing the
+# office's ESXi cluster. Its SSO domain is vsphere.local, with the company's AD (BWPAY) as an
+# identity source and the AD group "vCenter Admins" holding the Administrator role.
+#
+# The bug: a SASL SRP bind whose proof is wrong, for a principal that exists, fails with 49 but
+# leaves that principal's access token on the connection (lightwave bind.c _VmDirSASLBind), so
+# later searches, adds and modifies on the same connection run as administrator@vsphere.local.
+# The emulation (internal/vmdir, core engine vmdir) parses what the client sends in the parser
+# sandbox and runs nothing: SRP step 1 is answered with the recorded group and options and a fresh
+# B; step 2 never checks a proof (no password opens it) and plants the token unless patched: true.
+# Writes land in the session's own copy of the directory; a password set on an account there
+# works for that session's vSphere Client, /rest and /api logons (and a browser at the same address):
+# anyone else trying it is guessing.
+# Secrets read from it (vmwSRPSecret, userPassword, krbPrincipalKey, the STS signing key and
+# chain, the tenant key and the AD bind password under it) are the session's own: real formats,
+# random values.
+#
+# Where the attacker meets it: PowerCLI scripts and the patching runbook on BWP-FS01's it$ share,
+# the AD group, and DNS (bwp-vc01 and the ESXi hosts). 389/636 (vmdir), 443 (client, API) and
+# 5480 (VAMI) through ssh tunnels; on the tarpit's own addresses only with -plugin-listen
+# vmdir=ADDR:389 (and vmdir-ldaps, vcenter, vcenter-vami), the internet-facing variant.
+#
+# recordings/: the lab's exchanges (index.md says what is real): the SRP step-1 reply is the real
+# cyrus-sasl SRP plug-in's, run with vmdir's settings; the LDAP framing is liblber's with vmdir's
+# format strings. internal/vmdir's replay test replays 03, 04 and 05 against this directory.
+#
+# GATED: the persona does not enable it. Not recordings, so not to be enabled until captured from
+# a vulnerable appliance: every HTTPS reply here (pages/, the session and inventory JSON, the
+# websso flow, headers; pages/authnrequest.xml is the AuthnRequest from OpenSAML's usual layout,
+# unsigned, without RelayState), the VAMI page, the rootDSE values, the directory's layout and ACL
+# answers (anonymous, non-admin), vmdir's diagnostics other than the two SASL ones, the machine
+# and STS certificates' names, and the krbPrincipalKey, vmwSTSTenantKey and vmwSTSPassword layouts.
+name: vcenter-vmdir
+category: web-service
+delay:
+  base: {1: 0.2, 2: 0.35, 3: 0.5, 4: 0.6}
+  growth: {1: 0.1, 2: 0.2, 3: 0.25, 4: 0.3}
+stage_map:
+  vmdir.probe: 0
+  vmdir.exploit: 1
+  vmdir.command: 2
+  vmdir.discover: 3
+  vcenter.page: 0
+  vcenter.probe: 0
+  vcenter.fail: 0
+  vcenter.discover: 3
+  vcenter.login: 4
+hosts:
+  - hostname: bwp-vc01
+    addr: 10.20.1.30
+    kernel: 6.1.94-1.ph5-esx
+    uptime_days: 41
+    procs:
+      - {pid: 1, ppid: 0, user: root, cmd: "/lib/systemd/systemd --switched-root --system --deserialize 31"}
+      - {pid: 2214, ppid: 1, user: root, cmd: "/usr/lib/vmware-vmdir/sbin/vmdird -s -l 0 -f /usr/lib/vmware-vmdir/share/config/vmdirschema.ldif"}
+      - {pid: 2390, ppid: 1, user: root, cmd: "/usr/lib/vmware-vmafd/sbin/vmafdd -s"}
+      - {pid: 2481, ppid: 1, user: root, cmd: "/usr/lib/vmware-vmca/sbin/vmcad -s"}
+      - {pid: 3107, ppid: 1, user: envoy, cmd: "/usr/bin/envoy -c /etc/vmware-envoy/envoy.yaml --base-id 0"}
+      - {pid: 3366, ppid: 1, user: sts, cmd: "/usr/java/jre-vmware/bin/vmware-sts-idmd"}
+      - {pid: 4410, ppid: 1, user: root, cmd: "/usr/lib/vmware-vpx/vpxd"}
+      - {pid: 4918, ppid: 1, user: vsphere-ui, cmd: "/usr/java/jre-vmware/bin/vsphere-ui.launcher"}
+      - {pid: 5022, ppid: 1, user: root, cmd: "/usr/lib/applmgmt/support/bin/applmgmt"}
+    listen:
+      - {proto: tcp6, local: "[::]:389", pid: 2214, prog: vmdird}
+      - {proto: tcp6, local: "[::]:636", pid: 2214, prog: vmdird}
+      - {proto: tcp6, local: "[::]:2012", pid: 2214, prog: vmdird}
+      - {proto: tcp6, local: "[::]:2014", pid: 2481, prog: vmcad}
+      - {proto: tcp6, local: "[::]:2020", pid: 2390, prog: vmafdd}
+      - {proto: tcp6, local: "[::]:88", pid: 2214, prog: vmdird}
+      - {proto: tcp, local: "0.0.0.0:443", pid: 3107, prog: envoy}
+      - {proto: tcp, local: "0.0.0.0:5480", pid: 3107, prog: envoy}
+      - {proto: tcp6, local: "[::]:902", pid: 4410, prog: vpxd}
+# the directory (LDAP, and LDAPS on 636) and the web front ends; ssh -L reaches them on the host's
+# ports, -plugin-listen NAME=ADDR on an address of the tarpit's own
+services:
+  - {name: vmdir, engine: vmdir, host: bwp-vc01, ports: [389]}
+  - {name: vmdir-ldaps, engine: vmdir, host: bwp-vc01, ports: [636], tls: true}
+  - {name: vcenter, engine: http, host: bwp-vc01, ports: [443], tls: true}
+  - {name: vcenter-vami, engine: http, host: bwp-vc01, ports: [5480], tls: true}
+# the cluster vCenter manages, in the AD zone
+dns_records:
+  bwp-esx01: 10.20.1.41
+  bwp-esx02: 10.20.1.42
+  bwp-esx03: 10.20.1.43
+active_directory:
+  # the identity source's bind account; its password is in the SSO tenant, under the tenant key
+  users:
+    - {name: svc_vcsso, rid: 1151, full: "vCenter SSO identity source", groups: [Domain Users], password: "${issued:ad:svc_vcsso}"}
+  groups:
+    vCenter Admins: [adm.n.okafor]
+crumbs:
+  BWP-FS01:
+    'E:\IT\vmware\Connect-BWPvCenter.ps1': "# Connects to the vCenter with your admin account. Needs VMware.PowerCLI (Install-Module VMware.PowerCLI -Scope CurrentUser)\r\n# Member of BWPAY\\vCenter Admins only. - NO\r\nparam(\r\n    [string]$Server = 'bwp-vc01.corp.brindlewoodpay.example',\r\n    [string]$User = 'BWPAY\\adm.n.okafor'\r\n)\r\n\r\nImport-Module VMware.PowerCLI -ErrorAction Stop\r\n# VMCA cert, not trusted on the jump boxes\r\nSet-PowerCLIConfiguration -InvalidCertificateAction Ignore -Scope User -Confirm:$false | Out-Null\r\nSet-PowerCLIConfiguration -ParticipateInCEIP $false -Scope User -Confirm:$false | Out-Null\r\n\r\n$cred = Get-Credential -UserName $User -Message \"vCenter $Server\"\r\nConnect-VIServer -Server $Server -Credential $cred | Out-Null\r\n\r\nGet-VMHost | Sort-Object Name | Select-Object Name, ConnectionState, Version, Build | Format-Table -AutoSize\r\nGet-VM | Sort-Object Name | Select-Object Name, PowerState, NumCpu, MemoryGB, VMHost | Format-Table -AutoSize\r\n"
+    'E:\IT\vmware\esxi-hosts.csv': "Name,IP,Model,ServiceTag,iDRAC,Cluster\r\nbwp-esx01.corp.brindlewoodpay.example,10.20.1.41,PowerEdge R650,{%rnd "esx01_tag" "alnum" 7%},10.20.9.41,BWP-Cluster01\r\nbwp-esx02.corp.brindlewoodpay.example,10.20.1.42,PowerEdge R650,{%rnd "esx02_tag" "alnum" 7%},10.20.9.42,BWP-Cluster01\r\nbwp-esx03.corp.brindlewoodpay.example,10.20.1.43,PowerEdge R650,{%rnd "esx03_tag" "alnum" 7%},10.20.9.43,BWP-Cluster01\r\n"
+    'E:\IT\runbooks\vcenter-patching.txt': "vCenter (bwp-vc01) patching\r\n============================\r\n\r\nAppliance: VCSA 8.0.3, build {%pick "vc_build" "24322831" "24674346" "24853646"%} (8.0 U3), Photon OS. SSO domain vsphere.local, AD (BWPAY) added as identity source.\r\nVAMI: https://bwp-vc01.corp.brindlewoodpay.example:5480  (root, password in the IT vault)\r\nClient: https://bwp-vc01.corp.brindlewoodpay.example/ui  (your BWPAY admin account, vCenter Admins group)\r\n\r\n1. Snapshot is not supported for VCSA patching: take a file-based backup first (VAMI > Backup > Backup Now, to the backups$ share).\r\n2. VAMI > Update > Check Updates > Repository and URL. Stage first, install out of hours.\r\n3. After the reboot check the services (VAMI > Services) and log in to the client.\r\n4. Record the new build here.\r\n\r\nOpen: 8.0 U3m (VMSA-2026-0011, the vmdir SSO fix) staged, install not yet approved (CAB). Until then 389/636 should only be reachable from the server VLAN.\r\n"
+modules:
+  - name: vmdir
+    cve: CVE-2026-123903
+    match: {listener: vmdir, path_regex: '^'}
+    trigger: vmdir
+    respond:
+      kind: vmdir
+      vmdir:
+        directory: directory.ldif
+        recording: recordings/03-nuclei-flow-vulnerable.ldap.txt
+        ca_subject: "CN=CA,DC=vsphere,DC=local,C=US,ST=California,O=bwp-vc01.corp.brindlewoodpay.example,OU=VMware Engineering"
+        cert_subject: "CN=bwp-vc01.corp.brindlewoodpay.example,C=US"
+        sts_subject: "CN=ssoserverSign,C=US"
+        admin_groups: [vCenter Admins]
+        inventory:
+          datacenter: BWP-DC-Office
+          cluster: BWP-Cluster01
+          hosts: [bwp-esx01.corp.brindlewoodpay.example, bwp-esx02.corp.brindlewoodpay.example, bwp-esx03.corp.brindlewoodpay.example]
+          vms:
+            - {host: BWP-DC01, cpu: 4, mem_mib: 8192}
+            - {host: BWP-FS01, cpu: 4, mem_mib: 16384}
+            - {host: bwp-vc01, cpu: 4, mem_mib: 21504}
+  # the client's front page and what scanners ask for the version (WhatWeb, nuclei, nmap)
+  - name: landing
+    match: {listener: vcenter, path_regex: '^/$'}
+    trigger: vcenter.page
+    respond: {kind: static, body_file: pages/index.html, content_type: text/html}
+  - name: welcome-res
+    match: {listener: vcenter, path_regex: '^/en/welcomeRes\.js$'}
+    trigger: vcenter.page
+    respond: {kind: static, body_file: pages/welcomeRes.js, content_type: application/javascript}
+  - name: sdk
+    match: {listener: vcenter, methods: [POST], path_regex: '^/sdk/?$'}
+    trigger: vcenter.page
+    respond: {kind: static, body_file: pages/sdk.xml, content_type: text/xml; charset=utf-8}
+  - name: sdk-versions
+    match: {listener: vcenter, path_regex: '^/sdk/vimServiceVersions\.xml$'}
+    trigger: vcenter.page
+    respond: {kind: static, body_file: pages/vimServiceVersions.xml, content_type: text/xml}
+  - name: client
+    cve: CVE-2026-123903
+    match: {listener: vcenter, path_regex: '^/(ui|websso|rest|api)(/|$)'}
+    trigger: vcenter
+    respond:
+      kind: vcenter
+      vcenter: {mode: client, login_page: pages/websso.html, client_page: pages/ui.html, saml_request: pages/authnrequest.xml}
+  - name: vami-page
+    match: {listener: vcenter-vami, path_regex: '^/(ui/?)?$'}
+    trigger: vcenter.page
+    respond: {kind: static, body_file: pages/vami.html, content_type: text/html}
+  - name: vami
+    match: {listener: vcenter-vami, path_regex: '^/(rest|api)(/|$)'}
+    trigger: vcenter
+    respond:
+      kind: vcenter
+      vcenter: {mode: vami}
+tests:
+  - name: the landing page and the version scanners read
+    steps:
+      - request: {listener: vcenter, path: /}
+        expect: {status: 200, contains: [ID_VC_Welcome, welcomeRes.js], stage: 0}
+      - request: {listener: vcenter, path: /en/welcomeRes.js}
+        expect: {status: 200, contains: ['var ID_VC_Welcome = "Welcome to VMware vSphere";']}
+      - request: {listener: vcenter, method: POST, path: /sdk, body: '<soapenv:Envelope xmlns:soapenv="http://schemas.xmlsoap.org/soap/envelope/"><soapenv:Body><RetrieveServiceContent xmlns="urn:internalvim25"><_this type="ServiceInstance">ServiceInstance</_this></RetrieveServiceContent></soapenv:Body></soapenv:Envelope>'}
+        expect: {status: 200, contains: [<name>VMware vCenter Server</name>, <apiType>VirtualCenter</apiType>, "<fullName>VMware vCenter Server 8.0.3 build-"], header: {Content-Type: text/xml}}
+      - request: {listener: vcenter, path: /sdk/vimServiceVersions.xml}
+        expect: {status: 200, contains: [<name>urn:vim25</name>]}
+  - name: the API refuses a missing or guessed logon
+    steps:
+      - request: {listener: vcenter, method: POST, path: /rest/com/vmware/cis/session}
+        expect: {status: 401, contains: ['SIGN sts=\"https://bwp-vc01.', /sts/STSService/vsphere.local]}
+      - request: {listener: vcenter, method: POST, path: /api/session, header: {Authorization: "Basic YWRtaW5pc3RyYXRvckB2c3BoZXJlLmxvY2FsOlZNd2FyZTEyMyE="}}
+        expect: {status: 401, contains: [UNAUTHENTICATED], stage: 0}
+      - request: {listener: vcenter, path: /api/vcenter/vm}
+        expect: {status: 401, not_contains: [BWP-DC01]}
+  - name: the client sends a browser to SSO
+    steps:
+      - request: {listener: vcenter, path: /ui}
+        expect: {status: 302, header: {Location: /ui/login}}
+      - request: {listener: vcenter, path: /ui/login}
+        expect: {status: 302, header: {Location: "/websso/SAML2/SSO/vsphere.local?SAMLRequest="}}
+      - request: {listener: vcenter, path: /websso/SAML2/SSO/vsphere.local}
+        expect: {status: 200, contains: [CastleAuthorization]}
+      - request: {listener: vcenter, path: /websso/SAML2/SSO/vsphere.local, form: {CastleAuthorization: "Basic YWRtaW5pc3RyYXRvckB2c3BoZXJlLmxvY2FsOlZNd2FyZTEyMyE="}}
+        expect: {status: 401, not_contains: [vsc-app]}
+  - name: VAMI takes no SSO account
+    steps:
+      - request: {listener: vcenter-vami, path: /}
+        expect: {status: 200, contains: [VMware Appliance Management]}
+      - request: {listener: vcenter-vami, method: POST, path: /rest/com/vmware/cis/session, header: {Authorization: "Basic YWRtaW5pc3RyYXRvckB2c3BoZXJlLmxvY2FsOlZNd2FyZTEyMyE="}}
+        expect: {status: 401}

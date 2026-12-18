@@ -1,0 +1,74 @@
+# Login brute force.
+# Guessed passwords never work. Only secrets this tarpit issued (backup dump, SQL injection reads)
+# or set through the session's overlay log in.
+name: login-bruteforce
+category: attack-type
+delay:
+  base: {1: 0.05, 2: 0.3, 3: 0.4}
+  growth: {1: 0.08}
+stage_map:
+  login.view: 0
+  login.fail: 1
+  login.success: 2
+  admin: 3
+  admin.denied: 0
+modules:
+  - name: admin-login
+    match: {path_regex: '(?i)^/admin/(default\.aspx)?$'}  # IIS serves the folder's default document
+    trigger: login
+    respond:
+      kind: login
+      table: admin_users
+      template: login.html
+      user_field: '{%template "login_user_name"%}'
+      pass_field: '{%template "login_pass_name"%}'
+      success: "${admin_home}"
+      auth_cookie: .ASPXAUTH
+      # A lure kit (labrea -lure) leaks the reporting service account's login at this address.
+      login: "${admin_login}"
+      lure_user: '{%template "au_svc"%}'
+  - name: admin-pages
+    match: {path_regex: '(?i)^/admin/[a-z]+\.aspx$'}
+    trigger: admin
+    respond:
+      kind: page
+      template: admin.html
+      login: "${admin_login}"
+      auth_cookie: .ASPXAUTH
+      # Home, Users, Transfers and Export are on every deployment; the rest, the file names
+      # (admin_pg_*) and the titles vary. Each page shows one table of the app's database
+      # (layouts/admin.html names and orders them).
+      pages:
+        '{%template "admin_pg" "Home"%}': {title: '{%template "admin_t" "Home"%}', table: transfers, columns: [reference, amount, created_at]}
+        '{%template "admin_pg" "Users"%}': {title: '{%template "admin_t" "Users"%}', table: admin_users, columns: [id, username, email, role, last_login]}
+        '{%template "admin_pg" "Transfers"%}': {title: '{%template "admin_t" "Transfers"%}', table: transfers, columns: [id, reference, amount, created_at]}
+        '{%template "admin_pg" "Export"%}': {title: '{%template "admin_t" "Export"%}', table: customers, columns: [id, full_name, email, phone, kyc_status]}
+{%- if eq (c "admin_reports") "yes"%}
+        '{%template "admin_pg" "Reports"%}': {title: '{%template "admin_t" "Reports"%}', table: customers, columns: [id, full_name, kyc_status, created_at]}{%end%}
+{%- if eq (c "admin_audit") "yes"%}
+        '{%template "admin_pg" "Audit"%}': {title: '{%template "admin_t" "Audit"%}', table: admin_users, columns: [username, role, last_login]}{%end%}
+tests:
+  - name: every failure is the same page at the same size
+    steps:
+      - request: {path: "${admin_login}"}
+        expect: {status: 200, contains: ['{%c "login_pass_id"%}'], stage: 0}
+      - request: {path: "${admin_login}", form: {'{%template "login_user_name"%}': '{%template "au_admin"%}', '{%template "login_pass_name"%}': '{%template "au_admin"%}'}}
+        expect: {status: 200, stage: 1}
+        capture: {fail1: '(?s)^.*$'}
+      - request: {path: "${admin_login}", form: {'{%template "login_user_name"%}': '{%template "au_support"%}', '{%template "login_pass_name"%}': Winter2026!}}
+        expect: {status: 200, body_equals: "${fail1}"}
+      - request: {path: "${admin_login}", form: {'{%template "login_user_name"%}': nosuchuser, '{%template "login_pass_name"%}': x}}
+        expect: {status: 200, body_equals: "${fail1}"}
+  - name: admin pages need a login
+    steps:
+      - request: {path: '/admin/{%template "admin_pg" "Users"%}.aspx'}
+        expect: {status: 302, header: {Location: '${admin_login}?ReturnUrl=%2fadmin%2f{%template "admin_pg" "Users"%}.aspx'}}
+  - name: password from the backup dump logs in
+    requires: [exposed-backups]
+    steps:
+      - request: {path: "/backups/${backup_file}"}
+        capture: {pw: '\n1\t{%template "au_admin"%}\t([^\t]+)\t'}
+      - request: {path: "${admin_login}", form: {'{%template "login_user_name"%}': '{%template "au_admin"%}', '{%template "login_pass_name"%}': "${pw}"}}
+        expect: {status: 302, header: {Location: "${admin_home}"}, stage: 3}
+      - request: {path: '/admin/{%template "admin_pg" "Users"%}.aspx', cookies: true}
+        expect: {status: 200, contains: ['{%template "au_svc"%}', '{%template "au_role" 0%}'], not_contains: ["${pw}"]}

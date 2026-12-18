@@ -1,0 +1,2 @@
+go test fuzz v1
+string("0: \"PAssword=00000AAAAUIer sd=Aa\"\n0: &AKIAIOSFODNN7EXAMPLE000000000")

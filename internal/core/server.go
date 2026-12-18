@@ -1,0 +1,421 @@
+package core
+
+import (
+	"bufio"
+	"context"
+	"crypto/sha256"
+	"crypto/tls"
+	"encoding/hex"
+	"fmt"
+	"io"
+	"labrea/internal/model"
+	"math/rand/v2"
+	"net"
+	"net/http"
+	"slices"
+	"strconv"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"labrea/internal/sandbox"
+	"labrea/internal/shell"
+)
+
+type Server struct {
+	P       *Persona
+	T       *Tracker
+	Tel     *Telemetry
+	Lim     Limits
+	NoDelay bool
+	Pool    *sandbox.Pool // parsing engines; nil means plug-ins that need one fail their tests
+	Model   *model.Client // fallback for uncovered shell commands; nil means off
+
+	enabled  []*Plugin
+	inflight atomic.Int64
+	fps      sync.Map // remote addr -> TLS client fingerprint
+	ntlmCh   sync.Map // remote addr -> winrmPending: the NTLM challenge of a WinRM connection's logon
+	winrmS   sync.Map // remote addr -> *winrmSess: a WinRM connection logged on as an administrator
+	krbKeys  sync.Map // etype, salt, password -> Kerberos key (krbKey)
+	remcom   sync.Map // adversary root ID|host -> *remcomHost: the services a session made on a host, PsExec's included
+	krbKeyN  atomic.Int64
+	replay   sync.Map // authenticator (client, time, host) -> time seen: the acceptors' replay cache
+	replayN  atomic.Int64
+	tgtOnce  sync.Once
+	tgtK     []byte   // this process's krbtgt key: TGTs from before a restart fail, as after a key roll
+	sshTries sync.Map // host -> *authTries: the failed ssh logins its listener really received
+}
+
+// authTries is the internet's noise at an ssh listener, which that host's auth.log shows.
+// shortcut: kept in memory (the last maxTries), so a restart empties it; persist it if that shows.
+type authTries struct {
+	sync.Mutex
+	l []shell.AuthTry
+}
+
+const maxTries = 20000
+
+func (s *Server) tried(host string, t shell.AuthTry) {
+	v, _ := s.sshTries.LoadOrStore(host, &authTries{})
+	at := v.(*authTries)
+	at.Lock()
+	defer at.Unlock()
+	if at.l = append(at.l, t); len(at.l) > maxTries {
+		at.l = slices.Clone(at.l[len(at.l)-maxTries/2:])
+	}
+}
+
+func (s *Server) triesAt(host string) []shell.AuthTry {
+	v, ok := s.sshTries.Load(host)
+	if !ok {
+		return nil
+	}
+	at := v.(*authTries)
+	at.Lock()
+	defer at.Unlock()
+	return slices.Clone(at.l)
+}
+
+func NewServer(p *Persona, tel *Telemetry) *Server {
+	s := &Server{P: p, T: NewTracker(DefaultBudget, tel), Tel: tel, Lim: DefaultLimits, enabled: slices.Clone(p.plugins)}
+	if p.world != nil {
+		s.T.Cluster = p.world.Cluster
+	}
+	return s
+}
+
+// Enabled lists the plug-ins currently serving.
+func (s *Server) Enabled() []string {
+	var n []string
+	for _, p := range s.enabled {
+		n = append(n, p.Name)
+	}
+	return n
+}
+
+// Response is what a responder produced, before delay.
+type Response struct {
+	Status  int
+	Header  http.Header
+	Body    []byte
+	trigger string
+	mod     *Module
+	sleep   time.Duration                     // extra time the fake backend "took", e.g. pg_sleep
+	inMB    float64                           // request payload the backend "processed", weighed like the reply
+	own     bool                              // answered on an own-address listener: none of the web server's headers
+	chunked bool                              // no Content-Length: the body goes chunked, as a streamed PHP error does
+	stream  func(c net.Conn, r *bufio.Reader) // a 101's: serves the upgraded connection after the delay
+}
+
+type listenerKey struct{}
+
+// Listener serves one of the core's own-address services (k8s-api, kubelet): only modules that
+// name it answer there, with no session cookie and none of the web persona's headers.
+func (s *Server) Listener(name string) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		s.handle(w, r.WithContext(context.WithValue(r.Context(), listenerKey{}, name)))
+	})
+}
+
+func listenerOf(r *http.Request) string {
+	l, _ := r.Context().Value(listenerKey{}).(string)
+	return l
+}
+
+func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) { s.handle(w, r) }
+
+func (s *Server) handle(w http.ResponseWriter, r *http.Request) *Adversary {
+	ip, _, _ := net.SplitHostPort(r.RemoteAddr)
+	fp := "ua:" + r.UserAgent()
+	if v, ok := s.fps.Load(r.RemoteAddr); ok {
+		fp = "tls:" + v.(string) + "|" + fp
+	}
+	var tokens []string
+	for _, c := range r.Cookies() {
+		tokens = append(tokens, c.Value)
+	}
+	a, isNew := s.T.Resolve(tokens, fp+"|"+ip)
+
+	var resp *Response
+	lis := listenerOf(r)
+	vh := ""
+	if lis == "" { // a plug-in's site behind the same gateway: all its own
+		if sv := s.vhost(r); sv != nil {
+			lis, vh = sv.Name, strings.ToLower(r.Host)
+			r = r.WithContext(context.WithValue(r.Context(), listenerKey{}, lis))
+		}
+	}
+	if lis != "" {
+		resp = s.route(a, r)
+		resp.own = true
+		if sv := s.service(lis); sv != nil && len(sv.Headers) > 0 {
+			if resp.Header == nil {
+				resp.Header = http.Header{}
+			}
+			for k, v := range sv.Headers {
+				if _, ok := resp.Header[k]; !ok {
+					resp.Header[k] = []string{v} // as written: the server's own casing
+				}
+			}
+		}
+	} else if len(r.RequestURI) > s.P.Server.MaxURL {
+		resp = &Response{Status: http.StatusRequestURITooLong, Body: s.P.tooLong, own: true, // HTTP.sys answers it, before IIS
+			Header: http.Header{"Content-Type": {"text/html; charset=us-ascii"}, "Server": {"Microsoft-HTTPAPI/2.0"}}}
+	} else {
+		resp = s.route(a, r)
+	}
+	a = s.T.Root(a) // a responder may have merged this adversary into another
+	s.T.Reveal(a, append(resp.Body, fmt.Sprint(resp.Header)...))
+
+	stage, dp, cost := 0, DelayParams{}, 1.0
+	if m := resp.mod; m != nil {
+		stage, dp = m.plugin.StageMap[resp.trigger], m.plugin.Delay
+		cost = max(m.Cost, 1) + (float64(len(resp.Body))/(1<<20)+resp.inMB)*m.CostPerMB
+	}
+	cur, n := s.T.Advance(a, stage)
+	// ASP.NET issues its session cookie from pages, never from IIS's static files or error pages.
+	// shortcut: a first contact that is static or a 404 is not cookie-bound; bind on the next page once the tracker can say whether it has a token.
+	if isNew && lis == "" && !resp.own {
+		tok := randToken(24)
+		s.T.BindToken(a, tok)
+		resp.Header.Add("Set-Cookie", s.P.Server.Cookie+"="+tok+aspCookie)
+	}
+
+	s.inflight.Add(1)
+	defer s.inflight.Add(-1)
+	var d time.Duration
+	if !s.NoDelay {
+		d = Delay(dp, cur, n, cost, Load(s.inflight.Load()), rand.Float64(), s.Lim)
+		d = min(d+resp.sleep, time.Duration(s.Lim.DMax*float64(time.Second)))
+	}
+	ev := map[string]any{
+		"adversary": a.ID, "ip": ip, "fp": fp, "ua": truncate(r.UserAgent(), 512), "method": r.Method, "uri": truncate(r.RequestURI, 32<<10),
+		"status": resp.Status, "trigger": resp.trigger, "listener": lis, "stage": cur, "step": n, "delay_ms": d.Milliseconds(),
+	}
+	if vh != "" {
+		ev["vhost"] = truncate(vh, 256)
+	}
+	s.Tel.Log("request", ev)
+	svc := lis
+	if svc == "" {
+		svc = "http"
+	}
+	s.T.IOC.See("ip", ip, svc, a.ID, ip, "", "")
+	s.T.IOC.See("ua", r.UserAgent(), svc, a.ID, ip, "", "")
+
+	h, release, ok := s.T.Admit(a, len(resp.Body), r.Context().Done())
+	if !ok {
+		select {
+		case <-h.kill:
+			panic(http.ErrAbortHandler) // over budget: close the connection like an overloaded server
+		default:
+			return a // client went away while queued
+		}
+	}
+	defer release()
+	s.write(w, r, h, resp, d)
+	return a
+}
+
+// write holds most of the delay before the first byte, then drip-feeds the body
+// over the rest so the connection stays open (design: Progressive slowdown).
+func (s *Server) write(w http.ResponseWriter, r *http.Request, h *held, resp *Response, d time.Duration) {
+	wait := func(d time.Duration) bool {
+		if d <= 0 {
+			return true
+		}
+		t := time.NewTimer(d)
+		defer t.Stop()
+		select {
+		case <-t.C:
+			return true
+		case <-h.kill:
+			panic(http.ErrAbortHandler)
+		case <-r.Context().Done():
+			return false
+		}
+	}
+	if resp.stream != nil {
+		if !wait(d) {
+			return
+		}
+		c, brw, err := http.NewResponseController(w).Hijack()
+		if err != nil {
+			return
+		}
+		defer c.Close()
+		io.WriteString(c, "HTTP/1.1 101 Switching Protocols\r\n")
+		resp.Header.Write(c)
+		io.WriteString(c, "\r\n")
+		resp.stream(c, brw.Reader)
+		return
+	}
+	hd := w.Header()
+	for k, v := range s.P.Server.Headers {
+		if !resp.own {
+			hd[k] = []string{v} // direct assignment keeps the persona's casing (X-AspNet-Version)
+		}
+	}
+	for k, v := range resp.Header {
+		hd[k] = v
+	}
+	if !resp.chunked {
+		hd.Set("Content-Length", strconv.Itoa(len(resp.Body)))
+	}
+	if !wait(d * 6 / 10) {
+		return
+	}
+	w.WriteHeader(resp.Status)
+	rc := http.NewResponseController(w)
+	if resp.chunked {
+		rc.Flush() // committed before the body: net/http would give a short one a Content-Length
+	}
+	body := resp.Body
+	chunk := max(256, len(body)/32)
+	parts := (len(body) + chunk - 1) / chunk
+	for len(body) > 0 {
+		c := min(chunk, len(body))
+		if _, err := w.Write(body[:c]); err != nil {
+			return
+		}
+		rc.Flush()
+		body = body[c:]
+		if len(body) > 0 && !wait(d*4/10/time.Duration(parts)) {
+			return
+		}
+	}
+}
+
+func (s *Server) route(a *Adversary, r *http.Request) *Response {
+	path, lis := r.URL.Path, listenerOf(r)
+	if s.P.Server.CaseInsensitive && lis == "" {
+		path = strings.ToLower(path)
+	}
+	for _, pl := range s.enabled {
+		for _, m := range pl.Modules {
+			if m.Match.Listener == lis && m.matches(r.Method, path) {
+				return s.respond(m, a, r)
+			}
+		}
+	}
+	if sv := s.service(lis); sv != nil && sv.notFound != nil {
+		return &Response{Status: 404, Header: html(), Body: sv.notFound}
+	}
+	if lis != "" {
+		return &Response{Status: 404, Header: http.Header{"Content-Type": {"text/plain; charset=utf-8"}}, Body: []byte("404 page not found\n")}
+	}
+	if b, ok := s.P.pages[path]; ok {
+		if static(path) {
+			h := s.iisNative(http.Header{"Content-Type": {"text/css"}, "Accept-Ranges": {"bytes"}})
+			if strings.HasSuffix(path, ".js") {
+				h["Content-Type"] = []string{"application/javascript"} // IIS 10's mapping
+			}
+			if t := s.P.static[strings.ToLower(path)]; !t.IsZero() {
+				h.Set("Last-Modified", t.UTC().Format(http.TimeFormat))
+				h["ETag"] = []string{fmt.Sprintf(`"%x:0"`, t.UnixNano()/100+116444736000000000)}
+			}
+			return &Response{Status: 200, Header: h, Body: b, own: true}
+		}
+		return &Response{Status: 200, Header: http.Header{"Content-Type": {"text/html; charset=utf-8"}}, Body: b}
+	}
+	return &Response{Status: 404, Header: s.iisNative(html()), Body: s.P.notFound, own: true}
+}
+
+func html() http.Header { return http.Header{"Content-Type": {"text/html"}} }
+
+// aspCookie is how ASP.NET 4.8 ends its session and forms cookies.
+const aspCookie = "; path=/; HttpOnly; SameSite=Lax"
+
+// iisNative adds the persona's server headers that IIS itself writes (not ASP.NET's), for a response
+// IIS answers without the managed pipeline: static files and its own error pages.
+func (s *Server) iisNative(h http.Header) http.Header {
+	for k, v := range s.P.Server.Headers {
+		if k != "X-AspNet-Version" && k != "Cache-Control" && k != "X-AspNetMvc-Version" {
+			h[k] = []string{v}
+		}
+	}
+	return h
+}
+
+func truncate(s string, n int) string {
+	if len(s) > n {
+		return s[:n]
+	}
+	return s
+}
+
+// TLSConfig records each client hello's JA4 fingerprint for the session tracker and telemetry.
+func (s *Server) TLSConfig() *tls.Config {
+	return &tls.Config{GetConfigForClient: func(h *tls.ClientHelloInfo) (*tls.Config, error) {
+		s.fps.Store(h.Conn.RemoteAddr().String(), helloFP(h))
+		return nil, nil
+	}}
+}
+
+// helloFP is the JA4 fingerprint (FoxIO's JA4, TCP) of a client hello.
+func helloFP(h *tls.ClientHelloInfo) string {
+	grease := func(v uint16) bool { return v&0x0f0f == 0x0a0a }
+	hexList := func(vs []uint16) string {
+		parts := make([]string, len(vs))
+		for i, v := range vs {
+			parts[i] = fmt.Sprintf("%04x", v)
+		}
+		return strings.Join(parts, ",")
+	}
+	hash12 := func(s string) string {
+		if s == "" {
+			return "000000000000"
+		}
+		sum := sha256.Sum256([]byte(s))
+		return hex.EncodeToString(sum[:])[:12]
+	}
+	ver := uint16(0)
+	for _, v := range h.SupportedVersions {
+		if !grease(v) && v > ver {
+			ver = v
+		}
+	}
+	version := map[uint16]string{tls.VersionTLS13: "13", tls.VersionTLS12: "12", tls.VersionTLS11: "11", tls.VersionTLS10: "10"}[ver]
+	if version == "" {
+		version = "00"
+	}
+	cs := slices.DeleteFunc(slices.Clone(h.CipherSuites), grease)
+	ext := slices.DeleteFunc(slices.Clone(h.Extensions), grease)
+	sni := "i"
+	if slices.Contains(ext, 0) {
+		sni = "d"
+	}
+	alpn := "00"
+	if len(h.SupportedProtos) > 0 && h.SupportedProtos[0] != "" {
+		p := h.SupportedProtos[0]
+		alpn = string(p[0]) + string(p[len(p)-1])
+	}
+	slices.Sort(cs)
+	var sorted []uint16
+	for _, e := range ext {
+		if e != 0 && e != 0x10 { // SNI and ALPN are counted but not hashed
+			sorted = append(sorted, e)
+		}
+	}
+	slices.Sort(sorted)
+	c := hexList(sorted)
+	var sigs []uint16
+	for _, sc := range h.SignatureSchemes {
+		if !grease(uint16(sc)) {
+			sigs = append(sigs, uint16(sc))
+		}
+	}
+	if len(sigs) > 0 && c != "" {
+		c += "_" + hexList(sigs)
+	}
+	return fmt.Sprintf("t%s%s%02d%02d%s_%s_%s", version, sni, min(len(cs), 99), min(len(ext), 99), alpn, hash12(hexList(cs)), hash12(c))
+}
+
+func (s *Server) ConnState(c net.Conn, st http.ConnState) {
+	if st == http.StateClosed || st == http.StateHijacked {
+		s.fps.Delete(c.RemoteAddr().String())
+		s.ntlmCh.Delete(c.RemoteAddr().String())
+		s.winrmS.Delete(c.RemoteAddr().String())
+	}
+}

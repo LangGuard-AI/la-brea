@@ -1,0 +1,43 @@
+{%/* The staff pages' control names: with an admin master page ASP.NET prefixes them with the master
+     and its content placeholder (ctl00$MainContent$txtUsername), without one they are the bare IDs.
+     plugins/login-bruteforce/plugin.yaml posts the same names. */%}
+{%define "login_user_name"%}{%if eq (c "admin_master") "yes"%}ctl00${%c "admin_cph"%}${%end%}{%c "login_user_id"%}{%end%}
+{%define "login_pass_name"%}{%if eq (c "admin_master") "yes"%}ctl00${%c "admin_cph"%}${%end%}{%c "login_pass_id"%}{%end%}
+{%define "login_btn_name"%}{%if eq (c "admin_master") "yes"%}ctl00${%c "admin_cph"%}${%end%}{%c "login_btn_id"%}{%end%}
+{%define "login_cid"%}{%if eq (c "admin_master") "yes"%}{%c "admin_cph"%}_{%end%}{%c .%}{%end%}
+{%define "login_lbl_id"%}{%if eq (c "admin_master") "yes"%}{%c "admin_cph"%}_{%end%}{%template "login_lbl"%}{%end%}
+{%define "login_lbl"%}{%pick "login_lbl" "lblError" "FailureText" "lblMsg" "lblLoginError"%}{%end%}
+{%define "admin_css"%}../Content/{%c "admin_css_file"%}{%end%}
+{%define "admin_master_file"%}{%pick "admin_master_file" "Admin.Master" "BackOffice.Master" "Admin.Master" "Staff.Master"%}{%end%}
+
+{%/* class names of the staff pages; pages/admin.css styles them */%}
+{%define "a_box"%}{%pick "a_box" "login" "login-box" "signin" "auth"%}{%end%}
+{%define "a_top"%}{%pick "a_top" "top" "topbar" "header" "masthead"%}{%end%}
+{%define "a_nav"%}{%pick "a_nav" "nav" "sidenav" "menu" "tabs"%}{%end%}
+{%define "a_main"%}{%pick "a_main" "main" "content" "body" "workarea"%}{%end%}
+{%define "a_grid"%}{%pick "a_grid" "grid" "gridview" "data" "list"%}{%end%}
+{%define "a_err"%}{%pick "a_err" "error" "failure" "validation" "err"%}{%end%}
+{%define "a_side"%}{%pick "a_side" "brand-panel" "aside" "intro" "side"%}{%end%}
+{%define "a_note"%}{%pick "a_note" "note" "small" "warning" "footnote"%}{%end%}
+{%define "a_btn"%}{%pick "a_btn" "button" "btn" "submit" "primary"%}{%end%}
+{%define "a_on"%}{%pick "a_on" "active" "current" "selected" "on"%}{%end%}
+
+{%/* the back office pages: which exist (Home, Users, Transfers and Export always), their titles,
+     and the order this developer put them in the menu */%}
+{%define "admin_has"%}{%if eq . "Reports"%}{%c "admin_reports"%}{%else if eq . "Audit"%}{%c "admin_audit"%}{%else%}yes{%end%}{%end%}
+{%define "admin_t"%}{%if eq . "Home"%}{%c "admin_home_title"%}{%else if eq . "Users"%}{%c "admin_users_title"%}{%else if eq . "Transfers"%}{%c "admin_transfers_title"%}{%else if eq . "Export"%}{%c "admin_export_title"%}{%else if eq . "Reports"%}{%pick "admin_reports_t" "KYC review" "Verification queue" "Pending verifications"%}{%else%}{%pick "admin_audit_t" "Staff activity" "Last logins" "Audit trail"%}{%end%}{%end%}
+{%/* the stylesheet link in the staff pages' head: ~/ resolved by a server head, or written out */%}
+{%define "admin_csslink"%}{%if eq (num "a_head" 1 4) 3%}<link rel="stylesheet" href="/Content/{%c "admin_css_file"%}" />{%else%}<link href="{%template "admin_css"%}" rel="stylesheet" type="text/css" />{%end%}{%end%}
+{%/* the back office menu, rendered once at load: dot is the layout (split, panel or list); the
+     current page is marked on each request */%}
+{%define "admin_nav"%}{%$st := .%}{%range fields (c "admin_nav_order")%}{%if or (eq . "Home" "Users" "Transfers" "Export") (and (eq . "Reports") (eq (c "admin_reports") "yes")) (and (eq . "Audit") (eq (c "admin_audit") "yes"))%}
+{%- $pg := c (print "admin_pg_" .)%}
+{%- if eq $st "split"%}
+            <li><a href="{%$pg%}.aspx"{{if eq .Page "{%$pg%}"}} class="{%template "a_on"%}"{{end}}>{%template "admin_t" .%}</a></li>
+{%- else if eq $st "panel"%}
+                {{if eq .Page "{%$pg%}"}}<b>{%template "admin_t" .%}</b>{{else}}<a href="{%$pg%}.aspx">{%template "admin_t" .%}</a>{{end}}<br />
+{%- else%}
+        <li><a href="{%$pg%}.aspx"{{if eq .Page "{%$pg%}"}} class="{%template "a_on"%}"{{end}}>{%template "admin_t" .%}</a></li>
+{%- end%}{%end%}{%end%}{%end%}
+{%/* a back office page's file name (admin_pg_*): dot is the page's role, Home to Audit */%}
+{%define "admin_pg"%}{%c (print "admin_pg_" .)%}{%end%}

@@ -1,0 +1,2 @@
+go test fuzz v1
+string("kubectl --kubeconfig /opt/deploy/kubeconfig get po,sebrets %0X0000000")
