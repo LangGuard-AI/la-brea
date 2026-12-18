@@ -1092,6 +1092,8 @@ Decisions taken while building:
 - Some plug-in files are copied from upstream software so that they match the real thing: Ubuntu's
   Prometheus packages and Grafana's package (`monitoring`), Drupal core files (`drupal-newsroom`) and
   a Vite project (`vite-dev-server`). They stay under their upstream licences. Each plug-in's header
-  says where its files come from.
+  says where its files come from. `THIRD_PARTY_NOTICES.md` lists them, with the other copied files and
+  the Go modules built into the binary, and `LICENSES/` holds the texts. The image and the package ship
+  both.
 - The logos in `assets/` are the project's own. The tarpit never serves them, and they are not in
   the image or the package.
