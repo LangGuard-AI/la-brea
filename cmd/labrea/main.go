@@ -370,7 +370,7 @@ func main() {
 	server := func(addr string, h http.Handler) *http.Server {
 		return &http.Server{
 			Addr:              addr,
-			Handler:           h,
+			Handler:           core.BodyDeadline(h),
 			ConnState:         s.ConnState,
 			ReadHeaderTimeout: 30 * time.Second, // the tarpit holds connections; attackers don't get to hold ours
 			IdleTimeout:       120 * time.Second,

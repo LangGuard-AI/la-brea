@@ -40,9 +40,17 @@ RestrictRealtime=yes
 RestrictSUIDSGID=yes
 LockPersonality=yes
 RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX AF_NETLINK
+# system calls: a service's, plus seccomp and prctl for the engines' sandbox (internal/sandbox)
+SystemCallArchitectures=native
+SystemCallFilter=@system-service @sandbox
+SystemCallErrorNumber=EPERM
+# other users' processes are hidden in /proc
+ProtectProc=invisible
 # every connection is held open for its delay, so scanners need many descriptors; memory and tasks as in compose.yaml
 LimitNOFILE=65536
 MemoryMax=1G
+# the Go runtime collects harder as it nears this, under MemoryMax (which the sandbox children share), instead of being killed at it
+Environment=GOMEMLIMIT=640MiB
 TasksMax=512
 
 [Install]

@@ -57,9 +57,9 @@ type reply struct {
 }
 
 // Blocked is the child's self-check: each field is true if the sandbox refused that action.
-type Blocked struct{ Socket, Create, Exec bool }
+type Blocked struct{ Socket, Create, Exec, Read bool }
 
-func (b Blocked) all() bool { return b.Socket && b.Create && b.Exec }
+func (b Blocked) all() bool { return b.Socket && b.Create && b.Exec && b.Read }
 
 // ---- child ----
 
@@ -69,6 +69,7 @@ func MaybeChild() {
 	if os.Getenv(childEnv) != "1" {
 		return
 	}
+	time.Now().Zone() // loads the local zone (/etc/localtime) now: confined, the child can't open it
 	if err := confine(); err != nil {
 		fmt.Fprintln(os.Stderr, "sandbox: cannot confine:", err)
 		os.Exit(3)
@@ -195,6 +196,11 @@ func selfcheck() Blocked {
 	if err := exec.Command("/bin/true").Run(); err != nil {
 		b.Exec = errors.Is(err, syscall.EPERM)
 	}
+	if f, err := os.Open("/proc/self/status"); err == nil { // any file, even read-only
+		f.Close()
+	} else {
+		b.Read = errors.Is(err, syscall.EPERM)
+	}
 	return b
 }
 
@@ -217,7 +223,12 @@ type Pool struct {
 	CrashDir string
 	mu       sync.Mutex
 	closed   bool
+	crashes  int // files in CrashDir; -1 until counted
 }
+
+// MaxCrashFiles caps CrashDir: past it new inputs are not saved, so inputs an attacker can make
+// crash or time out an engine can't fill the disk.
+const MaxCrashFiles = 1000
 
 const maxReply = 16 << 20
 
@@ -227,7 +238,7 @@ func Start(n int, timeout time.Duration) (*Pool, error) {
 	if err != nil {
 		return nil, err
 	}
-	p := &Pool{free: make(chan *worker, n), timeout: timeout, exe: exe}
+	p := &Pool{free: make(chan *worker, n), timeout: timeout, exe: exe, crashes: -1}
 	for i := 0; i < n; i++ {
 		w, err := p.spawn()
 		if err != nil {
@@ -378,9 +389,24 @@ func (p *Pool) save(line []byte) {
 	if _, err := os.Stat(name); err == nil {
 		return
 	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.crashes < 0 {
+		ents, _ := os.ReadDir(p.CrashDir)
+		p.crashes = len(ents)
+	}
+	if p.crashes >= MaxCrashFiles {
+		if p.crashes == MaxCrashFiles {
+			log.Printf("sandbox: %s holds %d crash inputs; saving no more", p.CrashDir, MaxCrashFiles)
+			p.crashes++
+		}
+		return
+	}
 	if err := os.WriteFile(name, append(line, '\n'), 0o600); err != nil {
 		log.Print("sandbox: saving crash input: ", err)
+		return
 	}
+	p.crashes++
 }
 
 func (p *Pool) Close() {

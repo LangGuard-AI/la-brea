@@ -59,7 +59,8 @@ deploy/ec2.sh up
    URL that is valid for 1 hour.
 2. Creates the VPC (`10.0.0.0/16`), an internet gateway, a public subnet (`10.0.1.0/24`) with a route
    to the gateway and a private subnet (`10.0.2.0/24`) with local routes only, both in one zone.
-   Creates an S3 gateway endpoint on the public subnet's route table.
+   Creates an S3 gateway endpoint on the public subnet's route table. Its policy allows only
+   `s3:GetObject` on the package.
 3. Creates three security groups, all without outbound rules except where shown:
    - `<NAME>-tarpit`: the tarpit ports, below, from `0.0.0.0/0`. During the first boot only, outbound
      TCP 443 to the S3 prefix list.
@@ -71,11 +72,14 @@ deploy/ec2.sh up
    `10.0.2.10` in the private subnet. Allocates an Elastic IP.
 6. Starts Ubuntu 24.04 with both ENIs, the key pair, no IAM role and Instance Metadata Service
    version 2 (IMDSv2) required with hop limit 1. The user data downloads the package through the S3
-   endpoint and runs `install.sh` with `LABREA_PUBLIC_IP=10.0.1.10`, `LABREA_ADMIN_IP=10.0.2.10` and
+   endpoint, checks its SHA-256 against the package that was built, and runs `install.sh` with `LABREA_PUBLIC_IP=10.0.1.10`, `LABREA_ADMIN_IP=10.0.2.10` and
    `LABREA_DNS_ADDR=<Elastic IP>`.
 7. Associates the Elastic IP with the tarpit ENI.
 8. Waits up to 15 minutes until port 80 on the Elastic IP accepts connections. Then deletes the
-   temporary S3 outbound rule and the package in S3.
+   temporary S3 outbound rule and the package in S3. If `up` fails or is stopped after the upload,
+   it deletes these two then too. With `LABREA_SSH=1`, it opens TCP 22 on `<NAME>-tarpit` only
+   now: until `install.sh` has moved the host's sshd to the management address, port 22 on the
+   public address is the host's own sshd.
 9. Waits for the endpoint, then prints the public address and the commands to use.
 
 If `up` fails, run `deploy/ec2.sh down` to delete what it created, then run `up` again.

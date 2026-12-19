@@ -105,3 +105,44 @@ func TestCPULimitKillsEngine(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func init() {
+	testEngines["readfile"] = func(json.RawMessage) any { // read-only, a file every Linux host has
+		_, err := os.ReadFile("/proc/self/status")
+		return fmt.Sprint(err)
+	}
+}
+
+// A confined engine can't open any file, even read-only: not the parent's /proc entries, not the seeds.
+func TestReadRefused(t *testing.T) {
+	p, err := Start(1, 5*time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer p.Close()
+	var res string
+	if err := p.Call("readfile", nil, &res); err != nil || !strings.HasSuffix(res, "operation not permitted") {
+		t.Fatalf("read in the sandbox: %q %v", res, err)
+	}
+}
+
+// CrashDir stops growing at MaxCrashFiles.
+func TestCrashDirCapped(t *testing.T) {
+	p, err := Start(1, 5*time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer p.Close()
+	p.CrashDir = t.TempDir()
+	for i := range MaxCrashFiles - 1 {
+		if err := os.WriteFile(fmt.Sprintf("%s/old%d.json", p.CrashDir, i), nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, in := range []string{"a", "b", "c"} {
+		p.Call("panic", in, nil)
+	}
+	if files, _ := os.ReadDir(p.CrashDir); len(files) != MaxCrashFiles {
+		t.Fatalf("%d files in the crash folder, want %d", len(files), MaxCrashFiles)
+	}
+}

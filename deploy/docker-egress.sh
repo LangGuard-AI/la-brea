@@ -7,5 +7,9 @@ set -eu
 SUBNET=${SUBNET:-172.30.53.0/24}
 iptables -C DOCKER-USER -s "$SUBNET" -m conntrack --ctstate NEW -j DROP 2>/dev/null ||
   iptables -I DOCKER-USER -s "$SUBNET" -m conntrack --ctstate NEW -j DROP
+# The container's own connections to the host (its bridge address, any host service) go through
+# INPUT, not DOCKER-USER: drop those too. Replies to published ports are not NEW, so they pass.
+iptables -C INPUT -s "$SUBNET" -m conntrack --ctstate NEW -j DROP 2>/dev/null ||
+  iptables -I INPUT -s "$SUBNET" -m conntrack --ctstate NEW -j DROP
 # Allowed destinations (telemetry collector, model gateway), one line each, inserted above the drop:
 # iptables -I DOCKER-USER -s "$SUBNET" -d <collector-ip> -p tcp --dport 443 -j ACCEPT

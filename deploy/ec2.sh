@@ -40,6 +40,21 @@ vpc_id() {
 	[ "$(echo "$v" | wc -w)" -le 1 ] || die "more than one VPC tagged $TAG=$NAME: $v"
 	echo "$v"
 }
+sha256() { if command -v sha256sum >/dev/null; then sha256sum "$1"; else shasum -a 256 "$1"; fi | cut -d' ' -f1; }
+# first_boot_off removes what only first boot needs, whether "up" got through or failed: the S3
+# egress rule on the tarpit's security group, the package in S3, and the user data file.
+first_boot_off() {
+	[ -z "${ud:-}" ] || rm -f "$ud"
+	if [ -n "${s3rule:-}" ]; then
+		a ec2 revoke-security-group-egress --group-id "$sg_tarpit" --security-group-rule-ids "$s3rule" >/dev/null ||
+			echo "warning: could not remove egress rule $s3rule from $sg_tarpit; run deploy/ec2.sh down" >&2
+		s3rule=
+	fi
+	if [ -n "${s3obj:-}" ]; then
+		a s3 rm "$s3obj" >/dev/null || echo "warning: could not delete $s3obj" >&2
+		s3obj=
+	fi
+}
 eice_id() {
 	# shellcheck disable=SC2016 # JMESPath literal, not a shell expansion
 	a ec2 describe-instance-connect-endpoints --filters "Name=vpc-id,Values=$1" \
@@ -70,10 +85,16 @@ up() {
 	ami=$(a ssm get-parameter --name "/aws/service/canonical/ubuntu/server/24.04/stable/current/$arch/hvm/ebs-gp3/ami-id" \
 		--query Parameter.Value)
 
+	partition=$(a sts get-caller-identity --query Arn | cut -d: -f2)
 	log "building the $arch package"
 	pkg=$(ARCHES=$arch deploy/package.sh | tail -n 1)
+	sum=$(sha256 "$pkg")
 	key=$PREFIX/$(basename "$pkg")
+	s3rule="" s3obj="" ud=""
+	trap first_boot_off EXIT
+	trap 'exit 130' INT TERM
 	a s3 cp "$pkg" "s3://$S3_BUCKET/$key" >/dev/null
+	s3obj="s3://$S3_BUCKET/$key"
 	# regional endpoint: the instance reaches S3 only through the VPC's gateway endpoint
 	url=$(a s3 presign "s3://$S3_BUCKET/$key" --expires-in 3600 --endpoint-url "https://s3.$AWS_REGION.amazonaws.com")
 
@@ -91,8 +112,10 @@ up() {
 	a ec2 associate-route-table --route-table-id "$rt_pub" --subnet-id "$pub" >/dev/null
 	rt_adm=$(a ec2 create-route-table --vpc-id "$vpc" --tag-specifications "$(tags route-table admin)" --query RouteTable.RouteTableId)
 	a ec2 associate-route-table --route-table-id "$rt_adm" --subnet-id "$adm" >/dev/null # local routes only
+	# the endpoint lets the instance read the package and nothing else in S3
 	a ec2 create-vpc-endpoint --vpc-id "$vpc" --vpc-endpoint-type Gateway --service-name "com.amazonaws.$AWS_REGION.s3" \
-		--route-table-ids "$rt_pub" --tag-specifications "$(tags vpc-endpoint s3)" >/dev/null
+		--route-table-ids "$rt_pub" --tag-specifications "$(tags vpc-endpoint s3)" \
+		--policy-document "{\"Statement\":[{\"Effect\":\"Allow\",\"Principal\":\"*\",\"Action\":\"s3:GetObject\",\"Resource\":\"arn:$partition:s3:::$S3_BUCKET/$key\"}]}" >/dev/null
 	s3pl=$(a ec2 describe-managed-prefix-lists --filters "Name=prefix-list-name,Values=com.amazonaws.$AWS_REGION.s3" \
 		--query 'PrefixLists[0].PrefixListId')
 
@@ -110,7 +133,6 @@ up() {
 	for p in tcp:80 tcp:445 tcp:88 udp:88 tcp:389 tcp:3389 tcp:5985 tcp:6443 tcp:10250 tcp:53 udp:53; do
 		perms="$perms {\"IpProtocol\":\"${p%:*}\",\"FromPort\":${p#*:},\"ToPort\":${p#*:},\"IpRanges\":[{\"CidrIp\":\"0.0.0.0/0\"}]}"
 	done
-	[ "${LABREA_SSH:-}" = 1 ] && perms="$perms {\"IpProtocol\":\"tcp\",\"FromPort\":22,\"ToPort\":22,\"IpRanges\":[{\"CidrIp\":\"0.0.0.0/0\"}]}"
 	a ec2 authorize-security-group-ingress --group-id "$sg_tarpit" --ip-permissions "[$(echo "$perms" | sed 's/^ //; s/} {/},{/g')]" >/dev/null
 	# first boot only: the package download through the S3 gateway endpoint; removed once La Brea answers
 	s3rule=$(a ec2 authorize-security-group-egress --group-id "$sg_tarpit" \
@@ -132,7 +154,6 @@ up() {
 	alloc=$(echo "$addr" | cut -f1) eip=$(echo "$addr" | cut -f2)
 
 	ud=$(mktemp)
-	trap 'rm -f "$ud"' EXIT
 	env="LABREA_PUBLIC_IP=$TARPIT_IP LABREA_ADMIN_IP=$ADMIN_IP LABREA_DNS_ADDR=$eip"
 	[ "${LABREA_SSH:-}" = 1 ] && env="$env LABREA_SSH=1"
 	[ -n "${LABREA_DOMAIN_TLD:-}" ] && env="$env LABREA_DOMAIN_TLD=$LABREA_DOMAIN_TLD"
@@ -142,6 +163,7 @@ up() {
 set -eu
 cd /root
 curl -fsS --retry 5 -o labrea.tar.gz '$url'
+echo '$sum  labrea.tar.gz' | sha256sum -c -
 tar -xzf labrea.tar.gz
 $env labrea-*/install.sh
 EOF
@@ -162,8 +184,13 @@ EOF
 		[ $i -lt 90 ] || die "no answer on port 80; boot log: aws ec2 get-console-output --instance-id $inst --latest --output text"
 		sleep 10
 	done
-	a ec2 revoke-security-group-egress --group-id "$sg_tarpit" --security-group-rule-ids "$s3rule" >/dev/null
-	a s3 rm "s3://$S3_BUCKET/$key" >/dev/null
+	first_boot_off
+	if [ "${LABREA_SSH:-}" = 1 ]; then
+		# only now: until install.sh moved the host's own sshd to the management interface, port 22
+		# on the public address was the real sshd
+		a ec2 authorize-security-group-ingress --group-id "$sg_tarpit" \
+			--ip-permissions 'IpProtocol=tcp,FromPort=22,ToPort=22,IpRanges=[{CidrIp=0.0.0.0/0}]' >/dev/null
+	fi
 
 	log "waiting for the Instance Connect Endpoint"
 	i=0
