@@ -1,0 +1,143 @@
+# Deploy La Brea on EC2 with deploy/ec2.sh
+
+`deploy/ec2.sh` creates the layout in [aws.md](aws.md) with the AWS CLI, in a new Virtual Private
+Cloud (VPC) of its own. The instance installs La Brea at first boot with the package from
+`deploy/package.sh` and `install.sh`.
+
+## Isolation
+
+La Brea is a deception server that attackers are invited to probe.
+
+- Run it in its own AWS account. Keep that account away from LangGuard systems: no VPC peering, no
+  Transit Gateway, no VPN into LangGuard networks, and no credentials or IAM roles that reach them.
+- The script makes a new VPC with no peering. The instance has no IAM role.
+- The script deletes the security groups' outbound rules. `nftables.conf` drops new outbound traffic
+  on the host.
+
+## Prerequisites
+
+On your machine, in a checkout of this repository:
+
+- AWS CLI v2, signed in to the deployment account. The `ssh` command needs v2 for
+  `aws ec2-instance-connect open-tunnel`.
+- Go 1.24.7 or later (`go.mod`) and git. `package.sh` builds the binary from the last commit.
+- Permissions for EC2 (VPC, subnets, route tables, gateways, endpoints, security groups, network
+  interfaces, Elastic IPs, instances, `ec2-instance-connect:OpenTunnel`), `ssm:GetParameter`, and
+  read, write and delete on the S3 bucket.
+
+## Inputs
+
+| Variable | Required | Value |
+|---|---|---|
+| `AWS_REGION` | yes | Region for every resource. |
+| `S3_BUCKET` | yes, for `up` | An existing bucket in `AWS_REGION`. The script uploads the package to `labrea-deploy/<NAME>/` and deletes it after install. |
+| `KEY_NAME` | yes, for `up` | An existing EC2 key pair. It is the only way into the instance over SSH. |
+| `KEY_FILE` | yes, for `ssh` | The private key of `KEY_NAME`. |
+| `NAME` | no | Default `labrea`. Tags every resource (`labrea-deploy=<NAME>`). One deployment for each name and region. |
+| `INSTANCE_TYPE` | no | Default `t4g.small` (Graviton, arm64). The script builds the package for the type's architecture. |
+| `AZ` | no | Availability Zone. Default: the first zone that offers `INSTANCE_TYPE`. |
+| `LABREA_SSH=1` | no | Serve the tarpit's SSH on port 22 of the public address. The host's sshd moves to the management address. |
+| `LABREA_DOMAIN_TLD` | no | Top-level domain (TLD) of a domain you registered for the company (`-domain-tld`). |
+| `LABREA_DNS_ZONE` | no | The Active Directory (AD) zone label under the company's domain (`-dns-zone`). Default `corp`. |
+
+The script sets no API keys or tokens. `install.sh` writes a new `LABREA_ADMIN_TOKEN` and
+`LABREA_LURE_KEY` to `/etc/labrea/secrets.env` on the instance (root only). Add other keys there
+(`LABREA_MODEL_KEY`, `LABREA_EXPORT_TOKEN`, `LABREA_FEED_TOKEN`), then run
+`sudo systemctl restart labrea`. A model gateway, collector or webhook also needs an outbound rule in
+the security group and in `nftables.conf` (README, Deploy).
+
+## Run
+
+```
+export AWS_REGION=us-east-1 S3_BUCKET=my-deploy-bucket KEY_NAME=labrea-admin
+deploy/ec2.sh up
+```
+
+`up` does these steps:
+
+1. Builds the package for the instance type's architecture, uploads it to S3 and makes a presigned
+   URL that is valid for 1 hour.
+2. Creates the VPC (`10.0.0.0/16`), an internet gateway, a public subnet (`10.0.1.0/24`) with a route
+   to the gateway and a private subnet (`10.0.2.0/24`) with local routes only, both in one zone.
+   Creates an S3 gateway endpoint on the public subnet's route table.
+3. Creates three security groups, all without outbound rules except where shown:
+   - `<NAME>-tarpit`: the tarpit ports, below, from `0.0.0.0/0`. During the first boot only, outbound
+     TCP 443 to the S3 prefix list.
+   - `<NAME>-admin`: TCP 22 from the Instance Connect Endpoint.
+   - `<NAME>-eice`: outbound TCP 22 to `<NAME>-admin`.
+4. Creates an EC2 Instance Connect Endpoint (EICE) in the private subnet. You reach the management
+   interface through it. Nothing on the internet can route to that interface.
+5. Creates two elastic network interfaces (ENIs): tarpit `10.0.1.10` in the public subnet, management
+   `10.0.2.10` in the private subnet. Allocates an Elastic IP.
+6. Starts Ubuntu 24.04 with both ENIs, the key pair, no IAM role and Instance Metadata Service
+   version 2 (IMDSv2) required with hop limit 1. The user data downloads the package through the S3
+   endpoint and runs `install.sh` with `LABREA_PUBLIC_IP=10.0.1.10`, `LABREA_ADMIN_IP=10.0.2.10` and
+   `LABREA_DNS_ADDR=<Elastic IP>`.
+7. Associates the Elastic IP with the tarpit ENI.
+8. Waits up to 15 minutes until port 80 on the Elastic IP accepts connections. Then deletes the
+   temporary S3 outbound rule and the package in S3.
+9. Waits for the endpoint, then prints the public address and the commands to use.
+
+If `up` fails, run `deploy/ec2.sh down` to delete what it created, then run `up` again.
+
+## Ports
+
+On the Elastic IP (`<NAME>-tarpit`), from anywhere:
+
+| Port | Listener (install.sh flag) |
+|---|---|
+| TCP 80 | web site (`-listen`) |
+| TCP 445 | Server Message Block, SMB (`-smb-listen`) |
+| TCP and UDP 88 | Kerberos (`-kerberos-listen`) |
+| TCP 389 | Lightweight Directory Access Protocol, LDAP (`-ldap-listen`) |
+| TCP 3389 | Remote Desktop Protocol, RDP (`-rdp-listen`) |
+| TCP 5985 | Windows Remote Management, WinRM (`-winrm-listen`) |
+| TCP 6443 | Kubernetes API (`-k8s-api-listen`) |
+| TCP 10250 | kubelet (`-kubelet-listen`) |
+| TCP and UDP 53 | DNS for the AD zone (`-dns-listen`) |
+| TCP 22 | SSH (`-ssh-listen`), only with `LABREA_SSH=1` |
+
+On the management address `10.0.2.10` (`<NAME>-admin`): TCP 22 from the endpoint only. The status page
+listens on `10.0.2.10:9090`. You reach it through an SSH tunnel, so no security group rule opens 9090.
+
+## Check
+
+```
+curl -I http://<Elastic IP>/                    # the fake site answers
+curl -m5 http://<Elastic IP>:9090/              # times out
+KEY_FILE=~/.ssh/labrea-admin.pem deploy/ec2.sh ssh
+```
+
+`ssh` opens SSH to `ubuntu@10.0.2.10` through the endpoint and forwards `localhost:9090` to the status
+page. In that session:
+
+```
+sudo systemctl status labrea nftables
+sudo grep ADMIN_TOKEN /etc/labrea/secrets.env
+journalctl -u labrea -o cat -f                  # telemetry
+```
+
+From your machine, while the session is open:
+
+```
+curl -H "Authorization: Bearer <token>" http://127.0.0.1:9090/api/status
+```
+
+If port 80 does not answer, read the boot log:
+`aws ec2 get-console-output --instance-id <id> --latest --output text`.
+
+## DNS
+
+To publish the company's domain and the AD zone delegation, follow aws.md, DNS. `up` prints the
+command that writes the records for the Elastic IP.
+
+## Delete
+
+```
+deploy/ec2.sh down
+```
+
+`down` asks you to type `NAME`. It then releases the Elastic IP, terminates the instance and deletes
+the endpoint, network interfaces, S3 gateway endpoint, security groups, subnets, route tables,
+internet gateway and VPC. With `S3_BUCKET` set, it also deletes `labrea-deploy/<NAME>/` in the bucket.
+The instance's disk, and the deployment's seed in it, are deleted with the instance.
