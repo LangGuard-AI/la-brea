@@ -634,7 +634,8 @@ func (s *Server) sshRun(a *Adversary, host, user string, sess *shell.Session, li
 		if s.Pool == nil {
 			return res, false
 		}
-		if err := s.Pool.Call("sh", shell.ExecRequest{Host: view(), Line: line, Sess: sess}, &res); err != nil {
+		// with no session the line is ssh's command, not one typed at the prompt
+		if err := s.Pool.Call("sh", shell.ExecRequest{Host: view(), Line: line, Sess: sess, Command: sess == nil}, &res); err != nil {
 			s.Tel.Log("engine_error", map[string]any{"adversary": a.ID, "engine": "sh", "err": err.Error()})
 			return res, false
 		}

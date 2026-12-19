@@ -37,6 +37,9 @@ type ExecRequest struct {
 	Line string   `json:"line"`
 	Sess *Session `json:"session,omitempty"` // nil: the first line of a login, from the user's home
 	Name string   `json:"name,omitempty"`    // the shell: bash unless set (sh, as a container's exec runs)
+	// Command: ssh's command (ssh host 'cmd'), which bash runs non-interactive: it expands no aliases,
+	// and Ubuntu's ~/.bashrc returns before it defines any.
+	Command bool `json:"command,omitempty"`
 }
 
 // ExecResult is the line's output, the files it wrote, and the shell's state after it.
@@ -52,7 +55,7 @@ func Exec(r ExecRequest) ExecResult {
 	s := newSh(h)
 	s.name, s.login = cmp.Or(r.Name, "bash"), r.Name == "" // a container exec's shell is no login
 	s.aliases = map[string]string{}                        // an interactive sh's start empty: it reads no ~/.bashrc
-	if s.name == "bash" {
+	if s.name == "bash" && !r.Command {
 		s.aliases = maps.Clone(bashrcAliases)
 	}
 	if r.Sess != nil {

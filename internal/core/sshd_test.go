@@ -77,6 +77,75 @@ func TestSSH(t *testing.T) {
 	}
 }
 
+// TestSSHCommandGrep runs grep as ssh's command: bash runs it non-interactive, so the stock ~/.bashrc's
+// grep --color=auto alias is not expanded, and grep, egrep and fgrep print their matches. At the prompt
+// the alias stays.
+func TestSSHCommandGrep(t *testing.T) {
+	s := load(t)
+	s.NoDelay = true
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	go s.ServeSSH(ln, "bwp-db01")
+	web, _ := s.T.Resolve(nil, "fp|192.0.2.90")
+	pw := s.T.Issue(web, "ssh", "bwpadmin@bwp-db01")
+	cl, err := ssh.Dial("tcp", ln.Addr().String(), &ssh.ClientConfig{User: "bwpadmin", Auth: []ssh.AuthMethod{ssh.Password(pw)},
+		HostKeyCallback: ssh.InsecureIgnoreHostKey(), Timeout: 5 * time.Second})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cl.Close()
+	hosts := "127.0.0.1 localhost\n::1 ip6-localhost ip6-loopback\n"
+	for _, c := range []struct {
+		cmd, want string
+		exit      int
+	}{
+		{"grep localhost /etc/hosts", hosts, 0},
+		{"echo hi | grep hi", "hi\n", 0},
+		{"grep --color=auto localhost /etc/hosts", hosts, 0},
+		{"grep --color=never localhost /etc/hosts", hosts, 0},
+		{"grep --color=always localhost /etc/hosts", hosts, 0},
+		{"egrep 'localhost$|loopback' /etc/hosts", hosts, 0},
+		{"fgrep localhost /etc/hosts", hosts, 0},
+		{"grep", "Usage: grep [OPTION]... PATTERNS [FILE]...\nTry 'grep --help' for more information.\n", 2},
+		{"type grep", "grep is /usr/bin/grep\n", 0},
+		{"alias", "", 0},
+		{"ll /tmp", "-bash: ll: command not found\n", 127},
+	} {
+		se, _ := cl.NewSession()
+		out, err := se.CombinedOutput(c.cmd)
+		code := 0
+		if e, ok := err.(*ssh.ExitError); ok {
+			code = e.ExitStatus()
+		} else if err != nil {
+			t.Fatalf("%s: %v", c.cmd, err)
+		}
+		if string(out) != c.want || code != c.exit {
+			t.Errorf("%s: exit %d %q, want exit %d %q", c.cmd, code, out, c.exit, c.want)
+		}
+	}
+
+	se, _ := cl.NewSession()
+	if err := se.RequestPty("xterm", 40, 80, ssh.TerminalModes{}); err != nil {
+		t.Fatal(err)
+	}
+	in, _ := se.StdinPipe()
+	var buf bytes.Buffer
+	se.Stdout = &buf
+	if err := se.Shell(); err != nil {
+		t.Fatal(err)
+	}
+	io.WriteString(in, "type grep\rgrep localhost /etc/hosts\rexit\r")
+	se.Wait()
+	for _, want := range []string{"grep is aliased to `grep --color=auto'\r\n", "127.0.0.1 localhost\r\n"} {
+		if !strings.Contains(buf.String(), want) {
+			t.Errorf("want %q in %q", want, buf.String())
+		}
+	}
+}
+
 // TestSSHInteractiveHop types "ssh host" at the terminal: the host-key question, a wrong then the
 // issued password, the next host's shell, and back to the first host on exit; the key is then known.
 func TestSSHInteractiveHop(t *testing.T) {
