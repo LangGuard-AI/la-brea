@@ -34,11 +34,12 @@ type Server struct {
 
 	enabled  []*Plugin
 	inflight atomic.Int64
-	fps      sync.Map // remote addr -> TLS client fingerprint
-	ntlmCh   sync.Map // remote addr -> winrmPending: the NTLM challenge of a WinRM connection's logon
-	winrmS   sync.Map // remote addr -> *winrmSess: a WinRM connection logged on as an administrator
-	krbKeys  sync.Map // etype, salt, password -> Kerberos key (krbKey)
-	remcom   sync.Map // adversary root ID|host -> *remcomHost: the services a session made on a host, PsExec's included
+	fps      sync.Map     // remote addr -> TLS client fingerprint
+	httpN    atomic.Int64 // HTTP connections open on every listener
+	ntlmCh   sync.Map     // remote addr -> winrmPending: the NTLM challenge of a WinRM connection's logon
+	winrmS   sync.Map     // remote addr -> *winrmSess: a WinRM connection logged on as an administrator
+	krbKeys  sync.Map     // etype, salt, password -> Kerberos key (krbKey)
+	remcom   sync.Map     // adversary root ID|host -> *remcomHost: the services a session made on a host, PsExec's included
 	krbKeyN  atomic.Int64
 	replay   sync.Map // authenticator (client, time, host) -> time seen: the acceptors' replay cache
 	replayN  atomic.Int64
@@ -166,6 +167,7 @@ func (s *Server) handle(w http.ResponseWriter, r *http.Request) *Adversary {
 		resp = s.route(a, r)
 	}
 	a = s.T.Root(a) // a responder may have merged this adversary into another
+	bodyDone(r)     // the responder is done with the body: the delay below holds only the response
 	s.T.Reveal(a, append(resp.Body, fmt.Sprint(resp.Header)...))
 
 	stage, dp, cost := 0, DelayParams{}, 1.0
@@ -412,10 +414,124 @@ func helloFP(h *tls.ClientHelloInfo) string {
 	return fmt.Sprintf("t%s%s%02d%02d%s_%s_%s", version, sni, min(len(cs), 99), min(len(ext), 99), alpn, hash12(hexList(cs)), hash12(c))
 }
 
+// MaxHTTPConns caps HTTP connections open at once across the HTTP listeners. Past it a new
+// connection is closed, as a flooded server refuses (the raw listeners have serve's 512 slots).
+const MaxHTTPConns = 1024
+
+// HTTPBodyTimeout bounds how long a client may take to send a request body. The server's own
+// ReadTimeout can't be used: once it passes it cancels the request, which ends held responses.
+var HTTPBodyTimeout = 60 * time.Second
+
 func (s *Server) ConnState(c net.Conn, st http.ConnState) {
-	if st == http.StateClosed || st == http.StateHijacked {
+	switch st {
+	case http.StateNew:
+		if s.httpN.Add(1) > MaxHTTPConns {
+			c.Close()
+		}
+	case http.StateClosed, http.StateHijacked:
+		s.httpN.Add(-1)
 		s.fps.Delete(c.RemoteAddr().String())
 		s.ntlmCh.Delete(c.RemoteAddr().String())
 		s.winrmS.Delete(c.RemoteAddr().String())
 	}
+}
+
+// MaxBodyBytes bounds the request bodies over smallBody being worked on at once, process-wide. An
+// upload is read, parsed and handed to the sandbox in memory, several times its size, so many
+// uploads at once (one per rotated identity) fill memory although little of each is kept. Past it
+// a request waits for room, as an overloaded server is slow; the room comes back once the
+// responder is done with the body, before the response is held for its delay.
+var MaxBodyBytes int64 = 32 << 20
+
+const (
+	smallBody   = 64 << 10
+	unsizedBody = 10 << 20 // a chunked body: counted as the largest upload a page takes
+)
+
+var bodies = struct {
+	sync.Mutex
+	used int64
+	wake chan struct{}
+}{wake: make(chan struct{})}
+
+// takeBody reserves n bytes of MaxBodyBytes, waiting for room until done. One body alone always fits.
+func takeBody(n int64, done <-chan struct{}) bool {
+	for {
+		bodies.Lock()
+		if bodies.used == 0 || bodies.used+n <= MaxBodyBytes {
+			bodies.used += n
+			bodies.Unlock()
+			return true
+		}
+		w := bodies.wake
+		bodies.Unlock()
+		select {
+		case <-w:
+		case <-done:
+			return false
+		}
+	}
+}
+
+func giveBody(n int64) {
+	bodies.Lock()
+	bodies.used -= n
+	close(bodies.wake)
+	bodies.wake = make(chan struct{})
+	bodies.Unlock()
+}
+
+type bodyDoneKey struct{}
+
+// bodyDone gives back the request's room in MaxBodyBytes: its responder is done with the body.
+func bodyDone(r *http.Request) {
+	if f, ok := r.Context().Value(bodyDoneKey{}).(func()); ok {
+		f()
+	}
+}
+
+// BodyDeadline gives a request body HTTPBodyTimeout to arrive, then clears the deadline once the
+// body is read, so a held response is never cut by it. A request without a body gets none: its
+// connection's background read has already started. A body over smallBody also waits for room
+// in MaxBodyBytes.
+func BodyDeadline(h http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Body == nil || r.Body == http.NoBody || r.ContentLength == 0 {
+			h.ServeHTTP(w, r)
+			return
+		}
+		if n := r.ContentLength; n < 0 || n > smallBody {
+			if n < 0 {
+				n = unsizedBody
+			}
+			n = min(n, MaxBodyBytes)
+			if !takeBody(n, r.Context().Done()) {
+				return // the client went away while waiting
+			}
+			var once sync.Once
+			done := func() { once.Do(func() { giveBody(n) }) }
+			defer done()
+			r = r.WithContext(context.WithValue(r.Context(), bodyDoneKey{}, done))
+		}
+		rc := http.NewResponseController(w)
+		if rc.SetReadDeadline(time.Now().Add(HTTPBodyTimeout)) == nil {
+			r.Body = &deadlineBody{ReadCloser: r.Body, rc: rc}
+		}
+		h.ServeHTTP(w, r)
+	})
+}
+
+type deadlineBody struct {
+	io.ReadCloser
+	rc   *http.ResponseController
+	done bool
+}
+
+func (b *deadlineBody) Read(p []byte) (int, error) {
+	n, err := b.ReadCloser.Read(p)
+	if err != nil && !b.done { // EOF, or a limit hit: the body is over
+		b.done = true
+		b.rc.SetReadDeadline(time.Time{})
+	}
+	return n, err
 }

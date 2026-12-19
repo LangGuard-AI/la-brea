@@ -111,26 +111,57 @@ func (s *Server) sshConn(c net.Conn, host string, signer ssh.Signer) {
 		s.linuxResults(a, nil, []string{hostKey})
 	}
 	depth := 0
+	slots := &sshSlots{sessions: make(chan struct{}, sshMaxSessions), forwards: make(chan struct{}, sshMaxForwards)}
 	if fc, ok := c.(*fwdConn); ok {
 		depth = fc.depth
+		if fc.slots != nil {
+			slots = fc.slots
+		}
 	}
 	go ssh.DiscardRequests(reqs) // tcpip-forward (ssh -R) is refused: it would need a way out
+	// open takes a slot from slots and runs f on its own goroutine, giving the slot back when f ends.
+	// A panic in f ends that channel only: serve's recover covers this goroutine, not those.
+	open := func(slots chan struct{}, nc ssh.NewChannel, f func()) {
+		select {
+		case slots <- struct{}{}:
+		default: // sshd's MaxSessions: "open failed: administratively prohibited"
+			nc.Reject(ssh.Prohibited, "open failed")
+			return
+		}
+		go func() {
+			defer func() { <-slots }()
+			defer func() { recover() }()
+			f()
+		}()
+	}
 	for nc := range chans {
-		if nc.ChannelType() == "direct-tcpip" {
-			go s.sshForward(nc, a, host, c.RemoteAddr(), depth)
-			continue
-		}
-		if nc.ChannelType() != "session" {
+		switch nc.ChannelType() {
+		case "direct-tcpip":
+			open(slots.forwards, nc, func() { s.sshForward(nc, a, host, c.RemoteAddr(), depth, slots) })
+		case "session":
+			open(slots.sessions, nc, func() {
+				ch, creqs, err := nc.Accept()
+				if err != nil {
+					return
+				}
+				s.sshSession(ch, creqs, a, host, user, c.RemoteAddr().String())
+			})
+		default:
 			nc.Reject(ssh.UnknownChannelType, "unknown channel type")
-			continue
 		}
-		ch, creqs, err := nc.Accept()
-		if err != nil {
-			continue
-		}
-		go s.sshSession(ch, creqs, a, host, user, c.RemoteAddr().String())
 	}
 }
+
+// Channels one SSH connection may hold open at once: sshd's MaxSessions (10) for sessions, and a
+// cap on forwards (each is a nested connection to a world host). Past them a channel is refused,
+// so one login cannot make the tarpit buffer data for hundreds of channels. Jumps through forwards
+// share the outermost connection's slots, so nesting does not multiply them.
+type sshSlots struct{ sessions, forwards chan struct{} }
+
+const (
+	sshMaxSessions = 10
+	sshMaxForwards = 16
+)
 
 // sshSession answers one session channel: a shell (with or without a terminal) or one command.
 func (s *Server) sshSession(ch ssh.Channel, reqs <-chan *ssh.Request, a *Adversary, host, user, peer string) {
@@ -162,6 +193,7 @@ func (s *Server) sshSession(ch ssh.Channel, reqs <-chan *ssh.Request, a *Adversa
 		case "shell":
 			req.Reply(true, nil)
 			go func() {
+				defer func() { recover() }()
 				for r := range reqs {
 					r.Reply(r.Type == "window-change", nil)
 				}

@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"maps"
 	"math/big"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -38,6 +39,7 @@ type Adversary struct {
 
 	modelCalls, modelTokens int
 	first                   string // fingerprint|ip at first contact
+	ip                      string // address at first contact, for the per-IP limits
 	created                 time.Time
 }
 
@@ -55,9 +57,17 @@ type Budget struct {
 	// Model fallback per adversary (design: each session has a model budget). Past it, uncovered
 	// commands get the error a real shell prints.
 	ModelCalls, ModelTokens int
+	// PerIP caps the adversaries one address can make: past it, a new fingerprint (User-Agent,
+	// TLS hello, protocol) from that address joins the address's most recent adversary, so
+	// rotating the User-Agent does not mint fresh quotas. 0: no cap.
+	PerIP int
+	// Model spend per address and for the whole process, per UTC day. 0: no cap.
+	IPModelCalls, IPModelTokens   int
+	DayModelCalls, DayModelTokens int
 }
 
-var DefaultBudget = Budget{Concurrent: 2, Held: 64, HeldBytes: 64 << 20, ModelCalls: 40, ModelTokens: 80000}
+var DefaultBudget = Budget{Concurrent: 2, Held: 64, HeldBytes: 64 << 20, ModelCalls: 40, ModelTokens: 80000,
+	PerIP: 16, IPModelCalls: 200, IPModelTokens: 400000, DayModelCalls: 2000, DayModelTokens: 4000000}
 
 // IdleTTL is how long state survives without traffic. The design asks for at least 2 hours.
 const IdleTTL = 6 * time.Hour
@@ -73,6 +83,12 @@ type Tracker struct {
 	tel    *Telemetry
 	now    func() time.Time
 
+	perIP map[string][]*Adversary // address -> adversaries made from it, oldest first
+	// model spend in the current UTC day, for the whole process and per address
+	day                 time.Time
+	dayCalls, dayTokens int
+	ipCalls, ipTokens   map[string]int
+
 	Cluster *k8s.Cluster // shapes service-account tokens as its pods and kubeconfigs hold them; nil: none
 	LureKey []byte       // $LABREA_LURE_KEY: lure kits' credentials are derived from it; nil: lures off
 	Lures   []string     // the lure kits whose credentials log in (-lures)
@@ -80,7 +96,8 @@ type Tracker struct {
 }
 
 func NewTracker(b Budget, tel *Telemetry) *Tracker {
-	return &Tracker{keys: map[string]*Adversary{}, cred: map[string]*Adversary{}, byUser: map[string]map[string]bool{}, auth: map[string]string{}, budget: b, tel: tel, now: time.Now}
+	return &Tracker{keys: map[string]*Adversary{}, cred: map[string]*Adversary{}, byUser: map[string]map[string]bool{}, auth: map[string]string{}, budget: b, tel: tel, now: time.Now,
+		perIP: map[string][]*Adversary{}, ipCalls: map[string]int{}, ipTokens: map[string]int{}}
 }
 
 func root(a *Adversary) *Adversary {
@@ -107,9 +124,16 @@ func (t *Tracker) Resolve(tokens []string, fpIP string) (a *Adversary, isNew boo
 			break
 		}
 	}
+	ip := fpIP[strings.LastIndexByte(fpIP, '|')+1:]
 	if a == nil {
-		a = &Adversary{ID: randToken(16), Overlay: &world.Overlay{}, issued: map[string]string{}, sem: make(chan struct{}, t.budget.Concurrent), first: fpIP, created: t.now()}
+		a = t.atIPCap(ip)
+	}
+	if a == nil {
+		a = &Adversary{ID: randToken(16), Overlay: &world.Overlay{}, issued: map[string]string{}, sem: make(chan struct{}, t.budget.Concurrent), first: fpIP, ip: ip, created: t.now()}
 		isNew = true
+		// an adversary dropped without Sweep (a self-test's, a replay's) still leaves the global overlay count
+		runtime.AddCleanup(a, (*world.Overlay).Release, a.Overlay)
+		t.perIP[ip] = append(t.perIP[ip], a)
 		t.tel.Log("adversary_new", map[string]any{"adversary": a.ID, "fp_ip": fpIP})
 	}
 	// Tokens are bound only when the tarpit issues them (BindToken), never from attacker input.
@@ -118,6 +142,33 @@ func (t *Tracker) Resolve(tokens []string, fpIP string) (a *Adversary, isNew boo
 	}
 	a.LastSeen = t.now()
 	return a, isNew
+}
+
+// atIPCap returns the adversary a new fingerprint from ip joins once ip has made PerIP of them:
+// the most recently seen. Nil below the cap. Caller holds t.mu.
+func (t *Tracker) atIPCap(ip string) *Adversary {
+	if t.budget.PerIP <= 0 {
+		return nil
+	}
+	live := t.perIP[ip][:0]
+	seen := map[*Adversary]bool{}
+	var last *Adversary
+	for _, x := range t.perIP[ip] {
+		x = root(x)
+		if seen[x] || len(x.keys) == 0 { // merged away, or swept
+			continue
+		}
+		seen[x] = true
+		live = append(live, x)
+		if last == nil || x.LastSeen.After(last.LastSeen) {
+			last = x
+		}
+	}
+	t.perIP[ip] = live
+	if len(live) < t.budget.PerIP {
+		return nil
+	}
+	return last
 }
 
 func (t *Tracker) bind(a *Adversary, k string) {
@@ -440,6 +491,7 @@ func (t *Tracker) merge(a, b *Adversary) {
 	}
 	b.creds = nil
 	a.Overlay.MergeFrom(b.Overlay)
+	b.Overlay.Release() // its contents now count in a's
 	a.modelCalls += b.modelCalls
 	a.modelTokens += b.modelTokens
 	for _, k := range b.keys {
@@ -450,15 +502,23 @@ func (t *Tracker) merge(a, b *Adversary) {
 	b.merged = a
 }
 
-// ModelCall reserves one model call for a, or reports the budget spent.
+// ModelCall reserves one model call for a, or reports a budget spent: the adversary's, its
+// address's or the whole process's for the day.
 func (t *Tracker) ModelCall(a *Adversary) bool {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	a = root(a)
-	if a.modelCalls >= t.budget.ModelCalls || a.modelTokens >= t.budget.ModelTokens {
+	t.rollDay()
+	b := t.budget
+	over := func(n, cap int) bool { return cap > 0 && n >= cap }
+	if a.modelCalls >= b.ModelCalls || a.modelTokens >= b.ModelTokens ||
+		over(t.ipCalls[a.ip], b.IPModelCalls) || over(t.ipTokens[a.ip], b.IPModelTokens) ||
+		over(t.dayCalls, b.DayModelCalls) || over(t.dayTokens, b.DayModelTokens) {
 		return false
 	}
 	a.modelCalls++
+	t.ipCalls[a.ip]++
+	t.dayCalls++
 	return true
 }
 
@@ -466,7 +526,21 @@ func (t *Tracker) ModelCall(a *Adversary) bool {
 func (t *Tracker) ModelTokens(a *Adversary, n int) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	root(a).modelTokens += n
+	a = root(a)
+	t.rollDay()
+	a.modelTokens += n
+	t.ipTokens[a.ip] += n
+	t.dayTokens += n
+}
+
+// rollDay starts a new day's model spend at UTC midnight. Caller holds t.mu.
+func (t *Tracker) rollDay() {
+	d := t.now().UTC().Truncate(24 * time.Hour)
+	if !d.Equal(t.day) {
+		t.day, t.dayCalls, t.dayTokens = d, 0, 0
+		clear(t.ipCalls)
+		clear(t.ipTokens)
+	}
 }
 
 // Root returns the adversary a request should be accounted to after any merge.
@@ -554,9 +628,19 @@ func (t *Tracker) Sweep() {
 	defer t.mu.Unlock()
 	cut := t.now().Add(-IdleTTL)
 	for k, a := range t.keys {
-		if root(a).LastSeen.Before(cut) {
+		if a = root(a); a.LastSeen.Before(cut) {
 			delete(t.keys, k)
 			delete(t.auth, k[2:])
+			a.keys = nil
+			a.Overlay.Release() // forgotten: its bytes leave the global overlay cap
+		}
+	}
+	for ip, as := range t.perIP {
+		as = slices.DeleteFunc(as, func(x *Adversary) bool { return root(x).LastSeen.Before(cut) })
+		if len(as) == 0 {
+			delete(t.perIP, ip)
+		} else {
+			t.perIP[ip] = as
 		}
 	}
 	for k, a := range t.cred {

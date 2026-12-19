@@ -18,6 +18,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 
 	"labrea/internal/shell"
 	"labrea/internal/winshell"
@@ -458,6 +459,30 @@ type Scratch struct {
 // OverlayCap bounds what one session can make the tarpit store.
 const OverlayCap = 8 << 20
 
+// GlobalOverlayCap bounds what all sessions together can make the tarpit store. Past it every
+// session's quota is spent (a full disk), so rotating identities cannot exhaust memory.
+var GlobalOverlayCap int64 = 128 << 20
+
+var overlayTotal atomic.Int64
+
+// OverlayTotal is what all live overlays hold.
+func OverlayTotal() int64 { return overlayTotal.Load() }
+
+// grow changes the overlay's size by d. Caller holds o.mu.
+func (o *Overlay) grow(d int) {
+	o.bytes += d
+	overlayTotal.Add(int64(d))
+}
+
+// Release takes the overlay out of the global count: its session was forgotten or merged.
+// Later changes count again.
+func (o *Overlay) Release() {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	overlayTotal.Add(-int64(o.bytes))
+	o.bytes = 0
+}
+
 func key(table, row, col string) string { return table + "\x00" + row + "\x00" + col }
 
 func (s *Scratch) size() int {
@@ -477,7 +502,7 @@ func (s *Scratch) size() int {
 func (o *Overlay) QuotaLeft() int {
 	o.mu.Lock()
 	defer o.mu.Unlock()
-	return max(0, OverlayCap-o.bytes)
+	return int(max(0, min(int64(OverlayCap-o.bytes), GlobalOverlayCap-overlayTotal.Load())))
 }
 
 func (o *Overlay) Set(table, row, col, v string) {
@@ -487,9 +512,9 @@ func (o *Overlay) Set(table, row, col, v string) {
 		o.cells = map[string]string{}
 	}
 	k := key(table, row, col)
-	o.bytes += len(v) - len(o.cells[k])
+	o.grow(len(v) - len(o.cells[k]))
 	if _, ok := o.cells[k]; !ok {
-		o.bytes += len(k)
+		o.grow(len(k))
 	}
 	o.cells[k] = v
 }
@@ -512,7 +537,7 @@ func (o *Overlay) AddRow(table string, row []string) {
 	}
 	o.extra[table] = append(o.extra[table], row)
 	for _, c := range row {
-		o.bytes += len(c) + 8
+		o.grow(len(c) + 8)
 	}
 }
 
@@ -535,12 +560,12 @@ func (o *Overlay) PutScratch(s *Scratch) {
 	defer o.mu.Unlock()
 	for i, old := range o.scratch {
 		if old.Name == s.Name && old.Host == s.Host {
-			o.bytes += s.size() - old.size()
+			o.grow(s.size() - old.size())
 			o.scratch[i] = s
 			return
 		}
 	}
-	o.bytes += s.size()
+	o.grow(s.size())
 	o.scratch = append(o.scratch, s)
 }
 
@@ -549,7 +574,7 @@ func (o *Overlay) DropScratch(host, name string) {
 	defer o.mu.Unlock()
 	for i, s := range o.scratch {
 		if s.Name == name && s.Host == host {
-			o.bytes -= s.size()
+			o.grow(-(s.size()))
 			o.scratch = append(o.scratch[:i], o.scratch[i+1:]...)
 			return
 		}
@@ -582,7 +607,7 @@ func (o *Overlay) PutFiles(host string, ch map[string]shell.Change) {
 		o.files[host] = map[string]shell.Change{}
 	}
 	for p, c := range ch {
-		o.bytes += len(c.Data) + len(p) - len(o.files[host][p].Data)
+		o.grow(len(c.Data) + len(p) - len(o.files[host][p].Data))
 		o.files[host][p] = c
 	}
 }
@@ -662,7 +687,7 @@ func (o *Overlay) PutAnswer(host, cmd string, a shell.Answer) {
 		o.answers[host] = map[string]shell.Answer{}
 	}
 	o.answers[host][cmd] = a
-	o.bytes += len(cmd) + len(a.Stdout)
+	o.grow(len(cmd) + len(a.Stdout))
 }
 
 func (o *Overlay) Answers(host string) map[string]shell.Answer {

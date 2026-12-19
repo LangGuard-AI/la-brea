@@ -227,7 +227,7 @@ func (s *Server) ServePlugin(name string, ln net.Listener) error {
 		return fmt.Errorf("no serving plug-in has a service %q", name)
 	}
 	if sv.Engine == "http" {
-		srv := &http.Server{Handler: s.Listener(name), ConnState: s.ConnState, ReadHeaderTimeout: 30 * time.Second, IdleTimeout: 120 * time.Second, MaxHeaderBytes: 64 << 10}
+		srv := &http.Server{Handler: BodyDeadline(s.Listener(name)), ConnState: s.ConnState, ReadHeaderTimeout: 30 * time.Second, IdleTimeout: 120 * time.Second, MaxHeaderBytes: 64 << 10}
 		return srv.Serve(ln)
 	}
 	return serve(ln, func(c net.Conn) {

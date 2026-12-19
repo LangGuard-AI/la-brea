@@ -21,8 +21,9 @@ const (
 
 // allowed is every syscall a confined engine may make; anything else fails with EPERM. The set was
 // measured with strace over the core and sandbox test suites (every engine), plus what the Go
-// runtime and glibc's thread start can reach. openat (read-only) and clone (threads only) are
-// checked separately; clone3 gets ENOSYS so glibc falls back to clone.
+// runtime and glibc's thread start can reach. clone (threads only) is checked separately; clone3
+// gets ENOSYS so glibc falls back to clone. openat is refused outright: no engine opens a file,
+// so a confined child can't read the parent's /proc entries (environment) or the seed files.
 var allowed = append([]uintptr{
 	unix.SYS_READ, unix.SYS_WRITE, unix.SYS_CLOSE, unix.SYS_FCNTL, unix.SYS_LSEEK, unix.SYS_PREAD64,
 	unix.SYS_FSTAT, unix.SYS_NEWFSTATAT, unix.SYS_FUTEX, unix.SYS_NANOSLEEP, unix.SYS_CLOCK_NANOSLEEP,
@@ -33,8 +34,6 @@ var allowed = append([]uintptr{
 	unix.SYS_EPOLL_CREATE1, unix.SYS_EPOLL_CTL, unix.SYS_EPOLL_PWAIT, unix.SYS_EPOLL_PWAIT2, unix.SYS_EVENTFD2, unix.SYS_PIPE2,
 	unix.SYS_GETRANDOM, unix.SYS_SET_ROBUST_LIST, unix.SYS_RSEQ, unix.SYS_GETRLIMIT, unix.SYS_UNAME,
 }, archAllowed...)
-
-const writeFlags = unix.O_WRONLY | unix.O_RDWR | unix.O_CREAT | unix.O_TRUNC | unix.O_APPEND
 
 func confine() error {
 	cpu := uint64(600)
@@ -79,12 +78,10 @@ func confine() error {
 	for _, nr := range allowed {
 		prog = append(prog, jeq(uint32(nr), "allow", ""))
 	}
-	prog = append(prog, jeq(unix.SYS_OPENAT, "openat", ""), jeq(unix.SYS_CLONE, "clone", ""), jeq(unix.SYS_CLONE3, "enosys", "eperm"))
-	o := ld(32) // args[2] (flags), low word
-	o.label = "openat"
+	prog = append(prog, jeq(unix.SYS_CLONE, "clone", ""), jeq(unix.SYS_CLONE3, "enosys", "eperm"))
 	c := ld(16) // args[0] (flags), low word
 	c.label = "clone"
-	prog = append(prog, o, jset(writeFlags, "eperm", "allow"), c, jset(unix.CLONE_THREAD, "allow", "eperm"),
+	prog = append(prog, c, jset(unix.CLONE_THREAD, "allow", "eperm"),
 		ret(retErrno|uint32(unix.EPERM), "eperm"), // BPF jumps only forward: the verdicts come last
 		ret(retAllow, "allow"),
 		ret(retKill, "kill"),

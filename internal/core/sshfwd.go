@@ -36,6 +36,7 @@ type fwdConn struct {
 	remote net.Addr
 	host   string
 	depth  int
+	slots  *sshSlots // the outermost connection's channel slots, shared by every jump inside it
 }
 
 func (c *fwdConn) LocalAddr() net.Addr                { return &net.TCPAddr{} }
@@ -115,7 +116,7 @@ func (s *Server) fwdTarget(a *Adversary, from, target string) (name string, win 
 }
 
 // sshForward answers a direct-tcpip channel opened on a session logged on to from.
-func (s *Server) sshForward(nc ssh.NewChannel, a *Adversary, from string, remote net.Addr, depth int) {
+func (s *Server) sshForward(nc ssh.NewChannel, a *Adversary, from string, remote net.Addr, depth int, slots *sshSlots) {
 	var req struct {
 		Host     string
 		Port     uint32
@@ -242,7 +243,7 @@ func (s *Server) sshForward(nc ssh.NewChannel, a *Adversary, from string, remote
 	go ssh.DiscardRequests(reqs)
 	ev["result"] = "open"
 	s.Tel.Log("ssh_forward", ev)
-	c := &fwdConn{Channel: ch, remote: remote, host: host, depth: depth + 1}
+	c := &fwdConn{Channel: ch, remote: remote, host: host, depth: depth + 1, slots: slots}
 	defer c.Close()
 	serve(c)
 }

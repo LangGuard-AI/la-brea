@@ -25,6 +25,24 @@ import (
 
 const smbMaxWrite = 8 << 20 // the largest file one handle may write
 
+// Limits per connection: open handles, and bytes held by handles being written (not yet closed).
+// Past them a create fails as on a server out of handles, and a write as on a full disk.
+const (
+	smbMaxOpen    = 256
+	smbMaxPending = 16 << 20
+)
+
+// pending is what the connection's handles open for writing hold, less f's own.
+func (st *smbState) pending(f *smbFile) int {
+	n := 0
+	for _, g := range st.files {
+		if g != f && g.write {
+			n += len(g.data)
+		}
+	}
+	return n
+}
+
 type smbState struct {
 	krbHost string // the world host of the cifs ticket the session logged on with
 	fwd     string // the maze host an SSH forward reached, for tree paths by address
@@ -129,7 +147,8 @@ func (s *Server) smbShare(st *smbState, m *proto.SMB) []byte {
 			f.out = s.smbRPC(st, f, m.RPC)
 		case !f.write:
 			return fail(proto.StatusAccessDenied)
-		case m.Offset > smbMaxWrite || m.Offset+uint64(len(m.Data)) > smbMaxWrite:
+		case m.Offset > smbMaxWrite || m.Offset+uint64(len(m.Data)) > smbMaxWrite,
+			st.pending(f)+max(len(f.data), int(m.Offset)+len(m.Data)) > smbMaxPending:
 			return fail(proto.StatusDiskFull)
 		default:
 			if end := int(m.Offset) + len(m.Data); end > len(f.data) {
@@ -165,7 +184,7 @@ func (s *Server) smbShare(st *smbState, m *proto.SMB) []byte {
 			return fail(proto.StatusAccessDenied)
 		case m.InfoType == 1 && m.Class == 20 && len(m.Data) >= 8: // FileEndOfFileInformation: truncate or extend
 			n := binary.LittleEndian.Uint64(m.Data)
-			if n > smbMaxWrite {
+			if n > smbMaxWrite || st.pending(f)+int(n) > smbMaxPending {
 				return fail(proto.StatusDiskFull)
 			}
 			f.data = append(f.data[:min(uint64(len(f.data)), n)], make([]byte, n-min(uint64(len(f.data)), n))...)
@@ -277,6 +296,9 @@ func parentPath(p string) string {
 func (s *Server) smbCreate(st *smbState, t *smbTree, m *proto.SMB) []byte {
 	srv, sess := st.srv, st.sessID
 	fail := func(status uint32) []byte { st.last = [16]byte{}; return srv.Error(m, status, sess) }
+	if len(st.files) >= smbMaxOpen {
+		return fail(0xC000011F) // STATUS_TOO_MANY_OPENED_FILES
+	}
 	f := &smbFile{tree: t}
 	created := false
 	if t.ipc {
@@ -310,6 +332,9 @@ func (s *Server) smbCreate(st *smbState, t *smbTree, m *proto.SMB) []byte {
 			f.e, f.write = e, wantWrite && !e.Dir
 			if f.write && (m.Disposition == 1 || m.Disposition == 3) { // open, not overwrite: writes patch the file
 				if data, msg := t.v.ReadFile(p); msg == "" {
+					if st.pending(nil)+len(data) > smbMaxPending {
+						return fail(0xC000009A) // STATUS_INSUFFICIENT_RESOURCES
+					}
 					f.data = []byte(data)
 				}
 			}

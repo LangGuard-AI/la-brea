@@ -587,7 +587,8 @@ Telemetry goes to the container's stdout (`docker compose logs`).
 
 ### AWS EC2
 
-[deploy/aws.md](deploy/aws.md) has the full layout. In short:
+[deploy/aws.md](deploy/aws.md) has the full layout. `deploy/ec2.sh up` creates it with the AWS CLI in a new VPC
+and installs La Brea; runbook in [deploy/ec2.md](deploy/ec2.md). In short:
 
 - **Two network interfaces.** The tarpit's interface is in a public subnet with an Elastic IP. The
   management interface is in a private subnet and carries only the status page and your SSH. Each has
