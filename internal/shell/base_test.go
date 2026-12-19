@@ -6,6 +6,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"labrea/internal/salt"
 )
 
 // TestAzureHost: an -azure kernel makes the host an Azure VM throughout: NIC, routes, disks, CPU.
@@ -57,4 +59,49 @@ func TestBaseMatchesJammyImage(t *testing.T) {
 		}
 		return nil
 	})
+}
+
+// TestFilledUsersUnique: no two users of a filled host share a uid, and _chrony, which adduser --system
+// adds after the host's own accounts, takes the first free id at or above 100, not 1000 after
+// fwupd-refresh's 999, which is the first login's.
+func TestFilledUsersUnique(t *testing.T) {
+	defer salt.Set(nil)
+	chrony := 0
+	for _, seed := range []string{"", "uid-0", "uid-1", "uid-2", "uid-3", "uid-4", "uid-5"} {
+		salt.Set(nil)
+		if seed != "" {
+			salt.Set([]byte(seed))
+		}
+		h := &Host{Hostname: "gitea05", Addr: "10.20.5.5", Kernel: "6.8.0-1021-azure",
+			Users:  []User{{Name: "postgres", UID: 112, GID: 121, Home: "/var/lib/postgresql", Shell: "/bin/bash"}, {Name: "bwpadmin", UID: 1000, GID: 1000, Home: "/home/bwpadmin", Shell: "/bin/bash"}},
+			Groups: []Group{{Name: "postgres", GID: 121}, {Name: "bwpadmin", GID: 1000}}}
+		if err := h.Fill(); err != nil {
+			t.Fatal(err)
+		}
+		uids, gids := map[int]string{}, map[int]string{}
+		for _, u := range h.Users {
+			if o, dup := uids[u.UID]; dup {
+				t.Errorf("seed %q: %s and %s share uid %d", seed, o, u.Name, u.UID)
+			}
+			uids[u.UID] = u.Name
+			if u.Name == "_chrony" && (u.UID < 100 || u.UID > 999 || u.GID < 100 || u.GID > 999) {
+				t.Errorf("seed %q: _chrony is %d:%d", seed, u.UID, u.GID)
+			}
+		}
+		for _, g := range h.Groups {
+			if o, dup := gids[g.GID]; dup {
+				t.Errorf("seed %q: groups %s and %s share gid %d", seed, o, g.Name, g.GID)
+			}
+			gids[g.GID] = g.Name
+		}
+		if h.chrony() {
+			chrony++
+		}
+		if h.chrony() && uids[113] != "_chrony" {
+			t.Errorf("seed %q: _chrony is not uid 113 (%v)", seed, uids[113])
+		}
+	}
+	if chrony == 0 {
+		t.Fatal("no seed gave the host chrony")
+	}
 }
