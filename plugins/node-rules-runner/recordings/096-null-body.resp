@@ -1,0 +1,10 @@
+HTTP/1.1 500 Internal Server Error
+Content-Type: application/json
+Date: Sun, 20 Dec 2026 16:57:09 GMT
+Connection: close
+Transfer-Encoding: chunked
+
+63
+{"error":"Child process failed","details":"Cannot read properties of null (reading 'customLogic')"}
+0
+

@@ -1,0 +1,11 @@
+HTTP/1.1 500 Internal Server Error
+Content-Type: application/json
+Date: Sun, 20 Dec 2026 16:46:38 GMT
+Connection: keep-alive
+Keep-Alive: timeout=5
+Transfer-Encoding: chunked
+
+5c
+{"error":"Child process failed","details":"Unexpected token 'x', \"xyz\" is not valid JSON"}
+0
+

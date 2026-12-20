@@ -1,0 +1,11 @@
+HTTP/1.1 500 Internal Server Error
+Content-Type: application/json
+Date: Sun, 20 Dec 2026 16:47:14 GMT
+Connection: keep-alive
+Keep-Alive: timeout=5
+Transfer-Encoding: chunked
+
+7c
+{"error":"Child process failed","details":"Bad control character in string literal in JSON at position 6 (line 1 column 7)"}
+0
+

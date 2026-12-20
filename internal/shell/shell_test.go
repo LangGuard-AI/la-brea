@@ -669,3 +669,14 @@ func TestSelectLoop(t *testing.T) {
 		}
 	}
 }
+
+// curl reads -d @file, and says as curl 7.81 does when it cannot, wrapped at 79 columns.
+func TestCurlDataFile(t *testing.T) {
+	h := testHost(t)
+	h.Sites = map[string]string{"10.20.5.42:3000": "10.20.5.42"}
+	o := Run(h, "curl -s -d @/tmp/no-such-rules-file.json http://10.20.5.42:3000/api", "")
+	want := "Warning: Couldn't read data from file \"/tmp/no-such-rules-file.json\", this \nWarning: makes an empty POST.\n"
+	if !strings.HasPrefix(o.Stderr, want) {
+		t.Fatalf("got %q", o.Stderr)
+	}
+}

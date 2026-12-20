@@ -1,0 +1,11 @@
+HTTP/1.1 200 OK
+Content-Type: application/json
+Date: Sun, 20 Dec 2026 16:48:14 GMT
+Connection: keep-alive
+Keep-Alive: timeout=5
+Transfer-Encoding: chunked
+
+2d
+{"status":"success","output":"PROBE_12345\n"}
+0
+

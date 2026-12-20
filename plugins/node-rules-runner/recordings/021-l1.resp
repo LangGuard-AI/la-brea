@@ -1,0 +1,11 @@
+HTTP/1.1 200 OK
+Content-Type: application/json
+Date: Sun, 20 Dec 2026 16:46:13 GMT
+Connection: keep-alive
+Keep-Alive: timeout=5
+Transfer-Encoding: chunked
+
+58
+{"status":"success","output":"[MARKER_L1] typeof=string length=4096\n{\"vuln\":true}\n"}
+0
+

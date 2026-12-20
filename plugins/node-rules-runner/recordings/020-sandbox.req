@@ -1,0 +1,10 @@
+POST /api/process HTTP/1.1
+Host: 127.0.0.1:39525
+User-Agent: python-requests/2.32.3
+Accept-Encoding: gzip, deflate
+Accept: */*
+Connection: keep-alive
+Content-Length: 423
+Content-Type: application/json
+
+{"customLogic": "\n'use strict';\nconsole.log('[MARKER_SANDBOX] WebAssembly=' + typeof WebAssembly);\nconsole.log('[MARKER_SANDBOX] TextEncoder=' + typeof TextEncoder);\nconsole.log('[MARKER_SANDBOX] Symbol.for=' + typeof Symbol.for);\nconsole.log('[MARKER_SANDBOX] process=' + typeof process);\nconsole.log('[MARKER_SANDBOX] require=' + typeof require);\nconsole.log('[MARKER_V8] ' + process.versions.v8);\n", "cmd": "id"}

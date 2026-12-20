@@ -18,10 +18,11 @@ import (
 // transform stack (invalid request, CORS, host check, ping), the HMR WebSocket upgrade, and the
 // recorded answers for the project's own modules.
 
-// HTTPRequest is a parsed request head.
+// HTTPRequest is a parsed request: its head, and its body (chunks joined).
 type HTTPRequest struct {
 	Method, Target, Proto string
 	Header                [][2]string
+	Body                  []byte
 }
 
 // Get is the first value of a header (case-insensitive); ok false when absent.
@@ -121,19 +122,22 @@ func ReadRequest(br *bufio.Reader) (*HTTPRequest, error) {
 			if total > maxBody {
 				return nil, ErrBad
 			}
-			if _, err := io.CopyN(io.Discard, br, k+2); err != nil {
+			b := make([]byte, k+2)
+			if _, err := io.ReadFull(br, b); err != nil {
 				return nil, ErrBad
 			}
 			if k == 0 {
 				break
 			}
+			r.Body = append(r.Body, b[:k]...)
 		}
 	} else if cl, ok := r.Get("Content-Length"); ok {
 		k, err := strconv.Atoi(strings.TrimSpace(cl))
 		if err != nil || k < 0 || k > maxBody {
 			return nil, ErrBad
 		}
-		if _, err := io.CopyN(io.Discard, br, int64(k)); err != nil {
+		r.Body = make([]byte, k)
+		if _, err := io.ReadFull(br, r.Body); err != nil {
 			return nil, ErrBad
 		}
 	}

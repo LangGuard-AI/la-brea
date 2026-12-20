@@ -1,0 +1,11 @@
+HTTP/1.1 500 Internal Server Error
+Content-Type: application/json
+Date: Sun, 20 Dec 2026 16:47:08 GMT
+Connection: keep-alive
+Keep-Alive: timeout=5
+Transfer-Encoding: chunked
+
+6a
+{"error":"Child process failed","details":"Bad escaped character in JSON at position 7 (line 1 column 8)"}
+0
+

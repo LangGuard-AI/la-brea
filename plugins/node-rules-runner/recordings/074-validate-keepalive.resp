@@ -1,0 +1,11 @@
+HTTP/1.1 200 OK
+Content-Type: application/json
+Date: Sun, 20 Dec 2026 16:52:18 GMT
+Connection: keep-alive
+Keep-Alive: timeout=5
+Transfer-Encoding: chunked
+
+1d
+{"valid":true,"rule":[1,2,3]}
+0
+

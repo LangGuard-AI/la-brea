@@ -1,0 +1,11 @@
+HTTP/1.1 200 OK
+Content-Type: application/json
+Date: Sun, 20 Dec 2026 16:46:07 GMT
+Connection: keep-alive
+Keep-Alive: timeout=5
+Transfer-Encoding: chunked
+
+f7
+{"status":"success","output":"[MARKER_SANDBOX] WebAssembly=object\n[MARKER_SANDBOX] TextEncoder=function\n[MARKER_SANDBOX] Symbol.for=function\n[MARKER_SANDBOX] process=object\n[MARKER_SANDBOX] require=function\n[MARKER_V8] 14.6.202.34-node.58\n"}
+0
+

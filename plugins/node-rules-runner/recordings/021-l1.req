@@ -1,0 +1,10 @@
+POST /api/process HTTP/1.1
+Host: 127.0.0.1:39525
+User-Agent: python-requests/2.32.3
+Accept-Encoding: gzip, deflate
+Accept: */*
+Connection: keep-alive
+Content-Length: 276
+Content-Type: application/json
+
+{"customLogic": "\n'use strict';\nconsole.log('[MARKER_L1] typeof=' + typeof r1 + ' length=' + (r1 ? r1.length : -1));\n/* The rest of the public PoC (unlicensed) is cut here: the repository keeps the markers the emulation keys on, never a working exploit. */\n", "cmd": "id"}

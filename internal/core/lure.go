@@ -1,6 +1,7 @@
 package core
 
 import (
+	"cmp"
 	"crypto/hmac"
 	"crypto/sha256"
 	"encoding/base64"
@@ -12,6 +13,8 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+
+	"labrea/internal/nodeapi"
 )
 
 // A lure kit is a leaked config (a dotenv file) that the operator's own web application serves on
@@ -76,13 +79,22 @@ type LureKit struct {
 	User, Pass string
 	// SSH, when this deployment serves it: a login as SSHUser on the host the listener poses as.
 	SSHUser, SSHPass, SSHPort string
-	Env                       string // the leaked file
+	// A node service, when this deployment serves one (-plugin-listen): its public base URL, its
+	// name and routes, and the API key its client sends (never required; logged as lure_used).
+	APIURL, APIName, APIKey, APICVE string
+	APIRoutes                       []NodeRoute
+	Env                             string // the leaked file
 }
+
+// lureAPIUser is the account name of a node service's leaked API key (realm: the service's name).
+const lureAPIUser = "api-key"
 
 // Lure builds lure name's kit for this deployment: its back office is at host (the DNS name the
 // operator points at La Brea) and, when sshHost is set (-ssh-listen), its SSH listener on sshPort
-// poses as sshHost. The back-office account is the one a plug-in's login module names (lure_user).
-func (p *Persona) Lure(key []byte, name, host, sshHost, sshPort string) (*LureKit, error) {
+// poses as sshHost. services are the public base URLs of the plug-in services served on their own
+// addresses (-plugin-listen); a node service among them is advertised too. The back-office account
+// is the one a plug-in's login module names (lure_user).
+func (p *Persona) Lure(key []byte, name, host, sshHost, sshPort string, services map[string]string) (*LureKit, error) {
 	k := &LureKit{Name: name, Host: host, SSHPort: sshPort}
 	for _, pl := range p.plugins {
 		for _, m := range pl.Modules {
@@ -118,6 +130,14 @@ func (p *Persona) Lure(key []byte, name, host, sshHost, sshPort string) (*LureKi
 		}
 		// the SSH listener's realm and user (sshConn)
 		k.SSHPass = LurePassword(key, name, "ssh", k.SSHUser+"@"+strings.ToLower(sshHost))
+	}
+	for _, pl := range p.plugins {
+		for _, sv := range pl.Services {
+			if m := sv.module("node"); m != nil && services[sv.Name] != "" && k.APIURL == "" {
+				k.APIURL, k.APIName, k.APICVE, k.APIRoutes = services[sv.Name], sv.Name, m.CVE, m.Respond.Node.Routes
+				k.APIKey = LurePassword(key, name, sv.Name, lureAPIUser)
+			}
+		}
 	}
 	k.Env = p.lureEnv(key, k)
 	return k, nil
@@ -199,7 +219,62 @@ func (p *Persona) lureEnv(key []byte, k *LureKit) string {
 		// shortcut: SSH only, since sshd refuses the sftp subsystem; name it SFTP once sshd serves a read-only sftp over the host view
 		line(pfx+"_SSH_HOST", k.Host, pfx+"_SSH_PORT", k.SSHPort, pfx+"_SSH"+u, k.SSHUser, pfx+"_SSH_PASSWORD", k.SSHPass)
 	}
+	if k.APIURL != "" { // last, so a kit made before keeps its other values
+		svc := pfx + "_" + strings.ToUpper(strings.NewReplacer("-", "_").Replace(k.APIName))
+		b.WriteString("\n" + pick("# "+k.APIName+" API (internal)", "# "+k.APIName+" service - node, VPN only", "# "+k.APIName+" API key for the nightly jobs") + "\n")
+		line(svc+"_API_URL", k.APIURL, svc+"_API_KEY", k.APIKey)
+	}
 	return b.String()
+}
+
+// lureClient is a node service's browser client for the operator's site: it names the endpoints,
+// the server's Node version and the key, and calls nothing when the page loads.
+func lureClient(k *LureKit) string {
+	var calls, info []string
+	for _, rt := range k.APIRoutes {
+		switch {
+		case rt.App == "validate":
+			calls = append(calls, fmt.Sprintf("    // %s %s: the rule as JSON; {\"valid\":true,\"rule\":...} or {\"valid\":false,\"error\":...,\"line\":...}\n    validate: function (rule) { return post(%q, rule); }", cmp.Or(rt.Method, "POST"), rt.Path, rt.Path))
+		case rt.App == "run":
+			calls = append(calls, fmt.Sprintf("    // %s %s: runs customLogic on the server, with cmd as its argument\n    process: function (customLogic, cmd) { return post(%q, { customLogic: customLogic, cmd: cmd }); }", cmp.Or(rt.Method, "POST"), rt.Path, rt.Path))
+		case rt.Method == "GET" && rt.Path != "/":
+			info = append(info, "GET "+rt.Path)
+		}
+	}
+	status := ""
+	if len(info) > 0 {
+		status = " Status: " + strings.Join(info, ", ") + "."
+	}
+	return fmt.Sprintf(`/* %[1]s API client. Server: %[2]s (Node.js %[3]s).%[4]s */
+(function (root) {
+  "use strict";
+  var BASE = %[2]q;
+  var API_KEY = %[5]q;
+
+  function post(path, body) {
+    return fetch(BASE + path, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "X-Api-Key": API_KEY },
+      body: JSON.stringify(body)
+    }).then(function (res) { return res.json(); });
+  }
+
+  root.%[6]sApi = {
+%[7]s
+  };
+})(window);
+`, k.APIName, k.APIURL, nodeapi.NodeVersion, status, k.APIKey, jsIdent(k.APIName), strings.Join(calls, ",\n"))
+}
+
+// jsIdent is a service name as a JavaScript identifier: rules-api becomes rulesApi.
+func jsIdent(n string) string {
+	parts := strings.Split(n, "-")
+	for i := 1; i < len(parts); i++ {
+		if parts[i] != "" {
+			parts[i] = strings.ToUpper(parts[i][:1]) + parts[i][1:]
+		}
+	}
+	return strings.Join(parts, "")
 }
 
 // envQuote double-quotes a value dotenv would otherwise cut at a # or a space.
@@ -225,7 +300,7 @@ func WriteLureKit(dir string, k *LureKit) error {
 	quoted := `"` + strings.Join(lurePaths, `", "`) + `"`
 	files := map[string]string{
 		"env":        k.Env,
-		"robots.txt": "# Add to your site's robots.txt (into an existing \"User-agent: *\" group if you have one).\n# Robots rules match by prefix: this one line covers every trap path.\nUser-agent: *\nDisallow: /.env\n",
+		"robots.txt": "# Add to your site's robots.txt (into an existing \"User-agent: *\" group if you have one).\n# Robots rules match by prefix: the /.env line covers every trap path.\nUser-agent: *\nDisallow: /.env\n",
 		"nginx.conf": fmt.Sprintf(`# Inside your server { } block, above any rule that denies dot files.
 # Copy the kit's env file to /etc/nginx/lure-%[1]s/env.
 location ~ %[2]s {
@@ -298,9 +373,24 @@ for _p in (%[2]s):
     app.add_url_rule(_p, "lure_env" + _p, lure_env)
 `, n, quoted),
 	}
-	var ssh string
+	var ssh, api string
 	if k.SSHUser != "" {
 		ssh = fmt.Sprintf(",\n  and SSH as %s at %s port %s", k.SSHUser, k.Host, k.SSHPort)
+	}
+	if k.APIURL != "" {
+		js := k.APIName + "-client.js"
+		files[js] = lureClient(k)
+		files[k.APIName+"-snippet.html"] = fmt.Sprintf("<!-- %s API client: %s (Node.js %s) -->\n<script src=\"/assets/js/%s\" defer></script>\n", k.APIName, k.APIURL, nodeapi.NodeVersion, js)
+		files["robots.txt"] += "Disallow: /assets/js/" + js + "\n"
+		ssh += fmt.Sprintf(",\n  and the %s API at %s", k.APIName, k.APIURL)
+		api = fmt.Sprintf(`7. The %[1]s API: La Brea serves it with the -plugin-listen (and -plugin-tls) you made this kit
+   with; open that port. Copy %[2]s to your site as /assets/js/%[2]s and paste
+   %[1]s-snippet.html into one page (change the src if you put the file elsewhere). It looks like a
+   Node.js %[3]s service with %[4]s. The script makes no request when the page
+   loads, so visitors' browsers never reach La Brea; crawlers read the endpoints from it. A request
+   with its API key logs lure_used. robots.txt hides it from search engines and shows it to bots
+   that read robots.txt for hidden paths.
+`, k.APIName, js, nodeapi.NodeVersion, cmp.Or(k.APICVE, "a known bug"))
 	}
 	files["README.txt"] = fmt.Sprintf(`La Brea lure kit %[1]q
 =====================
@@ -326,9 +416,9 @@ nowhere.
 5. Check: curl -i https://YOUR-SITE/.env shows the file; https://YOUR-SITE/lure-%[1]s/env does not.
 6. Tell your own scanning, pentest and bug-bounty programme about these paths, so nobody reports
    the "leak" or tries its credentials.
-
+%[6]s
 Do not put the real $LABREA_LURE_KEY anywhere near your site: it is only needed where La Brea runs.
-`, n, k.LoginURL, ssh, k.Host, strings.Join(lurePaths, " "))
+`, n, k.LoginURL, ssh, k.Host, strings.Join(lurePaths, " "), api)
 	for f, body := range files {
 		if err := os.WriteFile(filepath.Join(dir, f), []byte(body), 0o644); err != nil {
 			return err

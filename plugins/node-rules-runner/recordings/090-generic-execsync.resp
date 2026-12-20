@@ -1,0 +1,10 @@
+HTTP/1.1 200 OK
+Content-Type: application/json
+Date: Sun, 20 Dec 2026 16:56:54 GMT
+Connection: close
+Transfer-Encoding: chunked
+
+4a
+{"status":"success","output":"uid=0(root) gid=0(root) groups=0(root)\n\n"}
+0
+

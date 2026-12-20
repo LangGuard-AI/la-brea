@@ -1,0 +1,10 @@
+HTTP/1.1 400 Bad Request
+Content-Type: application/json
+Date: Sun, 20 Dec 2026 16:52:18 GMT
+Connection: close
+Transfer-Encoding: chunked
+
+79
+{"valid":false,"error":"Expected ',' or ']' after array element in JSON at position 402 (line 101 column 3)","line":"1]"}
+0
+

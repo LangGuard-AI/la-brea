@@ -133,7 +133,7 @@ func TestPluginMazeRefused(t *testing.T) {
 		{"{role: x, template: linux, names: [x-srv], data: [gold]}", `unknown data "gold"`},
 	} {
 		dir := t.TempDir()
-		for _, n := range []string{"exposed-backups", "login-bruteforce", "sqli-os-command", "upload-webshell", "kubernetes", "azure", "active-directory", "linux-tools"} {
+		for _, n := range []string{"exposed-backups", "node-rules-runner", "login-bruteforce", "sqli-os-command", "upload-webshell", "kubernetes", "azure", "active-directory", "linux-tools"} {
 			os.Symlink(filepath.Join(must(filepath.Abs("../../plugins")), n), filepath.Join(dir, n))
 		}
 		os.MkdirAll(filepath.Join(dir, "monitoring"), 0o755)

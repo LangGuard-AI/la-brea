@@ -22,6 +22,7 @@ import (
 	"time"
 
 	"labrea/internal/drupal"
+	"labrea/internal/nodeapi"
 	"labrea/internal/proto"
 	"labrea/internal/salt"
 	"labrea/internal/shell"
@@ -148,6 +149,12 @@ func handle(line []byte) (rep reply) {
 			return reply{Err: "vite: bad request"}
 		}
 		res = vite.ServeShell(r)
+	case "node":
+		var r nodeapi.Request
+		if err := json.Unmarshal(req.Req, &r); err != nil || r.Host == nil {
+			return reply{Err: "node: bad request"}
+		}
+		res = nodeapi.Serve(r)
 	case "k8s":
 		var r shell.KubeRequest
 		if err := json.Unmarshal(req.Req, &r); err != nil {

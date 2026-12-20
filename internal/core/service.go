@@ -42,9 +42,9 @@ type Service struct {
 }
 
 // engines are the core's protocol engines a service can name: http answers with the plug-in's
-// modules; vite is the Vite dev server (vite.go). A raw-protocol engine (LDAP, say) adds its name
+// modules; vite is the Vite dev server (vite.go); node a Node.js JSON API (node.go). A raw-protocol engine (LDAP, say) adds its name
 // here and its connection handler to serviceConn.
-var engines = map[string]bool{"http": true, "vite": true, "vmdir": true}
+var engines = map[string]bool{"http": true, "vite": true, "vmdir": true, "node": true}
 
 var serviceName = regexp.MustCompile(`^[a-z][a-z0-9-]{0,31}$`)
 
@@ -168,12 +168,22 @@ func (s *Server) webService(from, target string) *Service {
 }
 
 // serviceSites are the names and addresses of the serving http services on port 80 as a shell on
-// host from reaches them (shell.Host.Sites): curl to one is answered by the service.
+// host from reaches them (shell.Host.Sites): curl to one is answered by the service. Node services
+// are keyed with their ports (name:port), as they are not web sites.
 func (s *Server) serviceSites(from string) map[string]string {
 	out := map[string]string{}
 	for _, pl := range s.enabled {
 		for _, sv := range pl.Services {
 			h := s.P.world.Host(sv.Host)
+			if sv.Engine == "node" && h != nil {
+				for _, p := range sv.Ports {
+					port := ":" + strconv.Itoa(p)
+					out[strings.ToLower(sv.Host)+port], out[h.Addr+port] = h.Addr, h.Addr
+					if strings.EqualFold(from, sv.Host) {
+						out["localhost"+port], out["127.0.0.1"+port] = "127.0.0.1", "127.0.0.1"
+					}
+				}
+			}
 			if sv.Engine != "http" || !slices.Contains(sv.Ports, 80) || h == nil {
 				continue
 			}
@@ -244,6 +254,10 @@ func (s *Server) serviceConn(c net.Conn, a *Adversary, ip string, sv *Service) {
 	case "vite":
 		if m := sv.module("vite"); m != nil {
 			s.viteConn(c, a, ip, m)
+		}
+	case "node":
+		if m := sv.module("node"); m != nil {
+			s.nodeConn(c, a, ip, m)
 		}
 	case "vmdir": // LDAP and LDAPS share the plug-in's one directory, and a client's session on it
 		if m := sv.plugin.vmdir(); m != nil {

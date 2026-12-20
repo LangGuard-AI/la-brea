@@ -305,8 +305,14 @@ func (s *Server) viteResults(a *Adversary, v *ViteSpec, res *vite.Response, out 
 	if class == "" {
 		class = "probe"
 	}
-	a.Overlay.PutFiles(v.Host, out.Files)
-	for _, o := range out.Outs {
+	return s.shellResults(a, v.Host, out.Files, out.Outs, class)
+}
+
+// shellResults keeps what an engine's commands did on host (its files, databases, cloud and ssh
+// writes), and says how far they went: class, or discover or lateral.
+func (s *Server) shellResults(a *Adversary, host string, files map[string]shell.Change, outs []shell.Out, class string) string {
+	a.Overlay.PutFiles(host, files)
+	for _, o := range outs {
 		for _, w := range o.PGWrites {
 			if strings.EqualFold(w.Host, s.P.world.DB.Host) {
 				r := s.pgRun(s.snapshot(a), w.SQL)

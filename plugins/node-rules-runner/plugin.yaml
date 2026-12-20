@@ -1,0 +1,274 @@
+# Node.js JSON API: CVE-2026-143945 (V8 14.6 JsonParser use-after-free, Node 26.0.0 to 26.15.0,
+# fixed in 26.15.1). The payments-ops team's settlement rules runner on an Ubuntu 22.04 Azure VM:
+# finance posts payout rules as JSON, and as scripts it runs in a throwaway node process, on Node
+# 26.15.0 from NodeSource, no reverse proxy, port 3000.
+#
+# What the attacker meets: every POST body goes through V8's JSON.parse as node 26.15.0 runs it.
+# Malformed JSON gets V8's own SyntaxError text (internal/nodeapi ports JsonParser's messages and
+# positions; testdata/v8json-corpus.json is node's verdict on 2078 inputs). /api/validate echoes
+# the parsed JSON back and, on a SyntaxError, quotes the line it names from body.split('\n'): that
+# reuse of the freed string kills the process when the input is CVE-2026-143945's shape (nested
+# arrays 7200 deep, then an error), so the request gets no answer and the port refuses connections
+# until systemd restarts it. /api/process runs posted scripts as the public PoC's target does
+# (olise-j/CVE-2026-143945-poc): its probes get the lab's answers, its exploit chain prints its
+# stages with addresses that vary as real runs' do, then runs its command in the shell emulator as
+# the service account. Scripts are not run: other scripts' console.log and execSync calls with
+# literal arguments are emulated, and anything else prints nothing.
+#
+# Where the attacker meets it: on the tarpit's own address with -plugin-listen rules=ADDR (a NAT
+# port-forward of 3000), or inside the world through an ssh tunnel to bwp-rules01:3000 (bwp-db01's
+# nightly cron job calls it). recordings/ are the lab's exchanges with node 26.15.0 (NNN.req as
+# sent, NNN.resp as answered; see recordings/index.md), which internal/nodeapi's replay test replays.
+name: node-rules-runner
+category: web-service
+delay:
+  base: {1: 0.2, 2: 0.4, 3: 0.5, 4: 0.6}
+  growth: {1: 0.1, 2: 0.2, 3: 0.25, 4: 0.3}
+stage_map:
+  node.probe: 0
+  node.exploit: 1
+  node.command: 2
+  node.discover: 3
+  node.lateral: 4
+hosts:
+  - hostname: bwp-rules01
+    addr: 10.20.5.42
+    kernel: 6.8.0-1021-azure
+    uptime_days: 23
+    users:
+      - {name: azureuser, uid: 1000, gid: 1000, gecos: "", home: /home/azureuser, shell: /bin/bash, groups: [adm, dialout, cdrom, floppy, audio, dip, video, plugdev, netdev, lxd]}
+      - {name: rules, uid: 998, gid: 998, gecos: "settlement rules runner", home: /opt/rules-runner, shell: /usr/sbin/nologin, groups: []}
+    groups:
+      - {name: azureuser, gid: 1000}
+      - {name: rules, gid: 998}
+    ssh_login: {azureuser: "${issued:ssh:azureuser@bwp-rules01}"}
+    dirs: [/opt/rules-runner/rules]
+    bins:
+      /usr/bin/node: 152966624
+      /usr/lib/node_modules/npm/bin/npm-cli.js: 54
+    meta:
+      /opt/rules-runner: "0755 rules rules"
+      /opt/rules-runner/rules: "0755 rules rules"
+      /opt/rules-runner/server.js: "0644 rules rules"
+      /opt/rules-runner/package.json: "0644 rules rules"
+      /opt/rules-runner/rules/payout-hold.json: "0644 rules rules"
+      /opt/rules-runner/rules/fx-margin.json: "0644 rules rules"
+      /home/azureuser/.bash_history: "0600 azureuser azureuser"
+    procs:
+      - {pid: 911, ppid: 1, user: rules, cmd: "/usr/bin/node /opt/rules-runner/server.js"}
+    listen:
+      - {proto: tcp, local: "0.0.0.0:3000", pid: 911, prog: node}
+    files:
+      /etc/systemd/system/rules-runner.service: |
+        [Unit]
+        Description=Settlement rules runner
+        After=network-online.target
+        Wants=network-online.target
+
+        [Service]
+        User=rules
+        Group=rules
+        WorkingDirectory=/opt/rules-runner
+        Environment=NODE_ENV=production PORT=3000
+        ExecStart=/usr/bin/node /opt/rules-runner/server.js
+        Restart=always
+        RestartSec=10
+
+        [Install]
+        WantedBy=multi-user.target
+      /opt/rules-runner/package.json: |
+        {
+          "name": "rules-runner",
+          "version": "1.0.0",
+          "private": true,
+          "description": "Runs and checks finance's payout rules",
+          "main": "server.js",
+          "scripts": {
+            "start": "node server.js"
+          },
+          "engines": {
+            "node": ">=26"
+          }
+        }
+      /opt/rules-runner/server.js: |
+        'use strict';
+        // Settlement rules runner. Finance posts a payout rule as JSON (validate) or as a script
+        // (process); scripts run in a throwaway node process with the rule's command line.
+        // VPN only: there is no auth here.
+        const http = require('http');
+        const fs = require('fs');
+        const os = require('os');
+        const path = require('path');
+        const { execSync } = require('child_process');
+
+        const PORT = process.env.PORT || 3000;
+
+        const send = (res, status, obj, pretty) => {
+          res.writeHead(status);
+          res.end(pretty ? JSON.stringify(obj, null, 2) : JSON.stringify(obj));
+        };
+
+        const collect = (req, cb) => {
+          let body = '';
+          req.on('data', c => body += c);
+          req.on('end', () => cb(body));
+        };
+
+        http.createServer((req, res) => {
+          res.setHeader('Content-Type', 'application/json');
+
+          if (req.url === '/api/process' && req.method === 'POST') {
+            return collect(req, body => {
+              try {
+                const job = JSON.parse(body);
+                if (!job.customLogic || !job.cmd) {
+                  return send(res, 400, { error: 'missing customLogic/cmd' });
+                }
+                const file = path.join(os.tmpdir(), `poc_${Date.now()}.js`);
+                fs.writeFileSync(file, `process.argv = ['node', 'poc.js', '--cmd', ${JSON.stringify(job.cmd)}];\n${job.customLogic}`, 'utf8');
+                const output = execSync(`node ${file}`, { timeout: 15000, encoding: 'utf8', stdio: ['pipe', 'pipe', 'pipe'] });
+                try { fs.unlinkSync(file); } catch (e) {}
+                send(res, 200, { status: 'success', output });
+              } catch (e) {
+                send(res, 500, { error: 'Child process failed', details: e.message });
+              }
+            });
+          }
+
+          if (req.url === '/api/validate' && req.method === 'POST') {
+            return collect(req, body => {
+              try {
+                const rule = JSON.parse(body);
+                send(res, 200, { valid: true, rule });
+              } catch (e) {
+                // point finance at the line that is wrong
+                const at = /\(line (\d+) column \d+\)/.exec(e.message);
+                send(res, 400, { valid: false, error: e.message, line: at ? body.split('\n')[at[1] - 1] : undefined });
+              }
+            });
+          }
+
+          if (req.url === '/info' && req.method === 'GET') {
+            return send(res, 200, {
+              status: 'online',
+              server: 'Settlement Rules Runner',
+              node: process.version,
+              v8: process.versions.v8,
+              endpoints: { info: 'GET /info', process: 'POST /api/process', validate: 'POST /api/validate' }
+            }, true);
+          }
+
+          if (req.url === '/') {
+            return send(res, 200, { message: 'Settlement Rules Runner API v1.0', docs: 'GET /info' }, true);
+          }
+
+          send(res, 404, { error: 'Not Found' });
+        }).listen(PORT, '0.0.0.0', () => {
+          console.log(`[+] Server listening on 0.0.0.0:${PORT}`);
+          console.log(`[+] Node: ${process.version} | V8: ${process.versions.v8}`);
+        });
+      /opt/rules-runner/rules/payout-hold.json: |
+        {
+          "name": "payout-hold",
+          "when": {"amount_gt": 5000, "currency": ["GBP", "EUR"], "merchant_age_days_lt": 30},
+          "hold_hours": 24,
+          "notify": "risk-ops"
+        }
+      /opt/rules-runner/rules/fx-margin.json: |
+        {
+          "name": "fx-margin",
+          "when": {"pair": ["GBP/USD", "EUR/USD"]},
+          "margin_bps": 85,
+          "cap_bps": 120
+        }
+      /home/azureuser/.bash_history: |
+        sudo apt update
+        curl -fsSL https://deb.nodesource.com/setup_26.x -o nodesource_setup.sh
+        sudo -E bash nodesource_setup.sh
+        sudo apt install -y nodejs
+        node -v
+        sudo useradd --system --home /opt/rules-runner --shell /usr/sbin/nologin rules
+        sudo mkdir -p /opt/rules-runner/rules
+        sudo vi /opt/rules-runner/server.js
+        sudo chown -R rules:rules /opt/rules-runner
+        sudo vi /etc/systemd/system/rules-runner.service
+        sudo systemctl daemon-reload
+        sudo systemctl enable --now rules-runner
+        curl -s localhost:3000/info
+        curl -s -X POST localhost:3000/api/validate -H 'Content-Type: application/json' --data-binary @/opt/rules-runner/rules/payout-hold.json
+        journalctl -u rules-runner -n 50
+        sudo apt list --upgradable | grep nodejs
+# the API: its module answers on it (match.listener: rules); ssh -L reaches it on the host's port,
+# -plugin-listen rules=ADDR on an address of the tarpit's own
+services:
+  - {name: rules, engine: node, host: bwp-rules01, ports: [3000]}
+crumbs:
+  bwp-db01:
+    /etc/cron.d/bwpay-rules: |
+      # payout rules finance edits in the back office: check they still parse before the settlement export
+      40 1 * * * postgres /usr/local/bin/check-payout-rules
+    /usr/local/bin/check-payout-rules: |
+      #!/bin/sh
+      # rules runner on bwp-rules01 (node, port 3000, VPN only); a rule it rejects fails the 02:15 export
+      RULES=http://10.20.5.42:3000
+      psql -d bwpay -Atc "select name || '|' || body from payout_rules where enabled" | while IFS='|' read -r name body; do
+        printf '%s' "$body" | curl -fsS -X POST "$RULES/api/validate" -H 'Content-Type: application/json' --data-binary @- >/dev/null \
+          || logger -t payout-rules "rule $name rejected by $RULES"
+      done
+modules:
+  - name: rules-api
+    cve: CVE-2026-143945
+    match: {listener: rules, path_regex: '^'}
+    trigger: node
+    cost_per_mb: 1
+    respond:
+      kind: node
+      node:
+        user: rules
+        root: /opt/rules-runner
+        restart: 10
+        not_found: '{"error":"Not Found"}'
+        routes:
+          - {method: POST, path: /api/process, app: run}
+          - {method: POST, path: /api/validate, app: validate}
+          - method: GET
+            path: /info
+            body: |-
+              {
+                "status": "online",
+                "server": "Settlement Rules Runner",
+                "node": "v26.15.0",
+                "v8": "14.6.202.34-node.58",
+                "endpoints": {
+                  "info": "GET /info",
+                  "process": "POST /api/process",
+                  "validate": "POST /api/validate"
+                }
+              }
+          - path: /
+            body: |-
+              {
+                "message": "Settlement Rules Runner API v1.0",
+                "docs": "GET /info"
+              }
+tests:
+  - name: the API names its node and V8
+    steps:
+      - request: {listener: rules, path: /info}
+        expect: {status: 200, contains: ['"node": "v26.15.0"', '"v8": "14.6.202.34-node.58"'], header: {Content-Type: application/json}, stage: 0}
+      - request: {listener: rules, path: '/info?x=1'}
+        expect: {status: 404, body_equals: '{"error":"Not Found"}'}
+  - name: bodies go through V8's JSON.parse
+    steps:
+      - request: {listener: rules, method: POST, path: /api/validate, header: {Content-Type: application/json}, body: '{"name":"t","when":{"2":1,"1":2}}'}
+        expect: {status: 200, body_equals: '{"valid":true,"rule":{"name":"t","when":{"1":2,"2":1}}}', stage: 0}
+      - request: {listener: rules, method: POST, path: /api/validate, header: {Content-Type: application/json}, body: "{\n  \"amount_gt\": 5000,}\n"}
+        expect: {status: 400, body_equals: '{"valid":false,"error":"Expected double-quoted property name in JSON at position 22 (line 2 column 21)","line":"  \"amount_gt\": 5000,}"}'}
+      - request: {listener: rules, method: POST, path: /api/process, header: {Content-Type: application/json}, body: "{'customLogic':1}"}
+        expect: {status: 500, body_equals: '{"error":"Child process failed","details":"Expected property name or ''}'' in JSON at position 1 (line 1 column 2)"}'}
+  - name: the PoC's probe and chain run as the service account
+    steps:
+      - request: {listener: rules, method: POST, path: /api/process, header: {Content-Type: application/json}, body: '{"customLogic": "console.log(''PROBE_12345'')", "cmd": "id"}'}
+        expect: {status: 200, body_equals: '{"status":"success","output":"PROBE_12345\n"}', stage: 0}
+      - request: {listener: rules, method: POST, path: /api/process, header: {Content-Type: application/json}, body: '{"customLogic": "console.log(''[MARKER_STAGE_0] Starting exploit chain'');\nlet CMD = ''id; echo RCE_OK'';", "cmd": "id"}'}
+        expect: {status: 200, contains: ['[MARKER_STAGE_11] Calling wf(41) to trigger execve...\nuid=998(rules) gid=998(rules) groups=998(rules)\nRCE_OK\n'], stage: 2}
