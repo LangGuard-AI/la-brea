@@ -42,7 +42,7 @@ Example addresses: `10.0.1.10` and `10.0.2.10`. Use your own.
 The tarpit is one static binary, so the instance needs nothing installed and nothing downloaded.
 `deploy/package.sh` builds one archive per architecture in `dist/` (amd64, and arm64 for Graviton
 such as t4g.small; 2 GiB of memory is plenty). Each holds the binary, the personas and plug-ins,
-`install.sh`, the systemd unit and the firewall. `install.sh` then:
+the licence files, `install.sh`, the systemd unit and the firewall. `install.sh` then:
 
 - adds a `labrea` system user and copies the program to `/opt/labrea`;
 - writes `/etc/labrea/labrea.conf` (the flags: every tarpit listener on the tarpit ENI's IP, the

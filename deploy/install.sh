@@ -46,8 +46,8 @@ fi
 
 id labrea >/dev/null 2>&1 || useradd --system --no-create-home --home-dir /var/lib/labrea --shell /usr/sbin/nologin labrea
 install -d -m 0755 /opt/labrea /etc/labrea
-rm -rf /opt/labrea/bin /opt/labrea/personas /opt/labrea/plugins
-cp -R bin personas plugins /opt/labrea/
+rm -rf /opt/labrea/bin /opt/labrea/personas /opt/labrea/plugins /opt/labrea/LICENSES
+cp -R bin personas plugins LICENSE LICENSES THIRD_PARTY_NOTICES.md /opt/labrea/
 chmod -R a+rX,go-w /opt/labrea
 
 if [ ! -f "$conf" ]; then

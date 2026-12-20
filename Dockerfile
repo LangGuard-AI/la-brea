@@ -13,6 +13,8 @@ COPY --from=build /out/labrea /app/labrea
 COPY personas /app/personas
 COPY plugins /app/plugins
 COPY testdata/replay /app/testdata/replay
+COPY LICENSE THIRD_PARTY_NOTICES.md /app/
+COPY LICENSES /app/LICENSES
 # state volume: telemetry spool and engine crash inputs; owned by nonroot so a fresh volume is writable
 COPY --from=build --chown=65532:65532 /out/state /var/lib/labrea
 USER nonroot:nonroot
