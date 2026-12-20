@@ -75,7 +75,8 @@ if [ ! -f /etc/labrea/secrets.env ]; then
 		umask 077
 		cat >/etc/labrea/secrets.env <<EOF
 # Read by the service only. Optional: LABREA_MODEL_KEY, LABREA_EXPORT_TOKEN, LABREA_WEBHOOK_TOKEN, LABREA_WEBHOOK_SECRET,
-# LABREA_FEED_TOKEN (16 characters or more: serves the threat intelligence feed on the status page's address)
+# LABREA_FEED_TOKEN (16 characters or more: serves the threat intelligence feed on the status page's address),
+# LABREA_FEED_PUSH_TOKEN or LABREA_FEED_PUSH_USER and LABREA_FEED_PUSH_PASSWORD (for -feed-push-url)
 LABREA_ADMIN_TOKEN=$(od -An -tx1 -N24 /dev/urandom | tr -d ' \n')
 # signs the lures you place in your own apps (labrea -lure); keep it to make lures that stay valid
 LABREA_LURE_KEY=$(od -An -tx1 -N32 /dev/urandom | tr -d ' \n')

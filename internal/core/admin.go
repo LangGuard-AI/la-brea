@@ -75,6 +75,9 @@ func (s *Server) Admin(token, feedToken string, listeners *[]Listening) http.Han
 			"adversaries": s.T.Snapshot(), "events": events, "counts": counts,
 			"export": sinkStats(s.Tel, false), "webhook": sinkStats(s.Tel, true),
 		}
+		if s.Push != nil {
+			st["feed_push"] = s.Push.Stats()
+		}
 		if g := s.P.Generated(); g != nil {
 			st["company"] = g.Brand // what this deployment's seed made the persona
 		}

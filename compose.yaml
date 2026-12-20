@@ -34,6 +34,9 @@ services:
       LABREA_WEBHOOK_SECRET: ${LABREA_WEBHOOK_SECRET:-}
       LABREA_ADMIN_TOKEN: ${LABREA_ADMIN_TOKEN:-}
       LABREA_FEED_TOKEN: ${LABREA_FEED_TOKEN:-} # with -admin-listen: serves the threat intelligence feed (TAXII 2.1) to this token
+      LABREA_FEED_PUSH_TOKEN: ${LABREA_FEED_PUSH_TOKEN:-} # with -feed-push-url: Bearer token for your TAXII collection
+      LABREA_FEED_PUSH_USER: ${LABREA_FEED_PUSH_USER:-} # or HTTP Basic, with the password below
+      LABREA_FEED_PUSH_PASSWORD: ${LABREA_FEED_PUSH_PASSWORD:-}
       LABREA_LURE_KEY: ${LABREA_LURE_KEY:-} # with -lures: the key your apps' lure leaks are signed with (labrea -lure)
       LABREA_DOMAIN_TLD: ${LABREA_DOMAIN_TLD:-} # the TLD of the company's domain you registered (-domain-tld); unset, one is picked
       LABREA_DNS_ZONE: ${LABREA_DNS_ZONE:-}     # the AD zone you delegate to -dns-listen, as labels under the domain (-dns-zone, e.g. ad); unset, corp
