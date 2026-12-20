@@ -125,6 +125,14 @@ func (w *World) loadHosts() {
 		return
 	}
 	r.loaded, r.names, r.taken = true, map[string]string{}, map[string]bool{}
+	defer func() { // pinned hosts stand where another world's files name them, given away from the start
+		for n, p := range w.pins {
+			if old := r.names[n]; old != p.Addr {
+				delete(r.taken, old)
+				r.names[n], r.taken[p.Addr] = p.Addr, true
+			}
+		}
+	}()
 	if w.hostsFile == "" {
 		return
 	}

@@ -71,6 +71,8 @@ func main() {
 	adminL := flag.String("admin-listen", "", "serve the operator's status page on this address, e.g. 127.0.0.1:9090 or the management interface's IP (never one a tarpit listener uses); needs $LABREA_ADMIN_TOKEN")
 	seedFile := flag.String("seed-file", "", "keep this deployment's seed in this file (created if missing): it makes the persona a different company, with its own names, addresses and IDs, from every other deployment. Empty makes a new one each start")
 	showIdentity := flag.Bool("identity", false, "print what this deployment's seed makes of the persona and exit")
+	showWorlds := flag.Int("worlds", 0, "with -identity: also list the companies inside the maze (the worlds plug-in's gateways lead to them) N levels deep")
+	worldsMax := flag.Int("worlds-max", 16, "keep at most this many companies inside the maze loaded at once (about 4 MB each); 0 lets no one into any")
 	lures := flag.String("lures", "", "accept the credentials of these lure kits (comma-separated names, see -lure); needs $LABREA_LURE_KEY")
 	lure := flag.String("lure", "", "offline: write the lure kit NAME (a leaked .env for your own site that points scanners here, and snippets to serve it) to -lure-out and exit; needs $LABREA_LURE_KEY, -seed-file and -lure-host, and the -persona, -plugins, -ssh-listen, -ssh-host, -plugin-listen and -plugin-tls this deployment runs with (a node service in -plugin-listen, such as rules, gets a web client for your site too)")
 	lureHost := flag.String("lure-host", "", "for -lure: the DNS name you point at this deployment's public address")
@@ -151,6 +153,16 @@ func main() {
 		fmt.Printf("brand     %s (initials %s)\ndomain    %s (AD domain %s)\naddresses %v\npartners  %v\npeople    %v\nhosts     %v\ndates     %d days earlier\n", g.Brand, g.Initials, g.Domain, g.AD, g.Nets, g.Partners, g.People, g.Hosts, g.DateShift)
 		if w := g.Warning(*seedFile != ""); w != "" {
 			fmt.Println(w)
+		}
+		if *showWorlds > 0 {
+			l, err := core.NewServer(p, nil).WorldList(*showWorlds)
+			if err != nil {
+				log.Fatal(err)
+			}
+			fmt.Println("inside the maze:")
+			for _, w := range l {
+				fmt.Println("  " + w)
+			}
 		}
 		return
 	}
@@ -326,6 +338,7 @@ func main() {
 		os.Exit(0)
 	}()
 	s := core.NewServer(p, tel)
+	s.SetWorldsMax(*worldsMax)
 	if *lures != "" {
 		s.T.LureKey, s.T.Lures = lureKey, strings.Split(*lures, ",")
 		for _, n := range s.T.Lures {

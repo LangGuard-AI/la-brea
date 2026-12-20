@@ -96,7 +96,7 @@ func (s *Server) upload(m *Module, a *Adversary, r *http.Request, out outFn) *Re
 	dir := w.Web.UploadDir + `\` + customer(a)
 	inf := s.fileInfo(a, name, data)
 	file := dir + `\` + name
-	if len(inf.Data) > a.Overlay.QuotaLeft() {
+	if len(inf.Data) > s.ov(a).QuotaLeft() {
 		return out(500, "accept", rs.errorPage, "text/html; charset=utf-8")
 	}
 	inf.Mtime = time.Now().Unix()
@@ -104,7 +104,7 @@ func (s *Server) upload(m *Module, a *Adversary, r *http.Request, out outFn) *Re
 	if _, _, ok := s.winHostView(a, w.Web.Host).Stat(dir); !ok {
 		ch[dir] = shell.Change{Dir: true, Mtime: inf.Mtime}
 	}
-	a.Overlay.PutFiles(w.Web.Host, ch)
+	s.ov(a).PutFiles(w.Web.Host, ch)
 	ev["accepted"], ev["sha256"], ev["tool"], ev["path"] = true, inf.SHA256, inf.Tool, file
 	s.Tel.Log("upload", ev)
 	s.payloads(a, w.Web.Host, "windows", ch, nil)
@@ -243,7 +243,7 @@ func (s *Server) webshell(m *Module, a *Adversary, r *http.Request, out outFn) *
 			res = again
 		}
 	}
-	a.Overlay.PutFiles(w.Web.Host, res.Changes)
+	s.ov(a).PutFiles(w.Web.Host, res.Changes)
 	s.payloads(a, w.Web.Host, "windows", res.Changes, res.Runs)
 	s.winResults(a, &res.Out)
 	s.Tel.Log("webshell", map[string]any{"adversary": a.ID, "path": canon, "role": res.Handler.Role, "params": res.Handler.Params,
@@ -316,8 +316,8 @@ func (s *Server) winHostView(a *Adversary, name string) *winshell.Host {
 	for p, d := range h.Files {
 		h.Files[p] = s.issueIn(a, d)
 	}
-	h.Apply(a.Overlay.Files(name))
-	h.User, h.Egress, h.Quota, h.Answers = h.Users[0].Name, s.P.Egress, a.Overlay.QuotaLeft(), a.Overlay.Answers(name)
+	h.Apply(s.ov(a).Files(name))
+	h.User, h.Egress, h.Quota, h.Answers = h.Users[0].Name, s.P.Egress, s.ov(a).QuotaLeft(), s.ov(a).Answers(name)
 	if w.AD != nil {
 		h.DNSView = w.DNS()
 	}
@@ -344,7 +344,7 @@ func (s *Server) winRunView(a *Adversary, name string) *winshell.Host {
 	}
 	h.Sites = s.sites(a, name)
 	h.Dom = w.AD.View(func(d string) string { return s.issueIn(a, d) })
-	h.Sess = a.Overlay.WinSession()
+	h.Sess = s.ov(a).WinSession()
 	h.Remotes = map[string]*winshell.Host{}
 	names := []string{}
 	for _, o := range w.WinHosts {
@@ -353,7 +353,7 @@ func (s *Server) winRunView(a *Adversary, name string) *winshell.Host {
 	// the maze: hosts this one leads to, and those the adversary has reached and where they lead
 	root := s.T.Root(a).ID
 	names = append(names, w.MazeNext(root, name)...)
-	for _, r := range a.Overlay.Reached() {
+	for _, r := range s.ov(a).Reached() {
 		names = append(names, r)
 		names = append(names, w.MazeNext(root, r)...)
 	}
@@ -383,20 +383,20 @@ func (s *Server) winRunView(a *Adversary, name string) *winshell.Host {
 func (s *Server) winResults(a *Adversary, out *winshell.Out) {
 	for host, ch := range out.Remote {
 		if wh := s.P.world.WinHost(host); wh != nil {
-			a.Overlay.PutFiles(wh.Hostname, ch)
+			s.ov(a).PutFiles(wh.Hostname, ch)
 			s.payloads(a, wh.Hostname, "windows", ch, nil)
 		} else if mh := s.P.world.MazeHost(host); mh != nil {
-			a.Overlay.PutFiles(mh.Hostname, ch)
+			s.ov(a).PutFiles(mh.Hostname, ch)
 			s.payloads(a, mh.Hostname, "windows", ch, nil)
 		}
 	}
 	for _, r := range out.Reached {
-		if s.P.world.WinHost(r) == nil && s.P.world.MazeHost(r) != nil && a.Overlay.Reach(strings.ToUpper(r)) {
-			s.Tel.Log("maze", map[string]any{"adversary": s.T.Root(a).ID, "host": strings.ToUpper(r), "reached": len(a.Overlay.Reached())})
+		if s.P.world.WinHost(r) == nil && s.P.world.MazeHost(r) != nil && s.ov(a).Reach(strings.ToUpper(r)) {
+			s.Tel.Log("maze", map[string]any{"adversary": s.T.Root(a).ID, "host": strings.ToUpper(r), "reached": len(s.ov(a).Reached())})
 		}
 	}
 	if out.Session != nil {
-		a.Overlay.PutWinSession(out.Session)
+		s.ov(a).PutWinSession(out.Session)
 	}
 	s.cloudResults(a, out.Cloud, out.Azure)
 }

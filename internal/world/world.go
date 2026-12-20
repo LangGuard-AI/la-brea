@@ -50,6 +50,8 @@ type World struct {
 	// maze, whose seed every value the world derives comes from.
 	ID        string `yaml:"-"`
 	hostsFile string
+	pins      map[string]Pin
+	childTLD  string
 	maze      *maze
 	dns       dnsReg
 }
@@ -62,7 +64,22 @@ type Opts struct {
 	DNSZone   string // the AD domain in place of the persona's (labrea -dns-zone)
 	Phone     string // the number the site shows; "" shows none
 	HostsFile string // the registry of generated hosts given away (DNSHostsFile); "" keeps it in memory
+	ADLocal   bool   // the AD domain is <brand>.local, a legacy forest's, not the persona's own
+	Avoid     Avoid  // the neighbouring worlds' names and nets, which this one's differ from
+	// Pins are generated hosts placed before the world loads, where another world's files already
+	// name them: lower-case name -> where (a reseller's relay, at the address its partner pushes to).
+	Pins map[string]Pin
+	// ChildTLD is what the worlds inside this one's maze end their domains in; "" (or a reserved
+	// name) draws no gateway to any.
+	ChildTLD string
+	AddUsers []winshell.DomainUser // domain accounts another world has here (its migration account)
 }
+
+// Avoid are what the worlds next to one use: its brand word, initials and nets differ from all of them.
+type Avoid struct{ Brands, Initials, Nets []string }
+
+// Pin is where a pinned generated host is, and the account another world logs on to it with ("" none).
+type Pin struct{ Addr, User string }
 
 // Salt is the world's seed.
 func (o Opts) Salt() salt.S { return salt.For(o.ID) }
@@ -156,7 +173,7 @@ func ParseWith(path string, b []byte, add Plugged) (*World, error) {
 	extra := add.Roles
 	dec := yaml.NewDecoder(bytes.NewReader(b))
 	dec.KnownFields(true)
-	w := &World{ID: add.Opts.ID, hostsFile: add.Opts.HostsFile}
+	w := &World{ID: add.Opts.ID, hostsFile: add.Opts.HostsFile, pins: add.Opts.Pins, childTLD: add.Opts.ChildTLD}
 	if err := dec.Decode(w); err != nil {
 		return nil, fmt.Errorf("%s: %w", path, err)
 	}
@@ -485,6 +502,8 @@ type Overlay struct {
 	winSess *winshell.Session                  // the logon session on the web host: mapped drives, tickets
 	reached []string                           // generated hosts the session has connected to, in order
 	bytes   int
+	worlds  map[string]*Overlay // the session's changes in each world inside the maze
+	up      *Overlay            // the session's own overlay, whose quota a world's overlay spends
 }
 
 // Scratch is a table the attacker created or changed: on the persona database, or with Host on a
@@ -509,10 +528,38 @@ var overlayTotal atomic.Int64
 // OverlayTotal is what all live overlays hold.
 func OverlayTotal() int64 { return overlayTotal.Load() }
 
-// grow changes the overlay's size by d. Caller holds o.mu.
+// grow changes the overlay's size by d. Caller holds o.mu (a world's overlay locks its session's after its own).
 func (o *Overlay) grow(d int) {
 	o.bytes += d
+	if o.up != nil {
+		o.up.mu.Lock()
+		o.up.grow(d)
+		o.up.mu.Unlock()
+		return
+	}
 	overlayTotal.Add(int64(d))
+}
+
+// maxWorldOverlays bounds the worlds one session keeps changes in.
+const maxWorldOverlays = 16
+
+// World is the session's overlay in the world inside the maze labelled id, made on first use; it
+// spends this overlay's quota. shortcut: past maxWorldOverlays worlds a session's changes in the next
+// ones last one request; keep the most recent ones instead if sessions go that deep.
+func (o *Overlay) World(id string) *Overlay {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	if c := o.worlds[id]; c != nil {
+		return c
+	}
+	c := &Overlay{up: o}
+	if len(o.worlds) < maxWorldOverlays {
+		if o.worlds == nil {
+			o.worlds = map[string]*Overlay{}
+		}
+		o.worlds[id] = c
+	}
+	return c
 }
 
 // Release takes the overlay out of the global count: its session was forgotten or merged.
@@ -541,6 +588,9 @@ func (s *Scratch) size() int {
 
 // QuotaLeft is how many more bytes this overlay may hold.
 func (o *Overlay) QuotaLeft() int {
+	if o.up != nil {
+		return o.up.QuotaLeft()
+	}
 	o.mu.Lock()
 	defer o.mu.Unlock()
 	return int(max(0, min(int64(OverlayCap-o.bytes), GlobalOverlayCap-overlayTotal.Load())))
@@ -771,7 +821,11 @@ func (o *Overlay) MergeFrom(other *Overlay) {
 	scratch := append([]*Scratch(nil), other.scratch...)
 	files, answers, pods, az, ws := other.files, other.answers, maps.Clone(other.pods), slices.Clone(other.azure), other.winSess
 	reached := slices.Clone(other.reached)
+	worlds := maps.Clone(other.worlds)
 	other.mu.Unlock()
+	for id, c := range worlds {
+		o.World(id).MergeFrom(c)
+	}
 	for _, r := range reached {
 		o.Reach(r)
 	}

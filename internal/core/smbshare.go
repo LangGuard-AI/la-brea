@@ -353,7 +353,7 @@ func (s *Server) smbCreate(st *smbState, t *smbTree, m *proto.SMB) []byte {
 			created = true
 			f.e = winshell.Entry{Path: p, Dir: m.Options&1 != 0, MTime: time.Now()}
 			if f.e.Dir {
-				s.T.Root(st.a).Overlay.PutFiles(t.host, map[string]shell.Change{p: {Dir: true, Mtime: time.Now().Unix()}})
+				s.ov(s.T.Root(st.a)).PutFiles(t.host, map[string]shell.Change{p: {Dir: true, Mtime: time.Now().Unix()}})
 				s.smbRefresh(st, t)
 			} else {
 				f.write = true
@@ -381,11 +381,11 @@ func (s *Server) smbCommit(st *smbState, f *smbFile) {
 	a := s.T.Root(st.a)
 	name := f.path[strings.LastIndex(f.path, `\`)+1:]
 	inf := s.fileInfo(a, name, f.data)
-	if len(inf.Data) > a.Overlay.QuotaLeft() {
+	if len(inf.Data) > s.ov(a).QuotaLeft() {
 		inf.Data = ""
 	}
 	inf.Mtime = time.Now().Unix()
-	a.Overlay.PutFiles(f.tree.host, map[string]shell.Change{f.path: inf})
+	s.ov(a).PutFiles(f.tree.host, map[string]shell.Change{f.path: inf})
 	s.smbRefresh(st, f.tree)
 	s.Tel.Log("upload", map[string]any{"adversary": a.ID, "service": "smb", "path": truncate(f.path, 512), "size": inf.Size,
 		"sha256": inf.SHA256, "tool": inf.Tool, "user": st.user.Name, "accepted": true})
@@ -423,7 +423,7 @@ func (s *Server) smbRename(st *smbState, f *smbFile, data []byte) uint32 {
 		return proto.StatusAccessDenied
 	}
 	a := s.T.Root(st.a)
-	a.Overlay.PutFiles(f.tree.host, v.Changes)
+	s.ov(a).PutFiles(f.tree.host, v.Changes)
 	s.Tel.Log("file_rename", map[string]any{"adversary": a.ID, "service": "smb", "path": truncate(f.path, 512), "to": truncate(to, 512), "user": st.user.Name})
 	f.path = to
 	s.smbRefresh(st, f.tree)
@@ -433,7 +433,7 @@ func (s *Server) smbRename(st *smbState, f *smbFile, data []byte) uint32 {
 // smbDelete removes a file the session marked for deletion.
 func (s *Server) smbDelete(st *smbState, f *smbFile) {
 	a := s.T.Root(st.a)
-	a.Overlay.PutFiles(f.tree.host, map[string]shell.Change{f.path: {Gone: true}})
+	s.ov(a).PutFiles(f.tree.host, map[string]shell.Change{f.path: {Gone: true}})
 	s.smbRefresh(st, f.tree)
 	s.Tel.Log("file_delete", map[string]any{"adversary": a.ID, "service": "smb", "path": truncate(f.path, 512), "user": st.user.Name})
 }
@@ -765,7 +765,7 @@ func (s *Server) sysExec(a *Adversary, host, line, cwd, parent string) winshell.
 		s.Tel.Log("engine_error", map[string]any{"adversary": a.ID, "engine": "winexec", "err": err.Error()})
 		return res.Out
 	}
-	a.Overlay.PutFiles(host, res.Changes)
+	s.ov(a).PutFiles(host, res.Changes)
 	s.payloads(a, host, "windows", res.Changes, res.Runs)
 	s.winResults(a, &res.Out)
 	for _, e := range res.Events {

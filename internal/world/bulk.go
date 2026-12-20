@@ -24,7 +24,7 @@ func (w *World) placeBulk() error {
 	names := map[string]bool{}
 	for _, f := range w.Bulk {
 		s := f.Spec
-		s.Seed = w.Seed
+		s.Seed, s.World = w.Seed, w.ID
 		if names[s.Name] {
 			return fmt.Errorf("bulk %s: two files of that name", s.Name)
 		}

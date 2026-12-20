@@ -47,7 +47,7 @@ func (s *Server) clusterView(a *Adversary) *k8s.Cluster {
 		}
 		c.Secrets[i] = sec
 	}
-	c.Apply(a.Overlay.Pods())
+	c.Apply(s.ov(a).Pods())
 	c.Tokens = s.T.IssuedIn(a, "k8s")
 	return &c
 }
@@ -196,7 +196,7 @@ func (s *Server) kubeCall(ctx context.Context, a *Adversary, kr shell.KubeReques
 		res = k8s.Response{Status: 504, ContentType: "application/json",
 			Body: []byte(`{"kind":"Status","apiVersion":"v1","metadata":{},"status":"Failure","message":"Timeout: request did not complete within requested timeout - context deadline exceeded","reason":"Timeout","details":{},"code":504}` + "\n")}
 	}
-	a.Overlay.PutPods(res.Changes)
+	s.ov(a).PutPods(res.Changes)
 	if len(res.Writes) > 0 {
 		var w map[string]map[string]shell.Change
 		if json.Unmarshal(res.Writes, &w) == nil {

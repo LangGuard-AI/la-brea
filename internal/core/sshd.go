@@ -577,9 +577,20 @@ func (s *Server) sshHop(ch ssh.Channel, in *bufio.Reader, a *Adversary, from, fr
 		return 0, false
 	}
 	a = s.T.Root(a)
+	t, hk := s, key // the server of the world r is in (a gateway's far side has its own), and its name there
+	if r.World != s.P.world.ID {
+		far, _, release := s.worldOf(r.World + "|" + key)
+		if far == nil { // evicted since the view was made: the tunnel is down
+			s.pause(a)
+			fmt.Fprintf(ch, "ssh: connect to host %s port 22: Connection timed out\r\n", dest)
+			return 255, true
+		}
+		defer release()
+		t, hk = far, strings.TrimSuffix(key, "."+strings.ToLower(far.P.world.AD.DNS))
+	}
 	home := sshHome(v, fromUser)
 	if strict && !shell.KnownHost(v.Files[home+"/.ssh/known_hosts"], key, dest, r.Addr) {
-		signer, _ := s.sshSigner(key) // the key the nested server shows, so a later ssh -J sees the same one
+		signer, _ := t.sshSigner(hk) // the key the nested server shows, so a later ssh -J sees the same one
 		fmt.Fprintf(ch, "The authenticity of host '%s (%s)' can't be established.\r\nED25519 key fingerprint is %s.\r\nThis key is not known by any other names\r\nAre you sure you want to continue connecting (yes/no/[fingerprint])? ",
 			dest, r.Addr, ssh.FingerprintSHA256(signer.PublicKey()))
 		for {
@@ -598,9 +609,9 @@ func (s *Server) sshHop(ch ssh.Channel, in *bufio.Reader, a *Adversary, from, fr
 	}
 	if kh := home + "/.ssh/known_hosts"; !strict || !shell.KnownHost(v.Files[kh], key, dest, r.Addr) {
 		fmt.Fprintf(ch, "Warning: Permanently added '%s' (ED25519) to the list of known hosts.\r\n", dest)
-		signer, _ := s.sshSigner(key)
+		signer, _ := t.sshSigner(hk)
 		line := key + " " + strings.TrimSpace(string(ssh.MarshalAuthorizedKey(signer.PublicKey()))) + "\n"
-		a.Overlay.PutFiles(v.Hostname, map[string]shell.Change{kh: {Data: v.Files[kh] + line, Meta: "0644 " + fromUser + " " + fromUser, Mtime: time.Now().Unix()}})
+		s.ov(a).PutFiles(v.Hostname, map[string]shell.Change{kh: {Data: v.Files[kh] + line, Meta: "0644 " + fromUser + " " + fromUser, Mtime: time.Now().Unix()}})
 	}
 	secret := r.SSHLogin[user]
 	auth := false
@@ -623,8 +634,8 @@ func (s *Server) sshHop(ch ssh.Channel, in *bufio.Reader, a *Adversary, from, fr
 		if !ok || code != 0 {
 			return 255, true
 		}
-		auth = pw != "" && s.T.CheckIssued(a, "ssh", user+"@"+key, pw)
-		s.Tel.Log("cred_tried", map[string]any{"adversary": a.ID, "realm": "ssh", "user_sha256": Hash(user + "@" + key), "secret_sha256": Hash(pw), "ok": auth})
+		auth = pw != "" && t.T.CheckIssued(a, "ssh", user+"@"+hk, pw)
+		t.Tel.Log("cred_tried", map[string]any{"adversary": a.ID, "realm": "ssh", "user_sha256": Hash(user + "@" + hk), "secret_sha256": Hash(pw), "ok": auth})
 		if !auth {
 			s.pause(a)
 			if try < 2 {
@@ -640,9 +651,9 @@ func (s *Server) sshHop(ch ssh.Channel, in *bufio.Reader, a *Adversary, from, fr
 		ch.Write([]byte("ssh_exchange_identification: read: Connection reset by peer\r\n"))
 		return 255, true
 	}
-	s.Tel.Log("ssh_hop", map[string]any{"adversary": a.ID, "from": strings.ToLower(from), "host": key, "user": user, "depth": depth + 1})
-	s.linuxResults(a, nil, []string{key})
-	code := s.shellLoop(ch, in, a, key, user, net.JoinHostPort(v.Addr, fmt.Sprint(32768+rand.IntN(28232))), pty, depth+1)
+	t.Tel.Log("ssh_hop", map[string]any{"adversary": a.ID, "from": strings.ToLower(from), "host": hk, "user": user, "depth": depth + 1})
+	t.linuxResults(a, nil, []string{t.wkey(hk)})
+	code := t.shellLoop(ch, in, a, hk, user, net.JoinHostPort(v.Addr, fmt.Sprint(32768+rand.IntN(28232))), pty, depth+1)
 	fmt.Fprintf(ch, "Connection to %s closed.\r\n", dest)
 	return code, true
 }
@@ -694,7 +705,7 @@ func (s *Server) sshRun(a *Adversary, host, user string, sess *shell.Session, li
 			}
 		}
 	}
-	a.Overlay.PutFiles(view().Hostname, res.Files)
+	s.ov(a).PutFiles(view().Hostname, res.Files)
 	for _, w := range res.PGWrites { // psql writes on a database host's own server outlive the run
 		if strings.EqualFold(w.Host, s.P.world.DB.Host) { // the persona database, as the web injection's do
 			r := s.pgRun(s.snapshot(a), w.SQL)

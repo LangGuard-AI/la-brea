@@ -27,8 +27,9 @@ type Spec struct {
 	Comment string `yaml:"comment" json:"comment,omitempty"` // a line before the header, as whoever made the export wrote it
 	CRLF    bool   `yaml:"crlf" json:"crlf,omitempty"`       // Windows line ends
 	Columns []Col  `yaml:"columns" json:"columns"`
-	Seed    int64  `yaml:"-" json:"seed,omitempty"` // the persona's seed: what varies the bytes when no deployment seed is set
-	Size    int64  `yaml:"-" json:"size,omitempty"` // len(Get), set at world load: listings never generate
+	Seed    int64  `yaml:"-" json:"seed,omitempty"`  // the persona's seed: what varies the bytes when no deployment seed is set
+	World   string `yaml:"-" json:"world,omitempty"` // the world's label (world.Opts.ID): another company's export is its own
+	Size    int64  `yaml:"-" json:"size,omitempty"`  // len(Get), set at world load: listings never generate
 }
 
 // Limits a spec must keep. The sandboxed child checks them too, though the parent is trusted.
@@ -106,7 +107,7 @@ func (s Spec) key() [32]byte {
 	s.Size = 0
 	b, _ := json.Marshal(s)
 	h := sha256.Sum256(b)
-	return salt.Key("bulk\x00" + s.Name + "\x00" + hex.EncodeToString(h[:]))
+	return salt.For(s.World).Key("bulk\x00" + s.Name + "\x00" + hex.EncodeToString(h[:]))
 }
 
 const cacheMax = 16 << 20

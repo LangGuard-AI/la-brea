@@ -62,6 +62,11 @@ type Host struct {
 	DNS       *dnsz.View       `yaml:"-" json:"dns,omitempty"`
 	slept     float64          // time this run's lookups took, not yet counted
 	Bins      map[string]int64 `yaml:"bins" json:"-"` // extra installed programs: path -> size, e.g. /usr/local/bin/kubectl
+
+	// DNSAt are DNS servers of another network this host reaches (a subsidiary's DCs over its VPN):
+	// address -> the zones they hold, for dig @server and its kin.
+	DNSAt  map[string]*dnsz.View `yaml:"-" json:"dns_at,omitempty"`
+	Routes []Route               `yaml:"-" json:"routes,omitempty"` // static routes beside the default one
 	// The persona's hardening (CIS 1.1.2-1.1.8): /tmp, /var/tmp and /dev/shm mounted nodev,nosuid,noexec.
 	NoexecTmp bool `yaml:"noexec_tmp" json:"noexec_tmp,omitempty"`
 	// Generated files (Files holds ""): path -> what makes their bytes.
@@ -91,6 +96,12 @@ type Host struct {
 	Tries []AuthTry `yaml:"-" json:"tries,omitempty"`
 	// Authored are the paths the world gave the host before Fill (the admins' and services' files, not the image's).
 	Authored map[string]bool `yaml:"-" json:"authored,omitempty"`
+}
+
+// Route is a static route: a network reached via a router on the host's own subnet.
+type Route struct {
+	Dst string `json:"dst"` // e.g. 172.18.0.0/16
+	Via string `json:"via"`
 }
 
 type User struct {

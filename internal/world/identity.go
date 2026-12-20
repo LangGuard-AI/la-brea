@@ -154,16 +154,23 @@ func (id *Identity) Rewriter(worldText []byte, o Opts) (func([]byte) []byte, *Ge
 		to := hosts[old]
 		subs = append(subs, sub{regexp.MustCompile(`(?i)\b` + regexp.QuoteMeta(old) + `\b`), func(m []string) string { return likeCase(m[0], to) }})
 	}
-	word := func(old string, used map[string]bool) (string, string) { // a brand word unlike old and the ones used
+	avoidIni := map[string]bool{}
+	for _, i := range o.Avoid.Initials {
+		avoidIni[strings.ToLower(i)] = true
+	}
+	word := func(old string, used map[string]bool, rest string) (string, string) { // a brand word unlike old and the ones used
 		for {
 			h, t := brandHead[rng.IntN(len(brandHead))], brandTail[rng.IntN(len(brandTail))]
-			if w := h + t; !strings.EqualFold(w, old) && !used[w] {
+			if w := h + t; !strings.EqualFold(w, old) && !used[w] && !avoidIni[strings.ToLower(h[:1]+t[:1])+rest] {
 				used[w] = true
 				return w, strings.ToLower(h[:1] + t[:1])
 			}
 		}
 	}
 	used := map[string]bool{}
+	for _, b := range o.Avoid.Brands {
+		used[b] = true
+	}
 	tld := strings.ToLower(strings.Trim(o.TLD, "."))
 	if tld == "" && len(id.TLDs) > 0 {
 		k := s.Key("identity tld")
@@ -183,13 +190,13 @@ func (id *Identity) Rewriter(worldText []byte, o Opts) (func([]byte) []byte, *Ge
 			return nil, nil, fmt.Errorf("identity: initials needs the brand parts' two initials")
 		}
 		var ini string
-		g.Brand, ini = word(id.Brand, used)
+		g.Brand, ini = word(id.Brand, used, strings.ToLower(id.Initials[2:]))
 		g.Initials = ini + strings.ToLower(id.Initials[2:])
 		subs = append(subs, sub{anyCase(id.Brand), func(m []string) string { return likeCase(m[0], g.Brand) }},
 			sub{anyCase(id.Initials), func(m []string) string { return likeCase(m[0], g.Initials) }})
 	}
 	for _, p := range id.Partners {
-		n, _ := word(p, used)
+		n, _ := word(p, used, "\x00") // a partner's initials are no one's
 		g.Partners[p] = n
 		subs = append(subs, sub{anyCase(p), func(m []string) string { return likeCase(m[0], n) }})
 	}
@@ -222,8 +229,13 @@ func (id *Identity) Rewriter(worldText []byte, o Opts) (func([]byte) []byte, *Ge
 	}
 	subs = append(subs, initialForms...)
 	subs = append(subs, nameForms...)
+	taken := map[string]string{}
+	for i, n := range o.Avoid.Nets {
+		taken["avoid"+strconv.Itoa(i)] = n
+	}
 	for _, n := range id.Nets {
-		to, err := newNet(n, rng, g.Nets)
+		to, err := newNet(n, rng, taken)
+		taken[n] = to
 		if err != nil {
 			return nil, nil, err
 		}
@@ -349,8 +361,12 @@ func (id *Identity) Rewriter(worldText []byte, o Opts) (func([]byte) []byte, *Ge
 	if ad := reADDomain.FindSubmatch(worldText); ad != nil {
 		g.AD = strings.ToLower(string(rw(ad[1])))
 	}
-	if z := zoneName(o.DNSZone, g.Domain); z != "" && z != g.AD {
-		if g.Domain == "" || g.AD == "" || !strings.HasSuffix(z, "."+g.Domain) || !reZone.MatchString(z) {
+	z := zoneName(o.DNSZone, g.Domain)
+	if o.ADLocal && g.AD != "" {
+		z = strings.ToLower(g.Brand) + ".local"
+	}
+	if z != "" && z != g.AD {
+		if !o.ADLocal && (g.Domain == "" || g.AD == "" || !strings.HasSuffix(z, "."+g.Domain) || !reZone.MatchString(z)) {
 			return nil, nil, fmt.Errorf("-dns-zone %s: must be a subdomain of the company's domain %s (e.g. corp.%s, or just corp): a parent of your own would show whose tarpit this is to anyone who looks it up", o.DNSZone, g.Domain, g.Domain)
 		}
 		dn := func(d string) string { return "DC=" + strings.ReplaceAll(d, ".", ",DC=") }

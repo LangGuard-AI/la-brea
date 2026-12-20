@@ -26,7 +26,7 @@ func loadWith(t *testing.T, names ...string) *Server {
 
 // personaWith is a copy of the shipped persona with more plug-ins enabled, and a plug-in folder
 // holding the shipped plug-ins and the test fixtures.
-func personaWith(t *testing.T, names ...string) (persona, plugins string) {
+func personaWith(t testing.TB, names ...string) (persona, plugins string) {
 	t.Helper()
 	tmp := t.TempDir()
 	dir := filepath.Join(tmp, "brindlewood")

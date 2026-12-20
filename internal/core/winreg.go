@@ -74,7 +74,7 @@ func (s *Server) winreg(st *smbState, f *smbFile, r *proto.RPC) []byte {
 		if code != 0 {
 			return werr(nil, uint32(code))
 		}
-		a.Overlay.PutFiles(host, map[string]shell.Change{p: ch})
+		s.ov(a).PutFiles(host, map[string]shell.Change{p: ch})
 		for _, t := range st.trees {
 			if !t.ipc {
 				s.smbRefresh(st, t)

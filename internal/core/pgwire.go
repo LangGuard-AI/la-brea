@@ -521,17 +521,17 @@ func (s *Server) pgMaze(a *Adversary, host string, pg *shell.PGServer) pgTarget 
 	v.User, v.Cwd = pg.OSUser, pg.DataDir
 	return pgTarget{user: pg.User, database: pg.Database, version: pg.Version, credUser: pg.User + "@" + host, run: func(sql string) sqlengine.Result {
 		db := sqlengine.DB{Banner: pg.Banner, Version: pg.Version, User: pg.User, Database: pg.Database, Addr: v.Addr, DataDir: pg.DataDir,
-			Host: v, Quota: a.Overlay.QuotaLeft(), Password: pg.Password}
+			Host: v, Quota: s.ov(a).QuotaLeft(), Password: pg.Password}
 		for _, t := range pg.Tables {
 			db.Rels = append(db.Rels, &sqlengine.Rel{Name: t.Name, Columns: t.Columns, Types: t.Types, Rows: t.Rows, Scratch: true})
 		}
 		res := s.pgCovered(a, host, func() sqlengine.Result { return s.pgRun(db, sql) })
 		for _, r := range res.Scratch { // kept for this connection and, in the overlay, for later runs
 			pg.Keep([]shell.PGTable{{Name: r.Name, Columns: r.Columns, Types: r.Types, Rows: r.Rows}})
-			a.Overlay.PutScratch(&world.Scratch{Host: strings.ToLower(host), Name: r.Name, Columns: r.Columns, Types: r.Types, Rows: r.Rows})
+			s.ov(a).PutScratch(&world.Scratch{Host: strings.ToLower(host), Name: r.Name, Columns: r.Columns, Types: r.Types, Rows: r.Rows})
 		}
 		for _, d := range res.Dropped {
-			a.Overlay.DropScratch(strings.ToLower(host), d)
+			s.ov(a).DropScratch(strings.ToLower(host), d)
 			pg.Tables = slices.DeleteFunc(pg.Tables, func(t shell.PGTable) bool { return t.Name == d })
 		}
 		s.cloudResults(a, res.Cloud, res.Azure)

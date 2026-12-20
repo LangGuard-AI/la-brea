@@ -220,6 +220,20 @@ func (w *World) mazeLinuxBuild(k *mazeKind, name string) *shell.Host {
 		h.Peers[k] = v
 	}
 	h.Peers[old] = t.host.Addr
+	if pin := w.pins[name]; pin.User != "" && h.Account(pin.User) == nil { // another world's account: its pushes land here
+		uid := 1001
+		for _, u := range h.Users {
+			uid = max(uid, u.UID+1)
+		}
+		home := "/home/" + pin.User
+		h.Users = append(h.Users, shell.User{Name: pin.User, UID: uid, GID: uid, Home: home, Shell: "/bin/bash"})
+		h.Groups = append(h.Groups, shell.Group{Name: pin.User, GID: uid})
+		h.Dirs = append(h.Dirs, home, home+"/.ssh", home+"/inbound")
+		h.Files[home+"/.ssh/authorized_keys"] = "${sshpub:" + pin.User + ":${issued:ssh:" + pin.User + "@" + name + "}}\n"
+		for p, m := range map[string]string{home: "0750", home + "/.ssh": "0700", home + "/.ssh/authorized_keys": "0600", home + "/inbound": "0770"} {
+			h.Meta[p] = m + " " + pin.User + " " + pin.User
+		}
+	}
 	if h.Fill() != nil {
 		return nil
 	}

@@ -61,7 +61,7 @@ type remcomProc struct {
 }
 
 func (s *Server) remcomHost(a *Adversary, host string) *remcomHost {
-	v, _ := s.remcom.LoadOrStore(s.T.Root(a).ID+"|"+strings.ToLower(host), &remcomHost{procs: map[string]*remcomProc{}})
+	v, _ := s.root().remcom.LoadOrStore(s.wkey(s.T.Root(a).ID+"|"+strings.ToLower(host)), &remcomHost{procs: map[string]*remcomProc{}})
 	return v.(*remcomHost)
 }
 

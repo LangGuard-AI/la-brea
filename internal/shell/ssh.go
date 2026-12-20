@@ -246,8 +246,12 @@ func scpCopy(c *call, v *Host, key string, ops []string) int {
 // sshKeep records what a run over ssh did for the caller: writes on the host, where it went, what it reached.
 func (c *call) sshKeep(key string, v *Host, o *Out) {
 	out := c.s.out
-	if !slices.Contains(out.Reached, key) {
-		out.Reached = append(out.Reached, key)
+	rk := key // a host of a world inside the maze is reported with its world: <id>|<host>
+	if v.World != "" {
+		rk = v.World + "|" + key
+	}
+	if !slices.Contains(out.Reached, rk) {
+		out.Reached = append(out.Reached, rk)
 	}
 	for _, k := range o.Reached {
 		if !slices.Contains(out.Reached, k) {
@@ -258,10 +262,10 @@ func (c *call) sshKeep(key string, v *Host, o *Out) {
 		out.Remote = map[string]map[string]Change{}
 	}
 	if len(v.Changes) > 0 {
-		if out.Remote[key] == nil {
-			out.Remote[key] = map[string]Change{}
+		if out.Remote[rk] == nil {
+			out.Remote[rk] = map[string]Change{}
 		}
-		maps.Copy(out.Remote[key], v.Changes)
+		maps.Copy(out.Remote[rk], v.Changes)
 		c.h.SSHHosts[key].Apply(v.Changes) // later commands in this run see the write
 		c.h.Quota = v.Quota
 	}

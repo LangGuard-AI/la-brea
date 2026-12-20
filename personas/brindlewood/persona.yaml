@@ -23,6 +23,8 @@ plugins: [exposed-backups, node-rules-runner, login-bruteforce, sqli-os-command,
 # documents are composed by the emulation, not replayed whole.
 # vcenter-vmdir (CVE-2026-123903) likewise: its SRP exchange replays the lab recordings, but its HTTPS
 # and VAMI replies and vCenter 8's directory and diagnostics are not captured from an appliance yet.
+# worlds (other companies inside the maze, through a subsidiary's or a reseller's gateway) stays off
+# until a realism round; add it to the list above to turn it on (README, Worlds inside the maze).
 vars:
   backup_file: bwpay_db_2026-11-28.sql
   admin_login: /admin/Default.aspx

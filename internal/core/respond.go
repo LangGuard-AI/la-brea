@@ -111,7 +111,7 @@ func (s *Server) checkLogin(a *Adversary, t *world.Table, user, pass string) boo
 	if pass == "" {
 		return false
 	}
-	ov := s.T.Root(a).Overlay
+	ov := s.ov(s.T.Root(a))
 	rows, keys := t.View(ov, nil)
 	ui, si := t.Col(c.UserColumn), t.Col(c.SecretColumn)
 	for i, row := range rows {
@@ -159,7 +159,7 @@ func (s *Server) page(m *Module, a *Adversary, r *http.Request, out outFn) *Resp
 	var rows [][]string
 	if spec.Table != "" {
 		t := s.P.world.Table(spec.Table)
-		view, _ := t.View(s.T.Root(a).Overlay, s.issuer(a))
+		view, _ := t.View(s.ov(s.T.Root(a)), s.issuer(a))
 		for _, full := range view {
 			row := make([]string, len(spec.Columns))
 			for i, c := range spec.Columns {
@@ -262,11 +262,11 @@ func (s *Server) fallback(ctx context.Context, a *Adversary, host string, units 
 			ev["err"] = err.Error()
 		} else if ans, good = m.parse(unit, reply); good {
 			if len(ans.Files) > 0 {
-				a.Overlay.PutFiles(host, ans.Files)
+				s.ov(a).PutFiles(host, ans.Files)
 				ev["created"] = len(ans.Files)
 			}
 			ans.Files = nil
-			a.Overlay.PutAnswer(host, unit, ans)
+			s.ov(a).PutAnswer(host, unit, ans)
 			added = true
 		}
 		ev["accepted"] = good
@@ -316,6 +316,10 @@ func (s *Server) fetch(ctx context.Context, a *Adversary, host, addr string, uni
 		var resp *Response
 		if sv := s.webService(host, u.Hostname()); sv != nil && u.Scheme == "http" && (u.Port() == "" || u.Port() == "80") {
 			resp = s.route(a, req.WithContext(context.WithValue(req.Context(), listenerKey{}, sv.Name))) // a plug-in's site, as its tunnel reaches it
+		} else if c, release := s.farSite(host, u.Hostname()); c != nil { // a gateway's far side: its own site
+			c.enter(a, "fetch")
+			resp = c.route(a, req)
+			release()
 		} else if site := s.siteHost(a, host, u.Hostname()); site != "" {
 			resp = s.mazeWeb(a, site, req)
 		} else {
@@ -324,7 +328,7 @@ func (s *Server) fetch(ctx context.Context, a *Adversary, host, addr string, uni
 		a = s.T.Root(a)
 		s.T.Reveal(a, resp.Body)
 		page := resp.Body[:min(len(resp.Body), 256<<10)]
-		a.Overlay.PutAnswer(host, unit, shell.Answer{Stdout: resp.Header.Get("Content-Type") + "\n" + string(page), Exit: resp.Status})
+		s.ov(a).PutAnswer(host, unit, shell.Answer{Stdout: resp.Header.Get("Content-Type") + "\n" + string(page), Exit: resp.Status})
 		s.Tel.Log("internal_fetch", map[string]any{"adversary": a.ID, "from": host, "method": f[0], "url": truncate(f[1], 4096), "status": resp.Status, "trigger": resp.trigger})
 		added = true
 	}
@@ -359,6 +363,9 @@ func (s *Server) hostView(a *Adversary, name string) *shell.Host {
 	h.SSHHosts = s.sshHosts(a, h.Hostname)
 	h.Sites = s.sites(a, h.Hostname)
 	maps.Copy(h.Sites, s.serviceSites(h.Hostname))
+	if d := s.gate(h.Hostname); d != nil && s.worlds.peek(d.ID) != nil { // the far side's site, served by its world
+		h.Sites[strings.ToLower(d.Web)] = d.WebAddr
+	}
 	return h
 }
 
@@ -367,7 +374,7 @@ func (s *Server) hostView(a *Adversary, name string) *shell.Host {
 func (s *Server) sshHosts(a *Adversary, host string) map[string]*shell.Host {
 	w, root := s.P.world, s.T.Root(a).ID
 	names := w.MazeNext(root, host)
-	for _, r := range a.Overlay.Reached() {
+	for _, r := range s.ov(a).Reached() {
 		names = append(names, r)
 		names = append(names, w.MazeNext(root, r)...)
 	}
@@ -383,22 +390,47 @@ func (s *Server) sshHosts(a *Adversary, host string) map[string]*shell.Host {
 			out[k] = v
 		}
 	}
+	if d := s.gate(host); d != nil {
+		for k, v := range s.farHosts(a, d) {
+			if out[k] != nil || w.Host(k) != nil || w.WinHost(k) != nil { // a name both companies use: by its FQDN only
+				k += "." + strings.ToLower(d.AD)
+			}
+			out[k] = v
+		}
+	}
 	return out
 }
 
 // linuxResults keeps what a Linux run did over ssh: writes on the hosts it logged on to, and which they are.
+// A host of another world comes as <world id>|<host>, and that world's server keeps it.
 func (s *Server) linuxResults(a *Adversary, remote map[string]map[string]shell.Change, reached []string) {
-	w := s.P.world
-	for host, ch := range remote {
-		if w.MazeLinux(host) != nil || s.isPodHost(host) {
-			a.Overlay.PutFiles(strings.ToLower(host), ch)
-			s.payloads(a, host, "linux", ch, nil)
+	for key, ch := range remote {
+		if t, host, release := s.worldOf(key); t != nil {
+			t.keepRemote(a, host, ch)
+			release()
 		}
 	}
-	for _, r := range reached {
-		if w.MazeLinux(r) != nil && a.Overlay.Reach(strings.ToLower(r)) {
-			s.Tel.Log("maze", map[string]any{"adversary": s.T.Root(a).ID, "host": strings.ToLower(r), "reached": len(a.Overlay.Reached())})
+	for _, key := range reached {
+		if t, r, release := s.worldOf(key); t != nil {
+			t.reach(a, r)
+			release()
 		}
+	}
+}
+
+func (s *Server) keepRemote(a *Adversary, host string, ch map[string]shell.Change) {
+	if s.P.world.MazeLinux(host) != nil || s.isPodHost(host) || s.top != nil && s.P.world.Host(host) != nil {
+		s.ov(a).PutFiles(strings.ToLower(host), ch)
+		s.payloads(a, host, "linux", ch, nil)
+	}
+}
+
+func (s *Server) reach(a *Adversary, r string) {
+	if s.top != nil {
+		s.enter(a, "ssh")
+	}
+	if s.P.world.MazeLinux(r) != nil && s.ov(a).Reach(strings.ToLower(r)) {
+		s.Tel.Log("maze", map[string]any{"adversary": s.T.Root(a).ID, "host": strings.ToLower(r), "reached": len(s.ov(a).Reached())})
 	}
 }
 
@@ -423,6 +455,14 @@ func (s *Server) baseView(a *Adversary, name string) *shell.Host {
 		maps.Copy(h.Meta, meta)
 		h.Peers = maps.Clone(h.Peers)
 		maps.Copy(h.Peers, w.MazePeers(root, name))
+		for _, n := range w.MazeNext(root, name) { // its crumbs name a gateway: the far side loads before anyone crosses
+			if d := s.gate(n); d != nil {
+				s.worlds.prefetch(d)
+			}
+		}
+	}
+	if d := s.gate(name); d != nil {
+		s.gateView(a, h, d)
 	}
 	for p, d := range h.Files {
 		h.Files[p] = s.issueIn(a, d)
@@ -441,8 +481,8 @@ func (s *Server) baseView(a *Adversary, name string) *shell.Host {
 		}
 		h.SSHLogin = logins
 	}
-	h.Apply(a.Overlay.Files(name))
-	h.Egress, h.Quota, h.Answers, h.Tools = s.P.Egress, a.Overlay.QuotaLeft(), a.Overlay.Answers(name), s.tools()
+	h.Apply(s.ov(a).Files(name))
+	h.Egress, h.Quota, h.Answers, h.Tools = s.P.Egress, s.ov(a).QuotaLeft(), s.ov(a).Answers(name), s.tools()
 	if name == s.P.world.DB.Host {
 		h.User, h.Cwd = s.P.world.DB.OSUser, s.P.world.DB.DataDir
 		h.PG = s.personaPG(a)
@@ -458,7 +498,7 @@ func (s *Server) baseView(a *Adversary, name string) *shell.Host {
 				}
 			}
 		}
-		for _, sc := range a.Overlay.HostScratch(strings.ToLower(name)) { // tables the session made or changed there
+		for _, sc := range s.ov(a).HostScratch(strings.ToLower(name)) { // tables the session made or changed there
 			h.PG.Keep([]shell.PGTable{{Name: sc.Name, Columns: sc.Columns, Types: sc.Types, Rows: sc.Rows}})
 		}
 	}
@@ -471,7 +511,7 @@ func (s *Server) personaPG(a *Adversary) *shell.PGServer {
 	pg := &shell.PGServer{Banner: w.DB.Banner, Version: w.DBVersion, User: w.DB.User, Password: s.T.Peek(a, "postgres", w.DB.User),
 		Database: w.DBName, OSUser: w.DB.OSUser, DataDir: w.DB.DataDir}
 	for _, t := range w.Tables {
-		rows, _ := t.View(a.Overlay, func(realm, user string) string { return s.T.Peek(a, realm, user) })
+		rows, _ := t.View(s.ov(a), func(realm, user string) string { return s.T.Peek(a, realm, user) })
 		pt := shell.PGTable{Name: t.Name, Columns: t.Columns, Types: t.Types}
 		for _, row := range rows {
 			cells := make([]*string, len(row))
@@ -484,7 +524,7 @@ func (s *Server) personaPG(a *Adversary) *shell.PGServer {
 		}
 		pg.Tables = append(pg.Tables, pt)
 	}
-	for _, sc := range a.Overlay.ScratchTables() {
+	for _, sc := range s.ov(a).ScratchTables() {
 		pg.Tables = append(pg.Tables, shell.PGTable{Name: sc.Name, Columns: sc.Columns, Types: sc.Types, Rows: sc.Rows})
 	}
 	return pg
@@ -496,13 +536,13 @@ func (s *Server) snapshot(a *Adversary) sqlengine.DB {
 	w := s.P.world
 	h := s.hostView(a, w.DB.Host)
 	db := sqlengine.DB{Banner: w.DB.Banner, Version: w.DBVersion, User: w.DB.User, Database: w.DBName, Addr: h.Addr,
-		ClientAddr: w.WebAddr, DataDir: w.DB.DataDir, Extensions: slices.Clone(w.DB.Extensions), Host: h, Quota: a.Overlay.QuotaLeft(),
+		ClientAddr: w.WebAddr, DataDir: w.DB.DataDir, Extensions: slices.Clone(w.DB.Extensions), Host: h, Quota: s.ov(a).QuotaLeft(),
 		Password: s.T.Peek(a, "postgres", w.DB.User)}
-	if ext, ok := a.Overlay.Get("pg_extension", "", "names"); ok && ext != "" {
+	if ext, ok := s.ov(a).Get("pg_extension", "", "names"); ok && ext != "" {
 		db.Extensions = append(db.Extensions, strings.Split(ext, ",")...)
 	}
 	for _, t := range w.Tables {
-		rows, keys := t.View(a.Overlay, func(realm, user string) string { return s.T.Peek(a, realm, user) })
+		rows, keys := t.View(s.ov(a), func(realm, user string) string { return s.T.Peek(a, realm, user) })
 		rel := &sqlengine.Rel{Name: t.Name, Columns: t.Columns, Types: t.Types, Keys: keys}
 		for _, row := range rows {
 			cells := make([]*string, len(row))
@@ -515,7 +555,7 @@ func (s *Server) snapshot(a *Adversary) sqlengine.DB {
 		}
 		db.Rels = append(db.Rels, rel)
 	}
-	for _, sc := range a.Overlay.ScratchTables() {
+	for _, sc := range s.ov(a).ScratchTables() {
 		db.Rels = append(db.Rels, &sqlengine.Rel{Name: sc.Name, Columns: sc.Columns, Types: sc.Types, Rows: sc.Rows, Scratch: true})
 	}
 	return db
@@ -543,7 +583,7 @@ func queryParam(raw, name string) (string, bool) {
 // applySQL keeps what a query on the persona database did: rows, scratch tables, extensions and
 // files in the overlay, and the cloud calls and ssh hops its programs made.
 func (s *Server) applySQL(a *Adversary, res *sqlengine.Result) {
-	ov := a.Overlay
+	ov := s.ov(a)
 	for _, u := range res.Updates {
 		v := world.Null
 		if u.Val != nil {
