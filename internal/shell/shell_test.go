@@ -199,7 +199,8 @@ func FuzzRun(f *testing.F) {
 		"a=1; echo ${a:-b} \"$a\" '$a' `id`", "cd /tmp; mkdir -p a/b; ls -l a", "bash -c 'echo hi >&2' 2>&1 | wc -c", "\"'`$(", "x | | y", "awk -F: '/r/{print $1,$(NF-2) \"x\" NR}' /etc/passwd", "sed -n 's#\\(a\\)#\\1&#gp' /etc/passwd", "sed '2,$d' /etc/group",
 		"for i in $(seq 1 3); do if [ $i = 2 ]; then echo $i; else for j in a b; do echo $j$i; done; fi; done | sort > /tmp/o",
 		"echo $(( (1+2)*-3 % 4 <= 2 )) $((((((1))))))", "while true; do case $x in a|[b-c]*) (break; exit);; esac; x=a; done",
-		"until false; do continue; done", "sed -i.b -n '1,2p' /tmp/x /etc/passwd"} {
+		"until false; do continue; done", "sed -i.b -n '1,2p' /tmp/x /etc/passwd",
+		"while IFS=: read -r u x rest; do echo \"$u|$rest\"; done < /etc/passwd", "printf 'a\\ b  c\\n' | { IFS=' ,' read p q; echo $p$q; }", "read; echo $REPLY"} {
 		f.Add(s)
 	}
 	base := testHost(f)

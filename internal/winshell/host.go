@@ -8,8 +8,10 @@ import (
 	"fmt"
 	"hash/fnv"
 	"labrea/internal/azure"
+	"labrea/internal/bulk"
 	"labrea/internal/dnsz"
 	"labrea/internal/salt"
+	"maps"
 	"slices"
 	"strconv"
 	"strings"
@@ -55,6 +57,8 @@ type Host struct {
 	Saved       []SavedCred         `yaml:"saved" json:"saved"`             // stored credentials (cmdkey, DPAPI)
 	AppLocker   bool                `yaml:"applocker" json:"applocker"`     // AppLocker's default executable rules, enforced
 	Started     []shell.Started     `yaml:"-" json:"started,omitempty"`     // programs the session started that still run
+	// Generated files (Files holds ""): path -> what makes their bytes.
+	Bulk map[string]bulk.Spec `yaml:"-" json:"bulk,omitempty"`
 
 	// Per run, set by the caller.
 	User    string                  `yaml:"-" json:"user"`
@@ -308,6 +312,9 @@ func (h *Host) ReadFile(p string) (string, string) {
 	if key, ok := strings.CutPrefix(h.Info[canon].Tool, "regsave:"); ok {
 		return string(h.hive(key)), ""
 	}
+	if s, ok := h.Bulk[canon]; ok {
+		return bulk.Get(s), ""
+	}
 	if sz := h.Sizes[canon]; sz > 0 && h.Files[canon] == "" {
 		return "MZ\x90", "" // a system binary: its first bytes are enough for anyone typing it
 	}
@@ -348,6 +355,7 @@ func (h *Host) write(p, data string, info shell.Change) string {
 	}
 	h.Changes[canon], h.Info[canon] = info, info
 	h.Files[canon] = data
+	delete(h.Bulk, canon) // shortcut: a copy of a generated file stores its bytes against the quota; keep a reference, as the Linux cp does, if bots copy them
 	if !ok {
 		h.dirTouched(parent(canon))
 	}
@@ -475,6 +483,7 @@ func (h *Host) Apply(ch map[string]shell.Change) {
 		default:
 			h.Files[p] = c.Data
 			h.Info[p] = c
+			delete(h.Bulk, p)
 		}
 	}
 	h.dirty()
@@ -492,6 +501,7 @@ func (h *Host) Clone() *Host {
 	for k, v := range h.Info {
 		c.Info[k] = v
 	}
+	c.Bulk = maps.Clone(h.Bulk)
 	c.idx, c.isDir = nil, nil
 	return &c
 }
@@ -548,6 +558,9 @@ func (h *Host) size(p string) int64 {
 	if s := h.Sizes[p]; s > 0 {
 		return s
 	}
+	if s, ok := h.Bulk[p]; ok {
+		return s.Size
+	}
 	return int64(len(h.Files[p]))
 }
 
@@ -561,4 +574,20 @@ func (h *Host) peer(name string) (string, bool) {
 		}
 	}
 	return "", false
+}
+
+// AddBulk puts the generated file s at p, written at t ("2006-01-02 15:04"), in a folder the host has.
+func (h *Host) AddBulk(p string, s bulk.Spec, t string) error {
+	if _, dir, ok := h.find(parent(p)); !ok || !dir {
+		return fmt.Errorf("host %s: no folder for %s", h.Hostname, p)
+	}
+	if h.Bulk == nil {
+		h.Bulk = map[string]bulk.Spec{}
+	}
+	if h.Times == nil {
+		h.Times = map[string]string{}
+	}
+	h.Files[p], h.Bulk[p], h.Times[p] = "", s, t
+	h.dirty()
+	return nil
 }

@@ -71,7 +71,8 @@ func Run(h *Host, line string, tools []Tool) Out {
 	}
 	r := &run{h: h, tools: tools, out: out, start: time.Now()}
 	stdout, stderr := r.line(line, "")
-	out.Stdout, out.Stderr, out.Exit = crlf(stdout), crlf(stderr), r.last
+	out.Stdout, out.Stderr = shell.Clip(crlf(stdout), crlf(stderr)) // the Linux shell's caps: the same sandbox reply
+	out.Exit = r.last
 	return *out
 }
 

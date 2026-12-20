@@ -486,6 +486,9 @@ func (s *Server) smbRead(st *smbState, f *smbFile, m *proto.SMB) []byte {
 	if m.Offset < uint64(len(data)) {
 		copy(out, data[m.Offset:])
 	}
+	if len(out) >= 256<<10 && !s.hold(st.a, s.adPlugin().Delay, 0, 0, len(out)) { // any big read waits, weighed by its size
+		return nil
+	}
 	return srv.Read(m, sess, out)
 }
 

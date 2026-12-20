@@ -41,10 +41,12 @@ type Cloud struct {
 	Pods      map[string]*k8s.Pod `json:"pods,omitempty"` // pod changes for the caller to keep: ns/name, nil for a deletion
 }
 
-// Limits on what one run may cost.
+// Limits on what one run may cost. The wall clock is what stops a long loop over a big file; the
+// step count is only a backstop.
 const (
-	maxOut   = 1 << 20
-	maxSteps = 20000
+	maxOut   = 4 << 20  // one stream: a whole bulk file fits
+	maxEsc   = 12 << 20 // stdout and stderr together once JSON-escaped: the sandbox's reply holds 16 MB
+	maxSteps = 10_000_000
 	maxWall  = 2 * time.Second // CPU one run may take; an endless loop of costly commands stops here
 	maxDepth = 8
 	maxInput = 64 << 10
@@ -94,6 +96,7 @@ type sh struct {
 	brk       bool              // break ran: stop the innermost loop
 	cont      bool              // continue ran: go to the innermost loop's next round
 	lvl       int               // loops break or continue still has to leave
+	took      int               // bytes of its input the last read took: a while loop's input moves on by them
 	funcs     map[string]string // function name -> body
 	aliasBusy map[string]bool   // aliases being expanded, while an alias value runs as a script
 	aliases   map[string]string // an interactive bash's; nil elsewhere, as scripts do not expand them
@@ -177,7 +180,8 @@ func (s *sh) script(src, stdin string) (stdout, stderr string, code int) {
 	if s.scripts == 1 && s.h.live != nil && s.depth == 0 { // bash reports finished jobs before its next prompt
 		e.WriteString(s.jobNotices())
 	}
-	return clip(o.String()), clip(e.String()), s.last
+	stdout, stderr = Clip(o.String(), e.String())
+	return stdout, stderr, s.last
 }
 
 // bgJob finishes a pipeline started with &: bash reports its job number and pid on a terminal,
@@ -379,11 +383,31 @@ func ansiC(w string) (string, int) {
 	return b.String(), min(i+1, len(w)+1)
 }
 
-func clip(s string) string {
-	if len(s) > maxOut {
-		return s[:maxOut]
+// Clip cuts a run's streams to maxOut bytes each and to maxEsc together as JSON escapes them: a
+// control byte, quote, backslash, <, >, & or byte of invalid UTF-8 can take 6 bytes there, so
+// binary output (dd from /dev/urandom in a loop) would otherwise overflow the sandbox's reply.
+func Clip(stdout, stderr string) (string, string) {
+	stdout, n := clipEsc(stdout, maxEsc)
+	stderr, _ = clipEsc(stderr, maxEsc-n)
+	return stdout, stderr
+}
+
+// clipEsc is s cut to maxOut and to budget escaped bytes, and the escaped size of what is kept.
+// It counts any byte from 0x80 as 6, more than valid UTF-8 takes: an upper bound is enough.
+func clipEsc(s string, budget int) (string, int) {
+	s = s[:min(len(s), maxOut)]
+	n := 0
+	for i := 0; i < len(s); i++ {
+		w := 1
+		if c := s[i]; c < 0x20 || c >= 0x80 || c == '"' || c == '\\' || c == '<' || c == '>' || c == '&' {
+			w = 6
+		}
+		if n+w > budget {
+			return s[:i], n
+		}
+		n += w
 	}
-	return s
+	return s, n
 }
 
 func (s *sh) prefix() string {
@@ -1082,12 +1106,16 @@ func (s *sh) compound(c *compound, stdin string) (string, string) {
 	case "while", "until":
 		s.loops++
 		defer func() { s.loops-- }()
-		last := 0
+		last, in := 0, stdin
 		for !s.exited && o.Len() <= maxOut {
 			if s.spent() { // each round counts, even an empty one
 				break
 			}
+			// The condition reads the loop's input: read takes a line, anything else all of it.
+			// shortcut: the body reads nothing of it (while read l; do cat; done gets no lines in cat); share it if bots rely on that.
+			stdin, s.took = in, len(in)
 			run(c.conds[0])
+			in = in[min(s.took, len(in)):]
 			if s.exited || s.brk || s.cont {
 				s.loopEnd()
 				break
@@ -2235,12 +2263,15 @@ func caseMatch(s *sh, pat, word string) bool {
 
 // spent counts one step and reports whether the run is out of steps or time.
 func (s *sh) spent() bool {
-	if s.steps++; s.steps > maxSteps || !s.start.IsZero() && time.Since(s.start) > maxWall {
+	if s.steps++; s.steps > maxSteps || s.late() {
 		s.steps = maxSteps + 1
 		return true
 	}
 	return false
 }
+
+// late reports whether the run has used its wall clock.
+func (s *sh) late() bool { return !s.start.IsZero() && time.Since(s.start) > maxWall }
 
 // loopEnd settles break and continue after a loop's round: whether this loop stops. break N and
 // continue N leave N loops (continue resuming the Nth), counted down one loop at a time.

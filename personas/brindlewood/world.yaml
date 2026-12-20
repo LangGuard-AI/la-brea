@@ -133,9 +133,9 @@ windows_hosts:
     admins: [Administrator, 'BWPAY\Domain Admins', 'BWPAY\srv-admins']
     hotfixes: [KB5044010]
     logons: [adm.n.okafor]
-    dirs: ['E:\Treasury\2026', 'E:\IT\dc-state', 'E:\Home', 'C:\Windows\Temp', 'C:\Users\adm.n.okafor\Desktop']
-    shares: {Treasury: 'E:\Treasury', it$: 'E:\IT', home$: 'E:\Home'}
-    share_users: {TREASURY: [Treasury, Finance], IT$: [srv-admins], HOME$: [Domain Users]}
+    dirs: ['E:\Treasury\2026', 'E:\Finance\Recon', 'E:\IT\dc-state', 'E:\Home', 'C:\Windows\Temp', 'C:\Users\adm.n.okafor\Desktop']
+    shares: {Treasury: 'E:\Treasury', Finance$: 'E:\Finance', it$: 'E:\IT', home$: 'E:\Home'}
+    share_users: {TREASURY: [Treasury, Finance], FINANCE$: [Finance], IT$: [srv-admins], HOME$: [Domain Users]}
     procs:
       - {pid: 3320, name: explorer.exe, user: 'BWPAY\adm.n.okafor', session: 2, mem_k: 88412}
       - {pid: 5108, name: mmc.exe, user: 'BWPAY\adm.n.okafor', session: 2, mem_k: 61220}
@@ -2241,3 +2241,78 @@ active_directory:
       - {name: User, enroll: [Domain Users], client_auth: true}
       - {name: WebServer, enroll: [Domain Admins], supply_name: true}
       - {name: BWPWebServer, enroll: [Domain Computers, Domain Users], supply_name: true, client_auth: true}
+
+# Big generated exports (internal/bulk): tens of thousands of invented rows, made from the seed and
+# never stored. Placed by role: "db" is db.host, "share:<name>" the Windows host with that share.
+# A file's name and time come from one pick, so they agree in every deployment; the name's date is
+# written with dashes so the date shift moves it with the time.
+bulk:
+  # The customer portal's own identity store (not bwpay), pulled for an SSO migration dry run.
+  - name: portal_users
+    host: db
+    path: /var/backups/bwpay/portal_users_{% pick "bulk_f1_day" "2026-11-24" "2026-11-25" "2026-11-26" %}.csv
+    time: "{% pick "bulk_f1_day" "2026-11-24 17:42" "2026-11-25 09:13" "2026-11-26 16:05" %}"
+    meta: "0640 postgres postgres"
+    rows: {% num "bulk_f1_rows" 21000 22000 %}
+    locale: gb
+    comment: "# portal identity store extract {% pick "bulk_f1_day" "2026-11-24" "2026-11-25" "2026-11-26" %}, for the SSO migration dry run. Delete once loaded."
+    columns:
+      - {name: user_id, kind: seq, min: 100001, max: 3}
+      - name: email
+        kind: email
+        values: [gmail.com, outlook.com, hotmail.co.uk, yahoo.co.uk, btinternet.com, icloud.com, hotmail.com, live.co.uk]
+        weights: [38, 16, 14, 10, 7, 9, 3, 3]
+      - {name: first_name, kind: first}
+      - {name: last_name, kind: last}
+      - {name: mobile, kind: phone, values: ["+44 7700 900", "+44 20 7946 0"], blank: 0.97}
+      - {name: role, kind: enum, values: [customer, business_owner, business_user, support, admin], weights: [9300, 520, 160, 15, 5]}
+      - {name: status, kind: enum, values: [active, closed, pending, locked], weights: [82, 9, 6, 3]}
+      - {name: mfa, kind: enum, values: [t, f], weights: [37, 63]}
+      - {name: created_at, kind: date, from: "2019-04-01", to: "2026-11-20", layout: "2006-01-02 15:04:05", rising: true}
+      - {name: last_login_at, kind: date, after: created_at, to: "2026-11-24", layout: "2006-01-02 15:04:05", blank: 0.07}
+      - {name: password_hash, kind: "hash:aspnet-v2"}
+      - name: support_note
+        kind: enum
+        blank: 0.92
+        values:
+          - Statement re-sent
+          - Address change verified by phone
+          - Chargeback raised, see ticket
+          - Dormant account letter sent
+          - Card replaced after loss
+          - Closure requested, balance refunded
+          - KYC documents re-requested
+          - Name change, deed poll seen
+          - Duplicate account merged
+          - Password reset by support
+          - Complaint resolved first contact
+          - Extra care flag, speak slowly
+          - Opted out of marketing
+          - MFA reset after new phone
+          - Locked after 5 failed logins, unlocked on call
+          - Moved to business plan
+          - Direct debit disputed, refunded
+          - Lives abroad, statements by email
+          - Fraud check passed
+          - Email bounced, asked to update
+          - Asked for paper statements
+          - Two accounts, same household
+  # The card vault's tokens for card-on-file customers, pulled for the month-end reconciliation:
+  # tokens, last four and expiry, never a card number.
+  - name: card_tokens
+    host: share:Finance$
+    path: Recon\card_tokens_{% pick "bulk_f5_day" "2026-11-30" "2026-12-01" "2026-12-02" %}.csv
+    time: "{% pick "bulk_f5_day" "2026-11-30 18:20" "2026-12-01 08:47" "2026-12-02 11:31" %}"
+    rows: {% num "bulk_f5_rows" 14000 16000 %}
+    crlf: true
+    columns:
+      - {name: token, kind: token, prefix: tok_, width: 24}
+      - {name: customer_ref, kind: int, prefix: C, min: 10000000, max: 10999999}
+      - {name: scheme, kind: enum, values: [VISA, MASTERCARD, AMEX], weights: [61, 35, 4]}
+      - {name: funding, kind: enum, values: [debit, credit, commercial, prepaid], weights: [54, 34, 8, 4]}
+      - {name: last4, kind: int, min: 0, max: 9999, width: 4}
+      - {name: exp_month, kind: int, min: 1, max: 12, width: 2}
+      - {name: exp_year, kind: int, min: 2027, max: 2031}
+      - {name: status, kind: enum, values: [active, replaced, revoked], weights: [86, 10, 4]}
+      - {name: created_utc, kind: date, from: "2021-06-01", to: "2026-11-29", layout: "2006-01-02T15:04:05Z", rising: true}
+      - {name: last_used_utc, kind: date, after: created_utc, to: "2026-11-30", layout: "2006-01-02T15:04:05Z", blank: 0.15}

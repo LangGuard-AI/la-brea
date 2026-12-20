@@ -1300,8 +1300,10 @@ func (r *awkRun) long(v awkVal) awkVal {
 	return v
 }
 
+// tick stops a program past the run's wall clock (checked every 4096 steps), a 50M-step backstop or
+// the output cap: a program over a 25k-line file takes millions of steps.
 func (r *awkRun) tick() {
-	if r.steps++; r.steps > 200000 || r.c.out.Len() > maxOut {
+	if r.steps++; r.steps > 50_000_000 || r.c.out.Len() > maxOut || r.steps%4096 == 0 && r.c.s.late() {
 		panic(awkErr("program ran too long"))
 	}
 }
