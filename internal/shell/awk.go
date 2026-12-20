@@ -969,6 +969,7 @@ type awkRun struct {
 	nf        int
 	code      int
 	steps     int
+	read      int // bytes of main input read: each buys two steps
 	files     map[string]*strings.Builder
 	order     []string
 	res       map[string]*regexp.Regexp
@@ -1039,7 +1040,7 @@ func (r *awkRun) nextMain() (string, bool) {
 			data = d
 		}
 		r.vars["FILENAME"], r.vars["FNR"] = awkStr(f), awkNum(0)
-		r.cur, r.li = lines(data), 0
+		r.cur, r.li, r.read = lines(data), 0, r.read+len(data)
 	}
 	r.li++
 	r.vars["NR"] = awkNum(r.vars["NR"].num() + 1)
@@ -1300,10 +1301,10 @@ func (r *awkRun) long(v awkVal) awkVal {
 	return v
 }
 
-// tick stops a program past the run's wall clock (checked every 4096 steps), a 50M-step backstop or
-// the output cap: a program over a 25k-line file takes millions of steps.
+// tick stops a program past 200k steps plus two for each byte of main input it read (a program over
+// a 25k-line file takes millions), the output cap or the run's wall clock (checked every 4096 steps).
 func (r *awkRun) tick() {
-	if r.steps++; r.steps > 50_000_000 || r.c.out.Len() > maxOut || r.steps%4096 == 0 && r.c.s.late() {
+	if r.steps++; r.steps > 200_000+2*r.read || r.c.out.Len() > maxOut || r.steps%4096 == 0 && r.c.s.late() {
 		panic(awkErr("program ran too long"))
 	}
 }
@@ -1967,6 +1968,8 @@ done:
 		r.vars[k] = awkInput(unescape(assigns[k]))
 	}
 	exited := false
+	// the shell counts the steps its input did not pay for: an awk step costs about 1/256 of a shell's
+	defer func() { c.s.steps += max(0, r.steps-2*r.read) / 256 }()
 	defer func() {
 		if e := recover(); e != nil {
 			m, ok := e.(awkErr)

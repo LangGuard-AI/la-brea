@@ -30,6 +30,7 @@ type Out struct {
 	Cwd       string                             `json:"cwd,omitempty"`       // a remote shell's folder after the run
 	Reached   []string                           `json:"reached,omitempty"`   // other hosts the run connected to, lower-case
 	Runs      []shell.ProgRun                    `json:"runs,omitempty"`      // dropped programs the run started, for payload_run
+	lines     int                                // command lines run, on every host (spent)
 }
 
 // Event is one endpoint-detection record: a process start or an antivirus detection.
@@ -70,6 +71,7 @@ func Run(h *Host, line string, tools []Tool) Out {
 		h.Cwd = `C:\Windows\system32`
 	}
 	r := &run{h: h, tools: tools, out: out, start: time.Now()}
+	h.readB = 0
 	stdout, stderr := r.line(line, "")
 	out.Stdout, out.Stderr = shell.Clip(crlf(stdout), crlf(stderr)) // the Linux shell's caps: the same sandbox reply
 	out.Exit = r.last
@@ -373,8 +375,16 @@ func parse(line string) (items []item, ok bool) {
 
 const (
 	maxDepth = 4
-	maxWall  = 2 * time.Second // CPU one run may take; nested FOR loops stop there
+	maxLines = 20000           // command lines one run may take, about 35 ms: nested FOR loops stop here
+	maxWall  = 2 * time.Second // a backstop for work the lines do not count
 )
+
+// spent counts a command line and reports whether the run is out of lines or time. Each 2 KB read
+// from files counts a line too (findstr scans slower than grep), so a loop re-reading a big file stops soon.
+func (r *run) spent() bool {
+	r.out.lines++
+	return r.out.lines+r.h.readB>>11 > maxLines || !r.start.IsZero() && time.Since(r.start) > maxWall
+}
 
 // line runs one command line and returns its output and errors.
 func (r *run) line(line, stdin string) (string, string) {
@@ -382,7 +392,7 @@ func (r *run) line(line, stdin string) (string, string) {
 	if line == "" {
 		return "", ""
 	}
-	if r.depth >= maxDepth || !r.start.IsZero() && time.Since(r.start) > maxWall {
+	if r.depth >= maxDepth || r.spent() {
 		r.last = 1
 		return "", ""
 	}

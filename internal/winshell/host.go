@@ -57,6 +57,7 @@ type Host struct {
 	Saved       []SavedCred         `yaml:"saved" json:"saved"`             // stored credentials (cmdkey, DPAPI)
 	AppLocker   bool                `yaml:"applocker" json:"applocker"`     // AppLocker's default executable rules, enforced
 	Started     []shell.Started     `yaml:"-" json:"started,omitempty"`     // programs the session started that still run
+	readB       int                 // bytes this run read from files (run.go spent)
 	// Generated files (Files holds ""): path -> what makes their bytes.
 	Bulk map[string]bulk.Spec `yaml:"-" json:"bulk,omitempty"`
 
@@ -293,6 +294,12 @@ const (
 // ReadFile reads a file as the service identity. Binary files the session uploaded keep only
 // their size and hash, so reading one fails like a file locked by antivirus.
 func (h *Host) ReadFile(p string) (string, string) {
+	d, err := h.readFile(p)
+	h.readB += len(d)
+	return d, err
+}
+
+func (h *Host) readFile(p string) (string, string) {
 	p = h.abs(p)
 	canon, dir, ok := h.find(p)
 	switch {
