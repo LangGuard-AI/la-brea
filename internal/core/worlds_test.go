@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/binary"
+	"flag"
 	"fmt"
 	"io"
 	"net"
@@ -492,12 +493,17 @@ func TestWorldStateSurvivesEviction(t *testing.T) {
 	}
 }
 
-// No world's identity breaks a plug-in: 32 far sides down the chain load and pass the self-tests.
+// childSeeds is how many far sides TestWorldChildSeeds loads: about 7 s each, so the default keeps
+// the package inside go test's 10-minute timeout. go test ./internal/core -run TestWorldChildSeeds
+// -child-seeds 32 -timeout 30m runs the full sweep.
+var childSeeds = flag.Int("child-seeds", 8, "far sides TestWorldChildSeeds loads")
+
+// No world's identity breaks a plug-in: far sides down the chain load and pass the self-tests.
 func TestWorldChildSeeds(t *testing.T) {
 	s := worldsOn(t, "worlds-seeds", nil)
-	n := 32
+	n := *childSeeds
 	if testing.Short() {
-		n = 4
+		n = min(n, 4)
 	}
 	g := s.P.world.Gateways()[0]
 	pd := s.worlds.self(s)
