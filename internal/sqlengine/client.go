@@ -47,6 +47,9 @@ func psql(v *shell.Host, sql string, tuplesOnly bool) (shell.Out, []shell.PGTabl
 	}
 	if res.Error != "" {
 		o.Stderr, o.Exit = "ERROR:  "+res.Error+"\n"+errLine(sql, res.Position), 1
+		if res.Detail != "" {
+			o.Stderr += "DETAIL:  " + res.Detail + "\n"
+		}
 		return o, made
 	}
 	if res.Columns == nil {

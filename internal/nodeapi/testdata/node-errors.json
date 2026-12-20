@@ -1,0 +1,86 @@
+{
+ "throw-indent": {
+  "code": "  throw new TypeError(\"bad input\")",
+  "exit": 1,
+  "stdout": "",
+  "stderr": "/tmp/poc_throw-indent.js:2\n  throw new TypeError(\"bad input\")\n  ^\n\nTypeError: bad input\n    at Object.<anonymous> (/tmp/poc_throw-indent.js:2:9)\n    at Module._compile (node:internal/modules/cjs/loader:1968:14)\n    at Object..js (node:internal/modules/cjs/loader:2108:10)\n    at Module.load (node:internal/modules/cjs/loader:1690:32)\n    at Module._load (node:internal/modules/cjs/loader:1480:12)\n    at wrapModuleLoad (node:internal/modules/cjs/loader:261:19)\n    at Module.executeUserEntryPoint [as runMain] (node:internal/modules/run_main:173:5)\n    at node:internal/main/run_main_module:33:47\n\nNode.js v26.15.0\n"
+ },
+ "throw-line3": {
+  "code": "console.log(1);\nthrow new Error('x');",
+  "exit": 1,
+  "stdout": "1\n",
+  "stderr": "/tmp/poc_throw-line3.js:3\nthrow new Error('x');\n^\n\nError: x\n    at Object.<anonymous> (/tmp/poc_throw-line3.js:3:7)\n    at Module._compile (node:internal/modules/cjs/loader:1968:14)\n    at Object..js (node:internal/modules/cjs/loader:2108:10)\n    at Module.load (node:internal/modules/cjs/loader:1690:32)\n    at Module._load (node:internal/modules/cjs/loader:1480:12)\n    at wrapModuleLoad (node:internal/modules/cjs/loader:261:19)\n    at Module.executeUserEntryPoint [as runMain] (node:internal/modules/run_main:173:5)\n    at node:internal/main/run_main_module:33:47\n\nNode.js v26.15.0\n"
+ },
+ "throw-str": {
+  "code": "throw 'boom'",
+  "exit": 1,
+  "stdout": "",
+  "stderr": "\n/tmp/poc_throw-str.js:2\nthrow 'boom'\n^\nboom\n(Use `node --trace-uncaught ...` to show where the exception was thrown)\n\nNode.js v26.15.0\n"
+ },
+ "throw-after-log": {
+  "code": "console.log('hi'); throw new RangeError('r')",
+  "exit": 1,
+  "stdout": "hi\n",
+  "stderr": "/tmp/poc_throw-after-log.js:2\nconsole.log('hi'); throw new RangeError('r')\n                   ^\n\nRangeError: r\n    at Object.<anonymous> (/tmp/poc_throw-after-log.js:2:26)\n    at Module._compile (node:internal/modules/cjs/loader:1968:14)\n    at Object..js (node:internal/modules/cjs/loader:2108:10)\n    at Module.load (node:internal/modules/cjs/loader:1690:32)\n    at Module._load (node:internal/modules/cjs/loader:1480:12)\n    at wrapModuleLoad (node:internal/modules/cjs/loader:261:19)\n    at Module.executeUserEntryPoint [as runMain] (node:internal/modules/run_main:173:5)\n    at node:internal/main/run_main_module:33:47\n\nNode.js v26.15.0\n"
+ },
+ "unclosed-call": {
+  "code": "console.log('a'",
+  "exit": 1,
+  "stdout": "",
+  "stderr": "/tmp/poc_unclosed-call.js:2\nconsole.log('a'\n            ^^^\n\nSyntaxError: missing ) after argument list\n    at wrapSafe (node:internal/modules/cjs/loader:1900:18)\n    at Module._compile (node:internal/modules/cjs/loader:1942:20)\n    at Object..js (node:internal/modules/cjs/loader:2108:10)\n    at Module.load (node:internal/modules/cjs/loader:1690:32)\n    at Module._load (node:internal/modules/cjs/loader:1480:12)\n    at wrapModuleLoad (node:internal/modules/cjs/loader:261:19)\n    at Module.executeUserEntryPoint [as runMain] (node:internal/modules/run_main:173:5)\n    at node:internal/main/run_main_module:33:47\n\nNode.js v26.15.0\n"
+ },
+ "unclosed-call2": {
+  "code": "console.log(1, foo",
+  "exit": 1,
+  "stdout": "",
+  "stderr": "/tmp/poc_unclosed-call2.js:2\nconsole.log(1, foo\n               ^^^\n\nSyntaxError: missing ) after argument list\n    at wrapSafe (node:internal/modules/cjs/loader:1900:18)\n    at Module._compile (node:internal/modules/cjs/loader:1942:20)\n    at Object..js (node:internal/modules/cjs/loader:2108:10)\n    at Module.load (node:internal/modules/cjs/loader:1690:32)\n    at Module._load (node:internal/modules/cjs/loader:1480:12)\n    at wrapModuleLoad (node:internal/modules/cjs/loader:261:19)\n    at Module.executeUserEntryPoint [as runMain] (node:internal/modules/run_main:173:5)\n    at node:internal/main/run_main_module:33:47\n\nNode.js v26.15.0\n"
+ },
+ "unterminated": {
+  "code": "console.log('a",
+  "exit": 1,
+  "stdout": "",
+  "stderr": "/tmp/poc_unterminated.js:2\nconsole.log('a\n            ^^\n\nSyntaxError: Invalid or unexpected token\n    at wrapSafe (node:internal/modules/cjs/loader:1900:18)\n    at Module._compile (node:internal/modules/cjs/loader:1942:20)\n    at Object..js (node:internal/modules/cjs/loader:2108:10)\n    at Module.load (node:internal/modules/cjs/loader:1690:32)\n    at Module._load (node:internal/modules/cjs/loader:1480:12)\n    at wrapModuleLoad (node:internal/modules/cjs/loader:261:19)\n    at Module.executeUserEntryPoint [as runMain] (node:internal/modules/run_main:173:5)\n    at node:internal/main/run_main_module:33:47\n\nNode.js v26.15.0\n"
+ },
+ "unexpected-end": {
+  "code": "function f() {",
+  "exit": 1,
+  "stdout": "",
+  "stderr": "/tmp/poc_unexpected-end.js:2\nfunction f() {\n              \n\nSyntaxError: Unexpected end of input\n    at wrapSafe (node:internal/modules/cjs/loader:1900:18)\n    at Module._compile (node:internal/modules/cjs/loader:1942:20)\n    at Object..js (node:internal/modules/cjs/loader:2108:10)\n    at Module.load (node:internal/modules/cjs/loader:1690:32)\n    at Module._load (node:internal/modules/cjs/loader:1480:12)\n    at wrapModuleLoad (node:internal/modules/cjs/loader:261:19)\n    at Module.executeUserEntryPoint [as runMain] (node:internal/modules/run_main:173:5)\n    at node:internal/main/run_main_module:33:47\n\nNode.js v26.15.0\n"
+ },
+ "extra-paren": {
+  "code": "console.log(1))",
+  "exit": 1,
+  "stdout": "",
+  "stderr": "/tmp/poc_extra-paren.js:2\nconsole.log(1))\n              ^\n\nSyntaxError: Unexpected token ')'\n    at wrapSafe (node:internal/modules/cjs/loader:1900:18)\n    at Module._compile (node:internal/modules/cjs/loader:1942:20)\n    at Object..js (node:internal/modules/cjs/loader:2108:10)\n    at Module.load (node:internal/modules/cjs/loader:1690:32)\n    at Module._load (node:internal/modules/cjs/loader:1480:12)\n    at wrapModuleLoad (node:internal/modules/cjs/loader:261:19)\n    at Module.executeUserEntryPoint [as runMain] (node:internal/modules/run_main:173:5)\n    at node:internal/main/run_main_module:33:47\n\nNode.js v26.15.0\n"
+ },
+ "let-empty": {
+  "code": "let a = ;",
+  "exit": 1,
+  "stdout": "",
+  "stderr": "/tmp/poc_let-empty.js:2\nlet a = ;\n        ^\n\nSyntaxError: Unexpected token ';'\n    at wrapSafe (node:internal/modules/cjs/loader:1900:18)\n    at Module._compile (node:internal/modules/cjs/loader:1942:20)\n    at Object..js (node:internal/modules/cjs/loader:2108:10)\n    at Module.load (node:internal/modules/cjs/loader:1690:32)\n    at Module._load (node:internal/modules/cjs/loader:1480:12)\n    at wrapModuleLoad (node:internal/modules/cjs/loader:261:19)\n    at Module.executeUserEntryPoint [as runMain] (node:internal/modules/run_main:173:5)\n    at node:internal/main/run_main_module:33:47\n\nNode.js v26.15.0\n"
+ },
+ "if-paren": {
+  "code": "if (x {",
+  "exit": 1,
+  "stdout": "",
+  "stderr": "/tmp/poc_if-paren.js:2\nif (x {\n      ^\n\nSyntaxError: Unexpected token '{'\n    at wrapSafe (node:internal/modules/cjs/loader:1900:18)\n    at Module._compile (node:internal/modules/cjs/loader:1942:20)\n    at Object..js (node:internal/modules/cjs/loader:2108:10)\n    at Module.load (node:internal/modules/cjs/loader:1690:32)\n    at Module._load (node:internal/modules/cjs/loader:1480:12)\n    at wrapModuleLoad (node:internal/modules/cjs/loader:261:19)\n    at Module.executeUserEntryPoint [as runMain] (node:internal/modules/run_main:173:5)\n    at node:internal/main/run_main_module:33:47\n\nNode.js v26.15.0\n"
+ },
+ "ref": {
+  "code": "foo()",
+  "exit": 1,
+  "stdout": "",
+  "stderr": "/tmp/poc_ref.js:2\nfoo()\n^\n\nReferenceError: foo is not defined\n    at Object.<anonymous> (/tmp/poc_ref.js:2:1)\n    at Module._compile (node:internal/modules/cjs/loader:1968:14)\n    at Object..js (node:internal/modules/cjs/loader:2108:10)\n    at Module.load (node:internal/modules/cjs/loader:1690:32)\n    at Module._load (node:internal/modules/cjs/loader:1480:12)\n    at wrapModuleLoad (node:internal/modules/cjs/loader:261:19)\n    at Module.executeUserEntryPoint [as runMain] (node:internal/modules/run_main:173:5)\n    at node:internal/main/run_main_module:33:47\n\nNode.js v26.15.0\n"
+ },
+ "ref2": {
+  "code": "console.log(x)",
+  "exit": 1,
+  "stdout": "",
+  "stderr": "/tmp/poc_ref2.js:2\nconsole.log(x)\n            ^\n\nReferenceError: x is not defined\n    at Object.<anonymous> (/tmp/poc_ref2.js:2:13)\n    at Module._compile (node:internal/modules/cjs/loader:1968:14)\n    at Object..js (node:internal/modules/cjs/loader:2108:10)\n    at Module.load (node:internal/modules/cjs/loader:1690:32)\n    at Module._load (node:internal/modules/cjs/loader:1480:12)\n    at wrapModuleLoad (node:internal/modules/cjs/loader:261:19)\n    at Module.executeUserEntryPoint [as runMain] (node:internal/modules/run_main:173:5)\n    at node:internal/main/run_main_module:33:47\n\nNode.js v26.15.0\n"
+ },
+ "unclosed-call-multiline": {
+  "code": "console.log('a',\n  'b'",
+  "exit": 1,
+  "stdout": "",
+  "stderr": "/tmp/poc_unclosed-call-multiline.js:3\n  'b'\n  ^^^\n\nSyntaxError: missing ) after argument list\n    at wrapSafe (node:internal/modules/cjs/loader:1900:18)\n    at Module._compile (node:internal/modules/cjs/loader:1942:20)\n    at Object..js (node:internal/modules/cjs/loader:2108:10)\n    at Module.load (node:internal/modules/cjs/loader:1690:32)\n    at Module._load (node:internal/modules/cjs/loader:1480:12)\n    at wrapModuleLoad (node:internal/modules/cjs/loader:261:19)\n    at Module.executeUserEntryPoint [as runMain] (node:internal/modules/run_main:173:5)\n    at node:internal/main/run_main_module:33:47\n\nNode.js v26.15.0\n"
+ }
+}

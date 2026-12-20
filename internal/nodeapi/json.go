@@ -598,11 +598,11 @@ func numberJSON(f float64) string {
 	if f != f || f > 1.7976931348623157e308 || f < -1.7976931348623157e308 {
 		return "null"
 	}
-	return numberString(f)
+	return NumberString(f)
 }
 
-// numberString is Number.prototype.toString() (ECMA-262 Number::toString, radix 10).
-func numberString(f float64) string {
+// NumberString is Number.prototype.toString() (ECMA-262 Number::toString, radix 10).
+func NumberString(f float64) string {
 	switch {
 	case f != f:
 		return "NaN"
@@ -613,7 +613,7 @@ func numberString(f float64) string {
 	case f < -1.7976931348623157e308:
 		return "-Infinity"
 	case f < 0:
-		return "-" + numberString(-f)
+		return "-" + NumberString(-f)
 	}
 	e := strconv.FormatFloat(f, 'e', -1, 64) // d.ddde±x: the shortest digits
 	mant, exp, _ := strings.Cut(e, "e")

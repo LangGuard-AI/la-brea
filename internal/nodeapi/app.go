@@ -1,6 +1,7 @@
 package nodeapi
 
 import (
+	"fmt"
 	"math/rand/v2"
 	"regexp"
 	"strconv"
@@ -155,7 +156,7 @@ func toString(v *value) string {
 	case 's':
 		return v.str.String()
 	case 'n':
-		return numberString(v.num)
+		return NumberString(v.num)
 	case 't':
 		return "true"
 	case 'f':
@@ -252,11 +253,21 @@ func (p *proc) chain(cmd string) {
 // failing execSync throws, uncaught.
 // shortcut: no functions, loops or other modules; extend from what attackers send (telemetry's script=js).
 func (p *proc) js(code string) {
+	if at, width, msg := syntaxError(code); msg != "" { // compiling fails: nothing runs
+		ln, line, col := lineAt(code, at)
+		p.stderr.WriteString(fmt.Sprintf("%s:%d\n%s\n%s%s\n\nSyntaxError: %s\n", p.file, ln, line, strings.Repeat(" ", col), strings.Repeat("^", width), msg) +
+			"    at wrapSafe (node:internal/modules/cjs/loader:1900:18)\n    at Module._compile (node:internal/modules/cjs/loader:1942:20)\n" + loaderTail)
+		p.exit = 1
+		return
+	}
 	vars := map[string]string{}
 	for _, st := range statements(code) {
 		t := strings.TrimSpace(code[st[0]:st[1]])
 		at := st[0] + strings.Index(code[st[0]:st[1]], t)
 		switch m := declRE.FindStringSubmatchIndex(t); {
+		case t == "throw" || strings.HasPrefix(t, "throw ") || strings.HasPrefix(t, "throw("):
+			p.throw(code, at, t, vars)
+			return
 		case m != nil:
 			if v, ok := p.expr(code, at+m[1], t[m[1]:], vars); ok {
 				vars[t[m[2]:m[3]]] = v
@@ -361,7 +372,7 @@ func (p *proc) expr(code string, at int, s string, vars map[string]string) (stri
 			out.WriteString(v)
 		default:
 			if f, err := strconv.ParseFloat(t, 64); err == nil {
-				out.WriteString(numberString(f))
+				out.WriteString(NumberString(f))
 				continue
 			}
 			return "", false
@@ -395,6 +406,149 @@ func (p *proc) throwExec(line string, o shell.Out, code string, pos int, member 
 		"  status: " + strconv.Itoa(o.Exit) + ",\n  signal: null,\n  output: " + inspectOutput([]byte(o.Stdout), []byte(o.Stderr)) + ",\n" +
 		"  pid: " + strconv.Itoa(pid) + ",\n  stdout: " + inspectBytes([]byte(o.Stdout), 2) + ",\n  stderr: " + inspectBytes([]byte(o.Stderr), 2) + "\n}\n\nNode.js " + NodeVersion + "\n")
 	p.exit = 1
+}
+
+// loaderTail ends the stack of an exception in the script's own frame, as Node 26.15.0 prints it.
+const loaderTail = "    at Object..js (node:internal/modules/cjs/loader:2108:10)\n    at Module.load (node:internal/modules/cjs/loader:1690:32)\n" +
+	"    at Module._load (node:internal/modules/cjs/loader:1480:12)\n    at wrapModuleLoad (node:internal/modules/cjs/loader:261:19)\n" +
+	"    at Module.executeUserEntryPoint [as runMain] (node:internal/modules/run_main:173:5)\n    at node:internal/main/run_main_module:33:47\n\nNode.js " + NodeVersion + "\n"
+
+var newErrRE = regexp.MustCompile(`^new\s+((?:[A-Z][A-Za-z]*)?Error)\s*\(`)
+
+// throw is an uncaught throw statement t at code[at:]: Node prints its line with a caret, then the
+// error and its stack, or a thrown value as it is.
+func (p *proc) throw(code string, at int, t string, vars map[string]string) {
+	ln, line, col := lineAt(code, at)
+	caret := fmt.Sprintf("%s:%d\n%s\n%s^\n", p.file, ln, line, strings.Repeat(" ", col))
+	rest := strings.TrimSpace(t[len("throw"):])
+	p.exit = 1
+	if m := newErrRE.FindStringSubmatch(rest); m != nil {
+		head := m[1]
+		if args, end := callArgs(rest, len(m[0])); end >= 0 && strings.TrimSpace(args) != "" {
+			if v, ok := p.expr(code, at, splitTop(args, ',')[0], vars); ok && v != "" {
+				head += ": " + v
+			}
+		}
+		newCol := col + strings.Index(t, "new") + 1
+		p.stderr.WriteString(caret + "\n" + head + "\n" + fmt.Sprintf("    at Object.<anonymous> (%s:%d:%d)\n", p.file, ln, newCol) +
+			"    at Module._compile (node:internal/modules/cjs/loader:1968:14)\n" + loaderTail)
+		return
+	}
+	v, _ := p.expr(code, at, rest, vars)
+	p.stderr.WriteString("\n" + caret + v + "\n(Use `node --trace-uncaught ...` to show where the exception was thrown)\n\nNode.js " + NodeVersion + "\n")
+}
+
+// lineAt is the file line (the argv line server.js writes is line 1), the text and the column of
+// code[at].
+func lineAt(code string, at int) (int, string, int) {
+	start := strings.LastIndexByte(code[:at], '\n') + 1
+	end := strings.IndexByte(code[at:], '\n')
+	if end < 0 {
+		end = len(code)
+	} else {
+		end += at
+	}
+	return 2 + strings.Count(code[:at], "\n"), code[start:end], at - start
+}
+
+// syntaxError finds the errors V8 reports most often in a script that does not compile: an
+// unterminated string, a stray closing bracket, a call left open, or input that ends inside a
+// block. It returns where to put the carets, how many, and V8's message; "" if none of these.
+// shortcut: no grammar beyond brackets and literals (let a = ; and if (x { compile here); add
+// cases as attackers send them, recorded from node.
+func syntaxError(code string) (at, width int, msg string) {
+	type open struct {
+		c   byte
+		pos int
+	}
+	var stack []open
+	last, lastEnd := -1, -1 // the last token's span
+	prev := byte(0)         // the last significant character, to tell a regex from a division
+	for i := 0; i < len(code); i++ {
+		c := code[i]
+		switch {
+		case c == '/' && i+1 < len(code) && code[i+1] == '/':
+			for i < len(code) && code[i] != '\n' {
+				i++
+			}
+			continue
+		case c == '/' && i+1 < len(code) && code[i+1] == '*':
+			end := strings.Index(code[i+2:], "*/")
+			if end < 0 {
+				return len(code), 0, "Invalid or unexpected token"
+			}
+			i += end + 3
+			continue
+		case c == '\'' || c == '"' || c == '`':
+			j := i + 1
+			for j < len(code) && code[j] != c && (c == '`' || code[j] != '\n') {
+				if code[j] == '\\' {
+					j++
+				}
+				j++
+			}
+			if j >= len(code) || code[j] != c {
+				if c == '`' {
+					return len(code), 0, "Unterminated template literal"
+				}
+				end := strings.IndexByte(code[i:], '\n')
+				if end < 0 {
+					end = len(code) - i
+				}
+				return i, end, "Invalid or unexpected token"
+			}
+			last, lastEnd, i = i, j+1, j
+		case c == '/' && (prev == 0 || strings.IndexByte("(,=:[!&|?{};+-*%<>~^", prev) >= 0): // a regex literal
+			j, class := i+1, false
+			for j < len(code) && code[j] != '\n' && (class || code[j] != '/') {
+				switch code[j] {
+				case '\\':
+					j++
+				case '[':
+					class = true
+				case ']':
+					class = false
+				}
+				j++
+			}
+			if j >= len(code) || code[j] != '/' {
+				return i, 1, "Invalid regular expression: missing /"
+			}
+			last, lastEnd, i = i, j+1, j
+		case c == '(' || c == '[' || c == '{':
+			stack = append(stack, open{c, i})
+			last, lastEnd = -1, -1
+		case c == ')' || c == ']' || c == '}':
+			want := map[byte]byte{')': '(', ']': '[', '}': '{'}[c]
+			if len(stack) == 0 || stack[len(stack)-1].c != want {
+				return i, 1, "Unexpected token '" + string(c) + "'"
+			}
+			stack = stack[:len(stack)-1]
+			last, lastEnd = i, i+1
+		case c == ' ' || c == '\t' || c == '\n' || c == '\r':
+			continue
+		case isWord(c):
+			j := i
+			for j < len(code) && isWord(code[j]) {
+				j++
+			}
+			last, lastEnd, i = i, j, j-1
+		default:
+			last, lastEnd = -1, -1
+		}
+		prev = code[i]
+	}
+	if len(stack) == 0 {
+		return 0, 0, ""
+	}
+	if o := stack[len(stack)-1]; o.c == '(' && o.pos > 0 && (isWord(code[o.pos-1]) || code[o.pos-1] == ')') && last > o.pos {
+		return last, lastEnd - last, "missing ) after argument list"
+	}
+	return len(code), 0, "Unexpected end of input"
+}
+
+func isWord(c byte) bool {
+	return c == '_' || c == '$' || c == '.' || c >= '0' && c <= '9' || c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= 0x80
 }
 
 // callArgs is the text between the parenthesis at code[from-1] and its match, and the index after

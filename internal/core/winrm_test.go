@@ -13,6 +13,7 @@ import (
 	"strings"
 	"testing"
 
+	"labrea/internal/model"
 	"labrea/internal/proto"
 )
 
@@ -93,6 +94,19 @@ func TestWinRMShell(t *testing.T) {
 	}
 	if !strings.Contains(string(page), "Business Payments") {
 		t.Fatalf("curl to localhost: %q", call(proto.WSReceive, shell[1], `<rsp:Receive><rsp:DesiredStream CommandId="`+cmd[1]+`">stdout stderr</rsp:DesiredStream></rsp:Receive>`))
+	}
+	// a command the engine leaves uncovered goes to the model, which is told who is logged on
+	var prompt []byte
+	provider := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		prompt, _ = io.ReadAll(r.Body)
+		w.Write([]byte(`{"choices":[{"message":{"role":"assistant","content":"{\"stdout\": \"Module Name  Display Name\", \"exit\": 0}"}}],"usage":{"total_tokens":900}}`))
+	}))
+	defer provider.Close()
+	s.Model, _ = model.New(provider.URL+"/v1", "any-model", "k")
+	cmd = regexp.MustCompile(`<rsp:CommandId>([^<]+)<`).FindStringSubmatch(call(proto.WSCommand, shell[1], "<rsp:CommandLine><rsp:Command>driverquery</rsp:Command></rsp:CommandLine>"))
+	call(proto.WSReceive, shell[1], `<rsp:Receive><rsp:DesiredStream CommandId="`+cmd[1]+`">stdout stderr</rsp:DesiredStream></rsp:Receive>`)
+	if !strings.Contains(string(prompt), `Account: bwpay\\svc_settle`) || strings.Contains(string(prompt), "not an administrator") {
+		t.Fatalf("model prompt does not name the logged-on user:\n%s", prompt)
 	}
 	call(proto.WSDelete, shell[1], "")
 }
