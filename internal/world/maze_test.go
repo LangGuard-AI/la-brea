@@ -361,7 +361,7 @@ func TestMazeFirstHop(t *testing.T) {
 // own server to build from.
 func TestMazePluginRoles(t *testing.T) {
 	const path = "../../personas/brindlewood/world.yaml"
-	c, err := LoadChoices("../../personas/brindlewood")
+	c, err := LoadChoices("../../personas/brindlewood", RootOpts())
 	b, _ := os.ReadFile(path)
 	if err == nil {
 		b, err = c.Expand(path, b)
@@ -388,7 +388,7 @@ func TestMazePluginRoles(t *testing.T) {
 // rather than silently dropped, and a ${next} line on a persona host is dropped as on Windows.
 func TestMazeNoMaze(t *testing.T) {
 	const path = "../../personas/brindlewood/world.yaml"
-	c, err := LoadChoices("../../personas/brindlewood")
+	c, err := LoadChoices("../../personas/brindlewood", RootOpts())
 	b, _ := os.ReadFile(path)
 	if err == nil {
 		b, err = c.Expand(path, b)

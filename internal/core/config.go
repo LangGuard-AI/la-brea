@@ -334,9 +334,15 @@ func expand(s string, vars map[string]string) (string, error) {
 	return out, nil
 }
 
-// LoadPersona reads a persona, its world and its plug-ins (from pluginDir/<name>/plugin.yaml).
+// LoadPersona reads a persona, its world and its plug-ins (from pluginDir/<name>/plugin.yaml), as
+// the operator's flags make it.
 func LoadPersona(path, pluginDir string) (*Persona, error) {
-	ch, err := world.LoadChoices(filepath.Dir(path))
+	return LoadPersonaWith(path, pluginDir, world.RootOpts())
+}
+
+// LoadPersonaWith is LoadPersona as the world o: the root, or a world inside the maze.
+func LoadPersonaWith(path, pluginDir string, o world.Opts) (*Persona, error) {
+	ch, err := world.LoadChoices(filepath.Dir(path), o)
 	if err != nil {
 		return nil, err
 	}
@@ -361,7 +367,7 @@ func LoadPersona(path, pluginDir string) (*Persona, error) {
 	if err != nil {
 		return nil, err
 	}
-	if p.rw, p.gen, err = p.Identity.Rewriter(slices.Concat(wraw, praw)); err != nil {
+	if p.rw, p.gen, err = p.Identity.Rewriter(slices.Concat(wraw, praw), o); err != nil {
 		return nil, fmt.Errorf("%s: %w", path, err)
 	}
 	if p.rw != nil { // the persona file names the company too (vars, page titles)
@@ -373,7 +379,7 @@ func LoadPersona(path, pluginDir string) (*Persona, error) {
 		wraw = p.rw(wraw)
 	}
 	// Plug-ins are read before the world: their maze roles are kinds of host the world builds.
-	add := world.Plugged{Crumbs: map[string]map[string]string{}}
+	add := world.Plugged{Crumbs: map[string]map[string]string{}, Opts: o}
 	for _, name := range p.Plugins {
 		pl, err := readPlugin(filepath.Join(pluginDir, name), p)
 		if err != nil {

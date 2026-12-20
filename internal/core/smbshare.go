@@ -4,7 +4,6 @@ import (
 	"crypto/rand"
 	"encoding/binary"
 	"hash/fnv"
-	"labrea/internal/salt"
 	"maps"
 	mrand "math/rand/v2"
 	"net"
@@ -366,12 +365,12 @@ func (s *Server) smbCreate(st *smbState, t *smbTree, m *proto.SMB) []byte {
 	binary.LittleEndian.PutUint64(fid[:], st.seq)
 	binary.LittleEndian.PutUint64(fid[8:], st.sessID^st.seq<<20)
 	st.files[fid], st.last = f, fid
-	return srv.Create(m, sess, fid, smbEntry(f.e, f.pipe), created)
+	return srv.Create(m, sess, fid, s.smbEntry(f.e, f.pipe), created)
 }
 
-func smbEntry(e winshell.Entry, pipe bool) proto.DirEntry {
+func (s *Server) smbEntry(e winshell.Entry, pipe bool) proto.DirEntry {
 	h := fnv.New64a()
-	salt.Mix(h)
+	s.salt().Mix(h)
 	h.Write([]byte(strings.ToLower(e.Path)))
 	return proto.DirEntry{Name: e.Path[strings.LastIndex(e.Path, `\`)+1:], Dir: e.Dir, Size: e.Size, MTime: e.MTime, ID: h.Sum64() >> 1, Pipe: pipe}
 }
@@ -512,14 +511,14 @@ func (s *Server) smbQueryDir(st *smbState, f *smbFile, m *proto.SMB) []byte {
 		for _, d := range []struct{ n, p string }{{".", f.path}, {"..", parentPath(f.path)}} {
 			if winshell.Match(pat, d.n) {
 				e, _ := f.tree.v.Lookup(d.p)
-				de := smbEntry(e, false)
+				de := s.smbEntry(e, false)
 				de.Name, de.Dir = d.n, true
 				es = append(es, de)
 			}
 		}
 	}
 	for _, e := range f.tree.v.List(f.path) {
-		if de := smbEntry(e, false); winshell.Match(pat, de.Name) {
+		if de := s.smbEntry(e, false); winshell.Match(pat, de.Name) {
 			es = append(es, de)
 		}
 	}
@@ -548,13 +547,13 @@ func (s *Server) smbQueryInfo(st *smbState, f *smbFile, m *proto.SMB) []byte {
 	switch m.InfoType {
 	case 1:
 		rel := strings.TrimPrefix(f.path, strings.TrimSuffix(f.tree.root, `\`))
-		b, ok = proto.FileInfo(m.Class, smbEntry(f.e, f.pipe), rel)
+		b, ok = proto.FileInfo(m.Class, s.smbEntry(f.e, f.pipe), rel)
 	case 2:
 		if f.pipe {
 			break
 		}
 		h := fnv.New32a()
-		salt.Mix(h)
+		s.salt().Mix(h)
 		h.Write([]byte(f.tree.host + f.tree.root[:1]))
 		root, _ := f.tree.v.Lookup(f.tree.root)
 		b, ok = proto.FSInfo(m.Class, proto.Volume{Serial: h.Sum32(), Created: root.MTime, Total: 31195135, Free: 9437184})

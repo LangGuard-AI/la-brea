@@ -22,7 +22,10 @@ import (
 // The world loads the base records from a persona; the core adds the session's changes and
 // identity (User, Cwd, Answers) before each run.
 type Host struct {
-	Hostname string            `yaml:"hostname" json:"hostname"`
+	Hostname string `yaml:"hostname" json:"hostname"`
+	// World is the label of the world inside the maze the host is in, "" for the persona's own company:
+	// every value the host derives comes from that world's seed, wherever the host is run.
+	World    string            `yaml:"-" json:"world,omitempty"`
 	Addr     string            `yaml:"addr" json:"addr"`
 	Prefix   int               `yaml:"prefix" json:"prefix"` // network prefix length of Addr
 	Iface    string            `yaml:"iface" json:"iface"`
@@ -307,14 +310,17 @@ const (
 
 func (h *Host) seed() uint64 {
 	f := fnv.New64a()
-	salt.Mix(f)
+	h.salt().Mix(f)
 	f.Write([]byte(h.Hostname))
 	return f.Sum64()
 }
 
+// salt is the seed of the host's world.
+func (h *Host) salt() salt.S { return salt.For(h.World) }
+
 func (h *Host) hash(s string) uint64 {
 	f := fnv.New64a()
-	salt.Mix(f)
+	h.salt().Mix(f)
 	f.Write([]byte(h.Hostname + "\x00" + s))
 	return f.Sum64()
 }
@@ -834,7 +840,7 @@ func IsNotExist(err error) bool { return err == enoent }
 func (h *Host) azure() bool { return strings.HasSuffix(h.Kernel, "-azure") }
 
 // chrony: the company's Azure fleet syncs time with chronyd from the Hyper-V PTP clock in place of timesyncd.
-func (h *Host) chrony() bool { return h.azure() && salt.Key("chrony")[0]%2 == 0 }
+func (h *Host) chrony() bool { return h.azure() && h.salt().Key("chrony")[0]%2 == 0 }
 
 // kernelBuild is uname -v for the host's kernel.
 func (h *Host) kernelBuild() string {

@@ -17,6 +17,8 @@ import (
 
 	"golang.org/x/crypto/ssh"
 
+	"labrea/internal/salt"
+
 	"labrea/internal/shell"
 )
 
@@ -65,9 +67,12 @@ func SSHKeyFile(path string) error {
 }
 
 // sshSigner is host's SSH host key: its own for every host, stable for the seed's life.
-func sshSigner(host string) (ssh.Signer, error) {
-	return ssh.NewSignerFromKey(shell.HostKey(host))
+func (s *Server) sshSigner(host string) (ssh.Signer, error) {
+	return ssh.NewSignerFromKey(shell.HostKey(s.P.world.ID, host))
 }
+
+// salt is the seed of the server's world.
+func (s *Server) salt() salt.S { return salt.For(s.P.world.ID) }
 
 // fwdTarget is a forwarding target as the session sees it from host: a reachable host's name and
 // whether it runs Windows; ok is false for anything the maze does not know.
@@ -160,7 +165,7 @@ func (s *Server) sshForward(nc ssh.NewChannel, a *Adversary, from string, remote
 			refuse("depth")
 			return
 		}
-		signer, err := sshSigner(host)
+		signer, err := s.sshSigner(host)
 		if err != nil {
 			refuse("refused")
 			return

@@ -59,13 +59,18 @@ func SetHostKeySeed(seed [32]byte) { hostKeys.once.Do(func() { hostKeys.seed = s
 
 // HostKey is a world host's ssh host key, the same wherever it is shown (the nested server, an
 // admin's known_hosts): from SetHostKeySeed's seed, else the deployment's, else one for this process.
-func HostKey(host string) ed25519.PrivateKey {
+// world is the host's (Host.World): a host of another company by the same name has its own key.
+func HostKey(world, host string) ed25519.PrivateKey {
 	hostKeys.once.Do(func() {
 		if hostKeys.seed = salt.Key("ssh host key"); !salt.Active() {
 			rand.Read(hostKeys.seed[:])
 		}
 	})
-	seed := sha256.Sum256(append(hostKeys.seed[:], strings.ToLower(host)...))
+	name := strings.ToLower(host)
+	if world != "" {
+		name = "world\x00" + world + "\x00" + name
+	}
+	seed := sha256.Sum256(append(hostKeys.seed[:], name...))
 	return ed25519.NewKeyFromSeed(seed[:])
 }
 
@@ -107,14 +112,14 @@ func edBlob(pub []byte) []byte {
 
 // HostKeyLine is host's known_hosts line: hashed with salt (20 bytes) as HashKnownHosts writes
 // it, or the name in clear if salt is nil.
-func HostKeyLine(host string, salt []byte) string {
+func HostKeyLine(world, host string, salt []byte) string {
 	name := strings.ToLower(host)
 	if len(salt) > 0 {
 		m := hmac.New(sha1.New, salt)
 		m.Write([]byte(name))
 		name = "|1|" + base64.StdEncoding.EncodeToString(salt) + "|" + base64.StdEncoding.EncodeToString(m.Sum(nil))
 	}
-	return name + " ssh-ed25519 " + base64.StdEncoding.EncodeToString(edBlob(HostKey(host).Public().(ed25519.PublicKey))) + "\n"
+	return name + " ssh-ed25519 " + base64.StdEncoding.EncodeToString(edBlob(HostKey(world, host).Public().(ed25519.PublicKey))) + "\n"
 }
 
 // keyRef is a key file's place in a host's files before its secret is known: ${sshkey:comment:secret}

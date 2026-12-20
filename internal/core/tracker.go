@@ -95,6 +95,7 @@ type Tracker struct {
 	ipCalls, ipTokens   map[string]int
 
 	Cluster *k8s.Cluster // shapes service-account tokens as its pods and kubeconfigs hold them; nil: none
+	salt    salt.S       // the world's seed: each account's password habit
 	LureKey []byte       // $LABREA_LURE_KEY: lure kits' credentials are derived from it; nil: lures off
 	Lures   []string     // the lure kits whose credentials log in (-lures)
 	IOC     *IOCs        // the threat intelligence feed's store; nil (self-tests, replays): nothing recorded
@@ -747,8 +748,8 @@ func randToken(n int) string { return randFrom(tokAlpha, n) }
 // per call, about 20 bits or more in every style, so none is sprayable, and mint keeps each unique.
 // shortcut: siblings differ by chance only (about 1 in 10 pairs share a style), pick per host if
 // one file's credentials still read as one template.
-func randPassword(realm, user string) string {
-	k := salt.Key("pw-style\x00" + realm + "\x00" + user)
+func randPassword(seed salt.S, realm, user string) string {
+	k := seed.Key("pw-style\x00" + realm + "\x00" + user)
 	pick := func(i int, opts ...string) string { return opts[int(k[i])%len(opts)] } // the account's fixed choices
 	size := func(i int, opts ...int) int { return opts[int(k[i])%len(opts)] }
 	word := func() string { return pwWords[randInt(len(pwWords))] }
@@ -899,7 +900,7 @@ func pwgen(n int) string {
 // secretFor shapes an issued secret like the real thing for its realm, so a bot's credential
 // regexes pick it up: service-account tokens as the cluster signs them, AWS key pairs, Azure keys
 // and client secrets, ASP.NET machine keys; a password otherwise.
-func secretFor(cl *k8s.Cluster, realm, user string) string {
+func secretFor(cl *k8s.Cluster, seed salt.S, realm, user string) string {
 	switch realm {
 	case "k8s":
 		if rest, ok := strings.CutPrefix(user, "system:serviceaccount:"); ok {
@@ -923,7 +924,7 @@ func secretFor(cl *k8s.Cluster, realm, user string) string {
 		}
 		return randFrom("0123456789ABCDEF", 128)
 	}
-	return randPassword(realm, user)
+	return randPassword(seed, realm, user)
 }
 
 // mint makes a secret for k (realm\x00user) that no session holds yet, so a use of it names one
@@ -931,7 +932,7 @@ func secretFor(cl *k8s.Cluster, realm, user string) string {
 func (t *Tracker) mint(k string) string {
 	realm, user, _ := strings.Cut(k, "\x00")
 	for {
-		if s := secretFor(t.Cluster, realm, user); !t.byUser[k][s] {
+		if s := secretFor(t.Cluster, t.salt, realm, user); !t.byUser[k][s] {
 			return s
 		}
 	}

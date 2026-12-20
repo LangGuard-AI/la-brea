@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"hash/fnv"
 	"io"
-	"labrea/internal/salt"
 	"net"
 	"slices"
 	"strconv"
@@ -551,14 +550,14 @@ func (s *Server) ldapDir(st *ldapState) []*ldapEntry {
 	sid := func(rid int) []byte { return rawSID(fmt.Sprintf("%s-%d", d.SID, rid)) }
 	ft := func(key string, days int) string { // a FILETIME a stable number of days ago
 		h := fnv.New32a()
-		salt.Mix(h)
+		s.salt().Mix(h)
 		h.Write([]byte(key))
 		t := time.Now().Add(-time.Duration(int(h.Sum32()%uint32(days))+1) * 24 * time.Hour)
 		return strconv.FormatInt(t.UnixNano()/100+116444736000000000, 10)
 	}
 	created := func(key string) string {
 		h := fnv.New32a()
-		salt.Mix(h)
+		s.salt().Mix(h)
 		h.Write([]byte(key))
 		return time.Date(2021, 3, 1, 9, 0, 0, 0, time.UTC).Add(time.Duration(h.Sum32()%(900*24)) * time.Hour).Format("20060102150405.0Z")
 	}
@@ -674,7 +673,7 @@ func (s *Server) ldapDir(st *ldapState) []*ldapEntry {
 		rid := 1000 + i
 		if w.MazeHost(c) != nil { // generated: a stable RID clear of the persona's and the maze admins' (20000-69999)
 			h := fnv.New32a()
-			salt.Mix(h)
+			s.salt().Mix(h)
 			h.Write([]byte(name))
 			rid = 70000 + int(h.Sum32()%20000)
 		}

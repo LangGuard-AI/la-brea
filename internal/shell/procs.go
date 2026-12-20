@@ -42,7 +42,7 @@ var vmwThreads = []string{"mpt_poll_0", "+1", "mpt/0", "+1", "scsi_eh_2", "scsi_
 	"jbd2/dm-0-8", "ext4-rsv-conver", "+30", "kaluad", "kmpath_rdacd", "kmpathd", "kmpath_handlerd"}
 
 // stockServices are the image's daemons by boot pid, before the per-machine offset; 0 pid: not on this kind of host.
-func stockServices(azure, chrony bool) []Proc {
+func stockServices(s salt.S, azure, chrony bool) []Proc {
 	az, vm, ch, ts := 0, 1, 0, 1
 	if azure {
 		az, vm = 1, 0
@@ -67,7 +67,7 @@ func stockServices(azure, chrony bool) []Proc {
 		{735, 1, "root", "/usr/bin/python3 /usr/share/unattended-upgrades/unattended-upgrade-shutdown --wait-for-signal"},
 		{744, 1, "root", "sshd: /usr/sbin/sshd -D [listener] 0 of 10-100 startups"},
 		// the daemon's extension handler, at the agent version the fleet auto-updated to
-		{1034 * az, 712, "root", "python3 -u bin/WALinuxAgent-" + []string{"2.10.0.8", "2.11.1.4", "2.11.1.12"}[salt.Key("waagent")[0]%3] + "-py3.8.egg -run-exthandlers"},
+		{1034 * az, 712, "root", "python3 -u bin/WALinuxAgent-" + []string{"2.10.0.8", "2.11.1.4", "2.11.1.12"}[s.Key("waagent")[0]%3] + "-py3.8.egg -run-exthandlers"},
 	}
 	out := ps[:0]
 	for _, p := range ps {

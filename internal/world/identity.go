@@ -13,8 +13,6 @@ import (
 	"strings"
 	"time"
 	"unicode"
-
-	"labrea/internal/salt"
 )
 
 // Identity names what makes a persona one company, so each deployment can be a different one: with
@@ -133,11 +131,12 @@ func Reserved(domain string) bool {
 	return slices.ContainsFunc(reserved, func(r string) bool { return d == r || strings.HasSuffix(d, "."+r) })
 }
 
-func (id *Identity) Rewriter(worldText []byte) (func([]byte) []byte, *Generated, error) {
-	if id == nil || !salt.Active() {
+func (id *Identity) Rewriter(worldText []byte, o Opts) (func([]byte) []byte, *Generated, error) {
+	s := o.Salt()
+	if id == nil || !s.Active() {
 		return nil, nil, nil
 	}
-	key := salt.Key("identity")
+	key := s.Key("identity")
 	rng := mrand.New(mrand.NewChaCha8(key))
 	g := &Generated{Partners: map[string]string{}, People: map[string]string{}, Nets: map[string]string{}}
 	type sub struct {
@@ -146,7 +145,7 @@ func (id *Identity) Rewriter(worldText []byte) (func([]byte) []byte, *Generated,
 	}
 	var subs []sub
 	// renamed servers first: their old names hold the initials the brand rule rewrites
-	hosts, err := ownHostNames(worldText)
+	hosts, err := ownHostNames(worldText, s)
 	if err != nil {
 		return nil, nil, fmt.Errorf("host_names: %w", err)
 	}
@@ -165,9 +164,9 @@ func (id *Identity) Rewriter(worldText []byte) (func([]byte) []byte, *Generated,
 		}
 	}
 	used := map[string]bool{}
-	tld := strings.ToLower(strings.Trim(PublicTLD, "."))
+	tld := strings.ToLower(strings.Trim(o.TLD, "."))
 	if tld == "" && len(id.TLDs) > 0 {
-		k := salt.Key("identity tld")
+		k := s.Key("identity tld")
 		tld, g.TLDChosen = strings.ToLower(id.TLDs[binary.BigEndian.Uint64(k[:])%uint64(len(id.TLDs))]), true
 	}
 	if Reserved("x." + tld) {
@@ -350,9 +349,9 @@ func (id *Identity) Rewriter(worldText []byte) (func([]byte) []byte, *Generated,
 	if ad := reADDomain.FindSubmatch(worldText); ad != nil {
 		g.AD = strings.ToLower(string(rw(ad[1])))
 	}
-	if z := zoneName(DNSZone, g.Domain); z != "" && z != g.AD {
+	if z := zoneName(o.DNSZone, g.Domain); z != "" && z != g.AD {
 		if g.Domain == "" || g.AD == "" || !strings.HasSuffix(z, "."+g.Domain) || !reZone.MatchString(z) {
-			return nil, nil, fmt.Errorf("-dns-zone %s: must be a subdomain of the company's domain %s (e.g. corp.%s, or just corp): a parent of your own would show whose tarpit this is to anyone who looks it up", DNSZone, g.Domain, g.Domain)
+			return nil, nil, fmt.Errorf("-dns-zone %s: must be a subdomain of the company's domain %s (e.g. corp.%s, or just corp): a parent of your own would show whose tarpit this is to anyone who looks it up", o.DNSZone, g.Domain, g.Domain)
 		}
 		dn := func(d string) string { return "DC=" + strings.ReplaceAll(d, ".", ",DC=") }
 		old, oldDN, to, toDN := regexp.MustCompile(`(?i)\b`+regexp.QuoteMeta(g.AD)+`\b`), regexp.MustCompile(`(?i)\b`+regexp.QuoteMeta(dn(g.AD))+`\b`), z, dn(z)
@@ -479,12 +478,13 @@ var showEscapes = strings.NewReplacer("\x01n\x01", `\n`, "\x01r\x01", `\r`, "\x0
 // a deployment does not show the persona's own numbers. Each host's processes shift together,
 // keeping parents, sockets and pid files in step.
 func (w *World) jitter() {
-	if !salt.Active() {
+	s := w.salt()
+	if !s.Active() {
 		return
 	}
 	for _, h := range w.WinHosts {
-		k := salt.Key("jitter\x00" + strings.ToLower(h.Hostname))
-		d := 4 * salt.Offset(h.Hostname, 256) // with the base processes (winshell.Fill), so they keep their order
+		k := s.Key("jitter\x00" + strings.ToLower(h.Hostname))
+		d := 4 * s.Offset(h.Hostname, 256) // with the base processes (winshell.Fill), so they keep their order
 		for i := range h.Procs {
 			h.Procs[i].PID += d
 			if m := h.Procs[i].MemK; m > 0 {
@@ -499,7 +499,7 @@ func (w *World) jitter() {
 		h.UptimeD += int(k[30] % 30)
 	}
 	for _, h := range w.Hosts {
-		d := salt.Offset(h.Hostname, 400) // as the base processes (shell.Fill)
+		d := s.Offset(h.Hostname, 400) // as the base processes (shell.Fill)
 		own := map[int]int{}
 		for _, p := range h.Procs {
 			own[p.PID] = p.PID + d

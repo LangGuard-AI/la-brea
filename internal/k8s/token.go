@@ -47,7 +47,7 @@ func (c *Cluster) Token(ns, sa string) string {
 			k["pod"] = obj{"name": p.Name, "uid": uid("pod/" + ns + "/" + p.Name)}
 			k["warnafter"] = iat.Unix() + 3607
 		} else {
-			kk := salt.Key("k3s-kubeconfig-token")
+			kk := salt.For(c.World).Key("k3s-kubeconfig-token")
 			d := time.Duration([]int{8760, 8760, 17520, 43800, 87600}[kk[3]%5]) * time.Hour
 			iat = c.tokenMade(ns, sa)
 			for iat.Add(d).Before(now) { // made again each time it ran out
@@ -63,7 +63,7 @@ func (c *Cluster) Token(ns, sa string) string {
 		claims["iat"], claims["nbf"], claims["exp"] = iat.Unix(), iat.Unix(), exp.Unix()
 	}
 	enc := base64.RawURLEncoding.EncodeToString
-	key := salt.Key("k3s-service-key")
+	key := salt.For(c.World).Key("k3s-service-key")
 	kid := sha256.Sum256(key[:]) // one signing key per cluster
 	head, _ := json.Marshal(obj{"alg": "RS256", "kid": enc(kid[:])})
 	body, _ := json.Marshal(claims) // maps marshal sorted, as the API server's merged claims do
@@ -77,7 +77,7 @@ func (c *Cluster) Token(ns, sa string) string {
 // tokenSecret names the Secret holding service account ns/sa's kubeconfig token when this
 // deployment's admin made one, or "": they used kubectl create token, or a pod runs as the account.
 func (c *Cluster) tokenSecret(ns, sa string) string {
-	k := salt.Key("k3s-kubeconfig-token")
+	k := salt.For(c.World).Key("k3s-kubeconfig-token")
 	if k[0]%2 == 1 || c.saPod(ns, sa) != nil {
 		return ""
 	}
@@ -86,7 +86,7 @@ func (c *Cluster) tokenSecret(ns, sa string) string {
 
 // tokenMade is when the admin first made ns/sa's kubeconfig token: some weeks after the cluster.
 func (c *Cluster) tokenMade(ns, sa string) time.Time {
-	k := salt.Key("k3s-kubeconfig-token")
+	k := salt.For(c.World).Key("k3s-kubeconfig-token")
 	return created(c.Created, "token/"+ns+"/"+sa).AddDate(0, 0, 3+int(k[2])%120)
 }
 

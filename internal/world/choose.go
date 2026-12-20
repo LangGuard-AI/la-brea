@@ -39,11 +39,12 @@ import (
 type Choices struct {
 	table map[string][]string
 	base  *template.Template
+	salt  salt.S
 }
 
-// LoadChoices reads a persona folder's choices*.yaml files and layouts/.
-func LoadChoices(dir string) (*Choices, error) {
-	c := &Choices{table: map[string][]string{}}
+// LoadChoices reads a persona folder's choices*.yaml files and layouts/, for the world o loads.
+func LoadChoices(dir string, o Opts) (*Choices, error) {
+	c := &Choices{table: map[string][]string{}, salt: o.Salt()}
 	files, _ := filepath.Glob(filepath.Join(dir, "choices*.yaml"))
 	for _, f := range files {
 		b, err := os.ReadFile(f)
@@ -71,13 +72,13 @@ func LoadChoices(dir string) (*Choices, error) {
 		},
 		"pick":        func(name string, v ...string) string { return v[c.index(name, len(v))] },
 		"num":         func(name string, lo, hi int) int { return lo + c.index(name, hi-lo+1) },
-		"rnd":         rnd,
-		"viewstate":   viewstate,
-		"evalidation": evalidation,
+		"rnd":         func(name, alphabet string, n int) string { return rnd(c.salt, name, alphabet, n) },
+		"viewstate":   func(name, state string) (string, error) { return viewstate(c.salt, name, state) },
+		"evalidation": func(name string, n int) string { return evalidation(c.salt, name, n) },
 		"fields":      strings.Fields,
 		"habits":      habits,
-		"phone":       func() string { return Phone },
-		"telhref":     telHref,
+		"phone":       func() string { return o.Phone },
+		"telhref":     func() string { return telHref(o.Phone) },
 	})
 	layouts, _ := filepath.Glob(filepath.Join(dir, "layouts", "*"))
 	for _, f := range layouts {
@@ -93,10 +94,10 @@ func LoadChoices(dir string) (*Choices, error) {
 }
 
 func (c *Choices) index(name string, n int) int {
-	if !salt.Active() || n <= 1 {
+	if !c.salt.Active() || n <= 1 {
 		return 0
 	}
-	k := salt.Key("choice\x00" + name)
+	k := c.salt.Key("choice\x00" + name)
 	return int(binary.BigEndian.Uint64(k[:]) % uint64(n))
 }
 
@@ -161,17 +162,17 @@ func habits(v ...string) string {
 	return "\x00=" + strings.Join(v, "\x01") + "\x00"
 }
 
-func rng(purpose string) *mrand.Rand { return mrand.New(mrand.NewChaCha8(salt.Key(purpose))) }
+func rng(s salt.S, purpose string) *mrand.Rand { return mrand.New(mrand.NewChaCha8(s.Key(purpose))) }
 
 var alphabets = map[string]string{"digit": "0123456789", "hex": "0123456789abcdef", "HEX": "0123456789ABCDEF",
 	"upper": "ABCDEFGHIJKLMNOPQRSTUVWXYZ", "lower": "abcdefghijklmnopqrstuvwxyz", "alnum": "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789"}
 
 // rnd is n characters for name; seeded or not it is random-looking, and stable.
-func rnd(name, alphabet string, n int) string {
+func rnd(s salt.S, name, alphabet string, n int) string {
 	if a, ok := alphabets[alphabet]; ok {
 		alphabet = a
 	}
-	r, b := rng("rnd\x00"+name), make([]byte, n)
+	r, b := rng(s, "rnd\x00"+name), make([]byte, n)
 	for i := range b {
 		b[i] = alphabet[r.IntN(len(alphabet))]
 	}
@@ -181,8 +182,8 @@ func rnd(name, alphabet string, n int) string {
 // viewstate is ObjectStateFormatter's output for a page with no other state than given: the version
 // marker, Pair(Pair(page hash, ...state), ...) and an HMACSHA256 of it under this deployment's machine
 // key. The same page has the same hash and MAC on every request, as on a real server.
-func viewstate(name, state string) (string, error) {
-	r := rng("viewstate\x00" + name)
+func viewstate(s salt.S, name, state string) (string, error) {
+	r := rng(s, "viewstate\x00"+name)
 	h := strconv.Itoa(int(int32(r.Uint32())))
 	if state == "" {
 		state = "ZGQ=" // "dd": no child state, no control state
@@ -197,8 +198,8 @@ func viewstate(name, state string) (string, error) {
 
 // evalidation is an __EVENTVALIDATION for n entries (the page and its postback controls).
 // shortcut: entry bytes are random, not the real per-control hashes; fine until someone decodes them against a page.
-func evalidation(name string, n int) string {
-	r := rng("evalidation\x00" + name)
+func evalidation(s salt.S, name string, n int) string {
+	r := rng(s, "evalidation\x00"+name)
 	b := append([]byte{0xff, 0x01, 0x1d, 0x00, byte(n)}, macBytes(r, 8*n+32)...)
 	return base64.StdEncoding.EncodeToString(b)
 }
@@ -215,13 +216,13 @@ func macBytes(r *mrand.Rand, n int) []byte {
 
 // telHref turns the operator's number as written ("020 7123 4567") into its tel: form (+442071234567).
 // shortcut: a leading 0 is read as a UK trunk prefix, pass -phone in +CC form for other countries.
-func telHref() string {
+func telHref(phone string) string {
 	d := strings.Map(func(r rune) rune {
 		if r >= '0' && r <= '9' || r == '+' {
 			return r
 		}
 		return -1
-	}, Phone)
+	}, phone)
 	if strings.HasPrefix(d, "0") && !strings.HasPrefix(d, "00") {
 		return "+44" + d[1:]
 	}

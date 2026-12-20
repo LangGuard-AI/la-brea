@@ -129,7 +129,7 @@ func (t *Tenant) Zones() []*dnsz.Zone {
 		z.RRs = append(z.RRs, dnsz.RR{Name: strings.ToLower(v.Name) + ".vault.azure.net", Type: dnsz.CNAME, TTL: 60, Data: vaultTarget})
 	}
 	for _, s := range t.Storage {
-		z, stamp := byName["blob.core.windows.net"], storageStamps[hash("stamp "+strings.ToLower(s.Name))%uint64(len(storageStamps))]
+		z, stamp := byName["blob.core.windows.net"], storageStamps[t.hash("stamp "+strings.ToLower(s.Name))%uint64(len(storageStamps))]
 		z.RRs = append(z.RRs, dnsz.RR{Name: strings.ToLower(s.Name) + ".blob.core.windows.net", Type: dnsz.CNAME, TTL: 60, Data: "blob." + stamp + ".store.core.windows.net"})
 	}
 	return out

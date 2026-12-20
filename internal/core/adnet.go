@@ -17,7 +17,6 @@ import (
 	"fmt"
 	"hash/fnv"
 	"io"
-	"labrea/internal/salt"
 	"maps"
 	"math/big"
 	mrand "math/rand/v2"
@@ -337,12 +336,12 @@ func (s *Server) smbConn(c net.Conn) {
 	st := &smbState{a: a, ip: ip, srv: &proto.SMBServer{Started: time.Now().Add(-time.Duration(h.UptimeD) * 24 * time.Hour)},
 		trees: map[uint32]*smbTree{}, files: map[[16]byte]*smbFile{}}
 	g := fnv.New128a()
-	salt.Mix(g)
+	s.salt().Mix(g)
 	g.Write([]byte(h.Hostname))
 	if fc, ok := c.(*fwdConn); ok { // reached through an SSH forward: the server is that host
 		st.fwd = fc.host
 		g.Reset()
-		salt.Mix(g)
+		s.salt().Mix(g)
 		g.Write([]byte(strings.ToUpper(fc.host)))
 	}
 	copy(st.srv.GUID[:], g.Sum(nil))

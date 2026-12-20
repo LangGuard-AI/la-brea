@@ -46,9 +46,33 @@ type World struct {
 	HostNames HostNames        `yaml:"host_names"` // themed server names (themes.go)
 	DNSConf   DNSConf          `yaml:"dns"`
 	Bulk      []BulkFile       `yaml:"bulk"` // generated exports (bulk.go)
+	// ID is the world's: "" for the persona's own company, else the label of a world inside the
+	// maze, whose seed every value the world derives comes from.
+	ID        string `yaml:"-"`
+	hostsFile string
 	maze      *maze
 	dns       dnsReg
 }
+
+// Opts are what makes one load of a persona one world. The root world's come from the operator's
+// flags (RootOpts); a child world's follow from its parent (core/worlds.go).
+type Opts struct {
+	ID        string // "" for the root world
+	TLD       string // what the company's domain ends in; "" takes one of the persona's TLDs
+	DNSZone   string // the AD domain in place of the persona's (labrea -dns-zone)
+	Phone     string // the number the site shows; "" shows none
+	HostsFile string // the registry of generated hosts given away (DNSHostsFile); "" keeps it in memory
+}
+
+// Salt is the world's seed.
+func (o Opts) Salt() salt.S { return salt.For(o.ID) }
+
+// RootOpts are the persona's own company's, from the operator's flags.
+func RootOpts() Opts {
+	return Opts{TLD: PublicTLD, DNSZone: DNSZone, Phone: Phone, HostsFile: DNSHostsFile}
+}
+
+func (w *World) salt() salt.S { return salt.For(w.ID) }
 
 // WebHost is the public web server: which Windows host it is and where uploads land.
 type WebHost struct {
@@ -88,7 +112,7 @@ func Load(path string) (*World, error) {
 	if err != nil {
 		return nil, err
 	}
-	c, err := LoadChoices(filepath.Dir(path))
+	c, err := LoadChoices(filepath.Dir(path), RootOpts())
 	if err == nil {
 		b, err = c.Expand(path, b)
 	}
@@ -100,7 +124,7 @@ func Load(path string) (*World, error) {
 
 // Parse reads a world file's text; path names it in errors. extra are maze roles the enabled plug-ins add.
 func Parse(path string, b []byte, extra ...MazeRole) (*World, error) {
-	return ParseWith(path, b, Plugged{Roles: extra})
+	return ParseWith(path, b, Plugged{Roles: extra, Opts: RootOpts()})
 }
 
 // Plugged is what enabled plug-ins add to the world: named Linux hosts, text added to world hosts'
@@ -114,6 +138,7 @@ type Plugged struct {
 	// group memberships (group -> existing accounts) to active_directory.
 	Records map[string]string
 	AD      PluggedAD
+	Opts    Opts // the world this load is
 }
 
 // PluggedAD is what a plug-in adds to the domain.
@@ -131,7 +156,7 @@ func ParseWith(path string, b []byte, add Plugged) (*World, error) {
 	extra := add.Roles
 	dec := yaml.NewDecoder(bytes.NewReader(b))
 	dec.KnownFields(true)
-	w := &World{}
+	w := &World{ID: add.Opts.ID, hostsFile: add.Opts.HostsFile}
 	if err := dec.Decode(w); err != nil {
 		return nil, fmt.Errorf("%s: %w", path, err)
 	}
@@ -196,6 +221,18 @@ func ParseWith(path string, b []byte, add Plugged) (*World, error) {
 		for p, d := range add.Crumbs[name] {
 			files[p] += d
 		}
+	}
+	for _, h := range w.Hosts { // every value a host derives is its world's
+		h.World = w.ID
+	}
+	for _, h := range w.WinHosts {
+		h.World = w.ID
+	}
+	if w.Cluster != nil {
+		w.Cluster.World = w.ID
+	}
+	if w.Tenant != nil {
+		w.Tenant.World = w.ID
 	}
 	w.jitter()
 	podHosts := map[string]bool{}
@@ -403,7 +440,7 @@ var last = []string{"Ashby", "Eze", "Sorensen", "Brennan", "Castell", "Moreau", 
 // Ofcom range reserved for drama (07700 900000-900999), emails the persona domain.
 func (w *World) generate(t *Table) {
 	h := fnv.New64a()
-	salt.Mix(h)
+	w.salt().Mix(h)
 	h.Write([]byte(t.Name))
 	rng := rand.New(rand.NewSource(w.Seed ^ int64(h.Sum64())))
 	start := len(t.Rows)

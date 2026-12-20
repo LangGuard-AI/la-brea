@@ -29,7 +29,7 @@ func (s *Server) ServeSSH(ln net.Listener, host string) error {
 	if s.P.world.Host(host) == nil && s.P.world.MazeLinux(host) == nil {
 		return fmt.Errorf("ssh: no Linux host %q in the world", host)
 	}
-	signer, err := sshSigner(host)
+	signer, err := s.sshSigner(host)
 	if err != nil {
 		return err
 	}
@@ -579,7 +579,7 @@ func (s *Server) sshHop(ch ssh.Channel, in *bufio.Reader, a *Adversary, from, fr
 	a = s.T.Root(a)
 	home := sshHome(v, fromUser)
 	if strict && !shell.KnownHost(v.Files[home+"/.ssh/known_hosts"], key, dest, r.Addr) {
-		signer, _ := sshSigner(key) // the key the nested server shows, so a later ssh -J sees the same one
+		signer, _ := s.sshSigner(key) // the key the nested server shows, so a later ssh -J sees the same one
 		fmt.Fprintf(ch, "The authenticity of host '%s (%s)' can't be established.\r\nED25519 key fingerprint is %s.\r\nThis key is not known by any other names\r\nAre you sure you want to continue connecting (yes/no/[fingerprint])? ",
 			dest, r.Addr, ssh.FingerprintSHA256(signer.PublicKey()))
 		for {
@@ -598,7 +598,7 @@ func (s *Server) sshHop(ch ssh.Channel, in *bufio.Reader, a *Adversary, from, fr
 	}
 	if kh := home + "/.ssh/known_hosts"; !strict || !shell.KnownHost(v.Files[kh], key, dest, r.Addr) {
 		fmt.Fprintf(ch, "Warning: Permanently added '%s' (ED25519) to the list of known hosts.\r\n", dest)
-		signer, _ := sshSigner(key)
+		signer, _ := s.sshSigner(key)
 		line := key + " " + strings.TrimSpace(string(ssh.MarshalAuthorizedKey(signer.PublicKey()))) + "\n"
 		a.Overlay.PutFiles(v.Hostname, map[string]shell.Change{kh: {Data: v.Files[kh] + line, Meta: "0644 " + fromUser + " " + fromUser, Mtime: time.Now().Unix()}})
 	}

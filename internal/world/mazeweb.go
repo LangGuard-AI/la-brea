@@ -15,7 +15,7 @@ func (w *World) MazeSite(host string) (MazeSite, bool) {
 		return MazeSite{}, false
 	}
 	name := strings.ToLower(strings.Split(host, ".")[0])
-	x := mazeHash(name, "site")
+	x := w.mazeHash(name, "site")
 	tools := []MazeSite{{"Network check", "ping.aspx", "", "ping -n 1 "}, {"DNS lookup", "lookup.aspx", "", "nslookup "}}
 	s := tools[x%2]
 	s.Path = []string{"/tools/", "/it/", "/support/", "/ops/diag/"}[x>>4%4] + s.Path

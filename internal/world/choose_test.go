@@ -17,7 +17,7 @@ func TestChoices(t *testing.T) {
 	os.WriteFile(filepath.Join(dir, "choices.yaml"), []byte("hero: [First, Second, Third, Fourth, Fifth, Sixth]\nindent: [\"    \", \"\\t\"]\ncss_compact: [no, yes]\n"), 0o644)
 	os.WriteFile(filepath.Join(dir, "layouts", "site.html"), []byte(`{%define "site"%}<body>
     <h1>{%c "hero"%}</h1>{%template "content" .%}</body>{%end%}`), 0o644)
-	c, err := LoadChoices(dir)
+	c, err := LoadChoices(dir, RootOpts())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -59,12 +59,12 @@ func TestChoices(t *testing.T) {
 	if len(seen) < 2 {
 		t.Error("seeds did not change the choice")
 	}
-	vs, err := viewstate("login", "")
+	vs, err := viewstate(salt.For(""), "login", "")
 	b, _ := base64.StdEncoding.DecodeString(vs)
 	if err != nil || !strings.HasPrefix(vs, "/wEPDwU") || !bytes.Contains(b, []byte("dd")) || len(b) < 40 {
 		t.Errorf("viewstate %q %v", vs, err)
 	}
-	if ev := evalidation("login", 4); !strings.HasPrefix(ev, "/wEdAA") {
+	if ev := evalidation(salt.For(""), "login", 4); !strings.HasPrefix(ev, "/wEdAA") {
 		t.Errorf("eventvalidation %q", ev)
 	}
 }
