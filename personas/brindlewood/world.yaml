@@ -2244,12 +2244,13 @@ active_directory:
 
 # Big generated exports (internal/bulk): tens of thousands of invented rows, made from the seed and
 # never stored. Placed by role: "db" is db.host, "share:<name>" the Windows host with that share.
-# A file's name and time come from one pick, so they agree in every deployment.
+# A file's name and time come from one pick, so they agree in every deployment; the name's date is
+# written with dashes so the date shift moves it with the time.
 bulk:
   # The customer portal's own identity store (not bwpay), pulled for an SSO migration dry run.
   - name: portal_users
     host: db
-    path: /var/backups/bwpay/portal_users_{% pick "bulk_f1_day" "20261124" "20261125" "20261126" %}.csv
+    path: /var/backups/bwpay/portal_users_{% pick "bulk_f1_day" "2026-11-24" "2026-11-25" "2026-11-26" %}.csv
     time: "{% pick "bulk_f1_day" "2026-11-24 17:42" "2026-11-25 09:13" "2026-11-26 16:05" %}"
     meta: "0640 postgres postgres"
     rows: {% num "bulk_f1_rows" 21000 22000 %}
@@ -2300,7 +2301,7 @@ bulk:
   # tokens, last four and expiry, never a card number.
   - name: card_tokens
     host: share:Finance$
-    path: Recon\card_tokens_{% pick "bulk_f5_day" "20261130" "20261201" "20261202" %}.csv
+    path: Recon\card_tokens_{% pick "bulk_f5_day" "2026-11-30" "2026-12-01" "2026-12-02" %}.csv
     time: "{% pick "bulk_f5_day" "2026-11-30 18:20" "2026-12-01 08:47" "2026-12-02 11:31" %}"
     rows: {% num "bulk_f5_rows" 14000 16000 %}
     crlf: true

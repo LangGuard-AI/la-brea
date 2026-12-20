@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net"
 	"net/http/httptest"
+	"regexp"
 	"strings"
 	"sync"
 	"testing"
@@ -24,16 +25,20 @@ func TestBulkSMBMatchesShell(t *testing.T) {
 	s := load(t)
 	s.NoDelay = true
 	a, _ := s.T.Resolve(nil, "fp|192.0.2.91")
-	var host, file, rel string
+	var host, file, rel, when string
 	var spec bulk.Spec
 	for _, h := range s.P.world.WinHosts {
 		for p, sp := range h.Bulk {
-			host, file, spec = h.Hostname, p, sp
+			host, file, spec, when = h.Hostname, p, sp, h.Times[p]
 			rel = strings.TrimPrefix(p, h.Shares["Finance$"]+`\`)
 		}
 	}
 	if rel == file {
 		t.Fatal("no export on the Finance$ share")
+	}
+	// the date shift under a seed moves the name's date with the file's time
+	if d := regexp.MustCompile(`\d{4}-\d\d-\d\d`).FindString(rel); d == "" || !strings.HasPrefix(when, d) {
+		t.Fatalf("%s written %s", rel, when)
 	}
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {

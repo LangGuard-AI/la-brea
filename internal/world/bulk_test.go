@@ -15,8 +15,8 @@ import (
 // name and a time that agree, inside the size cap.
 func TestBulkPlaced(t *testing.T) {
 	defer salt.Set(nil)
-	f1 := regexp.MustCompile(`^/var/backups/bwpay/portal_users_(2026)(11)(2[456])\.csv$`)
-	f5 := regexp.MustCompile(`^E:\\Finance\\Recon\\card_tokens_(2026)(1[12])(\d\d)\.csv$`)
+	f1 := regexp.MustCompile(`^/var/backups/bwpay/portal_users_(2026)-(11)-(2[456])\.csv$`)
+	f5 := regexp.MustCompile(`^E:\\Finance\\Recon\\card_tokens_(2026)-(1[12])-(\d\d)\.csv$`)
 	for i := range 3 {
 		salt.Set([]byte(fmt.Sprintf("bulk-placed-%02d-0123456789", i)))
 		w, err := Load("../../personas/brindlewood/world.yaml")
