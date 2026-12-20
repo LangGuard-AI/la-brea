@@ -404,6 +404,15 @@ their target put your sensor in the feed.
 - **OpenCTI.** Data, Ingestion, TAXII feeds: URL `http://<admin address>:9090/taxii2/feed/`, version
   2.1, the collection ID from the start-up log, and authentication Bearer with the token (or Basic,
   with any user and the token as password). OpenCTI resumes with `X-TAXII-Date-Added-Last`.
+- **Push to your own collection.** `-feed-push-url https://<host>/<api-root>/collections/<id>/`
+  sends the feed to a TAXII 2.1 collection you can write to. It checks the API root and that the
+  collection says `can_write`, then posts new and changed objects every minute, in envelopes under
+  the server's `max_content_length`. The credentials come from `LABREA_FEED_PUSH_TOKEN` (Bearer) or
+  `LABREA_FEED_PUSH_USER` and `LABREA_FEED_PUSH_PASSWORD` (Basic), never the URL. What it sent is
+  kept in `iocs.json`, so a restart sends only what changed. A failed push is tried again with a
+  backoff up to 30 minutes, and the status page shows the push's health. Objects the server refuses
+  are logged and tried again when they change or at the next start. Plain `http://` works only to a
+  loopback address. Allow the collection's host in the egress firewall, as for `-export-url`.
 - **MISP** has no TAXII 2.1 poller of its own. Post the bundle to its STIX 2 import on a timer:
   `curl -sf -H "Authorization: Bearer $LABREA_FEED_TOKEN" http://<admin address>:9090/stix/bundle.json |
   curl -sf -H "Authorization: $MISP_KEY" -H "Content-Type: application/json" --data-binary @-
@@ -580,7 +589,8 @@ What `compose.yaml` sets up:
   processes, 1 GB of memory. `net.ipv4.ip_unprivileged_port_start=0` lets the non-root user bind low
   ports. The parser sandbox works under Docker's default seccomp profile.
 - **Secrets.** `LABREA_MODEL_KEY`, `LABREA_EXPORT_TOKEN`, `LABREA_WEBHOOK_TOKEN`,
-  `LABREA_WEBHOOK_SECRET`, `LABREA_ADMIN_TOKEN`, `LABREA_FEED_TOKEN` and `LABREA_LURE_KEY` pass through from your
+  `LABREA_WEBHOOK_SECRET`, `LABREA_ADMIN_TOKEN`, `LABREA_FEED_TOKEN`, `LABREA_FEED_PUSH_TOKEN`,
+  `LABREA_FEED_PUSH_USER`, `LABREA_FEED_PUSH_PASSWORD` and `LABREA_LURE_KEY` pass through from your
   environment. `LABREA_DOMAIN_TLD` and `LABREA_DNS_ZONE` do too.
 - **Egress.** Docker forwards container traffic past the host's `deploy/nftables.conf`.
   `deploy/docker-egress.sh` drops new outbound connections from the compose network (fixed at
@@ -766,6 +776,7 @@ All flags, from `labrea -h`:
 | | `-feed-ignore LIST` | Never report these: addresses, CIDRs (your own scanners) and domain suffixes |
 | | `-feed-tlp TLP` | `white` (default; `clear` is the same), `green`, `amber`, `amber+strict` or `red` |
 | | `-feed-export FILE` | Write the feed as one STIX 2.1 bundle from the store beside `-seed-file`, and exit |
+| | `-feed-push-url URL` | Push new and changed feed objects to a TAXII 2.1 collection every minute |
 | Model fallback | `-model-url URL` | OpenAI-compatible base URL. Empty turns the fallback off |
 | | `-model NAME` | Model name |
 | | `-model-key-header NAME` | Send the key in this header instead of `Authorization: Bearer` |
@@ -789,6 +800,8 @@ Environment variables. Secrets are read only from the environment, never from fl
 | `LABREA_WEBHOOK_SECRET` | labrea | HMAC key for the webhook signature |
 | `LABREA_ADMIN_TOKEN` | labrea | The status page's token, 16 characters or more |
 | `LABREA_FEED_TOKEN` | labrea | The threat intelligence feed's token (TAXII and bundle), 16 characters or more |
+| `LABREA_FEED_PUSH_TOKEN` | labrea | Bearer token for `-feed-push-url` |
+| `LABREA_FEED_PUSH_USER`, `LABREA_FEED_PUSH_PASSWORD` | labrea | HTTP Basic credentials for `-feed-push-url`, in place of the token |
 | `LABREA_LURE_KEY` | labrea | Signs lure kits, 16 characters or more |
 | `LABREA_DOMAIN_TLD` | labrea, install.sh | Used when `-domain-tld` is unset |
 | `LABREA_DNS_ZONE` | labrea, install.sh | Used when `-dns-zone` is unset |

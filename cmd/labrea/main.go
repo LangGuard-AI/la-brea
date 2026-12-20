@@ -81,6 +81,7 @@ func main() {
 	asnDB := flag.String("asn-db", "", "IP-to-ASN table for the threat intelligence feed's AS and hosting provider: iptoasn.com's ip2asn-v4.tsv or ip2asn-combined.tsv, plain or .gz; read from disk, never looked up online")
 	feedIgnore := flag.String("feed-ignore", "", "never report these in the threat intelligence feed: comma-separated addresses, CIDRs (your own scanners) and domain suffixes")
 	feedTLP := flag.String("feed-tlp", "white", "the threat intelligence feed's TLP marking: white (or clear), green, amber, amber+strict or red")
+	feedPush := flag.String("feed-push-url", "", "also push the threat intelligence feed to this TAXII 2.1 collection you can write to (https://host/<api-root>/collections/<id>/): new and changed objects every minute; credentials from $LABREA_FEED_PUSH_TOKEN (Bearer) or $LABREA_FEED_PUSH_USER and $LABREA_FEED_PUSH_PASSWORD (Basic)")
 	feedExport := flag.String("feed-export", "", "offline: write the threat intelligence feed (a STIX 2.1 bundle) from the store beside -seed-file to this file, and exit")
 	sandbox.MaybeChild() // a parser sandbox child never gets past this line
 	flag.Parse()
@@ -380,6 +381,13 @@ func main() {
 		log.Fatal("no plug-in passed its tests")
 	}
 	s.T.IOC = iocs // after the self-tests and any replay, which feed nothing
+	if *feedPush != "" {
+		if s.Push, err = iocs.NewFeedPush(*feedPush, os.Getenv("LABREA_FEED_PUSH_USER"), os.Getenv("LABREA_FEED_PUSH_PASSWORD"), os.Getenv("LABREA_FEED_PUSH_TOKEN")); err != nil {
+			log.Fatal(err)
+		}
+		go s.Push.Run()
+		log.Printf("feed push: to %s every %v", outbound.Host(*feedPush), core.FeedPushEvery)
+	}
 	log.Printf("persona %s serving plug-ins %v on %s", p.Name, s.Enabled(), *listen)
 
 	go func() {

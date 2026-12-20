@@ -33,6 +33,8 @@ type IOCs struct {
 	path     string                 // "" keeps it in memory only
 	pending  bool                   // a save is scheduled
 	ver      uint64                 // bumped at each change
+	pushed   map[string]string      // FeedPush's watermark: STIX ID -> version sent to pushTo
+	pushTo   string                 // the remote collection the watermark is for
 	saveMu   sync.Mutex
 	now      func() time.Time
 
@@ -105,13 +107,15 @@ type iocFile struct {
 	Published   map[string]*pubRec `json:"published,omitempty"`
 	Settings    string             `json:"settings,omitempty"`
 	Epoch       time.Time          `json:"epoch,omitzero"`
+	Pushed      map[string]string  `json:"pushed,omitempty"`
+	PushTo      string             `json:"push_to,omitempty"`
 }
 
 // LoadIOCs opens the store kept in path (created on the first save), or one in memory for path "".
 // p gives the world's own names and addresses, which are never reported.
 func LoadIOCs(path string, p *Persona) (*IOCs, error) {
 	c := &IOCs{created: time.Now().UTC(), obs: map[string]*Observable{}, n: map[string]int{}, adv: map[string]*advIOC{}, pub: map[string]*pubRec{},
-		path: path, now: time.Now, TLP: "white"}
+		pushed: map[string]string{}, path: path, now: time.Now, TLP: "white"}
 	if p != nil && p.world != nil {
 		c.ownNets, c.ownNames = p.world.Own()
 	}
@@ -132,7 +136,10 @@ func LoadIOCs(path string, p *Persona) (*IOCs, error) {
 	if !f.Created.IsZero() {
 		c.created = f.Created
 	}
-	c.settings, c.epoch = f.Settings, f.Epoch
+	c.settings, c.epoch, c.pushTo = f.Settings, f.Epoch, f.PushTo
+	if f.Pushed != nil {
+		c.pushed = f.Pushed
+	}
 	for _, o := range f.Observables {
 		if o == nil || c.n[o.Kind] >= iocCaps[o.Kind][0] || c.obs[o.Kind+"\x00"+o.Value] != nil {
 			continue
@@ -369,6 +376,12 @@ func (c *IOCs) trimAdv() {
 // dirty notes a change and schedules a save. Caller holds c.mu.
 func (c *IOCs) dirty() {
 	c.ver++
+	c.saveSoon()
+}
+
+// saveSoon schedules a save of a change the feed does not show (the push's watermark). Caller
+// holds c.mu.
+func (c *IOCs) saveSoon() {
 	if c.path == "" || c.pending {
 		return
 	}
@@ -406,7 +419,7 @@ func (c *IOCs) Save() error {
 // every kind at its cap; make the store copy-on-write if that shows in the tarpit's latency.
 func (c *IOCs) snapshot() iocFile {
 	f := iocFile{Created: c.created, Observables: make([]*Observable, 0, len(c.obs)), Adversaries: make(map[string]*advIOC, len(c.adv)),
-		Published: make(map[string]*pubRec, len(c.pub)), Settings: c.settings, Epoch: c.epoch}
+		Published: make(map[string]*pubRec, len(c.pub)), Settings: c.settings, Epoch: c.epoch, Pushed: maps.Clone(c.pushed), PushTo: c.pushTo}
 	for _, o := range c.obs {
 		x := *o
 		x.Services, x.Advs = slices.Clone(o.Services), slices.Clone(o.Advs)

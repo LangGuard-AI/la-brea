@@ -31,6 +31,7 @@ type Server struct {
 	NoDelay bool
 	Pool    *sandbox.Pool // parsing engines; nil means plug-ins that need one fail their tests
 	Model   *model.Client // fallback for uncovered shell commands; nil means off
+	Push    *FeedPush     // the feed's push to a remote TAXII collection; nil means off
 
 	enabled  []*Plugin
 	inflight atomic.Int64
