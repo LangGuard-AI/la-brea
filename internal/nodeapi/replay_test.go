@@ -2,6 +2,8 @@ package nodeapi
 
 import (
 	"bytes"
+	"encoding/json"
+	"math/rand/v2"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -26,10 +28,7 @@ func testHost() *shell.Host {
 }
 
 // replayGaps are lab exchanges the emulation answers differently, and why.
-var replayGaps = map[string]string{
-	"092-syntax-error": "scripts are not parsed: a SyntaxError in one is not reported",
-	"094-throw":        "scripts are not run: a throw statement is not reported",
-}
+var replayGaps = map[string]string{}
 
 // The values that differ between real runs, and between the lab machine and the emulated host.
 var volatile = []struct {
@@ -164,3 +163,32 @@ func FuzzServe(f *testing.F) {
 }
 
 func isJSON(s string) bool { _, err := Parse(jsStr(s)); return err == nil }
+
+// Uncaught throws and syntax errors read as node v26.15.0 printed them for the same scripts
+// (testdata/node-errors.json, recorded in the lab with the app's argv line first).
+func TestNodeErrors(t *testing.T) {
+	b, err := os.ReadFile("testdata/node-errors.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var cases map[string]struct {
+		Code, Stdout, Stderr string
+		Exit                 int
+	}
+	if err := json.Unmarshal(b, &cases); err != nil {
+		t.Fatal(err)
+	}
+	gaps := map[string]bool{"let-empty": true, "if-paren": true, "ref": true, "ref2": true} // need a grammar or scope: shortcut in syntaxError
+	for name, c := range cases {
+		p := &proc{h: testHost(), file: "/tmp/poc_" + name + ".js", argv3: "id", rng: rand.New(rand.NewPCG(1, 2))}
+		p.js(c.Code)
+		if got := p.stderr.String(); (got != c.Stderr || p.stdout.String() != c.Stdout || p.exit != c.Exit) != gaps[name] {
+			t.Errorf("%s (gap %v):\n got %d %q %q\nwant %d %q %q", name, gaps[name], p.exit, p.stdout.String(), got, c.Exit, c.Stdout, c.Stderr)
+		}
+	}
+	for _, ok := range []string{"const re = /['(]/; console.log('x')", "console.log(1 / 2, 'a(')", "// it's fine\nconsole.log(`a\nb`)"} {
+		if _, _, msg := syntaxError(ok); msg != "" {
+			t.Errorf("%q: %s", ok, msg)
+		}
+	}
+}

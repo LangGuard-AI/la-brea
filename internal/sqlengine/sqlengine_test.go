@@ -345,3 +345,13 @@ func TestPgStatActivity(t *testing.T) {
 		t.Fatalf("background processes: %+v", r)
 	}
 }
+
+func TestDuplicatePrimaryKey(t *testing.T) {
+	r := run("'; INSERT INTO admin_users VALUES (2,'x','y','z')--")
+	if r.Code != "23505" || r.Error != `duplicate key value violates unique constraint "admin_users_pkey"` || r.Detail != "Key (id)=(2) already exists." || len(r.Inserts) != 0 {
+		t.Fatalf("%+v", r)
+	}
+	if r := run("'; INSERT INTO admin_users VALUES (3,'x','y','z')--"); r.Error != "" {
+		t.Fatalf("%+v", r)
+	}
+}

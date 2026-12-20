@@ -7,6 +7,8 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+
+	"labrea/internal/nodeapi"
 )
 
 // A reader for the JavaScript that Vite's evalValue runs: glob and Worker options. It does not
@@ -127,19 +129,8 @@ func (v value) toStr() string {
 	return "[object Object]"
 }
 
-func numStr(n float64) string {
-	switch {
-	case math.IsNaN(n):
-		return "NaN"
-	case math.IsInf(n, 1):
-		return "Infinity"
-	case math.IsInf(n, -1):
-		return "-Infinity"
-	case n == math.Trunc(n) && math.Abs(n) < 1e21:
-		return strconv.FormatFloat(n, 'f', -1, 64)
-	}
-	return strconv.FormatFloat(n, 'g', -1, 64)
-}
+// numStr is JavaScript's String(n): Vite runs on Node.
+func numStr(n float64) string { return nodeapi.NumberString(n) }
 
 func (v value) toNum() float64 {
 	switch v.k {

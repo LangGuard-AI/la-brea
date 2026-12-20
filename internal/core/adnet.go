@@ -1642,6 +1642,7 @@ func (s *Server) winrmExec(r *http.Request, a *Adversary, sess *winrmSess, line,
 		exec = "powershell -NoProfile -EncodedCommand " + base64.StdEncoding.EncodeToString(b)
 	}
 	host := sess.host
+	var view *winshell.Host // the logged-on user's view: the model answers as that user, not the app pool
 	run := func() (winshell.Response, bool) {
 		var res winshell.Response
 		if s.Pool == nil {
@@ -1654,6 +1655,7 @@ func (s *Server) winrmExec(r *http.Request, a *Adversary, sess *winrmSess, line,
 		if _, isDir, ok := v.Stat(cwd); ok && isDir {
 			v.Cwd = cwd
 		}
+		view = v
 		if err := s.Pool.Call("winexec", winshell.ExecRequest{Host: v, Line: exec, Tools: s.tools()}, &res); err != nil {
 			s.Tel.Log("engine_error", map[string]any{"adversary": a.ID, "engine": "winexec", "err": err.Error()})
 			return res, false
@@ -1669,7 +1671,7 @@ func (s *Server) winrmExec(r *http.Request, a *Adversary, sess *winrmSess, line,
 			res = again
 		}
 	}
-	if len(res.Uncovered) > 0 && s.fallback(r.Context(), a, host, res.Uncovered, s.winModel(a, host)) {
+	if len(res.Uncovered) > 0 && s.fallback(r.Context(), a, host, res.Uncovered, winModelOf(view)) {
 		if again, ok := run(); ok {
 			res = again
 		}

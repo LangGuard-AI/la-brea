@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"labrea/internal/dnsz"
 	"labrea/internal/salt"
@@ -133,5 +134,25 @@ func TestReplaceFold(t *testing.T) {
 	in := `ORAC: Import-Module VMware.PowerCLI -ErrorAction Stop; \\orac\it$ orac.corp Oracle orac`
 	if got, want := replaceFold(in, "orac", "MMP-FS05"), `MMP-FS05: Import-Module VMware.PowerCLI -ErrorAction Stop; \\MMP-FS05\it$ MMP-FS05.corp Oracle MMP-FS05`; got != want {
 		t.Errorf("got  %s\nwant %s", got, want)
+	}
+}
+
+// TestDateShiftISO: an ISO 8601 timestamp (2026-12-11T09:14:00Z, as in mail headers) moves with the
+// world's other dates, as a plain date and one in a file name do.
+func TestDateShiftISO(t *testing.T) {
+	defer salt.Set(nil)
+	salt.Set([]byte("date-shift-iso"))
+	text := "a: 2026-01-10\nb: \"2026-01-09T09:14:00Z\"\nc: backup_2026-01-08.sql\n"
+	rw, g, err := (&Identity{Brand: "Brindlewood", Initials: "bwp"}).Rewriter([]byte(text))
+	if err != nil {
+		t.Fatal(err)
+	}
+	day := func(s string) string {
+		d, _ := time.Parse("2006-01-02", s)
+		return d.AddDate(0, 0, -g.DateShift).Format("2006-01-02")
+	}
+	want := "a: " + day("2026-01-10") + "\nb: \"" + day("2026-01-09") + "T09:14:00Z\"\nc: backup_" + day("2026-01-08") + ".sql\n"
+	if got := string(rw([]byte(text))); g.DateShift == 0 || got != want {
+		t.Fatalf("shift %d:\n%s\nwant\n%s", g.DateShift, got, want)
 	}
 }

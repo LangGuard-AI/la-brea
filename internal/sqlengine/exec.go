@@ -55,6 +55,7 @@ type Result struct {
 	Code      string          `json:"code,omitempty"`
 	Error     string          `json:"error,omitempty"`
 	Position  int             `json:"position,omitempty"` // of a syntax error, as Npgsql shows it
+	Detail    string          `json:"detail,omitempty"`
 	Kinds     []string        `json:"kinds,omitempty"`
 	Updates   []Update        `json:"updates,omitempty"`
 	Inserts   []Insert        `json:"inserts,omitempty"`
@@ -158,7 +159,7 @@ func Exec(req Request) (res Result) {
 			if !ok {
 				panic(r) // engine bug: the sandbox reports it and restarts the worker
 			}
-			res.Code, res.Error, res.Position = pe.Code, pe.Msg, pe.Pos
+			res.Code, res.Error, res.Position, res.Detail = pe.Code, pe.Msg, pe.Pos, pe.Detail
 			res.Columns, res.Rows = nil, nil
 			res.Updates, res.Inserts, res.Deletes, res.Scratch, res.Dropped = nil, nil, nil, nil, nil
 		}
@@ -527,6 +528,16 @@ func (x *exec) addRow(r *relation, cols []string, vals []Value) {
 		ci := r.col(c)
 		row[ci] = assign(vals[i], r.types[ci], c)
 		size += len(row[ci].text()) + 4
+	}
+	if len(r.tdefs) > 0 && strings.HasSuffix(r.tdefs[0], " NOT NULL") && !row[0].null() { // the primary key (psqlPKey)
+		k := row[0].text()
+		for _, old := range r.rows {
+			if !old[0].null() && old[0].text() == k {
+				e := pgErr("23505", "duplicate key value violates unique constraint \"%s_pkey\"", r.name)
+				e.Detail = "Key (" + r.cols[0] + ")=(" + k + ") already exists."
+				panic(e)
+			}
+		}
 	}
 	x.write(size + 24)
 	r.rows = append(r.rows, row)

@@ -858,8 +858,12 @@ func (r *run) winrs(c *call) int {
 	}
 	r.adClass(class, "winrs -r:"+target+" as "+r.h.Dom.qualified(u))
 	v := r.as(h, u)
+	// the remote command as typed, from its first word: found by position, since the options before
+	// it (a host, a generated password) may contain that word
 	line := strings.Join(rest, " ")
-	if i := strings.Index(strings.ToLower(c.raw), strings.ToLower(rest[0])); i >= 0 {
+	if items, ok := parse(c.raw); ok && len(items) == 1 && len(items[0].pipe) == 1 && len(items[0].pipe[0].spans) == len(c.args) {
+		line = c.raw[items[0].pipe[0].spans[len(c.args)-len(rest)][0]:]
+	} else if i := strings.Index(strings.ToLower(c.raw), strings.ToLower(rest[0])); i >= 0 {
 		line = c.raw[i:]
 	}
 	rr := &run{h: v, tools: r.tools, out: r.out, depth: r.depth + 1, start: r.start}

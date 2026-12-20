@@ -104,3 +104,16 @@ func FuzzServe(f *testing.F) {
 		}
 	})
 }
+
+// Numbers print as JavaScript prints them, not as Go's %g does.
+func TestEvalNumbers(t *testing.T) {
+	h := newLab(t)
+	for src, want := range map[string]string{"1e-7 + ''": "1e-7", "0.000001 + ''": "0.000001", "0.1 + 0.2 + ''": "0.30000000000000004",
+		"1e21 + ''": "1e+21", "123456789012345680000 + ''": "123456789012345680000", "-0 + ''": "0", "2.5e-10 + ''": "2.5e-10"} {
+		ev := &evaluator{h: h, sink: "glob"}
+		v, err := ev.evalOptions("{query: " + src + "}")
+		if err != nil || v.k != vObj || v.o.m["query"].s != want {
+			t.Errorf("%s: %+v %v, want %s", src, v, err, want)
+		}
+	}
+}

@@ -13,7 +13,8 @@ import (
 // PGError is an error as PostgreSQL reports it; Error() is what Npgsql puts in an exception message.
 type PGError struct {
 	Code, Msg string
-	Pos       int // 1-based character position in the query, for syntax errors; 0 if none
+	Pos       int    // 1-based character position in the query, for syntax errors; 0 if none
+	Detail    string // the DETAIL line, "" if none
 }
 
 func (e *PGError) Error() string { return e.Code + ": " + e.Msg }

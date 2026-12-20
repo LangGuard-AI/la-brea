@@ -81,6 +81,7 @@ func TestDomainSession(t *testing.T) {
 	run(`Q:`, "The system cannot find the drive specified.")
 	run(`net use T: \\bwp-fs01\c$`, "System error 85")
 	run(`winrs -r:bwp-fs01 whoami`, `bwpay\svc`)
+	run(`winrs -r:bwp-fs01 -u:BWPAY\svc -p:pw-svc pw`, `'pw' is not recognized`) // the command word inside the password is passed over
 	if o := run(`winrs -r:bwp-fs01 whoami /groups`, `NT AUTHORITY\NETWORK`); !strings.Contains(o.Stdout, "S-1-5-2 ") || !strings.Contains(o.Stdout, "S-1-5-21-1-2-3-513 ") || !strings.Contains(o.Stdout, "S-1-5-21-1-2-3-1") {
 		t.Fatal(o)
 	}

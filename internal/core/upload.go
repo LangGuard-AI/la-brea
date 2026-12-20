@@ -402,7 +402,10 @@ func (s *Server) winResults(a *Adversary, out *winshell.Out) {
 }
 
 func (s *Server) winModel(a *Adversary, host string) hostModel {
-	h := s.winHostView(a, host)
+	return winModelOf(s.winHostView(a, host))
+}
+
+func winModelOf(h *winshell.Host) hostModel {
 	return hostModel{
 		prompt: func(u string) (string, string, bool) { return winshell.Prompt(h, u) },
 		parse:  func(u, reply string) (shell.Answer, bool) { return winshell.ParseAnswer(h, u, reply) },

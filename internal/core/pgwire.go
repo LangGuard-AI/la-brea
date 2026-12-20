@@ -264,7 +264,7 @@ func pgSend(send func(byte, []byte), sql string, res *sqlengine.Result, desc boo
 		if code == "" {
 			code = "42601"
 		}
-		send('E', pgFields("ERROR", code, res.Error))
+		send('E', pgFields("ERROR", code, res.Error, res.Detail))
 		return true
 	case res.Columns != nil:
 		if desc {
@@ -477,8 +477,14 @@ func pgReturnsRows(sql string) bool {
 }
 
 // pgFields is an ErrorResponse body.
-func pgFields(sev, code, msg string) []byte {
-	return []byte("S" + sev + "\x00V" + sev + "\x00C" + code + "\x00M" + msg + "\x00\x00")
+func pgFields(sev, code, msg string, detail ...string) []byte {
+	f := "S" + sev + "\x00V" + sev + "\x00C" + code + "\x00M" + msg + "\x00"
+	for _, d := range detail {
+		if d != "" {
+			f += "D" + d + "\x00"
+		}
+	}
+	return []byte(f + "\x00")
 }
 
 // pgMaxMsg bounds one frontend message; a query bigger than this ends the connection.

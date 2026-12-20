@@ -95,7 +95,7 @@ var (
 		"Mensah", "Nwosu", "Okonjo", "Pereira", "Rees", "Sutton", "Teague", "Wilde"}
 	reGUID  = regexp.MustCompile(`(?i)\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b`)
 	reSID   = regexp.MustCompile(`S-1-5-21-\d+-\d+-\d+`)
-	reDate  = regexp.MustCompile(`(?:\b|_)20\d\d-[01]\d-[0-3]\d\b`) // in a file name too: bwpay_2026-11-28.sql
+	reDate  = regexp.MustCompile(`(?:\b|_)(20\d\d-[01]\d-[0-3]\d)(?:\b|T)`) // in a file name too (bwpay_2026-11-28.sql), and ISO 8601's 2026-12-11T09:14:00Z
 	reRef   = regexp.MustCompile(`\b[A-Z]{1,4}-\d{4,}\b`)
 	rePhone = regexp.MustCompile(`(7946 ?0|07700 ?900)(\d{3})\b`)
 	reIPish = regexp.MustCompile(`\b\d{1,3}(?:\.\d{1,3}){1,3}\.?`)
@@ -262,7 +262,10 @@ func (id *Identity) Rewriter(worldText []byte) (func([]byte) []byte, *Generated,
 		}
 		return m
 	}
-	guids, dates, refs := own(reGUID), own(reDate), own(reRef)
+	guids, refs, dates := own(reGUID), own(reRef), map[string]bool{}
+	for _, m := range reDate.FindAllStringSubmatch(hideEscapes(string(worldText)), -1) {
+		dates[m[1]] = true
+	}
 	// the world's own today is its newest date not after now (the last day of its logs): every date
 	// moves by the same days so that day is the day it runs, and the logs end today as the shell's clock says.
 	// shortcut: weekdays written in prose keep the persona's calendar; shift them too if a persona runs far from its own today.
@@ -294,12 +297,11 @@ func (id *Identity) Rewriter(worldText []byte) (func([]byte) []byte, *Generated,
 			return fmt.Sprintf("S-1-5-21-%d-%d-%d", binary.BigEndian.Uint32(b)|1<<30, binary.BigEndian.Uint32(b[4:])|1<<30, binary.BigEndian.Uint32(b[8:])|1<<30)
 		}},
 		{reDate, func(m []string) string {
-			d := strings.TrimPrefix(m[0], "_")
-			t, err := time.Parse("2006-01-02", d)
-			if err != nil || !dates[d] {
+			t, err := time.Parse("2006-01-02", m[1])
+			if err != nil || !dates[m[1]] {
 				return m[0]
 			}
-			return m[0][:len(m[0])-len(d)] + t.AddDate(0, 0, -g.DateShift).Format("2006-01-02")
+			return strings.Replace(m[0], m[1], t.AddDate(0, 0, -g.DateShift).Format("2006-01-02"), 1)
 		}},
 		{reRef, func(m []string) string {
 			p, d, _ := strings.Cut(m[0], "-")

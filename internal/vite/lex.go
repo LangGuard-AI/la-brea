@@ -136,7 +136,9 @@ func (sc *scanner) lex() token {
 		}
 		return token{kind: tIdent, start: s, end: sc.i, text: str16(sc.c[s:sc.i])}
 	case c >= '0' && c <= '9' || c == '.' && s+1 < len(sc.c) && sc.c[s+1] >= '0' && sc.c[s+1] <= '9':
-		for sc.i < len(sc.c) && (isIDPart(sc.c[sc.i]) || sc.c[sc.i] == '.') {
+		hex := c == '0' && s+1 < len(sc.c) && (sc.c[s+1] == 'x' || sc.c[s+1] == 'X')
+		for sc.i < len(sc.c) && (isIDPart(sc.c[sc.i]) || sc.c[sc.i] == '.' ||
+			!hex && (sc.c[sc.i] == '+' || sc.c[sc.i] == '-') && (sc.c[sc.i-1] == 'e' || sc.c[sc.i-1] == 'E')) { // 1e-7
 			sc.i++
 		}
 		return token{kind: tNum, start: s, end: sc.i, text: str16(sc.c[s:sc.i])}
