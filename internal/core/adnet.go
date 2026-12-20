@@ -216,18 +216,20 @@ func strField(m map[string]any, k string) string {
 func (s *Server) pause(a *Adversary) bool { return s.pauseFor(a, s.adPlugin().Delay) }
 
 // pauseFor is pause with a plug-in's delay parameters.
-func (s *Server) pauseFor(a *Adversary, dp DelayParams) bool { return s.hold(a, dp, 0, 0) }
+func (s *Server) pauseFor(a *Adversary, dp DelayParams) bool { return s.hold(a, dp, 0, 0, 0) }
 
-// pauseExtra is pauseFor plus the seconds the commands would have taken, the reply capped at DMax.
-func (s *Server) pauseExtra(a *Adversary, dp DelayParams, extra float64) bool {
-	return s.hold(a, dp, 0, time.Duration(extra*float64(time.Second)))
+// pauseExtra is pauseFor plus the seconds the commands would have taken, for a reply of size bytes,
+// the reply capped at DMax.
+func (s *Server) pauseExtra(a *Adversary, dp DelayParams, extra float64, size int) bool {
+	return s.hold(a, dp, 0, time.Duration(extra*float64(time.Second)), size)
 }
 
 // hold is pauseFor at a stage the reply reached, plus the time the real work would have taken
-// (commands' sleeps), all within Dmax.
-func (s *Server) hold(a *Adversary, dp DelayParams, stage int, work time.Duration) bool {
+// (commands' sleeps), all within Dmax. A reply of size bytes weighs 1 + its megabytes (the delay's
+// w) and counts against the held bytes while it waits.
+func (s *Server) hold(a *Adversary, dp DelayParams, stage int, work time.Duration, size int) bool {
 	a = s.T.Root(a)
-	h, release, ok := s.T.Admit(a, 0, nil)
+	h, release, ok := s.T.Admit(a, size, nil)
 	if !ok {
 		return false
 	}
@@ -241,7 +243,7 @@ func (s *Server) hold(a *Adversary, dp DelayParams, stage int, work time.Duratio
 	cur, n := s.T.Advance(a, stage)
 	s.inflight.Add(1)
 	defer s.inflight.Add(-1)
-	d := min(Delay(dp, cur, n, 1, Load(s.inflight.Load()), mrand.Float64(), s.Lim)+work, time.Duration(s.Lim.DMax*float64(time.Second)))
+	d := min(Delay(dp, cur, n, 1+float64(size)/(1<<20), Load(s.inflight.Load()), mrand.Float64(), s.Lim)+work, time.Duration(s.Lim.DMax*float64(time.Second)))
 	select {
 	case <-time.After(d):
 		return true
@@ -1549,9 +1551,12 @@ func (s *Server) winrmCall(m *Module, a *Adversary, r *http.Request, sess *winrm
 		}
 		action, reply = proto.WSCommand+"Response", "<rsp:CommandResponse><rsp:CommandId>"+id+"</rsp:CommandId></rsp:CommandResponse>"
 	case w.Action == proto.WSReceive:
-		o := sess.cmds[w.CommandID]
+		o, rest, more := receivePart(sess.cmds[w.CommandID])
 		delete(sess.cmds, w.CommandID)
-		action, reply = proto.WSReceive+"Response", proto.WSReceived(w.CommandID, o.Stdout, o.Stderr, o.Exit)
+		if more {
+			sess.cmds[w.CommandID] = rest
+		}
+		action, reply = proto.WSReceive+"Response", proto.WSReceived(w.CommandID, o.Stdout, o.Stderr, o.Exit, !more)
 	case w.Action == proto.WSSignal:
 		action, reply = proto.WSSignal+"Response", "<rsp:SignalResponse/>"
 	case w.Action == proto.WSDelete:
@@ -1586,6 +1591,19 @@ func clientIP(r *http.Request) string {
 var gemExit = regexp.MustCompile(`\s*if \(!\$\?\) \{ if\(\$LASTEXITCODE\) \{ exit \$LASTEXITCODE \} else \{ exit 1 \} \}\s*$`)
 
 func hasKey[V any](m map[string]V, k string) bool { _, ok := m[k]; return ok }
+
+// receiveMax is the most output one Receive carries: in base64 it fills WinRM's default 500 KB
+// envelope (MaxEnvelopeSizekb). The client asks again for the rest.
+const receiveMax = 368 << 10
+
+// receivePart is what of a finished command's output the next Receive carries, and what is left.
+func receivePart(o winshell.Out) (part, rest winshell.Out, more bool) {
+	n := min(len(o.Stdout), receiveMax)
+	m := min(len(o.Stderr), receiveMax-n)
+	part, rest = o, o
+	part.Stdout, part.Stderr, rest.Stdout, rest.Stderr = o.Stdout[:n], o.Stderr[:m], o.Stdout[n:], o.Stderr[m:]
+	return part, rest, rest.Stdout != "" || rest.Stderr != ""
+}
 
 // psScript is a PSRP pipeline as one PowerShell line; the Out-String a client appends to get text is dropped.
 func psScript(cmds []proto.PSCmd) string {
@@ -1678,7 +1696,7 @@ func (s *Server) winrmExec(r *http.Request, a *Adversary, sess *winrmSess, line,
 	s.payloads(a, host, "windows", res.Changes, res.Runs)
 	s.winResults(a, &res.Out)
 	s.Tel.Log("winrm_command", map[string]any{"adversary": a.ID, "user": sess.user.Name, "cmdline": truncate(line, 4096), "exit": res.Exit,
-		"targets": res.Targets, "uncovered": res.Uncovered, "class": res.Class, "files_written": slices.Sorted(maps.Keys(res.Changes))})
+		"targets": res.Targets, "uncovered": res.Uncovered, "class": res.Class, "files_written": slices.Sorted(maps.Keys(res.Changes)), "out_bytes": len(res.Stdout) + len(res.Stderr)})
 	for _, e := range res.Events {
 		s.Tel.Log("edr", map[string]any{"adversary": a.ID, "host": host, "kind": e.Kind, "image": e.Image, "parent": e.Parent,
 			"cmdline": truncate(e.Cmdline, 4096), "threat": e.Threat, "path": e.Path})

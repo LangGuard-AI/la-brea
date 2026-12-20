@@ -190,7 +190,7 @@ func (s *Server) kubeStream(m *Module, a *Adversary, kr shell.KubeRequest, run *
 			if len(res.Session) > 0 {
 				json.Unmarshal(res.Session, &sess)
 			}
-			s.T.Reveal(a, append(res.Body, res.Stderr...))
+			s.T.Reveal(a, res.Body, res.Stderr)
 			s.Tel.Log("k8s", map[string]any{"adversary": a.ID, "listener": m.Match.Listener, "account": kr.Req.Account, "method": "EXEC",
 				"path": truncate(kr.Req.Path, 2048), "status": res.Status, "class": "lateral", "pod": run.Namespace + "/" + run.Pod,
 				"cmd": truncate(cmp.Or(cmd, run.Cmd), 4096), "exit": res.Exit})

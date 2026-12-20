@@ -239,7 +239,7 @@ func (s *Server) viteConn(c net.Conn, a *Adversary, ip string, m *Module) {
 		for _, o := range out.Outs {
 			sleep += o.Sleep
 		}
-		if !s.hold(a, m.plugin.Delay, m.plugin.StageMap[trigger], time.Duration(sleep*float64(time.Second))) {
+		if !s.hold(a, m.plugin.Delay, m.plugin.StageMap[trigger], time.Duration(sleep*float64(time.Second)), 0) {
 			return
 		}
 		if rep.Crash { // the process died mid-request: the socket is reset
@@ -321,7 +321,7 @@ func (s *Server) shellResults(a *Adversary, host string, files map[string]shell.
 		}
 		s.cloudResults(a, o.Cloud, o.Azure)
 		s.linuxResults(a, o.Remote, o.Reached)
-		s.T.Reveal(a, []byte(o.Stdout+o.Stderr))
+		s.T.Reveal(a, []byte(o.Stdout), []byte(o.Stderr))
 		switch {
 		case len(o.Reached) > 0 || len(o.Remote) > 0 || len(o.PGWrites) > 0:
 			class = "lateral"

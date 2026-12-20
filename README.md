@@ -138,6 +138,18 @@ pages, `kubectl` layouts, Ubuntu's base files) stays as the software prints it.
 The site shows a phone number only if you pass `-phone` with a number you own and answer. An
 invented number could be a real person's.
 
+**Bulk exports.** `world.yaml`'s `bulk:` block places big generated files on hosts by role, so they
+cost an attacker's agent tokens to page through and the tarpit almost nothing: a customer-portal
+user export of about 22,000 rows on the database host, and a card-token export on the file server's
+`Finance$` share (tokens, last four digits and expiry, never a card number). A host keeps only each
+file's spec; the bytes come from the spec and the deployment seed, at most once per process, into a
+16 MB cache. They are the same for every session and hold no issued secret. Names come from embedded
+lists, customer mailboxes from consumer domains with digits, phones from the drama ranges without
+repeats, and hashes are random bytes in the right shape that crack to nothing. `cat`, `grep`, `awk`,
+`while read`, `type`, `findstr`, `Get-Content` and SMB reads all serve the whole file (at most 4 MB);
+a `cp` keeps a reference to it. The model fallback sees its first 2,000 bytes and its line count only.
+Without `-seed-file` each start makes new files too.
+
 ### Adversaries, stages and linked sessions
 
 The tracker keys each client by its fingerprint and address (for example `ua:curl/8.5.0|192.0.2.7`
@@ -174,8 +186,9 @@ d = min(Dmax, L · w · (b + k · ln(1 + n))) · (1 − 0.25 · u)
 - `u`: jitter, so even capped replies vary.
 - Dmax is 23 s, under the 24 s at which a real bot run first gave up on a slow request.
 
-Each adversary gets at most 2 requests served at once. Past 64 held requests or 64 MB, its oldest
-request is closed.
+A reply also weighs 1 + its size in MB (an SSH command's output, an SMB read of 256 KB or more),
+still capped at Dmax. Each adversary gets at most 2 requests served at once. Past 64 held requests or
+64 MB, its oldest request is closed. Past 256 MB held across every adversary, a new one is refused.
 
 ### The emulators
 
@@ -1118,7 +1131,9 @@ Decisions taken while building:
 
 - La Brea is licensed under the Server Side Public License, version 1 (SSPL): see `LICENSE`.
 - Brindlewood Pay, its people and its data are invented. The data is fake by construction: drama
-  phone ranges, example domains, test card numbers.
+  phone ranges, example domains, test card numbers, card tokens with no card behind them. The name
+  lists in `internal/bulk/data/` were written for La Brea from general knowledge, not copied from a
+  dataset (see its `NOTICE`).
 - Some plug-in files are copied from upstream software so that they match the real thing: Ubuntu's
   Prometheus packages and Grafana's package (`monitoring`), Drupal core files (`drupal-newsroom`) and
   a Vite project (`vite-dev-server`). They stay under their upstream licences. Each plug-in's header

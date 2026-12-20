@@ -168,7 +168,7 @@ func (s *Server) handle(w http.ResponseWriter, r *http.Request) *Adversary {
 	}
 	a = s.T.Root(a) // a responder may have merged this adversary into another
 	bodyDone(r)     // the responder is done with the body: the delay below holds only the response
-	s.T.Reveal(a, append(resp.Body, fmt.Sprint(resp.Header)...))
+	s.T.Reveal(a, resp.Body, []byte(fmt.Sprint(resp.Header)))
 
 	stage, dp, cost := 0, DelayParams{}, 1.0
 	if m := resp.mod; m != nil {

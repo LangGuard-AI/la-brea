@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"crypto/subtle"
 	"encoding/base64"
+	"encoding/binary"
 	"fmt"
 	"maps"
 	"math/big"
@@ -64,10 +65,13 @@ type Budget struct {
 	// Model spend per address and for the whole process, per UTC day. 0: no cap.
 	IPModelCalls, IPModelTokens   int
 	DayModelCalls, DayModelTokens int
+	// AllHeldBytes caps the response bytes held open across every adversary: past it a new hold is
+	// refused, so many sessions reading big files cannot exhaust memory. 0: no cap.
+	AllHeldBytes int
 }
 
 var DefaultBudget = Budget{Concurrent: 2, Held: 64, HeldBytes: 64 << 20, ModelCalls: 40, ModelTokens: 80000,
-	PerIP: 16, IPModelCalls: 200, IPModelTokens: 400000, DayModelCalls: 2000, DayModelTokens: 4000000}
+	PerIP: 16, IPModelCalls: 200, IPModelTokens: 400000, DayModelCalls: 2000, DayModelTokens: 4000000, AllHeldBytes: 256 << 20}
 
 // IdleTTL is how long state survives without traffic. The design asks for at least 2 hours.
 const IdleTTL = 6 * time.Hour
@@ -80,6 +84,7 @@ type Tracker struct {
 	auth   map[string]string          // auth token -> user it logged in as
 	held   map[string]bool            // realm\x00user\x00secret: pending secrets only a crack yields (Hold)
 	budget Budget
+	heldB  int // response bytes held open by every adversary
 	tel    *Telemetry
 	now    func() time.Time
 
@@ -295,17 +300,68 @@ func (t *Tracker) Release(realm, user, secret string) {
 	delete(t.held, realm+"\x00"+user+"\x00"+secret)
 }
 
-// Reveal issues each of a's pending secrets that appears in out, as is or base64 (Kubernetes Secret data).
+// Reveal issues each of a's pending secrets that appears in any part of a reply, as is or base64
+// (Kubernetes Secret data). The parts are scanned outside the lock and never written to: a page's
+// body is shared by every request for it.
 // A secret leaked only in another form (md5, substring, blind bit by bit) is issued when used, not when read: first use is when possession is proven.
-func (t *Tracker) Reveal(a *Adversary, out []byte) {
+func (t *Tracker) Reveal(a *Adversary, parts ...[]byte) {
+	t.mu.Lock()
+	a = root(a)
+	keys, needles := make([]string, 0, 2*len(a.pending)), make([]string, 0, 2*len(a.pending))
+	for k, s := range a.pending {
+		keys, needles = append(keys, k, k), append(needles, s, base64.StdEncoding.EncodeToString([]byte(s)))
+	}
+	t.mu.Unlock()
+	if len(needles) == 0 {
+		return
+	}
+	found := scan(parts, needles)
+	if len(found) == 0 {
+		return
+	}
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	a = root(a)
-	for k, s := range a.pending {
-		if bytes.Contains(out, []byte(s)) || bytes.Contains(out, []byte(base64.StdEncoding.EncodeToString([]byte(s)))) {
-			t.issue(a, k, nil)
+	a = root(a) // merged meanwhile: its pending secrets went with it
+	for i := range found {
+		if s, ok := a.pending[keys[i]]; ok && s == needles[i&^1] {
+			t.issue(a, keys[i], nil)
 		}
 	}
+}
+
+// scan reports which needles occur in any of parts, in one pass over each: an 8-byte window hashed
+// into a 64K-bit filter, candidates confirmed in place, so the cost hardly grows with the needles.
+// Needles shorter than the window are looked for one by one.
+func scan(parts [][]byte, needles []string) map[int]bool {
+	var filter [1 << 16 / 64]uint64
+	buckets := map[uint16][]int{}
+	found := map[int]bool{}
+	hash := func(b []byte) uint16 { return uint16((binary.LittleEndian.Uint64(b) * 0x9E3779B97F4A7C15) >> 48) }
+	for i, n := range needles {
+		if len(n) < 8 {
+			if slices.ContainsFunc(parts, func(p []byte) bool { return bytes.Contains(p, []byte(n)) }) {
+				found[i] = true
+			}
+			continue
+		}
+		k := hash([]byte(n))
+		filter[k>>6] |= 1 << (k & 63)
+		buckets[k] = append(buckets[k], i)
+	}
+	for _, p := range parts {
+		for i := 0; len(buckets) > 0 && i+8 <= len(p); i++ {
+			k := hash(p[i:])
+			if filter[k>>6]&(1<<(k&63)) == 0 {
+				continue
+			}
+			for _, j := range buckets[k] {
+				if bytes.HasPrefix(p[i:], []byte(needles[j])) {
+					found[j] = true
+				}
+			}
+		}
+	}
+	return found
 }
 
 // Adopt records a secret minted elsewhere (a token the sandboxed cloud engine made) as issued
@@ -555,8 +611,14 @@ func (t *Tracker) Root(a *Adversary) *Adversary {
 func (t *Tracker) Admit(a *Adversary, bytes int, done <-chan struct{}) (h *held, release func(), ok bool) {
 	h = &held{kill: make(chan struct{}), bytes: bytes}
 	t.mu.Lock()
+	if c := t.budget.AllHeldBytes; c > 0 && t.heldB+bytes > c { // the whole server is holding too much: refused, as an overloaded server closes
+		t.mu.Unlock()
+		close(h.kill)
+		return h, nil, false
+	}
 	a.held = append(a.held, h)
 	a.heldB += bytes
+	t.heldB += bytes
 	for len(a.held) > 1 && (len(a.held) > t.budget.Held || a.heldB > t.budget.HeldBytes) {
 		old := a.held[0]
 		close(old.kill)
@@ -583,6 +645,7 @@ func (t *Tracker) drop(a *Adversary, h *held) {
 		if x == h {
 			a.held = append(a.held[:i], a.held[i+1:]...)
 			a.heldB -= h.bytes
+			t.heldB -= h.bytes
 			return
 		}
 	}

@@ -45,6 +45,7 @@ type World struct {
 	MazeVocab MazeVocab        `yaml:"maze_vocab"`
 	HostNames HostNames        `yaml:"host_names"` // themed server names (themes.go)
 	DNSConf   DNSConf          `yaml:"dns"`
+	Bulk      []BulkFile       `yaml:"bulk"` // generated exports (bulk.go)
 	maze      *maze
 	dns       dnsReg
 }
@@ -315,6 +316,9 @@ func ParseWith(path string, b []byte, add Plugged) (*World, error) {
 			return nil, fmt.Errorf("table %s: credential columns not found", t.Name)
 		}
 		w.generate(t)
+	}
+	if err := w.placeBulk(); err != nil {
+		return nil, fmt.Errorf("%s: %w", path, err)
 	}
 	return w, nil
 }

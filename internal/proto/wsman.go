@@ -131,14 +131,22 @@ func WSShellCreated(uri, shellID, address, owner, clientIP string) string {
 		xmlText(address), uri, xmlText(shellID), xmlText(shellID), uri, xmlText(owner), xmlText(clientIP))
 }
 
-// WSReceived is a Receive reply carrying a finished command's whole output.
-func WSReceived(cmdID, stdout, stderr string, exit int) string {
+// WSReceived is a Receive reply carrying a command's output: the last of it when done, which ends
+// the streams and gives the exit code, else a part with the command still running.
+func WSReceived(cmdID, stdout, stderr string, exit int, done bool) string {
 	st := func(name, data string) string {
 		s := ""
 		if data != "" {
 			s = fmt.Sprintf(`<rsp:Stream Name="%s" CommandId="%s">%s</rsp:Stream>`, name, cmdID, base64.StdEncoding.EncodeToString([]byte(data)))
 		}
-		return s + fmt.Sprintf(`<rsp:Stream Name="%s" CommandId="%s" End="true"></rsp:Stream>`, name, cmdID)
+		if done {
+			s += fmt.Sprintf(`<rsp:Stream Name="%s" CommandId="%s" End="true"></rsp:Stream>`, name, cmdID)
+		}
+		return s
+	}
+	if !done {
+		return fmt.Sprintf(`<rsp:ReceiveResponse>%s%s<rsp:CommandState CommandId="%s" State="http://schemas.microsoft.com/wbem/wsman/1/windows/shell/CommandState/Running"></rsp:CommandState></rsp:ReceiveResponse>`,
+			st("stdout", stdout), st("stderr", stderr), cmdID)
 	}
 	return fmt.Sprintf(`<rsp:ReceiveResponse>%s%s<rsp:CommandState CommandId="%s" State="http://schemas.microsoft.com/wbem/wsman/1/windows/shell/CommandState/Done"><rsp:ExitCode>%d</rsp:ExitCode></rsp:CommandState></rsp:ReceiveResponse>`,
 		st("stdout", stdout), st("stderr", stderr), cmdID, exit)

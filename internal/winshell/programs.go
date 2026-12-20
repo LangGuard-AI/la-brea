@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"fmt"
 	"labrea/internal/azure"
+	"labrea/internal/bulk"
 	"labrea/internal/shell"
 	"maps"
 	"net/netip"
@@ -849,7 +850,11 @@ func (r *run) certutil(c *call) int {
 		if inf, ok := r.h.Info[canon]; ok && inf.SHA256 != "" && alg == "SHA256" {
 			sum = inf.SHA256
 		} else if alg == "SHA256" {
-			s := sha256.Sum256([]byte(r.h.Files[canon]))
+			data := r.h.Files[canon]
+			if b, ok := r.h.Bulk[canon]; ok {
+				data = bulk.Get(b)
+			}
+			s := sha256.Sum256([]byte(data))
 			sum = hex.EncodeToString(s[:])
 		} else {
 			return r.uncoveredInto(c, "certutil "+c.raw)

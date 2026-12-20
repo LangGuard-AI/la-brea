@@ -271,7 +271,7 @@ func (s *Server) vmdirConn(c net.Conn, a *Adversary, ip string, sv *Service, m *
 		}
 		s.Tel.Log("vmdir", ev)
 		s.T.Reveal(a, res.Out)
-		if !s.hold(a, m.plugin.Delay, m.plugin.StageMap[trigger], 0) {
+		if !s.hold(a, m.plugin.Delay, m.plugin.StageMap[trigger], 0, 0) {
 			return
 		}
 		if len(res.Out) > 0 {

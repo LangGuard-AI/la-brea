@@ -3,6 +3,7 @@ package shell
 import (
 	"encoding/json"
 	"fmt"
+	"labrea/internal/bulk"
 	"maps"
 	"net/netip"
 	"path"
@@ -74,7 +75,7 @@ func Prompt(h *Host, unit string) (system, user string, ok bool) {
 	files := h.unitFiles(unit)
 	for _, w := range slices.Sorted(maps.Keys(files)) {
 		data := files[w]
-		if len(data) > 2000 {
+		if _, bulky := h.Bulk[h.resolve(h.abs(h.Cwd, w), true)]; len(data) > 2000 && !bulky {
 			data = data[:2000] + "\n[...]"
 		}
 		fmt.Fprintf(&b, "Content of %s:\n%s\n", w, data)
@@ -110,6 +111,9 @@ func (h *Host) unitFiles(unit string) map[string]string {
 		}
 		if data, err := h.read(h.abs(h.Cwd, w)); err == nil {
 			out[w] = data
+			if s, ok := h.Bulk[h.resolve(h.abs(h.Cwd, w), true)]; ok { // its head and size: the rest is too big to show
+				out[w] = bulk.Brief(w, s)
+			}
 		}
 	}
 	return out

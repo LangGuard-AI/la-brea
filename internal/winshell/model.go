@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"labrea/internal/bulk"
 	"labrea/internal/shell"
 )
 
@@ -55,7 +56,10 @@ func Prompt(h *Host, unit string) (system, user string, ok bool) {
 		if err != "" || data == "" {
 			continue
 		}
-		if len(data) > 2000 {
+		canon, _, _ := h.Stat(w)
+		if s, ok := h.Bulk[canon]; ok { // its head and size: the rest is too big to show
+			data = bulk.Brief(w, s)
+		} else if len(data) > 2000 {
 			data = data[:2000] + "\n[...]"
 		}
 		fmt.Fprintf(&b, "Content of %s:\n%s\n", w, data)
