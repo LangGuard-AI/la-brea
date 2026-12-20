@@ -312,9 +312,10 @@ fuzz targets (`go test -fuzz`).
 - **Events.** One JSON object per line, to `-telemetry` (default stdout). Events include
   `adversary_new`, `adversary_detected`, `stage`, `link`, `request`, `cred_tried`, `cred_issued`,
   `lure_used`, `ssh_cmd`, `ssh_forward`, `sql`, `webshell`, `upload`, `payload_drop`, `payload_run`,
-  `maze`, `dns_query` and `model`. `request` carries the client's User-Agent (`ua`, cut at 512
-  bytes). Credentials an attacker tries are logged as `user_sha256` and `secret_sha256`. The fake
-  secrets La Brea issued are logged as issued, so you can follow them.
+  `maze`, `dns_query`, `model`, and the CVE plug-ins' `vite`, `drupal`, `vmdir` and `node`. `request`
+  carries the client's User-Agent (`ua`, cut at 512 bytes). Credentials an attacker tries are logged
+  as `user_sha256` and `secret_sha256`. The fake secrets La Brea issued are logged as issued, so you
+  can follow them.
 - **Export.** `-export-url` sends every event to a collector as batched NDJSON, with the bearer token
   in `LABREA_EXPORT_TOKEN`.
 - **Webhook.** `-webhook-url` posts selected events (`-webhook-events`, default `adversary_detected`)
@@ -416,7 +417,10 @@ proxy in front if the platform pulling it is not on that network.
 A lure kit is a fake leaked `.env` file you serve from your own web site, on paths only scanners
 ask for. Its credentials point at this deployment's back office (and its SSH listener) under a DNS
 name you control. They log in only at La Brea. Each scanner that uses a leak is tracked as its own
-adversary, and each use logs `lure_used`. See [Deploy: the lure kit](#the-lure-kit-1).
+adversary, and each use logs `lure_used`. When the rules API (`node-rules-runner`) is served on an
+address of its own, the kit also advertises it: the leak names its URL and API key, and a small
+script for one of your pages shows crawlers a Node.js 26.15.0 JSON service with CVE-2026-143945 at
+La Brea. See [Deploy: the lure kit](#the-lure-kit-1).
 
 ## Architecture
 
@@ -533,7 +537,7 @@ A request, end to end:
 | `internal/sqlengine` | PostgreSQL 16 emulation |
 | `internal/proto` | SMB2, DCERPC, Kerberos, LDAP, DNS, CredSSP, NTLM, SPNEGO, WS-Management and PSRP parsers and builders |
 | `internal/k8s`, `internal/azure` | Kubernetes API and kubelet; Azure and Entra ID endpoints and recorded Azure DNS |
-| `internal/vite`, `internal/drupal`, `internal/vmdir` | Engines of the gated CVE plug-ins |
+| `internal/vite`, `internal/drupal`, `internal/vmdir`, `internal/nodeapi` | Engines of the CVE plug-ins |
 | `internal/model` | Model fallback client |
 | `internal/outbound` | HTTP clients pinned to one host, for the model, export and webhook |
 | `internal/content` | Offline world builder: sanitizes a captured world (`-build-world`) |
@@ -703,6 +707,21 @@ Each use logs `lure_used` with the adversary, lure, realm, user and `secret_sha2
 `-webhook-events` to be alerted. The status page shows "via lure NAME". Remove a name from `-lures`
 to retire that kit. The SSH credentials log in, but SFTP is not served.
 
+**The vulnerable API lure.** Add `-plugin-listen rules=:3000` (and `-plugin-tls rules=CERT:KEY` for
+HTTPS) to the `-lure` command, as La Brea runs with it. The kit then also holds:
+
+- two more lines in `env`: the rules API's URL at your lure host, and an API key;
+- `rules-client.js`, a browser client for the API that names its endpoints, the server's Node.js
+  version and the key. Copy it to your site as `/assets/js/rules-client.js`. It makes no request
+  when a page loads, so your visitors never reach La Brea;
+- `rules-snippet.html`, the `<script>` tag and an HTML comment naming the API, to paste into one
+  page;
+- a robots.txt line that hides the script from search engines and shows it to bots that read
+  robots.txt for hidden paths.
+
+A request carrying the key (`X-Api-Key`) logs `lure_used`. The API never requires the key, as the
+real app checks none.
+
 ## Configuration reference
 
 All flags, from `labrea -h`:
@@ -794,7 +813,7 @@ only. The persona enables it by listing its name in `plugins:`. The top-level ke
   its own CVE) or `hosts` (only adds kinds of host to the maze).
 - `modules`: each has a `match` (`listener`, `methods`, `path` or `path_regex`), a `respond` (a core
   responder `kind` such as `static`, `dump`, `login`, `page`, `sql`, `upload`, `webshell`, `k8s`,
-  `winrm`, `vite`, `drupal`, `vmdir` or `vcenter`, with its settings), a `trigger`, and optionally
+  `winrm`, `vite`, `drupal`, `vmdir`, `vcenter` or `node`, with its settings), a `trigger`, and optionally
   `cost` or `cost_per_mb`.
 - `stage_map`: trigger and outcome to stage, e.g. `backup.download: 3`.
 - `delay`: per-stage `base` and `growth`, which the core clamps.
@@ -961,7 +980,7 @@ A plug-in can also add one named host, with what leads to it and what it serves:
   ```yaml
   services:
     - name: cms              # unique; not a core listener's name
-      engine: http           # http (the plug-in's modules answer), vite or vmdir
+      engine: http           # http (the plug-in's modules answer), vite, vmdir or node
       host: bwp-news01       # a world host
       ports: [80]            # ssh -L and -J to host:port reach it
       vhosts: ['{% pick "cms_vhost" "newsroom" "developer" %}.brindlewoodpay.example'] # http only
@@ -996,8 +1015,8 @@ A `web-service` plug-in emulates one product and its CVE. They are built like th
 1. Install the vulnerable version in a lab. Record every exchange: probes, scanners, the public
    exploits, error pages, patched behaviour. The recordings go in the plug-in (`recordings/`).
 2. Port the product's own logic into an engine package (`internal/vite`, `internal/drupal`,
-   `internal/vmdir`) that parses and evaluates without running anything. The Vite and Drupal engines
-   run in the sandbox. vmdir's directory logic runs in the core, on LDAP parsed in the sandbox.
+   `internal/vmdir`, `internal/nodeapi`) that parses and evaluates without running anything. The Vite,
+   Drupal and Node engines run in the sandbox. vmdir's directory logic runs in the core, on LDAP parsed in the sandbox.
 3. Prove it: a replay test plays every recording through the engine and compares the bytes, fuzz
    targets cover each parser, and the plug-in's `tests:` cover the chain and show guessed passwords
    fail.
@@ -1026,6 +1045,7 @@ attacker can find.
 | Plug-in | Category | What it emulates | State |
 |---|---|---|---|
 | `exposed-backups` | attack-type | A database dump left in the site's backup folder; `web.config` refused | enabled |
+| `node-rules-runner` | web-service | A Node 26.15.0 rules API that crashes on CVE-2026-143945's `JSON.parse` bug | enabled |
 | `login-bruteforce` | attack-type | The back-office login: only issued or leaked passwords work | enabled |
 | `sqli-os-command` | attack-type | SQL injection in the tracking page, to `COPY FROM PROGRAM` on the database host | enabled |
 | `upload-webshell` | attack-type | The KYC upload's case-sensitive filter and the web shells uploaded through it | enabled |
@@ -1038,6 +1058,16 @@ attacker can find.
 | `vite-dev-server` | web-service | A Vite 7.3.7 dev server, CVE-2026-140097 | gated |
 | `drupal-newsroom` | web-service | A Drupal JSON:API newsroom, CVE-2026-154269 | gated |
 | `vcenter-vmdir` | web-service | vCenter 8.0 U3's directory service, CVE-2026-123903 | gated |
+
+`node-rules-runner` answers a JSON `POST` the way a service calling `JSON.parse` on Node 26.15.0 does:
+V8's exact error messages, positions and lines (checked against 2078 inputs to real Node), Node's
+chunked framing, and the crash. `POST /api/validate` with the public trigger (deeply nested arrays)
+gets no reply and a closed connection, and the service stays down for systemd's `RestartSec` (10 s)
+for that adversary. `POST /api/process` runs the posted `customLogic` as the PoC's server does: the
+PoC's stages print their recorded output with fresh addresses, and its command, or an `execSync`,
+runs in the host's emulated shell as `rules`. Serve it with `-plugin-listen rules=ADDR`. Inside the
+maze, a cron script on `bwp-db01` posts rules to `10.20.5.42:3000`; `curl` from a maze shell and
+`ssh -L` both reach it.
 
 Gated means built and tested, but not in the persona's `plugins:` list. To enable one, add its name
 to that list. Enabling one means some of its replies are not lab recordings yet, so a careful

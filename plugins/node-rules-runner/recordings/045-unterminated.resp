@@ -1,0 +1,11 @@
+HTTP/1.1 500 Internal Server Error
+Content-Type: application/json
+Date: Sun, 20 Dec 2026 16:47:02 GMT
+Connection: keep-alive
+Keep-Alive: timeout=5
+Transfer-Encoding: chunked
+
+68
+{"error":"Child process failed","details":"Unterminated string in JSON at position 7 (line 1 column 8)"}
+0
+

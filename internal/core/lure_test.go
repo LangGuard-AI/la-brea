@@ -13,6 +13,8 @@ import (
 	"time"
 
 	"golang.org/x/crypto/ssh"
+
+	"labrea/internal/vite"
 )
 
 var testLureKey = []byte("0123456789abcdef-lure")
@@ -105,7 +107,7 @@ func TestLureCredentials(t *testing.T) {
 func TestLureKitLogsIn(t *testing.T) {
 	s := load(t)
 	s.NoDelay = true
-	k, err := s.P.Lure(testLureKey, "shop", "backoffice.example.net", "bwp-db01", "22")
+	k, err := s.P.Lure(testLureKey, "shop", "backoffice.example.net", "bwp-db01", "22", map[string]string{"rules": "http://backoffice.example.net:3000"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -169,4 +171,21 @@ func TestLureKitLogsIn(t *testing.T) {
 		t.Fatalf("leaked SSH login: %v\n%s", err, env)
 	}
 	cl.Close()
+
+	// The rules API: the env names it, the site's client carries the key, and the key logs lure_used.
+	js, _ := os.ReadFile(filepath.Join(dir, "rules-client.js"))
+	snippet, _ := os.ReadFile(filepath.Join(dir, "rules-snippet.html"))
+	robots, _ := os.ReadFile(filepath.Join(dir, "robots.txt"))
+	key := get("_RULES_API_KEY")
+	if get("_RULES_API_URL") != "http://backoffice.example.net:3000" || key == "" || !strings.Contains(string(js), `"`+key+`"`) ||
+		!strings.Contains(string(js), `post("/api/validate", rule)`) || !strings.Contains(string(js), "Node.js v26.15.0") ||
+		!strings.Contains(string(snippet), `src="/assets/js/rules-client.js"`) || !strings.Contains(string(robots), "Disallow: /assets/js/rules-client.js") {
+		t.Fatalf("API lure:\n%s\n%s\n%s", env, js, snippet)
+	}
+	a, _ := s.T.Resolve(nil, "ua:python|198.51.100.9")
+	sv := s.service("rules")
+	req := &vite.HTTPRequest{Method: "GET", Target: "/info", Proto: "HTTP/1.1", Header: [][2]string{{"X-Api-Key", key}}}
+	if res, ok := s.nodeRequest(a, "198.51.100.9", sv.module("node"), req); !ok || res.Status != 200 || s.T.Issue(a, "rules", lureAPIUser) != key {
+		t.Fatalf("the leaked API key was not taken as the lure's: %v %d", ok, res.Status)
+	}
 }

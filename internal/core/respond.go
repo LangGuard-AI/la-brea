@@ -299,6 +299,10 @@ func (s *Server) fetch(ctx context.Context, a *Adversary, host, addr string, uni
 		if len(f) == 3 {
 			body = f[2]
 		}
+		if m := s.nodeAt(host, u); m != nil {
+			added = s.nodeFetch(a, host, addr, unit, m, f[0], u.RequestURI(), body) || added
+			continue
+		}
 		req, err := http.NewRequestWithContext(ctx, f[0], f[1], strings.NewReader(body))
 		if err != nil {
 			continue

@@ -1,0 +1,13 @@
+HTTP/1.1 200 OK
+Content-Type: application/json
+Date: Sun, 20 Dec 2026 16:45:43 GMT
+Connection: close
+Transfer-Encoding: chunked
+
+44
+{
+  "message": "V8 Data Processor API v1.0",
+  "docs": "GET /info"
+}
+0
+

@@ -72,7 +72,7 @@ func main() {
 	seedFile := flag.String("seed-file", "", "keep this deployment's seed in this file (created if missing): it makes the persona a different company, with its own names, addresses and IDs, from every other deployment. Empty makes a new one each start")
 	showIdentity := flag.Bool("identity", false, "print what this deployment's seed makes of the persona and exit")
 	lures := flag.String("lures", "", "accept the credentials of these lure kits (comma-separated names, see -lure); needs $LABREA_LURE_KEY")
-	lure := flag.String("lure", "", "offline: write the lure kit NAME (a leaked .env for your own site that points scanners here, and snippets to serve it) to -lure-out and exit; needs $LABREA_LURE_KEY, -seed-file and -lure-host, and the -persona, -plugins, -ssh-listen and -ssh-host this deployment runs with")
+	lure := flag.String("lure", "", "offline: write the lure kit NAME (a leaked .env for your own site that points scanners here, and snippets to serve it) to -lure-out and exit; needs $LABREA_LURE_KEY, -seed-file and -lure-host, and the -persona, -plugins, -ssh-listen, -ssh-host, -plugin-listen and -plugin-tls this deployment runs with (a node service in -plugin-listen, such as rules, gets a web client for your site too)")
 	lureHost := flag.String("lure-host", "", "for -lure: the DNS name you point at this deployment's public address")
 	lureOut := flag.String("lure-out", "", "for -lure: the kit's folder (default ./lure-NAME)")
 	pluginL := flag.String("plugin-listen", "", "serve plug-ins' services on addresses of their own: NAME=ADDR[,NAME=ADDR], e.g. vite=:5173 (the vite-dev-server plug-in's dev server); each address poses as the service's host port forwarded (a NAT rule, or a tunnel left up)")
@@ -181,7 +181,29 @@ func main() {
 				log.Fatal(err)
 			}
 		}
-		k, err := p.Lure(lureKey, *lure, *lureHost, sh, port)
+		svcL, err := core.ParsePairs(*pluginL)
+		if err != nil {
+			log.Fatalf("-plugin-listen: %v", err)
+		}
+		svcTLS, err := core.ParsePairs(*pluginTLS)
+		if err != nil {
+			log.Fatalf("-plugin-tls: %v", err)
+		}
+		urls := map[string]string{} // each service's address as the lure host serves it
+		for name, addr := range svcL {
+			_, sp, err := net.SplitHostPort(addr)
+			if err != nil {
+				log.Fatalf("-plugin-listen %s: %v", name, err)
+			}
+			scheme, std := "http", "80"
+			if svcTLS[name] != "" {
+				scheme, std = "https", "443"
+			}
+			if urls[name] = scheme + "://" + *lureHost; sp != std {
+				urls[name] += ":" + sp
+			}
+		}
+		k, err := p.Lure(lureKey, *lure, *lureHost, sh, port, urls)
 		if err != nil {
 			log.Fatal(err)
 		}

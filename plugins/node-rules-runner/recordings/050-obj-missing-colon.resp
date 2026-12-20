@@ -1,0 +1,11 @@
+HTTP/1.1 500 Internal Server Error
+Content-Type: application/json
+Date: Sun, 20 Dec 2026 16:47:32 GMT
+Connection: keep-alive
+Keep-Alive: timeout=5
+Transfer-Encoding: chunked
+
+75
+{"error":"Child process failed","details":"Expected ':' after property name in JSON at position 5 (line 1 column 6)"}
+0
+

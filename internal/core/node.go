@@ -1,0 +1,265 @@
+package core
+
+import (
+	"bufio"
+	"crypto/rand"
+	"encoding/binary"
+	"errors"
+	"fmt"
+	"net"
+	"net/http"
+	"net/url"
+	"path"
+	"slices"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+
+	"labrea/internal/nodeapi"
+	"labrea/internal/shell"
+	"labrea/internal/vite"
+)
+
+// NodeSpec is a node respond's API: a Node.js 26.15.0 JSON service (CVE-2026-143945) on its
+// plug-in's host. The core speaks Node's HTTP; internal/nodeapi, in the parser sandbox, answers the
+// app's run and validate routes.
+type NodeSpec struct {
+	Host string `yaml:"-"` // the service's host, one of the plug-in's hosts
+	User string `yaml:"user"`
+	Root string `yaml:"root"` // its working directory
+	// Restart is how long the process stays down after it crashes: its systemd unit's RestartSec.
+	Restart  int         `yaml:"restart"`
+	Routes   []NodeRoute `yaml:"routes"`
+	NotFound string      `yaml:"not_found"` // the app's 404 body
+
+	states sync.Map // adversary root ID -> *nodeState
+}
+
+// NodeRoute is one of the app's routes, matched as server.js does: req.url exactly.
+type NodeRoute struct {
+	Method string `yaml:"method"` // "" for any
+	Path   string `yaml:"path"`
+	App    string `yaml:"app"`  // run or validate: the emulation answers
+	Body   string `yaml:"body"` // otherwise the JSON written with 200
+}
+
+type nodeState struct {
+	sync.Mutex
+	down time.Time // crashed: nothing listens until systemd starts it again
+}
+
+func (n *NodeSpec) prepare(p *Persona, pl *Plugin, sv *Service) error {
+	n.Host = sv.Host
+	h := p.world.Host(n.Host)
+	if h == nil || !slices.ContainsFunc(pl.Hosts, func(x *shell.Host) bool { return x.Hostname == n.Host }) {
+		return fmt.Errorf("node host %q is not one of the plug-in's hosts", n.Host)
+	}
+	if h.Account(n.User) == nil || !path.IsAbs(n.Root) || n.Restart <= 0 || n.NotFound == "" {
+		return fmt.Errorf("node needs a user on %s, an absolute root, restart seconds and not_found", n.Host)
+	}
+	for _, r := range n.Routes {
+		if !strings.HasPrefix(r.Path, "/") || (r.App == "") == (r.Body == "") || r.App != "" && r.App != "run" && r.App != "validate" {
+			return fmt.Errorf("node route %q needs a path and either app (run or validate) or a body", r.Path)
+		}
+	}
+	return nil
+}
+
+func (n *NodeSpec) state(a *Adversary) *nodeState {
+	x, _ := n.states.LoadOrStore(a.ID, &nodeState{})
+	return x.(*nodeState)
+}
+
+func (n *NodeSpec) route(r *vite.HTTPRequest) *NodeRoute {
+	for i, rt := range n.Routes {
+		if rt.Path == r.Target && (rt.Method == "" || rt.Method == r.Method) {
+			return &n.Routes[i]
+		}
+	}
+	return nil
+}
+
+// nodeConn serves one connection as Node's http server does: keep-alive (5 s), chunked replies,
+// and no answer at all when the process dies. ip is where it came from.
+func (s *Server) nodeConn(c net.Conn, a *Adversary, ip string, m *Module) {
+	n := m.Respond.Node
+	a = s.T.Root(a)
+	st := n.state(a)
+	st.Lock()
+	down := !st.down.IsZero() && time.Now().Before(st.down)
+	st.Unlock()
+	if down { // connection refused, as near as an accepted socket gets
+		if tc, ok := c.(*net.TCPConn); ok {
+			tc.SetLinger(0)
+		}
+		return
+	}
+	br := bufio.NewReaderSize(c, 4096)
+	for served := 0; ; served++ {
+		idle := 5 * time.Second // keepAliveTimeout
+		if served == 0 {
+			idle = 60 * time.Second // headersTimeout
+		}
+		c.SetReadDeadline(time.Now().Add(idle))
+		r, err := vite.ReadRequest(br)
+		switch {
+		case errors.Is(err, vite.ErrTooLarge):
+			c.Write([]byte(vite.TooLarge))
+			return
+		case errors.Is(err, vite.ErrBad):
+			c.Write([]byte(vite.BadRequest))
+			return
+		case err != nil:
+			return
+		}
+		c.SetReadDeadline(time.Time{})
+		res, ok := s.nodeRequest(a, ip, m, r)
+		if !ok || res.Crash { // SIGSEGV: the kernel closes the socket, nothing written
+			return
+		}
+		keep := r.Proto == "HTTP/1.1"
+		if v, ok := r.Get("Connection"); ok && strings.EqualFold(strings.TrimSpace(v), "close") {
+			keep = false
+		}
+		if _, err := c.Write(nodeReply(res.Status, res.Body, keep)); err != nil || !keep {
+			return
+		}
+	}
+}
+
+// nodeRequest answers one request from ip, as the app would and after the core's delay. ok false
+// means no answer: the engine failed or the hold gave up. A crash marks the service down.
+func (s *Server) nodeRequest(a *Adversary, ip string, m *Module, r *vite.HTTPRequest) (nodeapi.Result, bool) {
+	n := m.Respond.Node
+	a = s.T.Root(a)
+	if v, ok := r.Get("X-Api-Key"); ok { // a lure kit's key logs lure_used; the app never checks one
+		s.T.CheckIssued(a, m.Match.Listener, lureAPIUser, strings.TrimSpace(v))
+	}
+	res := nodeapi.Result{Status: 404, Body: n.NotFound, Class: "probe"}
+	rt := n.route(r)
+	switch {
+	case rt != nil && rt.App != "":
+		var failed bool
+		if res, failed = s.nodeServe(a, n, rt.App, r.Body); failed {
+			return res, false
+		}
+	case rt != nil:
+		res.Status, res.Body = 200, rt.Body
+	}
+	trigger := "node." + s.shellResults(a, n.Host, res.Files, res.Outs, res.Class)
+	s.nodeLog(a, ip, r, rt, res, trigger)
+	if !s.hold(a, m.plugin.Delay, m.plugin.StageMap[trigger], time.Duration(res.Sleep*float64(time.Second))) {
+		return res, false
+	}
+	if res.Crash {
+		st := n.state(a)
+		st.Lock()
+		st.down = time.Now().Add(time.Duration(n.Restart) * time.Second)
+		st.Unlock()
+	}
+	return res, true
+}
+
+// nodeAt is the node module a shell's curl on host from reaches at u (the service host's name or
+// address, or localhost on that host, and one of its ports), nil if none.
+func (s *Server) nodeAt(from string, u *url.URL) *Module {
+	port, err := strconv.Atoi(u.Port())
+	if err != nil || u.Scheme != "http" {
+		return nil
+	}
+	t := strings.TrimSuffix(strings.ToLower(strings.Trim(u.Hostname(), "[]")), ".")
+	for _, pl := range s.enabled {
+		for _, sv := range pl.Services {
+			h := s.P.world.Host(sv.Host)
+			if sv.Engine != "node" || h == nil || !slices.Contains(sv.Ports, port) {
+				continue
+			}
+			name := strings.ToLower(sv.Host)
+			local := strings.EqualFold(from, sv.Host) && (t == "localhost" || t == "127.0.0.1")
+			if local || t == h.Addr || t == name || strings.HasPrefix(t, name+".") {
+				return sv.module("node")
+			}
+		}
+	}
+	return nil
+}
+
+// nodeFetch answers a shell's curl to a node service. A crash or a service that is down stores no
+// answer, so the shell's first reply stands: curl's "Empty reply from server".
+// shortcut: while down, curl says Empty reply where Node's port refuses; the window is RestartSec.
+func (s *Server) nodeFetch(a *Adversary, host, addr, unit string, m *Module, method, uri, body string) bool {
+	st := m.Respond.Node.state(s.T.Root(a))
+	st.Lock()
+	down := !st.down.IsZero() && time.Now().Before(st.down)
+	st.Unlock()
+	if down {
+		return false
+	}
+	res, ok := s.nodeRequest(a, addr, m, &vite.HTTPRequest{Method: method, Target: uri, Proto: "HTTP/1.1", Body: []byte(body)})
+	if !ok || res.Crash {
+		return false
+	}
+	a = s.T.Root(a)
+	s.T.Reveal(a, []byte(res.Body))
+	a.Overlay.PutAnswer(host, unit, shell.Answer{Stdout: "application/json\n" + res.Body, Exit: res.Status})
+	return true
+}
+
+// nodeReply is what res.writeHead(status); res.end(body) writes, Content-Type set by the app.
+// shortcut: HTTP/1.0 clients get the chunked HTTP/1.1 form; Node writes them a plain body.
+func nodeReply(status int, body string, keep bool) []byte {
+	conn := "Connection: close\r\n"
+	if keep {
+		conn = "Connection: keep-alive\r\nKeep-Alive: timeout=5\r\n"
+	}
+	return []byte("HTTP/1.1 " + strconv.Itoa(status) + " " + http.StatusText(status) + "\r\nContent-Type: application/json\r\nDate: " +
+		time.Now().UTC().Format(http.TimeFormat) + "\r\n" + conn + "Transfer-Encoding: chunked\r\n\r\n" +
+		strconv.FormatInt(int64(len(body)), 16) + "\r\n" + body + "\r\n0\r\n\r\n")
+}
+
+// nodeServe runs the app's route in the parser sandbox, on the host as this session sees it.
+func (s *Server) nodeServe(a *Adversary, n *NodeSpec, route string, body []byte) (nodeapi.Result, bool) {
+	var res nodeapi.Result
+	if s.Pool == nil {
+		return res, true
+	}
+	h := s.hostView(a, n.Host)
+	h.User, h.Cwd = n.User, n.Root
+	var seed [8]byte
+	rand.Read(seed[:])
+	req := nodeapi.Request{Host: h, Route: route, Body: body, Now: time.Now().UnixMilli(), Seed: binary.LittleEndian.Uint64(seed[:])}
+	if err := s.Pool.Call("node", req, &res); err != nil {
+		s.Tel.Log("engine_error", map[string]any{"adversary": a.ID, "engine": "node", "err": err.Error()})
+		return res, true
+	}
+	return res, false
+}
+
+// nodeLog is the request's telemetry: the route, what the script was and ran, never file contents.
+func (s *Server) nodeLog(a *Adversary, ip string, r *vite.HTTPRequest, rt *NodeRoute, res nodeapi.Result, trigger string) {
+	ev := map[string]any{"adversary": a.ID, "ip": ip, "method": r.Method, "uri": truncate(r.Target, 4096), "trigger": trigger, "status": res.Status, "bytes": len(r.Body)}
+	if rt != nil && rt.App != "" {
+		ev["app"] = rt.App
+	}
+	if res.Crash {
+		ev["crash"], ev["status"] = true, 0
+	}
+	if res.Script != "" {
+		ev["script"] = res.Script
+	}
+	var cmds, targets []string
+	for _, c := range res.Cmds {
+		cmds = append(cmds, truncate(c, 1024))
+	}
+	for _, o := range res.Outs {
+		targets = append(targets, o.Targets...)
+	}
+	if cmds != nil {
+		ev["cmds"] = cmds
+	}
+	if targets != nil {
+		ev["targets"] = targets
+	}
+	s.Tel.Log("node", ev)
+}

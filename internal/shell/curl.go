@@ -49,7 +49,7 @@ func parseCurl(c *call) curlReq {
 				if q.data != "" {
 					q.data += "&"
 				}
-				q.data += next()
+				q.data += curlData(c, o, next())
 			case "o", "--output":
 				q.output = next()
 			case "--cacert":
@@ -95,6 +95,44 @@ func parseCurl(c *call) curlReq {
 		}
 	}
 	return q
+}
+
+// curlData is a -d value as curl sends it: @file and @- (stdin) are read, and -d drops their line
+// breaks where --data-binary keeps them.
+func curlData(c *call, opt, v string) string {
+	if !strings.HasPrefix(v, "@") || opt == "--data-raw" || opt == "--data-urlencode" {
+		return v
+	}
+	d := c.in
+	if v != "@-" {
+		var err error
+		if d, err = c.h.read(c.path(v[1:])); err != nil {
+			curlWarn(c, "Couldn't read data from file \""+v[1:]+"\", this makes an empty POST.\n")
+			return ""
+		}
+	}
+	if opt != "--data-binary" {
+		d = strings.NewReplacer("\r", "", "\n", "").Replace(d)
+	}
+	return d
+}
+
+// curlWarn writes msg as curl 7.81's warnf does: "Warning: " lines of at most 70 characters, cut at
+// a space.
+func curlWarn(c *call, msg string) {
+	for len(msg) > 0 {
+		c.err.WriteString("Warning: ")
+		if len(msg) <= 70 {
+			c.err.WriteString(msg)
+			return
+		}
+		cut := strings.LastIndexByte(msg[:70], ' ')
+		if cut <= 0 {
+			cut = 69
+		}
+		c.err.WriteString(msg[:cut+1] + "\n")
+		msg = msg[cut+1:]
+	}
 }
 
 // parseWget reads the wget options that matter for an API call into a curlReq.
@@ -361,11 +399,26 @@ func FetchUnit(method, rawURL, data string) string {
 func (h *Host) webTarget(target string) bool {
 	t := strings.ToLower(target)
 	for k, a := range h.Sites {
+		if strings.Contains(k, ":") {
+			continue // a service on its own port (serviceTarget)
+		}
 		if t == k || strings.HasPrefix(t, k+".") || t == a {
 			return true
 		}
 	}
 	return h.Web != "" && (t == h.Web || strings.HasPrefix(t, h.Web+".") || t == h.Peers[h.Web])
+}
+
+// serviceTarget says a plug-in service that is not a web site listens at target:port: Sites holds
+// it as name:port and address:port.
+func (h *Host) serviceTarget(target, port string) bool {
+	t := strings.ToLower(target)
+	for k := range h.Sites {
+		if n, p, ok := strings.Cut(k, ":"); ok && p == port && (t == n || strings.HasPrefix(t, n+".")) {
+			return true
+		}
+	}
+	return false
 }
 
 // webCurl answers curl or wget to the web host with the page the site served this session.

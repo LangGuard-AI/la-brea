@@ -1,0 +1,11 @@
+HTTP/1.1 500 Internal Server Error
+Content-Type: application/json
+Date: Sun, 20 Dec 2026 16:46:50 GMT
+Connection: keep-alive
+Keep-Alive: timeout=5
+Transfer-Encoding: chunked
+
+7b
+{"error":"Child process failed","details":"Unexpected non-whitespace character after JSON at position 7 (line 1 column 8)"}
+0
+

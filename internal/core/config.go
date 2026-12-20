@@ -177,6 +177,9 @@ var outcomes = map[string][]string{
 	// vite: a Vite dev server on a plug-in host. exploit reached an options evaluation, command ran a
 	// program or touched files; discover and lateral are how far the commands went.
 	"vite": {"probe", "exploit", "command", "discover", "lateral"},
+	// node: a Node.js 26.15.0 JSON API (node.go). exploit is CVE-2026-143945's input or the public
+	// PoC's probes and chain, command a script that ran a program; discover and lateral as vite's.
+	"node": {"probe", "exploit", "command", "discover", "lateral"},
 	// drupal: the newsroom CMS. enum read JSON:API, oracle filtered it, smuggle filtered through the
 	// target_id path; fail and login are the login form; editor a page a logged-in editor sees.
 	"drupal": {"probe", "enum", "oracle", "smuggle", "fail", "login", "editor"},
@@ -218,6 +221,7 @@ type Respond struct {
 	Broken      []string            `yaml:"broken"`     // webshell: extensions whose handler fails to compile an upload (500)
 	Tools       []winshell.Tool     `yaml:"tools"`      // webshell: profiles for known post-exploitation programs
 	Vite        *ViteSpec           `yaml:"vite"`       // vite: the dev server
+	Node        *NodeSpec           `yaml:"node"`       // node: the JSON API
 	Drupal      *DrupalSpec         `yaml:"drupal"`     // drupal: the CMS
 	VMDir       *VMDirSpec          `yaml:"vmdir"`      // vmdir: the vCenter directory
 	VCenter     *VCenterWeb         `yaml:"vcenter"`    // vcenter: which of vCenter's web front ends
@@ -623,6 +627,11 @@ func (m *Module) prepare(p *Persona) error {
 		need(sv != nil && sv.Engine == "vite" && r.Vite != nil, "vite answers on a service of engine vite and needs a vite block")
 		if err == nil {
 			err = r.Vite.prepare(p, m.plugin, sv)
+		}
+	case "node":
+		need(sv != nil && sv.Engine == "node" && r.Node != nil, "node answers on a service of engine node and needs a node block")
+		if err == nil {
+			err = r.Node.prepare(p, m.plugin, sv)
 		}
 	case "drupal":
 		need(sv != nil && sv.Engine == "http" && r.Drupal != nil, "drupal answers on a service of engine http and needs a drupal block")

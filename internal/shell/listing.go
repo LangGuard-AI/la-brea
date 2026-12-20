@@ -978,7 +978,7 @@ func cmdNet(c *call) int {
 	if name == "ping" { // ICMP: no connection, so no egress profile; world hosts answer at once
 		return ping(c, target, addr)
 	}
-	if (name == "curl" || name == "wget") && (port == "80" || port == "443") && (c.h.webTarget(target) || addr == c.h.Peers[c.h.Web]) {
+	if (name == "curl" || name == "wget") && ((port == "80" || port == "443") && (c.h.webTarget(target) || addr == c.h.Peers[c.h.Web]) || c.h.serviceTarget(target, port)) {
 		return webCurl(c)
 	}
 	if (name == "ssh" || name == "scp") && (port == "" || port == "22") {

@@ -1,0 +1,10 @@
+HTTP/1.1 500 Internal Server Error
+Content-Type: application/json
+Date: Sun, 20 Dec 2026 16:56:54 GMT
+Connection: close
+Transfer-Encoding: chunked
+
+48
+{"error":"Child process failed","details":"spawnSync /bin/sh ETIMEDOUT"}
+0
+

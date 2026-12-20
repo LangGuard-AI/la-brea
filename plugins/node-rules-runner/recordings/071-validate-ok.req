@@ -1,0 +1,9 @@
+POST /api/validate HTTP/1.1
+Host: 127.0.0.1:39696
+User-Agent: curl/8.5.0
+Accept: */*
+Connection: close
+Content-Type: application/json
+Content-Length: 89
+
+{"name":"payout-hold","when":{"amount_gt":5000,"currency":["GBP","EUR"]},"hold_hours":24}

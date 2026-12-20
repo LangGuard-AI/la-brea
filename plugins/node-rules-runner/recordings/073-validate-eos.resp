@@ -1,0 +1,10 @@
+HTTP/1.1 400 Bad Request
+Content-Type: application/json
+Date: Sun, 20 Dec 2026 16:52:18 GMT
+Connection: close
+Transfer-Encoding: chunked
+
+36
+{"valid":false,"error":"Unexpected end of JSON input"}
+0
+

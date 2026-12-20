@@ -1,0 +1,20 @@
+HTTP/1.1 200 OK
+Content-Type: application/json
+Date: Sun, 20 Dec 2026 16:52:18 GMT
+Connection: close
+Transfer-Encoding: chunked
+
+e6
+{
+  "status": "online",
+  "server": "V8 Data Processor",
+  "node": "v26.15.0",
+  "v8": "14.6.202.34-node.58",
+  "endpoints": {
+    "info": "GET /info",
+    "process": "POST /api/process",
+    "validate": "POST /api/validate"
+  }
+}
+0
+
