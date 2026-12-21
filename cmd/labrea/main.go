@@ -33,6 +33,7 @@ import (
 func main() {
 	persona := flag.String("persona", "personas/brindlewood/persona.yaml", "persona file")
 	plugins := flag.String("plugins", "plugins", "plug-in folder")
+	enable := flag.String("enable-plugins", "", "turn on these plug-ins beside the persona's own list: comma-separated names, or all (every plug-in in -plugins, the gated and the off ones too)")
 	listen := flag.String("listen", ":8080", "listen address")
 	cert := flag.String("tls-cert", "", "TLS certificate (enables HTTPS)")
 	key := flag.String("tls-key", "", "TLS key")
@@ -140,6 +141,9 @@ func main() {
 	world.Phone = *phone
 	if *seedFile != "" { // the generated hosts the zone has given away live beside the seed
 		world.DNSHostsFile = filepath.Join(filepath.Dir(*seedFile), "dns-hosts")
+	}
+	if *enable != "" {
+		core.EnablePlugins = strings.Split(*enable, ",")
 	}
 	p, err := core.LoadPersona(*persona, *plugins)
 	if err != nil {

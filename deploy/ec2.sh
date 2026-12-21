@@ -1,7 +1,7 @@
 #!/bin/sh
 # Provisions La Brea on AWS EC2 with the AWS CLI, in the layout of deploy/aws.md, in a new VPC of its
 # own. Run from a checkout of this repository: it builds the package (deploy/package.sh), and the
-# instance installs it at first boot with install.sh. Runbook: deploy/ec2.md.
+# instance installs it at first boot with install.sh, every plug-in on. Runbook: deploy/ec2.md.
 #
 #   deploy/ec2.sh up      create the VPC, network, instance and Elastic IP, then install La Brea
 #   deploy/ec2.sh ssh     SSH to the management interface, with the status page on localhost:9090
@@ -130,7 +130,9 @@ up() {
 	sg_admin=$(sg admin "La Brea management interface: SSH from the Instance Connect Endpoint")
 	sg_eice=$(sg eice "EC2 Instance Connect Endpoint: SSH to the management interface")
 	perms=""
-	for p in tcp:80 tcp:445 tcp:88 udp:88 tcp:389 tcp:3389 tcp:5985 tcp:6443 tcp:10250 tcp:53 udp:53; do
+	# install.sh's listeners: the core's, then the plug-ins' services (every plug-in is on)
+	for p in tcp:80 tcp:445 tcp:88 udp:88 tcp:389 tcp:3268 tcp:3389 tcp:5985 tcp:6443 tcp:10250 tcp:53 udp:53 \
+		tcp:443 tcp:3000 tcp:5173 tcp:5480 tcp:11711 tcp:11712; do
 		perms="$perms {\"IpProtocol\":\"${p%:*}\",\"FromPort\":${p#*:},\"ToPort\":${p#*:},\"IpRanges\":[{\"CidrIp\":\"0.0.0.0/0\"}]}"
 	done
 	a ec2 authorize-security-group-ingress --group-id "$sg_tarpit" --ip-permissions "[$(echo "$perms" | sed 's/^ //; s/} {/},{/g')]" >/dev/null

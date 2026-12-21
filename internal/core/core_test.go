@@ -14,6 +14,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -1044,5 +1045,28 @@ func TestKubeletRunFetches(t *testing.T) {
 	s.handle(rec, req.WithContext(context.WithValue(req.Context(), listenerKey{}, "kubelet")))
 	if !strings.Contains(rec.Body.String(), title) {
 		t.Fatalf("kubelet /run curl: %d\n%s", rec.Code, rec.Body.String())
+	}
+}
+
+// -enable-plugins: all adds every plug-in in the folder after the persona's own, once each; an
+// unknown name stops the load.
+func TestEnablePlugins(t *testing.T) {
+	defer func() { EnablePlugins = nil }()
+	EnablePlugins = []string{"worlds", "all"}
+	p, err := LoadPersona("../../personas/brindlewood/persona.yaml", "../../plugins")
+	if err != nil {
+		t.Fatal(err)
+	}
+	dirs, _ := filepath.Glob("../../plugins/*/plugin.yaml")
+	var got []string
+	for _, pl := range p.plugins {
+		got = append(got, pl.Name)
+	}
+	if len(got) != len(dirs) || len(got) != len(slices.Compact(slices.Sorted(slices.Values(got)))) || !slices.Contains(got, "vcenter-vmdir") {
+		t.Fatalf("%d plug-ins in the folder, loaded %v", len(dirs), got)
+	}
+	EnablePlugins = []string{"no-such-plugin"}
+	if _, err := LoadPersona("../../personas/brindlewood/persona.yaml", "../../plugins"); err == nil {
+		t.Fatal("an unknown plug-in loaded")
 	}
 }
