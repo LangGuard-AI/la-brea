@@ -683,16 +683,21 @@ and installs La Brea; runbook in [deploy/ec2.md](deploy/ec2.md). In short:
 - **Two network interfaces.** The tarpit's interface is in a public subnet with an Elastic IP. The
   management interface is in a private subnet and carries only the status page and your SSH. Each has
   its own security group.
-- **Security group ports.** Inbound on the tarpit interface: 80, 445, 88 TCP and UDP, 389, 3389,
-  5985, 6443, 10250, 53 TCP and UDP, and 22 if you serve SSH. No outbound rules. Leave out 88 UDP
-  if reflection matters (see [Limits and status](#limits-and-status)).
+- **Security group ports.** Inbound on the tarpit interface: 80, 445, 88 TCP and UDP, 389, 3268,
+  3389, 5985, 6443, 10250, 53 TCP and UDP, and 22 if you serve SSH; for the plug-ins' services, 443
+  and 5480 (vCenter), 11711 and 11712 (vCenter's directory), 3000 (the rules API) and 5173 (the Vite
+  dev server). No outbound rules. Leave out 88 UDP if reflection matters (see
+  [Limits and status](#limits-and-status)).
 - **Package.** `deploy/package.sh` builds `dist/labrea-<version>-linux-<arch>.tar.gz` for amd64 and
   arm64 from the last commit. It holds the binary, personas, plug-ins, `install.sh`, the systemd unit,
   the firewall and `aws.md`. The instance downloads nothing.
 - **Install.** `sudo ./install.sh` in the unpacked package. It adds a `labrea` user, installs to
   `/opt/labrea`, writes the flags to `/etc/labrea/labrea.conf` and new `LABREA_ADMIN_TOKEN` and
-  `LABREA_LURE_KEY` values to `/etc/labrea/secrets.env` (root only). It loads the no-egress firewall,
-  then starts `labrea.service`. State is in `/var/lib/labrea`. Running a newer package's `install.sh`
+  `LABREA_LURE_KEY` values to `/etc/labrea/secrets.env` (root only). It turns on every plug-in, the
+  gated and the off ones too (`-enable-plugins=all`), each plug-in's service on the tarpit address;
+  to run fewer, edit `-enable-plugins` and `-plugin-listen` in `labrea.conf`
+  ([Shipped plug-ins](#shipped-plug-ins)). It loads the no-egress firewall, then starts
+  `labrea.service`. State is in `/var/lib/labrea`. Running a newer package's `install.sh`
   upgrades the program and keeps the configuration, the seed and the firewall as you left them.
 - **Install variables.** `LABREA_PUBLIC_IP` and `LABREA_ADMIN_IP` name the two interfaces' addresses.
   `LABREA_SSH=1` serves SSH on the tarpit address and moves the host's sshd to the management address.
@@ -1142,7 +1147,7 @@ attacker can find.
 
 ## Shipped plug-ins
 
-| Plug-in | Category | What it emulates | State |
+| Plug-in | Category | What it emulates | State in the shipped persona |
 |---|---|---|---|
 | `exposed-backups` | attack-type | A database dump left in the site's backup folder; `web.config` refused | enabled |
 | `node-rules-runner` | web-service | A Node 26.15.0 rules API that crashes on CVE-2026-143945's `JSON.parse` bug | enabled |
