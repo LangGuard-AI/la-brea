@@ -33,6 +33,12 @@ stage_map:
   vite.command: 2
   vite.discover: 3
   vite.lateral: 4
+# MITRE ATT&CK techniques each trigger shows (attack.go); a trigger left out shows none.
+attack:
+  vite.exploit: [T1190]
+  vite.command: [T1059.007, T1059.004]
+  vite.discover: [T1046] # connections out to other hosts
+  vite.lateral: [T1021.004, T1078] # ssh or psql with a found password
 hosts:
   - hostname: bwp-fe-dev01
     addr: 10.20.5.24

@@ -203,9 +203,14 @@ func (s *Server) handle(w http.ResponseWriter, r *http.Request) *Adversary {
 	bodyDone(r)     // the responder is done with the body: the delay below holds only the response
 	s.T.Reveal(a, resp.Body, []byte(fmt.Sprint(resp.Header)))
 
+	svc := lis
+	if svc == "" {
+		svc = "http"
+	}
 	stage, dp, cost := 0, DelayParams{}, 1.0
 	if m := resp.mod; m != nil {
-		stage, dp = m.plugin.StageMap[resp.trigger], m.plugin.Delay
+		stage, _ = s.trigger(a, m.plugin, resp.trigger, svc)
+		dp = m.plugin.Delay
 		cost = max(m.Cost, 1) + (float64(len(resp.Body))/(1<<20)+resp.inMB)*m.CostPerMB
 	}
 	cur, n := s.T.Advance(a, stage)
@@ -232,10 +237,6 @@ func (s *Server) handle(w http.ResponseWriter, r *http.Request) *Adversary {
 		ev["vhost"] = truncate(vh, 256)
 	}
 	s.Tel.Log("request", ev)
-	svc := lis
-	if svc == "" {
-		svc = "http"
-	}
 	s.T.IOC.See("ip", ip, svc, a.ID, ip, "", "")
 	s.T.IOC.See("ua", r.UserAgent(), svc, a.ID, ip, "", "")
 

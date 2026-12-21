@@ -104,8 +104,11 @@ type Plugin struct {
 	Paths    string         `yaml:"paths"`
 	Delay    DelayParams    `yaml:"delay"`
 	StageMap map[string]int `yaml:"stage_map"`
-	Modules  []*Module      `yaml:"modules"`
-	Tests    []Test         `yaml:"tests"`
+	// Attack maps triggers to the MITRE ATT&CK techniques they show (attack.go); a trigger it
+	// leaves out shows none.
+	Attack  map[string][]string `yaml:"attack"`
+	Modules []*Module           `yaml:"modules"`
+	Tests   []Test              `yaml:"tests"`
 	// Maze are kinds of generated host the plug-in adds to the persona's maze, as world.yaml's maze
 	// roles; a template may be a class (linux, windows) where a plug-in cannot know host names.
 	Maze []world.MazeRole `yaml:"maze"`
@@ -542,6 +545,9 @@ func readPlugin(dir string, p *Persona) (*Plugin, error) {
 		if st < 0 || st > 5 {
 			return nil, fmt.Errorf("%s: trigger %s maps to stage %d; stages are 0 to 5", file, trig, st)
 		}
+	}
+	if err := pl.checkAttack(file); err != nil {
+		return nil, err
 	}
 	for _, t := range pl.Tools {
 		if err := t.Check(); err != nil {

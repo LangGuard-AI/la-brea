@@ -28,7 +28,9 @@ import (
 
 // The threat intelligence feed as STIX 2.1: an identity for this sensor, the TLP marking, and per
 // reported observable an indicator and its sighting (plus the address and its autonomous system as
-// SCOs), and a grouping per adversary. Which observables are reported, and why, is in reportable.
+// SCOs), and a grouping per adversary, with an attack-pattern per ATT&CK technique it showed and a
+// relationship from each of its indicators to each. Which observables are reported, and why, is in
+// reportable.
 
 // stixSCONS is the namespace STIX 2.1 (2.9) gives SCOs' deterministic IDs; labreaNS is La Brea's own,
 // under which each deployment's seed makes the namespace of its indicators, sightings and groupings,
@@ -454,15 +456,18 @@ func (f feedObj) version() string {
 	return stixTime(f.added)
 }
 
-// pubRec is an indicator (with its sighting) or a grouping the feed has sent: enough to send it again,
-// revoked, once it leaves the feed (an address now ignored, an observable trimmed, an adversary merged
-// into another). STIX allows no version after a revoked one, so an observable reported again gets a
-// new ID.
+// pubRec is an indicator (with its sighting), a grouping or a relationship the feed has sent: enough
+// to send it again, revoked, once it leaves the feed (an address now ignored, an observable trimmed,
+// an adversary merged into another). STIX allows no version after a revoked one, so an observable
+// reported again gets a new ID. An attack-pattern is kept too, for when it was first sent; it
+// describes a technique, not an attacker, so it is never revoked.
 type pubRec struct {
 	Type    string    `json:"t"`
 	Name    string    `json:"n"` // what its ID is made from
 	Pattern string    `json:"p,omitempty"`
-	Refs    string    `json:"s,omitempty"` // a grouping's object_refs, hashed: a member that leaves makes a new version
+	Refs    string    `json:"s,omitempty"`   // a grouping's object_refs, hashed: a member that leaves makes a new version
+	Source  string    `json:"src,omitempty"` // a relationship's source_ref
+	Target  string    `json:"dst,omitempty"` // and target_ref
 	Created time.Time `json:"c"`
 	Changed time.Time `json:"m,omitzero"`
 	Revoked time.Time `json:"r,omitzero"`
@@ -578,8 +583,9 @@ func (c *IOCs) build(s iocFile, now time.Time) (out []feedObj, changed bool) {
 	}
 
 	slices.SortFunc(s.Observables, func(a, b *Observable) int { return cmp.Or(cmp.Compare(a.Kind, b.Kind), cmp.Compare(a.Value, b.Value)) })
-	sent := map[string]bool{}       // IDs of the indicators and groupings in this build
-	groups := map[string][]string{} // adversary -> its objects
+	sent := map[string]bool{}        // IDs of the objects pub records that are in this build
+	groups := map[string][]string{}  // adversary -> its objects
+	inds := map[string][][2]string{} // adversary -> its indicators' IDs and what they are made from
 	gtime := map[string][2]time.Time{}
 	asAdded := map[string]int{} // autonomous-system ID -> its index in out
 	for _, o := range s.Observables {
@@ -638,6 +644,7 @@ func (c *IOCs) build(s iocFile, now time.Time) (out []feedObj, changed bool) {
 		for _, x := range o.Advs {
 			if hostile(x) {
 				groups[x] = append(groups[x], refs...)
+				inds[x] = append(inds[x], [2]string{iid, name})
 				t := gtime[x]
 				if t[0].IsZero() || o.First.Before(t[0]) {
 					t[0] = o.First
@@ -646,6 +653,59 @@ func (c *IOCs) build(s iocFile, now time.Time) (out []feedObj, changed bool) {
 			}
 		}
 	}
+
+	// The ATT&CK techniques a hostile adversary showed (attack.go): an attack-pattern each, which each
+	// of the adversary's indicators indicates. An adversary with no indicator reported has nothing to
+	// link them to, so its techniques are left out. shortcut: a relationship per indicator and
+	// technique, so an adversary seen from many addresses makes many; link the grouping alone if that
+	// grows the feed too much.
+	for x, l := range inds {
+		for _, t := range s.Adversaries[x].Attack {
+			if _, ok := techniques[t]; !ok {
+				continue // a store from a build that knew more
+			}
+			apid := id("attack-pattern", t)
+			if pub[apid] == nil {
+				pub[apid], changed = &pubRec{Type: "attack-pattern", Name: t, Created: now}, true
+			}
+			groups[x] = append(groups[x], apid)
+			for _, in := range l {
+				rid, name := live("relationship", in[1]+"\x00"+t)
+				groups[x] = append(groups[x], rid)
+				if sent[rid] {
+					continue // an indicator two adversaries share
+				}
+				sent[rid] = true
+				r := pub[rid]
+				if r == nil {
+					r = &pubRec{Type: "relationship", Name: name, Source: in[0], Target: apid, Created: now}
+					pub[rid], changed = r, true
+				}
+				add(map[string]any{"type": "relationship", "spec_version": "2.1", "id": rid, "created": stixTime(r.Created), "modified": stixTime(at(r.Created)),
+					"created_by_ref": ident, "relationship_type": "indicates", "source_ref": r.Source, "target_ref": r.Target, "object_marking_refs": marks}, at(r.Created))
+			}
+		}
+	}
+	for x, r := range pub { // once sent, an attack-pattern stays: consumers may hold relationships to it
+		if r.Type != "attack-pattern" {
+			continue
+		}
+		sent[x] = true
+		t := techniques[r.Name]
+		name := cmp.Or(t.Name, r.Name)
+		var phases []map[string]any
+		for _, p := range t.Tactics {
+			phases = append(phases, map[string]any{"kill_chain_name": "mitre-attack", "phase_name": p})
+		}
+		m := map[string]any{"type": "attack-pattern", "spec_version": "2.1", "id": x, "created": stixTime(r.Created), "modified": stixTime(at(r.Created)),
+			"created_by_ref": ident, "name": name, "description": "MITRE ATT&CK technique " + r.Name + ": " + name + ".",
+			"external_references": []map[string]any{{"source_name": "mitre-attack", "external_id": r.Name, "url": attackURL(r.Name)}}, "object_marking_refs": marks}
+		if len(phases) > 0 {
+			m["kill_chain_phases"] = phases
+		}
+		add(m, at(r.Created))
+	}
+
 	for x, refs := range groups {
 		gid, name := live("grouping", x)
 		sent[gid] = true
@@ -689,13 +749,16 @@ func (c *IOCs) build(s iocFile, now time.Time) (out []feedObj, changed bool) {
 		r := pub[x]
 		m := map[string]any{"type": r.Type, "spec_version": "2.1", "id": x, "created": stixTime(r.Created), "modified": stixTime(r.Revoked),
 			"created_by_ref": ident, "revoked": true, "object_marking_refs": marks}
-		if r.Type == "indicator" {
+		switch r.Type {
+		case "indicator":
 			sm := maps.Clone(m)
 			sm["type"], sm["id"], sm["sighting_of_ref"] = "sighting", id("sighting", r.Name), x
 			m["pattern"], m["pattern_type"], m["pattern_version"], m["valid_from"] = r.Pattern, "stix", "2.1", stixTime(r.Created)
 			m["name"], m["description"] = "Withdrawn indicator", "This La Brea sensor no longer reports this: the operator ignores it now, or it aged out of the sensor's store."
 			add(sm, r.Revoked)
-		} else {
+		case "relationship":
+			m["relationship_type"], m["source_ref"], m["target_ref"] = "indicates", r.Source, r.Target
+		default:
 			m["context"], m["object_refs"] = "suspicious-activity", []string{ident}
 		}
 		add(m, r.Revoked)

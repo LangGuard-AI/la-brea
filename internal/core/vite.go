@@ -257,12 +257,13 @@ func (s *Server) viteConn(c net.Conn, a *Adversary, ip, from string, m *Module) 
 		if rep.Res != nil {
 			trigger = "vite." + s.viteResults(a, v, rep.Res, out)
 		}
+		stage, _ := s.trigger(a, m.plugin, trigger, m.Match.Listener)
 		s.viteLog(a, ip, r, rep, trigger, out)
 		sleep := 0.0
 		for _, o := range out.Outs {
 			sleep += o.Sleep
 		}
-		if !s.hold(a, m.plugin.Delay, m.plugin.StageMap[trigger], time.Duration(sleep*float64(time.Second)), 0) {
+		if !s.hold(a, m.plugin.Delay, stage, time.Duration(sleep*float64(time.Second)), 0) {
 			closeAll(drop)
 			return
 		}

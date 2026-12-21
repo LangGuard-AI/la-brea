@@ -120,7 +120,8 @@ func (s *Server) cloudResults(a *Adversary, calls []shell.Cloud, changes []*azur
 		}
 		for _, pl := range s.enabled {
 			if pl.Name == plugin[c.Service] {
-				s.T.Advance(a, pl.StageMap[c.Service+"."+c.Class])
+				stage, _ := s.trigger(a, pl, c.Service+"."+c.Class, c.Service)
+				s.T.Advance(a, stage)
 			}
 		}
 	}

@@ -73,9 +73,10 @@ type Observable struct {
 
 // advIOC is what one adversary did that makes all it used hostile.
 type advIOC struct {
-	Stage int       `json:"stage"`
-	Why   []string  `json:"why,omitempty"` // login, lure, payload
-	Last  time.Time `json:"last"`
+	Stage  int       `json:"stage"`
+	Why    []string  `json:"why,omitempty"`    // login, lure, payload
+	Attack []string  `json:"attack,omitempty"` // ATT&CK techniques it showed, the first attackMax
+	Last   time.Time `json:"last"`
 }
 
 // iocCaps bounds each kind of observable: how many the store keeps, and how many new ones one source
@@ -289,6 +290,27 @@ func (c *IOCs) stage(adv string, stage int) {
 	}
 }
 
+// attack records ATT&CK techniques an adversary showed (Tracker.Attack). They change no indicator,
+// so Last stays: the feed's relationships and groupings carry them.
+func (c *IOCs) attack(adv string, ids []string) {
+	if c == nil || len(ids) == 0 {
+		return
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	addAttack(c.advOf(adv), ids)
+	c.dirty()
+}
+
+// addAttack adds techniques to a's, up to attackMax.
+func addAttack(a *advIOC, ids []string) {
+	for _, id := range ids {
+		if !slices.Contains(a.Attack, id) && len(a.Attack) < attackMax {
+			a.Attack = append(a.Attack, id)
+		}
+	}
+}
+
 // flag records hostile activity of an adversary that names no observable: a lure credential used.
 func (c *IOCs) flag(adv, why string) {
 	if c == nil {
@@ -334,6 +356,7 @@ func (c *IOCs) merge(from, to string) {
 				t.Why = append(t.Why, w)
 			}
 		}
+		addAttack(t, f.Attack)
 		delete(c.adv, from)
 	}
 	for _, o := range c.obs {
@@ -445,7 +468,7 @@ func (c *IOCs) snapshot() iocFile {
 	}
 	for id, a := range c.adv {
 		x := *a
-		x.Why = slices.Clone(a.Why)
+		x.Why, x.Attack = slices.Clone(a.Why), slices.Clone(a.Attack)
 		f.Adversaries[id] = &x
 	}
 	for id, r := range c.pub {

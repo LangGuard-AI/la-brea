@@ -38,6 +38,13 @@ stage_map:
   drupal.smuggle: 3
   drupal.login: 4
   drupal.editor: 4
+# MITRE ATT&CK techniques each trigger shows (attack.go); a trigger left out shows none.
+attack:
+  drupal.fail: [T1110.001]
+  drupal.oracle: [T1190]
+  drupal.smuggle: [T1190, T1212] # the exploit that leaks password hashes
+  drupal.login: [T1110.002, T1078] # a cracked hash logs on
+  drupal.editor: [T1213]
 hosts:
   - hostname: bwp-news01
     addr: 10.20.5.31

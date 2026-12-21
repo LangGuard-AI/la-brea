@@ -16,6 +16,11 @@ stage_map:
   ad.discover: 3
   ad.lateral: 4
   ad.deep: 5
+# MITRE ATT&CK techniques each trigger shows (attack.go); a trigger left out shows none.
+attack:
+  ad.discover: [T1087.002, T1069.002] # LDAP and net user/group enumeration
+  ad.lateral: [T1078.002, T1021] # a domain account used on other hosts
+  ad.deep: [T1558, T1003] # roasting, forged tickets, S4U; hive saves, NTDS, DCSync
 modules:
   - name: winrm
     match: {listener: winrm, path_regex: '^/'}

@@ -151,8 +151,9 @@ func (s *Server) nodeRequest(a *Adversary, ip string, m *Module, r *vite.HTTPReq
 		res.Status, res.Body = 200, rt.Body
 	}
 	trigger := "node." + s.shellResults(a, n.Host, res.Files, res.Outs, res.Class)
+	stage, _ := s.trigger(a, m.plugin, trigger, m.Match.Listener)
 	s.nodeLog(a, ip, r, rt, res, trigger)
-	if !s.hold(a, m.plugin.Delay, m.plugin.StageMap[trigger], time.Duration(res.Sleep*float64(time.Second)), 0) {
+	if !s.hold(a, m.plugin.Delay, stage, time.Duration(res.Sleep*float64(time.Second)), 0) {
 		return res, false
 	}
 	if res.Crash {

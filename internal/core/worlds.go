@@ -545,7 +545,8 @@ func (s *Server) enter(a *Adversary, via string) {
 	a = s.T.Root(a)
 	s.Tel.Log("world_enter", map[string]any{"adversary": a.ID, "parent": d.Parent, "story": d.Story, "depth": d.Depth, "via": via})
 	for _, pl := range s.root().enabled {
-		if st, ok := pl.StageMap["world.enter"]; ok {
+		if _, ok := pl.StageMap["world.enter"]; ok {
+			st, _ := s.trigger(a, pl, "world.enter", via)
 			s.T.Advance(a, st)
 			break
 		}

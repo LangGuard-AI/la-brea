@@ -16,6 +16,12 @@ stage_map:
   nemesiis.command: 2
   nemesiis.discover: 3
   nemesiis.lateral: 4
+# MITRE ATT&CK techniques each trigger shows (attack.go); a trigger left out shows none.
+attack:
+  nemesiis.inject: [T1190]
+  nemesiis.command: [T1059.003]
+  nemesiis.discover: [T1082, T1016]
+  nemesiis.lateral: [T1021.002]
 modules:
   - name: nemesiis
     cve: CVE-2026-142748

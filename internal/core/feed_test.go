@@ -949,6 +949,133 @@ func TestFeedPluginServices(t *testing.T) {
 	if o := c.obs["ip\x0010.20.1.10"]; o != nil {
 		t.Errorf("the tunnel's world host was recorded: %+v", o)
 	}
+
+	// a file outside the allow list: the exploit's trigger records its technique for the feed
+	req, _ := http.NewRequest("GET", "/@fs/etc/passwd?raw", nil)
+	req.RemoteAddr = "11.40.0.1:40001"
+	if _, a, err = s.serviceStep(s.service("vite"), req); err != nil {
+		t.Fatal(err)
+	}
+	if x := c.adv[s.T.Root(a).ID]; x == nil || !slices.Equal(x.Attack, []string{"T1190"}) {
+		t.Errorf("techniques %+v", x)
+	}
+}
+
+// The ATT&CK techniques an adversary showed: an attack-pattern each, which each of its indicators
+// indicates, all in its grouping. They go out revoked with the indicators; the attack-patterns stay.
+func TestFeedAttack(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "iocs.json")
+	c, err := LoadIOCs(path, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tr := NewTracker(DefaultBudget, nil)
+	tr.IOC = c
+	a, _ := tr.Resolve(nil, "fp|11.5.5.5")
+	c.See("ip", "11.5.5.5", "vite", a.ID, "11.5.5.5", "", "")
+	c.See("ua", "python-requests/2.31.0", "vite", a.ID, "11.5.5.5", "", "")
+	tr.Advance(a, 1)
+	if _, fresh := tr.Attack(a, []string{"T1190", "T1059.004"}); len(fresh) != 2 {
+		t.Fatalf("new %v", fresh)
+	}
+	if _, fresh := tr.Attack(a, []string{"T1190"}); len(fresh) != 0 {
+		t.Fatalf("again new %v", fresh)
+	}
+	// one seen only from an address never reported: nothing to link its technique to
+	b, _ := tr.Resolve(nil, "fp|10.1.1.1")
+	c.See("ip", "10.1.1.1", "vite", b.ID, "10.1.1.1", "", "")
+	tr.Advance(b, 2)
+	tr.Attack(b, []string{"T1046"})
+
+	of := func(objs []map[string]any) map[string][]map[string]any {
+		m := map[string][]map[string]any{}
+		for _, o := range objs {
+			m[o["type"].(string)] = append(m[o["type"].(string)], o)
+		}
+		return m
+	}
+	objs := checkBundle(t, must(c.Bundle()))
+	m := of(objs)
+	if len(m["attack-pattern"]) != 2 || len(m["relationship"]) != 2*2 || len(m["grouping"]) != 1 {
+		t.Fatalf("%d attack-patterns, %d relationships, %d groupings", len(m["attack-pattern"]), len(m["relationship"]), len(m["grouping"]))
+	}
+	ns := c.ns()
+	for _, p := range m["attack-pattern"] {
+		ref := p["external_references"].([]any)[0].(map[string]any)
+		id := ref["external_id"].(string)
+		want := map[string][3]string{"T1190": {"Exploit Public-Facing Application", "https://attack.mitre.org/techniques/T1190/", "initial-access"},
+			"T1059.004": {"Command and Scripting Interpreter: Unix Shell", "https://attack.mitre.org/techniques/T1059/004/", "execution"}}[id]
+		phase := p["kill_chain_phases"].([]any)[0].(map[string]any)
+		if p["name"] != want[0] || ref["source_name"] != "mitre-attack" || ref["url"] != want[1] || phase["kill_chain_name"] != "mitre-attack" || phase["phase_name"] != want[2] {
+			t.Errorf("attack-pattern %v", p)
+		}
+		if p["id"] != "attack-pattern--"+fmtUUID(uuid5(ns, "attack-pattern\x00"+id)) {
+			t.Errorf("%s: not the sensor's ID for it: %s", id, p["id"])
+		}
+	}
+	kind := map[string]string{}
+	for _, o := range objs {
+		kind[o["id"].(string)] = o["type"].(string)
+	}
+	refs := m["grouping"][0]["object_refs"].([]any)
+	for _, r := range m["relationship"] {
+		if r["relationship_type"] != "indicates" || kind[r["source_ref"].(string)] != "indicator" || kind[r["target_ref"].(string)] != "attack-pattern" {
+			t.Errorf("relationship %v", r)
+		}
+		if !slices.Contains(refs, r["id"]) || !slices.Contains(refs, r["target_ref"]) {
+			t.Errorf("the grouping lacks %s or %s", r["id"], r["target_ref"])
+		}
+	}
+	if strings.Contains(string(must(c.Bundle())), "T1046") {
+		t.Error("the unreported adversary's technique is in the feed")
+	}
+
+	// the store keeps them; one from before has none, and loads
+	if err := c.Save(); err != nil {
+		t.Fatal(err)
+	}
+	c2, err := LoadIOCs(path, nil)
+	if err != nil || !slices.Equal(c2.adv[a.ID].Attack, []string{"T1190", "T1059.004"}) {
+		t.Fatalf("reloaded: %v %+v", err, c2.adv[a.ID])
+	}
+	again := of(checkBundle(t, must(c2.Bundle())))
+	if !slices.Equal(ids2(again["relationship"]), ids2(m["relationship"])) || !slices.Equal(ids2(again["attack-pattern"]), ids2(m["attack-pattern"])) {
+		t.Error("a reloaded store made other IDs")
+	}
+	old := filepath.Join(t.TempDir(), "old.json")
+	os.WriteFile(old, []byte(`{"created":"2026-01-02T03:04:05Z","observables":[],"adversaries":{"x":{"stage":2,"why":["login"],"last":"2026-01-02T03:04:05Z"}}}`), 0o600)
+	if c3, err := LoadIOCs(old, nil); err != nil || c3.adv["x"] == nil || c3.adv["x"].Attack != nil {
+		t.Fatalf("a store from before: %v", err)
+	}
+	var many []string
+	for i := range attackMax + 8 {
+		many = append(many, fmt.Sprintf("T%04d", 1000+i))
+	}
+	c.attack("y", many)
+	if len(c.adv["y"].Attack) != attackMax {
+		t.Errorf("%d techniques kept", len(c.adv["y"].Attack))
+	}
+
+	// the operator ignores the address: the relationships go out revoked, the attack-patterns stay
+	c.SetIgnore("11.5.0.0/16")
+	c.See("ip", "11.99.0.3", "http", "visitor", "11.99.0.3", "", "") // traffic goes on
+	m = of(checkBundle(t, must(c.Bundle())))
+	n := 0
+	for _, r := range m["relationship"] {
+		if r["revoked"] == true && r["relationship_type"] == "indicates" && r["source_ref"] != nil && r["target_ref"] != nil {
+			n++
+		}
+	}
+	if n != 4 || len(m["attack-pattern"]) != 2 || m["attack-pattern"][0]["revoked"] != nil {
+		t.Errorf("%d relationships revoked; attack-patterns %v", n, m["attack-pattern"])
+	}
+}
+
+func ids2(l []map[string]any) (s []string) {
+	for _, o := range l {
+		s = append(s, o["id"].(string))
+	}
+	return slices.Sorted(slices.Values(s))
 }
 
 func addedOf(c *IOCs, id string) time.Time {
