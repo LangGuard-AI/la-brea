@@ -15,8 +15,9 @@
 #                     public, the DNS listener stays off (a private address would break the delegation)
 #   LABREA_DNS_ZONE   the AD zone you delegate to it, as labels under the company's domain (-dns-zone,
 #                     e.g. ad for ad.<domain>; default corp)
-# Every plug-in is on (-enable-plugins=all, the gated and the off ones too) with its services on the
-# tarpit address; to run fewer, edit -enable-plugins and -plugin-listen in /etc/labrea/labrea.conf.
+# Every plug-in is on (-enable-plugins=all, the gated and the off ones too); to run fewer, edit
+# -enable-plugins and -plugin-listen in /etc/labrea/labrea.conf. Only the services a company commonly
+# leaves open get a listener on the tarpit address; the rest are reached from inside (below).
 set -eu
 cd "$(dirname "$0")"
 [ "$(id -u)" = 0 ] || { echo "run as root" >&2; exit 1; }
@@ -53,11 +54,13 @@ cp -R bin personas plugins LICENSE LICENSES THIRD_PARTY_NOTICES.md /opt/labrea/
 chmod -R a+rX,go-w /opt/labrea
 
 if [ ! -f "$conf" ]; then
-	f="-listen=$pub:80 -smb-listen=$pub:445 -kerberos-listen=$pub:88 -ldap-listen=$pub:389 -rdp-listen=$pub:3389"
-	f="$f -winrm-listen=$pub:5985 -k8s-api-listen=$pub:6443 -kubelet-listen=$pub:10250 -gc-listen=$pub:3268"
-	# every plug-in, each service on a port of its own: vCenter's directory on vmdir's legacy ports,
-	# as 389 is the DC's; the Drupal newsroom answers on port 80 by its name (-dns-records publishes it)
-	f="$f -enable-plugins=all -plugin-listen=rules=$pub:3000,vite=$pub:5173,vcenter=$pub:443,vcenter-vami=$pub:5480,vmdir=$pub:11711,vmdir-ldaps=$pub:11712"
+	# only what a company commonly leaves open to the internet: the site, RDP, vCenter's web client,
+	# and a node API and a Vite dev server left on their dev ports. The DC's SMB, Kerberos, LDAP, global
+	# catalog and WinRM, the Kubernetes API and kubelet, and vCenter's VAMI and directory get no
+	# listener: open on one address they read as a honeypot. They are reached from inside (ssh -L, shells).
+	# The Drupal newsroom answers on port 80 by its name (-dns-records publishes it).
+	f="-listen=$pub:80 -rdp-listen=$pub:3389"
+	f="$f -enable-plugins=all -plugin-listen=rules=$pub:3000,vite=$pub:5173,vcenter=$pub:443"
 	[ "$ssh" = 1 ] && f="$f -ssh-listen=$pub:22"
 	dns=${LABREA_DNS_ADDR:-$pub}
 	case $dns in # RFC 1918 and CGNAT: resolvers on the internet cannot reach the DC there

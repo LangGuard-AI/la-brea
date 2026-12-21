@@ -18,8 +18,8 @@ COPY LICENSES /app/LICENSES
 # state volume: telemetry spool and engine crash inputs; owned by nonroot so a fresh volume is writable
 COPY --from=build --chown=65532:65532 /out/state /var/lib/labrea
 USER nonroot:nonroot
-# web, SMB, Kerberos, RDP, WinRM, Kubernetes API, kubelet, DNS
-EXPOSE 8080 22 445 88 88/udp 3389 5985 6443 10250 53 53/udp
+# web, SSH, RDP, DNS: the core listeners a company commonly leaves open to the internet
+EXPOSE 8080 22 3389 53 53/udp
 # optional: LABREA_DOMAIN_TLD (-domain-tld) and LABREA_DNS_ZONE (-dns-zone), read when the flag is unset
 ENTRYPOINT ["/app/labrea"]
 CMD ["-listen", ":8080"]

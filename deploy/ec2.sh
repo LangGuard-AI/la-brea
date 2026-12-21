@@ -130,9 +130,8 @@ up() {
 	sg_admin=$(sg admin "La Brea management interface: SSH from the Instance Connect Endpoint")
 	sg_eice=$(sg eice "EC2 Instance Connect Endpoint: SSH to the management interface")
 	perms=""
-	# install.sh's listeners: the core's, then the plug-ins' services (every plug-in is on)
-	for p in tcp:80 tcp:445 tcp:88 udp:88 tcp:389 tcp:3268 tcp:3389 tcp:5985 tcp:6443 tcp:10250 tcp:53 udp:53 \
-		tcp:443 tcp:3000 tcp:5173 tcp:5480 tcp:11711 tcp:11712; do
+	# install.sh's listeners: the core's, then the plug-ins' services it opens; nothing else
+	for p in tcp:80 tcp:3389 tcp:53 udp:53 tcp:443 tcp:3000 tcp:5173; do
 		perms="$perms {\"IpProtocol\":\"${p%:*}\",\"FromPort\":${p#*:},\"ToPort\":${p#*:},\"IpRanges\":[{\"CidrIp\":\"0.0.0.0/0\"}]}"
 	done
 	a ec2 authorize-security-group-ingress --group-id "$sg_tarpit" --ip-permissions "[$(echo "$perms" | sed 's/^ //; s/} {/},{/g')]" >/dev/null

@@ -91,27 +91,30 @@ On the Elastic IP (`<NAME>-tarpit`), from anywhere:
 | Port | Listener (install.sh flag) |
 |---|---|
 | TCP 80 | web site (`-listen`) |
-| TCP 445 | Server Message Block, SMB (`-smb-listen`) |
-| TCP and UDP 88 | Kerberos (`-kerberos-listen`) |
-| TCP 389 | Lightweight Directory Access Protocol, LDAP (`-ldap-listen`) |
-| TCP 3268 | AD global catalog (`-gc-listen`) |
 | TCP 3389 | Remote Desktop Protocol, RDP (`-rdp-listen`) |
-| TCP 5985 | Windows Remote Management, WinRM (`-winrm-listen`) |
-| TCP 6443 | Kubernetes API (`-k8s-api-listen`) |
-| TCP 10250 | kubelet (`-kubelet-listen`) |
 | TCP and UDP 53 | DNS for the AD zone (`-dns-listen`) |
 | TCP 22 | SSH (`-ssh-listen`), only with `LABREA_SSH=1` |
 | TCP 443 | vCenter web client, TLS (`-plugin-listen vcenter=`, vcenter-vmdir) |
-| TCP 5480 | vCenter appliance management (VAMI), TLS (`vcenter-vami=`) |
-| TCP 11711, 11712 | vCenter's directory, vmdir, LDAP and LDAPS on its legacy ports (`vmdir=`, `vmdir-ldaps=`): 389 is the DC's |
 | TCP 3000 | the payout rules API, Node.js (`rules=`, node-rules-runner) |
 | TCP 5173 | the Vite dev server (`vite=`, vite-dev-server) |
+
+These are ports a real company commonly leaves open. The company's other services get no listener on
+the internet: the DC's SMB, Kerberos, LDAP, global catalog and WinRM, the Kubernetes API and kubelet,
+and vCenter's appliance management (VAMI) and directory (vmdir). One address that shows them all reads
+as a honeypot. An attacker reaches them from inside: through the SSH listener's tunnels (`ssh -L`,
+with `LABREA_SSH=1`) and the shells.
 
 Every plug-in is on (`-enable-plugins=all` in `/etc/labrea/labrea.conf`), the gated and the off ones
 too (README, gated plug-ins). The Drupal newsroom answers on port 80 by its own name, which
 `-dns-records` lists with the site's. To run fewer, edit `-enable-plugins` and `-plugin-listen` there
-and restart; the security group can keep its rules. An instance installed before this keeps its
-flags: add the two to its `labrea.conf` and the ports to its security group.
+and restart; the security group can keep its rules.
+
+An instance installed before this keeps its flags and its security group: `install.sh` writes
+`labrea.conf` only on the first install. To close the other ports on it, remove `-smb-listen`,
+`-kerberos-listen`, `-ldap-listen`, `-gc-listen`, `-winrm-listen`, `-k8s-api-listen`, `-kubelet-listen`
+and the `vcenter-vami=`, `vmdir=` and `vmdir-ldaps=` entries of `-plugin-listen` from `LABREA_FLAGS`,
+run `sudo systemctl restart labrea`, then delete their rules (TCP 445, 88, 389, 3268, 5985, 6443,
+10250, 5480, 11711, 11712 and UDP 88) from `<NAME>-tarpit`.
 
 On the management address `10.0.2.10` (`<NAME>-admin`): TCP 22 from the endpoint only. The status page
 listens on `10.0.2.10:9090`. You reach it through an SSH tunnel, so no security group rule opens 9090.

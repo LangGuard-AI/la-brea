@@ -671,13 +671,13 @@ docker run --rm labrea -replay testdata/replay/full-attack.yaml -telemetry /dev/
 
 What `compose.yaml` sets up:
 
-- **Listeners and ports.** Web (host 80 to container 8080), SMB 445, Kerberos 88 TCP and UDP, LDAP
-  389, RDP 3389, WinRM 5985, Kubernetes API 6443 and kubelet 10250. All are published on
+- **Listeners and ports.** Web (host 80 to container 8080) and RDP 3389, published on
   `LABREA_PUBLIC_IP` (default every address). SSH 22, DNS 53 and the status page 9090 are off. To
   turn one on, uncomment its flag in `command:` and its port lines in `ports:`. The status page is
   published on `LABREA_ADMIN_IP` (default host loopback). DNS also needs `-dns-dc-addr=<public IP>`.
-  Kerberos is published on 88 UDP as well as TCP. UDP can be used for reflection, up to the shared
-  cap of 512; drop the `88:88/udp` line if that matters.
+  Only ports a company commonly leaves open to the internet are published: the DC's SMB, Kerberos,
+  LDAP and WinRM, and the Kubernetes API and kubelet, are reached from inside (`ssh -L`, the shells).
+  One address that shows them all reads as a honeypot.
 - **The `state` volume** at `/var/lib/labrea` holds the deployment seed (`deploy_seed`), the SSH host
   key seed (`ssh_host_seed`), the DNS registry (`dns-hosts`), the threat intelligence feed's store
   (`iocs.json`), the telemetry spool (`spool/`) and crash inputs (`crashes/`). Keep it: it is what makes this deployment the same company after a
@@ -704,9 +704,10 @@ and installs La Brea; runbook in [deploy/ec2.md](deploy/ec2.md). In short:
 - **Two network interfaces.** The tarpit's interface is in a public subnet with an Elastic IP. The
   management interface is in a private subnet and carries only the status page and your SSH. Each has
   its own security group.
-- **Security group ports.** Inbound on the tarpit interface: 80, 445, 88 TCP and UDP, 389, 3389,
-  5985, 6443, 10250, 53 TCP and UDP, and 22 if you serve SSH. No outbound rules. Leave out 88 UDP
-  if reflection matters (see [Limits and status](#limits-and-status)).
+- **Security group ports.** Inbound on the tarpit interface: 80, 3389, 53 TCP and UDP, 22 if you
+  serve SSH, and for the plug-ins' services 443 (vCenter's web client), 3000 (a Node.js API) and 5173
+  (a Vite dev server). Nothing else: the company's other services are reached from inside
+  ([deploy/ec2.md](deploy/ec2.md), Ports). No outbound rules.
 - **Package.** `deploy/package.sh` builds `dist/labrea-<version>-linux-<arch>.tar.gz` for amd64 and
   arm64 from the last commit. It holds the binary, personas, plug-ins, `install.sh`, the systemd unit,
   the firewall and `aws.md`. The instance downloads nothing.
@@ -1226,8 +1227,8 @@ don't have or kept on purpose, with the reason. The main ones:
 - RDP stops after the logon: no desktop is drawn.
 - The SSH listener serves no SFTP subsystem.
 - `-kerberos-listen` always serves TCP and UDP. UDP can be used for reflection, up to the shared cap
-  of 512 connections and datagrams. On an internet-facing deployment where that matters, leave 88 UDP
-  unpublished: drop the `88:88/udp` line in `compose.yaml`, or the 88 UDP rule in the security group.
+  of 512 connections and datagrams. `compose.yaml` and `deploy/install.sh` do not serve Kerberos on
+  the internet; if you do, leave 88 UDP unpublished.
 
 Decisions taken while building:
 

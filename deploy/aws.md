@@ -14,7 +14,7 @@ layers keep the two apart, and each works without the others:
 | Subnet | public, route to an internet gateway | private, no internet gateway route |
 | Address | Elastic IP, mapped to private IP `10.0.1.10` | private IP `10.0.2.10` only |
 | Security group | `labrea-tarpit` | `labrea-admin` |
-| Inbound | the tarpit ports (80, 445, 88 tcp+udp, 389, 3268, 3389, 5985, 6443, 10250, 53 tcp+udp, and 22 if served; for the plug-ins' services, which install.sh turns on, 443, 3000, 5173, 5480, 11711 and 11712) from `0.0.0.0/0` and `::/0` | tcp 9090 (and 22 for the operator's SSH) from the VPN or bastion only, ideally as a reference to its security group |
+| Inbound | the tarpit ports (80, 3389, 53 tcp+udp, and 22 if served; for the plug-ins' services, which install.sh turns on, 443, 3000 and 5173) from `0.0.0.0/0` and `::/0`; nothing else (ec2.md, Ports) | tcp 9090 (and 22 for the operator's SSH) from the VPN or bastion only, ideally as a reference to its security group |
 | Outbound | none: delete the default allow-all rule (security groups are stateful, so replies still leave) | none, as for the tarpit ENI |
 
 Example addresses: `10.0.1.10` and `10.0.2.10`. Use your own.
@@ -86,8 +86,10 @@ LABREA_PUBLIC_IP=10.0.1.10 LABREA_ADMIN_IP=10.0.2.10 LABREA_DNS_ADDR=<Elastic IP
 since the ENI's own address is private (see DNS, below).
 
 To upgrade, run a newer package's `install.sh`: it replaces the program and keeps `/etc/labrea` and
-`/var/lib/labrea`, so the deployment stays the same company with the same host keys. Telemetry goes to
-the journal: `journalctl -u labrea -o cat -f`.
+`/var/lib/labrea`, so the deployment stays the same company with the same host keys. It keeps the
+listener flags in `labrea.conf` too: a listener a newer `install.sh` no longer writes stays on until you
+remove it there and its rule in `labrea-tarpit` (ec2.md, Ports). Telemetry goes to the journal:
+`journalctl -u labrea -o cat -f`.
 
 ## Running it with Docker instead
 
@@ -111,10 +113,10 @@ sudo deploy/docker-egress.sh
 Without Docker, give every listener the tarpit IP and the admin page the management IP:
 
 ```
-LABREA_ADMIN_TOKEN=... labrea -listen 10.0.1.10:80 -smb-listen 10.0.1.10:445 ... -admin-listen 10.0.2.10:9090
+LABREA_ADMIN_TOKEN=... labrea -listen 10.0.1.10:80 -rdp-listen 10.0.1.10:3389 ... -admin-listen 10.0.2.10:9090
 ```
 
-- Listeners given as bare ports (`:445`) also answer on the management IP. La Brea warns when that
+- Listeners given as bare ports (`:3389`) also answer on the management IP. La Brea warns when that
   happens.
 - Load `deploy/nftables.conf` as on any other host.
 
