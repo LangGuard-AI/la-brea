@@ -51,7 +51,8 @@ type viteState struct {
 	st    vite.State
 	token string
 	site  map[string]*vite.Recorded
-	down  time.Time // the process died: nothing listens until then, when the developer starts it again
+	down  time.Time             // the process died: nothing listens until then, when the developer starts it again
+	hmr   map[net.Conn]struct{} // the connected HMR clients: errors are pushed to them, a restart drops them
 }
 
 // viteDown is how long a crashed dev server stays down before its developer notices and restarts it.
@@ -174,15 +175,15 @@ func (v *ViteSpec) start(vs *viteState) *viteState {
 	var k [9]byte
 	rand.Read(k[:])
 	vs.st, vs.token = vite.State{}, base64.RawURLEncoding.EncodeToString(k[:])
-	vs.site = maps.Clone(v.site)
-	for u, r := range v.site {
-		if bytes.Contains(r.Body, []byte(v.Token)) {
-			c := &vite.Recorded{Status: r.Status, Head: slices.Clone(r.Head), Body: bytes.ReplaceAll(r.Body, []byte(v.Token), []byte(vs.token))}
-			c.Refit(v.Identity[u])
-			vs.site[u] = c
-		}
-	}
+	vs.site = vite.Retoken(v.site, v.Token, vs.token, v.Identity)
 	return vs
+}
+
+// dropHMR takes the HMR clients off vs (locked): the caller closes them, as a stopping server does.
+func (vs *viteState) dropHMR() []net.Conn {
+	cs := slices.Collect(maps.Keys(vs.hmr))
+	vs.hmr = nil
+	return cs
 }
 
 // viteConn serves one connection to the dev server as Node's HTTP server does: keep-alive,
@@ -223,10 +224,28 @@ func (s *Server) viteConn(c net.Conn, a *Adversary, ip string, m *Module) {
 			return out.Res
 		}}
 		rep := f.Handle(r, &vs.st, time.Now())
-		if rep.Crash {
+		var push, drop []net.Conn
+		if rep.Res != nil && rep.Res.Error != "" && len(vs.hmr) > 0 { // sent live, so not kept for the next client
+			push = slices.Collect(maps.Keys(vs.hmr))
+			vs.st.Err = ""
+		}
+		switch {
+		case rep.Crash, rep.Exit:
 			vs.down = time.Now().Add(viteDown)
+			drop = vs.dropHMR()
+		case rep.Restart:
+			v.start(vs)
+			drop = vs.dropHMR()
+		case rep.WS == "hmr":
+			if vs.hmr == nil {
+				vs.hmr = map[net.Conn]struct{}{}
+			}
+			vs.hmr[c] = struct{}{}
 		}
 		vs.Unlock()
+		if rep.WS == "hmr" {
+			defer func() { vs.Lock(); delete(vs.hmr, c); vs.Unlock() }()
+		}
 		if failed {
 			return // the engine failed: the request hangs up, as a wedged dev server's would
 		}
@@ -240,21 +259,33 @@ func (s *Server) viteConn(c net.Conn, a *Adversary, ip string, m *Module) {
 			sleep += o.Sleep
 		}
 		if !s.hold(a, m.plugin.Delay, m.plugin.StageMap[trigger], time.Duration(sleep*float64(time.Second)), 0) {
+			closeAll(drop)
 			return
 		}
-		if rep.Crash { // the process died mid-request: the socket is reset
-			if tc, ok := c.(*net.TCPConn); ok {
-				tc.SetLinger(0)
+		if len(push) > 0 {
+			frame := vite.Frame(`{"type":"error","err":` + rep.Res.Error + `}`)
+			for _, h := range push {
+				h.SetWriteDeadline(time.Now().Add(5 * time.Second))
+				h.Write(frame)
 			}
+		}
+		if rep.Crash { // the process died mid-request: its sockets are reset
+			for _, x := range append(drop, c) {
+				if tc, ok := x.(*net.TCPConn); ok {
+					tc.SetLinger(0)
+				}
+			}
+			closeAll(drop)
 			return
 		}
-		if _, err := c.Write(rep.Out); err != nil || rep.Close {
+		_, err = c.Write(rep.Out)
+		closeAll(drop) // an exit or a restart closes the server's sockets once the answer is out
+		if err != nil || rep.Close || rep.Restart {
 			return
 		}
 		switch rep.WS {
 		case "hold", "hmr", "ping":
 			// an upgraded (or unanswered) socket: the server keeps it until the client goes; frames are not read.
-			// shortcut: errors are not pushed to a connected HMR client; the next one gets the last error.
 			c.SetReadDeadline(time.Now().Add(10 * time.Minute))
 			buf := make([]byte, 4096)
 			for {
@@ -263,6 +294,12 @@ func (s *Server) viteConn(c net.Conn, a *Adversary, ip string, m *Module) {
 				}
 			}
 		}
+	}
+}
+
+func closeAll(cs []net.Conn) {
+	for _, c := range cs {
+		c.Close()
 	}
 }
 
