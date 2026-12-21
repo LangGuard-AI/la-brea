@@ -611,7 +611,10 @@ func (c *IOCs) build(s iocFile, now time.Time) (out []feedObj, changed bool) {
 			pub[gid] = r
 		}
 		if sum := hex.EncodeToString(h[:]); r.Refs != sum {
-			r.Refs, r.Changed, changed = sum, now, true
+			if r.Refs != "" { // a member left or joined: a new version; the first takes its members' time, as indicators do
+				r.Changed = now
+			}
+			r.Refs, changed = sum, true
 		}
 		mod := maxTime(maxTime(t[1], r.Created), at(r.Changed))
 		add(map[string]any{"type": "grouping", "spec_version": "2.1", "id": gid, "created": stixTime(r.Created), "modified": stixTime(mod),
