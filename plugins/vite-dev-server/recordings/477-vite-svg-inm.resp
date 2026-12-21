@@ -1,0 +1,5 @@
+HTTP/1.1 304 Not Modified
+Vary: Origin
+Date: Mon, 21 Dec 2026 12:26:26 GMT
+Connection: close
+

@@ -1,0 +1,69 @@
+HTTP/1.1 200 OK
+Vary: Origin
+Content-Type: text/css
+Cache-Control: max-age=31536000,immutable
+Etag: W/"2ee-hxiXOuRkkRsWLglJQ+VRViyqElY"
+Date: Mon, 21 Dec 2026 12:34:28 GMT
+Connection: close
+Content-Length: 750
+
+#root {
+  max-width: 1280px;
+  margin: 0 auto;
+  padding: 2rem;
+}
+
+header {
+  display: flex;
+  align-items: baseline;
+  gap: 1rem;
+}
+
+.env {
+  font-size: 0.8em;
+  padding: 0.1em 0.5em;
+  border-radius: 4px;
+  background: #f5a623;
+  color: #1a1a1a;
+}
+
+.cards {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 1rem;
+  margin: 2rem 0;
+}
+
+.card {
+  padding: 1em 1.5em;
+  border-radius: 8px;
+  border: 1px solid #3a3a3a;
+}
+
+.card h3 {
+  margin: 0;
+  font-size: 0.9em;
+  font-weight: 500;
+  opacity: 0.7;
+}
+
+.card p {
+  margin: 0.4em 0 0;
+  font-size: 1.6em;
+}
+
+table {
+  width: 100%;
+  border-collapse: collapse;
+}
+
+th,
+td {
+  text-align: left;
+  padding: 0.5em 0.75em;
+  border-bottom: 1px solid #3a3a3a;
+}
+
+.error {
+  color: #ff6b6b;
+}

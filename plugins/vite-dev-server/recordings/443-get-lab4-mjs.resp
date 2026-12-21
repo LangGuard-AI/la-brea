@@ -1,0 +1,12 @@
+HTTP/1.1 200 OK
+Vary: Origin
+Content-Type: text/javascript
+Cache-Control: no-cache
+Etag: W/"12-nhgTHzyRNTJVRX7W7gbGol0Jhbk"
+Date: Mon, 21 Dec 2026 12:26:26 GMT
+Connection: close
+Content-Length: 241
+
+export default 42
+
+//# sourceMappingURL=data:application/json;base64,eyJ2ZXJzaW9uIjozLCJzb3VyY2VzIjpbImxhYjQubWpzIl0sInNvdXJjZXNDb250ZW50IjpbImV4cG9ydCBkZWZhdWx0IDQyXG4iXSwibmFtZXMiOltdLCJtYXBwaW5ncyI6IkFBQUEsTUFBTSxDQUFDLE9BQU8sQ0FBQzsifQ==

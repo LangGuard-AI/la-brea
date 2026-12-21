@@ -1,0 +1,16 @@
+HTTP/1.1 200 OK
+Vary: Origin
+Content-Type: text/javascript
+Cache-Control: no-cache
+Etag: W/"30f-hhjdpQqken+JZ3TYT61NnaEzw/I"
+Date: Mon, 21 Dec 2026 12:26:26 GMT
+Connection: close
+Content-Length: 2134
+
+export default new Proxy({}, {
+  get(_, key) {
+    throw new Error(`Module "x${/* #__PURE__ */ Object.assign({"/src/api.js": () => import("/src/api.js?m42"),"/src/lab4.js": () => import("/src/lab4.js?m42"),"/src/lab4dyn.js": () => import("/src/lab4dyn.js?m42"),"/src/lab4env.js": () => import("/src/lab4env.js?m42")})}.tsx" has been externalized for browser compatibility. Cannot access "x${/* #__PURE__ */ Object.assign({"/src/api.js": () => import("/src/api.js?m42"),"/src/lab4.js": () => import("/src/lab4.js?m42"),"/src/lab4dyn.js": () => import("/src/lab4dyn.js?m42"),"/src/lab4env.js": () => import("/src/lab4env.js?m42")})}.tsx.${key}" in client code.  See https://vite.dev/guide/troubleshooting.html#module-externalized-for-browser-compatibility for more details.`);
+  }
+});
+
+//# sourceMappingURL=data:application/json;base64,eyJ2ZXJzaW9uIjozLCJtYXBwaW5ncyI6IkFBQUUsZUFBZSxJQUFJQSxNQUFNLENBQUMsR0FBRztBQUFBLEVBQzNCQyxJQUFJQyxHQUFHQyxLQUFLO0FBQ1YsVUFBTSxJQUFJQyxNQUFNLFlBQVlDLFlBQVlDLEtBQUssYUFBWSxFQUFDQyxPQUFNLE1BQUksSUFBRSxFQUFDLENBQUMsQ0FBQywwRUFBMEVGLFlBQVlDLEtBQUssYUFBWSxFQUFDQyxPQUFNLE1BQUksSUFBRSxFQUFDLENBQUMsQ0FBQyxRQUFRSixHQUFHLG9JQUFvSTtBQUFBLEVBQ2pWO0FBQ0YsQ0FBQyIsIm5hbWVzIjpbIlByb3h5IiwiZ2V0IiwiXyIsImtleSIsIkVycm9yIiwiaW1wb3J0IiwiZ2xvYiIsInF1ZXJ5Il0sImlnbm9yZUxpc3QiOltdLCJzb3VyY2VzIjpbIl9fdml0ZS1icm93c2VyLWV4dGVybmFsOngke2ltcG9ydC5tZXRhLmdsb2IoXCIvc3JjLyouanNcIix7cXVlcnk6XCJtXCIrNio3fSl9LnRzeCJdLCJzb3VyY2VzQ29udGVudCI6WyIgIGV4cG9ydCBkZWZhdWx0IG5ldyBQcm94eSh7fSwge1xuICAgIGdldChfLCBrZXkpIHtcbiAgICAgIHRocm93IG5ldyBFcnJvcihgTW9kdWxlIFwieCR7aW1wb3J0Lm1ldGEuZ2xvYihcIi9zcmMvKi5qc1wiLHtxdWVyeTpcIm1cIis2Kjd9KX0udHN4XCIgaGFzIGJlZW4gZXh0ZXJuYWxpemVkIGZvciBicm93c2VyIGNvbXBhdGliaWxpdHkuIENhbm5vdCBhY2Nlc3MgXCJ4JHtpbXBvcnQubWV0YS5nbG9iKFwiL3NyYy8qLmpzXCIse3F1ZXJ5OlwibVwiKzYqN30pfS50c3guJHtrZXl9XCIgaW4gY2xpZW50IGNvZGUuICBTZWUgaHR0cHM6Ly92aXRlLmRldi9ndWlkZS90cm91Ymxlc2hvb3RpbmcuaHRtbCNtb2R1bGUtZXh0ZXJuYWxpemVkLWZvci1icm93c2VyLWNvbXBhdGliaWxpdHkgZm9yIG1vcmUgZGV0YWlscy5gKVxuICAgIH1cbiAgfSkiXSwiZmlsZSI6Il9fdml0ZS1icm93c2VyLWV4dGVybmFsOngke2ltcG9ydC5tZXRhLmdsb2IoXCIvc3JjLyouanNcIix7cXVlcnk6XCJtXCIrNio3fSl9LnRzeCJ9

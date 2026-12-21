@@ -1,0 +1,40 @@
+HTTP/1.1 206 Partial Content
+Vary: Origin
+Content-Length: -39
+Content-Type: text/markdown
+Last-Modified: Fri, 18 Dec 2026 03:59:54 GMT
+ETag: W/"856-1797566394184"
+Cache-Control: no-cache
+Content-Range: bytes 50-10/856
+Accept-Ranges: bytes
+Date: Mon, 21 Dec 2026 12:40:51 GMT
+Connection: close
+
+
+        <!DOCTYPE html>
+        <html lang="en">
+          <head>
+            <meta charset="UTF-8" />
+            <title>Error</title>
+            <script type="module">
+              const error = {"message":"The value of \"start\" is out of range. It must be \u003c= \"end\" (here: 10). Received 50","stack":"    at new ReadStream (node:internal/fs/streams:219:13)\n    at Module.createReadStream (node:fs:3174:10)\n    at send$1 (file:///home/azureuser/merchant-dashboard/node_modules/vite/dist/node/chunks/config.js:22538:7)\n    at file:///home/azureuser/merchant-dashboard/node_modules/vite/dist/node/chunks/config.js:22613:3\n    at viteServeStaticMiddleware (file:///home/azureuser/merchant-dashboard/node_modules/vite/dist/node/chunks/config.js:22692:4)\n    at call (file:///home/azureuser/merchant-dashboard/node_modules/vite/dist/node/chunks/config.js:10621:5)\n    at next (file:///home/azureuser/merchant-dashboard/node_modules/vite/dist/node/chunks/config.js:10574:4)\n    at viteServeRawFsMiddleware (file:///home/azureuser/merchant-dashboard/node_modules/vite/dist/node/chunks/config.js:22725:10)\n    at call (file:///home/azureuser/merchant-dashboard/node_modules/vite/dist/node/chunks/config.js:10621:5)\n    at next (file:///home/azureuser/merchant-dashboard/node_modules/vite/dist/node/chunks/config.js:10574:4)\n    at viteTransformMiddleware (file:///home/azureuser/merchant-dashboard/node_modules/vite/dist/node/chunks/config.js:24854:3)\n    at call (file:///home/azureuser/merchant-dashboard/node_modules/vite/dist/node/chunks/config.js:10621:5)\n    at next (file:///home/azureuser/merchant-dashboard/node_modules/vite/dist/node/chunks/config.js:10574:4)\n    at viteServePublicMiddleware (file:///home/azureuser/merchant-dashboard/node_modules/vite/dist/node/chunks/config.js:22660:157)\n    at call (file:///home/azureuser/merchant-dashboard/node_modules/vite/dist/node/chunks/config.js:10621:5)\n    at next (file:///home/azureuser/merchant-dashboard/node_modules/vite/dist/node/chunks/config.js:10574:4)\n    at viteHMRPingMiddleware (file:///home/azureuser/merchant-dashboard/node_modules/vite/dist/node/chunks/config.js:25864:8)\n    at call (file:///home/azureuser/merchant-dashboard/node_modules/vite/dist/node/chunks/config.js:10621:5)\n    at next (file:///home/azureuser/merchant-dashboard/node_modules/vite/dist/node/chunks/config.js:10574:4)\n    at next (file:///home/azureuser/merchant-dashboard/node_modules/vite/dist/node/chunks/config.js:10563:86)\n    at viteProxyMiddleware (file:///home/azureuser/merchant-dashboard/node_modules/vite/dist/node/chunks/config.js:22250:3)\n    at call (file:///home/azureuser/merchant-dashboard/node_modules/vite/dist/node/chunks/config.js:10621:5)\n    at next (file:///home/azureuser/merchant-dashboard/node_modules/vite/dist/node/chunks/config.js:10574:4)\n    at viteCachedTransformMiddleware (file:///home/azureuser/merchant-dashboard/node_modules/vite/dist/node/chunks/config.js:24725:3)\n    at call (file:///home/azureuser/merchant-dashboard/node_modules/vite/dist/node/chunks/config.js:10621:5)\n    at next (file:///home/azureuser/merchant-dashboard/node_modules/vite/dist/node/chunks/config.js:10574:4)\n    at hostValidationMiddleware$1$1 (file:///home/azureuser/merchant-dashboard/node_modules/vite/dist/node/chunks/config.js:20568:3)\n    at call (file:///home/azureuser/merchant-dashboard/node_modules/vite/dist/node/chunks/config.js:10621:5)\n    at next (file:///home/azureuser/merchant-dashboard/node_modules/vite/dist/node/chunks/config.js:10574:4)\n    at cors (file:///home/azureuser/merchant-dashboard/node_modules/vite/dist/node/chunks/config.js:10925:5)\n    at file:///home/azureuser/merchant-dashboard/node_modules/vite/dist/node/chunks/config.js:10948:9\n    at originCallback (file:///home/azureuser/merchant-dashboard/node_modules/vite/dist/node/chunks/config.js:10942:8)\n    at file:///home/azureuser/merchant-dashboard/node_modules/vite/dist/node/chunks/config.js:10944:27\n    at optionsCallback (file:///home/azureuser/merchant-dashboard/node_modules/vite/dist/node/chunks/config.js:10932:5)\n    at corsMiddleware$2 (file:///home/azureuser/merchant-dashboard/node_modules/vite/dist/node/chunks/config.js:10935:5)\n    at call (file:///home/azureuser/merchant-dashboard/node_modules/vite/dist/node/chunks/config.js:10621:5)\n    at next (file:///home/azureuser/merchant-dashboard/node_modules/vite/dist/node/chunks/config.js:10574:4)\n    at viteRejectInvalidRequestMiddleware (file:///home/azureuser/merchant-dashboard/node_modules/vite/dist/node/chunks/config.js:25596:10)\n    at call (file:///home/azureuser/merchant-dashboard/node_modules/vite/dist/node/chunks/config.js:10621:5)\n    at next (file:///home/azureuser/merchant-dashboard/node_modules/vite/dist/node/chunks/config.js:10574:4)\n    at Function.handle (file:///home/azureuser/merchant-dashboard/node_modules/vite/dist/node/chunks/config.js:10576:3)\n    at Server.app (file:///home/azureuser/merchant-dashboard/node_modules/vite/dist/node/chunks/config.js:10483:8)\n    at Server.emit (node:events:519:28)\n    at parserOnIncoming (node:_http_server:1186:12)\n    at HTTPParser.parserOnHeadersComplete (node:_http_common:125:17)","frame":""}
+              try {
+                const { ErrorOverlay } = await import("/@vite/client")
+                document.body.appendChild(new ErrorOverlay(error))
+              } catch {
+                const h = (tag, text) => {
+                  const el = document.createElement(tag)
+                  el.textContent = text
+                  return el
+                }
+                document.body.appendChild(h('h1', 'Internal Server Error'))
+                document.body.appendChild(h('h2', error.message))
+                document.body.appendChild(h('pre', error.stack))
+                document.body.appendChild(h('p', '(Error overlay failed to load)'))
+              }
+            </script>
+          </head>
+          <body>
+          </body>
+        </html>
+      

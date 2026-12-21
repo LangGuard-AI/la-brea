@@ -1,0 +1,12 @@
+HTTP/1.1 200 OK
+Vary: Origin
+Content-Type: text/javascript
+Cache-Control: no-cache
+Etag: W/"102-B9WQ3N0yW1pt5hSdPxdKA6U99sE"
+Date: Mon, 21 Dec 2026 12:26:25 GMT
+Connection: close
+Content-Length: 889
+
+export default "import { StrictMode } from 'react'\nimport { createRoot } from 'react-dom/client'\nimport './index.css'\nimport App from './App.jsx'\n\ncreateRoot(document.getElementById('root')).render(\n  <StrictMode>\n    <App />\n  </StrictMode>,\n)\n";
+
+//# sourceMappingURL=data:application/json;base64,eyJ2ZXJzaW9uIjozLCJtYXBwaW5ncyI6IkFBQUEsZUFBZSIsIm5hbWVzIjpbXSwiaWdub3JlTGlzdCI6W10sInNvdXJjZXMiOlsibWFpbi5qc3giXSwic291cmNlc0NvbnRlbnQiOlsiZXhwb3J0IGRlZmF1bHQgXCJpbXBvcnQgeyBTdHJpY3RNb2RlIH0gZnJvbSAncmVhY3QnXFxuaW1wb3J0IHsgY3JlYXRlUm9vdCB9IGZyb20gJ3JlYWN0LWRvbS9jbGllbnQnXFxuaW1wb3J0ICcuL2luZGV4LmNzcydcXG5pbXBvcnQgQXBwIGZyb20gJy4vQXBwLmpzeCdcXG5cXG5jcmVhdGVSb290KGRvY3VtZW50LmdldEVsZW1lbnRCeUlkKCdyb290JykpLnJlbmRlcihcXG4gIDxTdHJpY3RNb2RlPlxcbiAgICA8QXBwIC8+XFxuICA8L1N0cmljdE1vZGU+LFxcbilcXG5cIiJdLCJmaWxlIjoiL2hvbWUvYXp1cmV1c2VyL21lcmNoYW50LWRhc2hib2FyZC9zcmMvbWFpbi5qc3gifQ==

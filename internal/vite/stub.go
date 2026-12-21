@@ -1,6 +1,7 @@
 package vite
 
 import (
+	"encoding/base64"
 	"strings"
 	"unicode/utf8"
 )
@@ -14,7 +15,7 @@ const (
 // text interpolated into a template literal, which is the vulnerability.
 func stub(id string) (string, bool) {
 	if s, ok := strings.CutPrefix(id, browserExternal); ok {
-		return "  export default new Proxy({}, {\n    get(_, key) {\n      throw new Error(`Module \"" + s + "\" has been externalized for browser compatibility. Cannot access \"" + s + ".${key}\" in client code.  See https://vite.dev/guide/troubleshooting.html#module-externalized-for-browser-compatibility for more details.`)\n    }\n  })", true
+		return "  export default new Proxy({}, {\n    get(_, key) {\n      throw new Error(" + externalMsg(s) + ")\n    }\n  })", true
 	}
 	if s, ok := strings.CutPrefix(id, optionalPeerDep); ok {
 		parts := strings.Split(s, ":") // id.split(":"): a payload cannot hold ':'
@@ -28,6 +29,73 @@ func stub(id string) (string, bool) {
 		return "export default {};throw new Error(`Could not resolve \"" + peer + "\" imported by \"" + parent + "\". Is it installed?`)", true
 	}
 	return "", false
+}
+
+func externalMsg(s string) string {
+	return "`Module \"" + s + "\" has been externalized for browser compatibility. Cannot access \"" + s + ".${key}\" in client code.  See https://vite.dev/guide/troubleshooting.html#module-externalized-for-browser-compatibility for more details.`"
+}
+
+// esbuildStub is the stub of an id ending in one of esbuild's extensions as esbuild reprints it,
+// with the source map: esbuild's for .ts and .mts, React's Babel's after it for .jsx and .tsx.
+// shortcut: the map assumes a suffix on one line, and the peer-dependency stub keeps Vite's own map;
+// a suffix's expressions are not reprinted as esbuild would (known differences in the replay test).
+func esbuildStub(id, src string) (string, string) {
+	s, ok := strings.CutPrefix(id, browserExternal)
+	if !ok {
+		return strings.Replace(strings.TrimRight(src, ")"), "};throw", "};\nthrow", 1) + ");\n", ""
+	}
+	msg := externalMsg(s)
+	code := "export default new Proxy({}, {\n  get(_, key) {\n    throw new Error(" + msg + ");\n  }\n});\n"
+	l := len(u16(msg[:strings.Index(msg, "${key}")+2])) // the backtick to key
+	t := len(u16(msg)) - l - 3                          // key's } to the end of the literal
+	jsx := !strings.HasSuffix(cleanURL(id), "ts")
+	n := func(i int) int { // a name's index, for Babel's map
+		if jsx {
+			return i
+		}
+		return -1
+	}
+	lines := [][][5]int{ // generated column, source line, source column, name (-1: none)
+		{{0, 0, 2, -1}, {15, 0, 17, -1}, {19, 0, 21, n(0)}, {25, 0, 27, -1}, {26, 0, 28, -1}, {29, 0, 31, -1}},
+		{{0, 0, 31, -1}, {2, 1, 4, n(1)}, {6, 1, 8, n(2)}, {9, 1, 11, n(3)}, {14, 1, 16, -1}},
+		{{0, 2, 6, -1}, {10, 2, 12, -1}, {14, 2, 16, n(4)}, {20, 2, 22, -1}, {20 + l, 2, 22 + l, n(3)}, {23 + l, 2, 25 + l, -1}, {23 + l + t, 2, 25 + l + t, -1}},
+		{{0, 2, 25 + l + t, -1}, {2, 3, 4, -1}},
+		{{0, 4, 2, -1}, {1, 4, 3, -1}},
+	}
+	m := encodeMappings(lines)
+	if jsx {
+		m = `{"version":3,"mappings":"` + m + `","names":["Proxy","get","_","key","Error"],"ignoreList":[],"sources":[` + jsonStr(id) + `],"sourcesContent":[` + jsonStr(src) + `],"file":` + jsonStr(id) + `}`
+	} else {
+		m = `{"version":3,"sources":[` + jsonStr(id) + `],"sourcesContent":[` + jsonStr(src) + `],"mappings":"` + m + `;","names":[]}`
+	}
+	return code, mapPrefix + base64.StdEncoding.EncodeToString([]byte(m))
+}
+
+// encodeMappings is a source map's mappings from absolute segments (one source).
+func encodeMappings(lines [][][5]int) string {
+	var b strings.Builder
+	sl, sc, nm := 0, 0, 0
+	for i, segs := range lines {
+		if i > 0 {
+			b.WriteByte(';')
+		}
+		gc := 0
+		for j, g := range segs {
+			if j > 0 {
+				b.WriteByte(',')
+			}
+			vlq(&b, g[0]-gc)
+			vlq(&b, 0)
+			vlq(&b, g[1]-sl)
+			vlq(&b, g[2]-sc)
+			gc, sl, sc = g[0], g[1], g[2]
+			if g[3] >= 0 {
+				vlq(&b, g[3]-nm)
+				nm = g[3]
+			}
+		}
+	}
+	return b.String()
 }
 
 // decodeURI is JavaScript's decodeURI: escapes of reserved characters (# $ & + , / : ; = ? @)

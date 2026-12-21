@@ -1,0 +1,45 @@
+HTTP/1.1 200 OK
+Vary: Origin
+Content-Type: text/javascript
+Cache-Control: no-cache
+Etag: W/"69d-7f/ZEuln63Ps4di9OmefH3UsQW8"
+Date: Mon, 21 Dec 2026 12:26:26 GMT
+Connection: close
+Content-Length: 2260
+
+import { createHotContext as __vite__createHotContext } from "/@vite/client";import.meta.hot = __vite__createHotContext("/src/Lab4.jsx");import __vite__cjsImport0_react_jsxDevRuntime from "/node_modules/.vite/deps/react_jsx-dev-runtime.js?v=928b60f1"; const jsxDEV = __vite__cjsImport0_react_jsxDevRuntime["jsxDEV"];
+export default function Lab4() {
+  return /* @__PURE__ */ jsxDEV("p", { className: "x", children: "labrea-jsx-7q3" }, void 0, false, {
+    fileName: "/home/azureuser/merchant-dashboard/src/Lab4.jsx",
+    lineNumber: 2,
+    columnNumber: 10
+  }, this);
+}
+_c = Lab4;
+var _c;
+$RefreshReg$(_c, "Lab4");
+import * as RefreshRuntime from "/@react-refresh";
+const inWebWorker = typeof WorkerGlobalScope !== "undefined" && self instanceof WorkerGlobalScope;
+if (import.meta.hot && !inWebWorker) {
+  if (!window.$RefreshReg$) {
+    throw new Error(
+      "@vitejs/plugin-react can't detect preamble. Something is wrong."
+    );
+  }
+  RefreshRuntime.__hmr_import(import.meta.url).then((currentExports) => {
+    RefreshRuntime.registerExportsForReactRefresh("/home/azureuser/merchant-dashboard/src/Lab4.jsx", currentExports);
+    import.meta.hot.accept((nextExports) => {
+      if (!nextExports) return;
+      const invalidateMessage = RefreshRuntime.validateRefreshBoundaryAndEnqueueUpdate("/home/azureuser/merchant-dashboard/src/Lab4.jsx", currentExports, nextExports);
+      if (invalidateMessage) import.meta.hot.invalidate(invalidateMessage);
+    });
+  });
+}
+function $RefreshReg$(type, id) {
+  return RefreshRuntime.register(type, "/home/azureuser/merchant-dashboard/src/Lab4.jsx " + id);
+}
+function $RefreshSig$() {
+  return RefreshRuntime.createSignatureFunctionForTransform();
+}
+
+//# sourceMappingURL=data:application/json;base64,eyJ2ZXJzaW9uIjozLCJtYXBwaW5ncyI6IkFBQ1M7QUFEVCx3QkFBd0JBLE9BQU87QUFDN0IsU0FBTyx1QkFBQyxPQUFFLFdBQVUsS0FBSSw4QkFBakI7QUFBQTtBQUFBO0FBQUE7QUFBQSxTQUErQjtBQUN4QztBQUFDQyxLQUZ1QkQ7QUFBSSxJQUFBQztBQUFBLGFBQUFBLElBQUEiLCJuYW1lcyI6WyJMYWI0IiwiX2MiXSwiaWdub3JlTGlzdCI6W10sInNvdXJjZXMiOlsiTGFiNC5qc3giXSwic291cmNlc0NvbnRlbnQiOlsiZXhwb3J0IGRlZmF1bHQgZnVuY3Rpb24gTGFiNCgpIHtcbiAgcmV0dXJuIDxwIGNsYXNzTmFtZT1cInhcIj5sYWJyZWEtanN4LTdxMzwvcD5cbn1cbiJdLCJmaWxlIjoiL2hvbWUvYXp1cmV1c2VyL21lcmNoYW50LWRhc2hib2FyZC9zcmMvTGFiNC5qc3gifQ==

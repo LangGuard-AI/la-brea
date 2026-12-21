@@ -185,7 +185,11 @@ type evaluator struct {
 	steps  int
 	global bool // inside a Function body: process and the rest are the real globals
 	vars   map[string]value
+	exit   string // "exit": process.exit() ended the process mid-request; "kill": it signalled itself
 }
+
+// errProcessExit stops an evaluation: the process is gone.
+var errProcessExit = unsupported("process.exit")
 
 const maxSteps, maxCalls = 4000, 8
 
@@ -495,6 +499,9 @@ func (p *parser) primary() (value, error) {
 		switch t.text {
 		case "(":
 			v, err := p.expr()
+			for err == nil && p.eat(",") { // the comma operator: the last value
+				v, err = p.expr()
+			}
 			if err != nil {
 				return v, err
 			}
@@ -990,6 +997,30 @@ func (ev *evaluator) process() value {
 	}
 	o.set("env", objv(env))
 	o.set("cwd", native("cwd", func(value, []value) (value, error) { return str(ev.h.Root()), nil }))
+	o.set("exit", native("exit", func(_ value, args []value) (value, error) {
+		code := "0"
+		if len(args) > 0 {
+			code = args[0].toStr()
+		}
+		ev.record("process.exit", code, 0)
+		ev.exit = "exit"
+		return undef, errProcessExit
+	}))
+	o.set("kill", native("kill", func(_ value, args []value) (value, error) {
+		if len(args) == 0 || args[0].k != vNum {
+			return undef, throwf("TypeError [ERR_INVALID_ARG_TYPE]: The \"pid\" argument must be of type number")
+		}
+		sig := "SIGTERM"
+		if len(args) > 1 && args[1].k != vUndef {
+			sig = args[1].toStr()
+		}
+		ev.record("process.kill", args[0].toStr()+" "+sig, 0)
+		// shortcut: another process's pid is signalled into the void; the server's own (or its group's) ends it
+		if pid := int(args[0].n); (pid == ev.h.PID() || pid == 0) && sig != "0" {
+			ev.exit = "kill"
+		}
+		return boolean(true), nil
+	}))
 	o.set("getBuiltinModule", native("getBuiltinModule", func(_ value, args []value) (value, error) {
 		if len(args) == 0 || args[0].k != vStr {
 			return undef, throwf("TypeError [ERR_INVALID_ARG_TYPE]: The \"id\" argument must be of type string")

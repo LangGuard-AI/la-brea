@@ -1,0 +1,35 @@
+HTTP/1.1 200 OK
+Vary: Origin
+Content-Type: text/javascript
+Cache-Control: no-cache
+Etag: W/"516-+PmEjJShzkU4I/Wl6ImMjtllXKY"
+Date: Mon, 21 Dec 2026 12:34:28 GMT
+Connection: close
+Content-Length: 1302
+
+export const name = "react";
+export const description = "React is a JavaScript library for building user interfaces.";
+export const keywords = ["react"];
+export const version = "19.3.1";
+export const homepage = "https://react.dev/";
+export const bugs = "https://github.com/react/react/issues";
+export const license = "MIT";
+export const files = ["LICENSE","README.md","index.js","cjs/","compiler-runtime.js","jsx-runtime.js","jsx-runtime.react-server.js","jsx-dev-runtime.js","jsx-dev-runtime.react-server.js","react.react-server.js"];
+export const main = "index.js";
+export const exports = {".":{"react-server":"./react.react-server.js","default":"./index.js"},"./package.json":"./package.json","./jsx-runtime":{"react-server":"./jsx-runtime.react-server.js","default":"./jsx-runtime.js"},"./jsx-dev-runtime":{"react-server":"./jsx-dev-runtime.react-server.js","default":"./jsx-dev-runtime.js"},"./compiler-runtime":{"react-server":"./compiler-runtime.js","default":"./compiler-runtime.js"}};
+export const repository = {"type":"git","url":"https://github.com/react/react.git","directory":"packages/react"};
+export const engines = {"node":">=0.10.0"};
+export default {
+  name,
+  description,
+  keywords,
+  version,
+  homepage,
+  bugs,
+  license,
+  files,
+  main,
+  exports,
+  repository,
+  engines,
+};

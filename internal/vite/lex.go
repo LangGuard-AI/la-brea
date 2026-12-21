@@ -366,14 +366,16 @@ func (sc *scanner) regex() token {
 	sc.i = min(sc.i, len(sc.c))
 	body := str16(sc.c[s+1 : sc.i])
 	sc.blank(s+1, sc.i)
-	if sc.i < len(sc.c) && sc.c[sc.i] == '/' {
-		sc.i++
+	closed := sc.i < len(sc.c) && sc.c[sc.i] == '/'
+	if !closed {
+		return token{kind: tRegex, start: sc.i, end: sc.i, text: body} // unterminated: es-module-lexer fails at the line's end
 	}
+	sc.i++
 	fs := sc.i
 	for sc.i < len(sc.c) && isIDPart(sc.c[sc.i]) {
 		sc.i++
 	}
-	return token{kind: tRegex, start: s, end: sc.i, text: body, val: str16(sc.c[fs:sc.i])}
+	return token{kind: tRegex, start: s, end: sc.i, text: body, val: str16(sc.c[fs:sc.i]), ok: true}
 }
 
 func indexU16(c []uint16, from int, s string) int {
@@ -409,6 +411,18 @@ func tokens(code []uint16) ([]token, []uint16) {
 		out = append(out, t)
 	}
 	return out, sc.clean
+}
+
+// eachToken calls f for every token of ts and of its template literals' expressions.
+func eachToken(ts []token, f func(ts []token, i int)) {
+	for i, t := range ts {
+		if t.kind == tTmpl && t.tmpl != nil {
+			for _, ex := range t.tmpl.exprs {
+				eachToken(ex, f)
+			}
+		}
+		f(ts, i)
+	}
 }
 
 // dynImport is import("specifier") with a literal specifier, as es-module-lexer reports it.
