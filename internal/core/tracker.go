@@ -716,7 +716,14 @@ type AdversaryView struct {
 	ModelTokens int       `json:"model_tokens"`
 	Lures       []string  `json:"lures,omitempty"` // lure kits whose credentials it used
 	Depth       int       `json:"depth,omitempty"` // the deepest world inside the maze it entered
+	IPs         []string  `json:"ips"`             // its addresses, first contact's first, at most ipsMax
+	NIPs        int       `json:"n_ips"`           // how many it used
+	Last        *Activity `json:"last,omitempty"`  // the admin page adds these three
+	Whitelisted bool      `json:"whitelisted,omitempty"`
+	Scanner     string    `json:"scanner,omitempty"` // the scanning service whose published ranges hold an address
 }
+
+const ipsMax = 32
 
 // Snapshot lists the adversaries being tracked, merged ones once, most recently seen first.
 func (t *Tracker) Snapshot() []AdversaryView {
@@ -731,7 +738,15 @@ func (t *Tracker) Snapshot() []AdversaryView {
 		}
 		seen[a] = true
 		lures := slices.Sorted(maps.Values(a.lures))
-		v = append(v, AdversaryView{a.ID, a.Stage, a.Steps, a.first, a.created, a.LastSeen, len(a.held), len(a.issued), a.modelCalls, a.modelTokens, slices.Compact(lures), a.Depth})
+		ips := []string{a.ip}
+		for _, k := range a.keys { // f:fingerprint|ip, one per client it used
+			if ip := k[strings.LastIndexByte(k, '|')+1:]; strings.HasPrefix(k, "f:") && !slices.Contains(ips, ip) {
+				ips = append(ips, ip)
+			}
+		}
+		n := len(ips)
+		v = append(v, AdversaryView{ID: a.ID, Stage: a.Stage, Steps: a.Steps, First: a.first, Created: a.created, LastSeen: a.LastSeen, Held: len(a.held),
+			Issued: len(a.issued), ModelCalls: a.modelCalls, ModelTokens: a.modelTokens, Lures: slices.Compact(lures), Depth: a.Depth, IPs: ips[:min(n, ipsMax)], NIPs: n})
 	}
 	slices.SortFunc(v, func(x, y AdversaryView) int { return y.LastSeen.Compare(x.LastSeen) })
 	return v

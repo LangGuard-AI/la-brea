@@ -3,6 +3,7 @@ package core
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -20,6 +21,7 @@ func TestAdminStatusPage(t *testing.T) {
 	}
 	s := NewServer(p, NewTelemetry(&log))
 	s.NoDelay = true
+	s.T.IOC, _ = LoadIOCs("", p)
 	s.Model = &model.Client{URL: "https://models.example.net/v1", Model: "m1", Key: "sk-never-shown"}
 	const tok = "admin-token-0123456789"
 	up := []Listening{{"web", ":8080"}}
@@ -45,6 +47,12 @@ func TestAdminStatusPage(t *testing.T) {
 	}
 	a, _ := s.T.Resolve(nil, "fp|198.51.100.7")
 	s.T.Advance(a, 1)
+	s.T.Resolve(nil, "fp2|198.51.100.7")
+	b, _ := s.T.Resolve(nil, "fp|203.0.113.9")
+	s.T.merge(a, b) // linked: one adversary, two addresses
+	s.Tel.Log("ssh_cmd", map[string]any{"adversary": a.ID, "host": "hmp-db01", "cmd": "cat /etc/shadow"})
+	s.Tel.Log("edr", map[string]any{"adversary": a.ID, "host": "hmp-db01", "cmdline": "/usr/bin/cat /etc/shadow"})
+	s.Tel.With("world", "w1").Log("request", map[string]any{"adversary": a.ID, "listener": ""})
 
 	if r := do("GET", "/api/status", "", nil); r.Code != 401 {
 		t.Fatalf("no token: %d", r.Code)
@@ -79,9 +87,61 @@ func TestAdminStatusPage(t *testing.T) {
 	if err := json.Unmarshal([]byte(body), &st); err != nil {
 		t.Fatal(err)
 	}
-	if st.Persona != p.Name || len(st.Listeners) != 1 || len(st.Adversaries) != 2 || st.Adversaries[0].Stage != 1 ||
-		st.Adversaries[0].First != "fp|198.51.100.7" || st.Counts["adversary_detected"] != 1 || st.Model["host"] != "models.example.net" {
+	if st.Persona != p.Name || len(st.Listeners) != 1 || len(st.Adversaries) != 3 || st.Counts["adversary_detected"] != 1 || st.Model["host"] != "models.example.net" {
 		t.Fatalf("status %s", body)
+	}
+	byFirst := func(st []AdversaryView, first string) AdversaryView {
+		for _, x := range st {
+			if x.First == first {
+				return x
+			}
+		}
+		t.Fatalf("no adversary %s", first)
+		return AdversaryView{}
+	}
+	x := byFirst(st.Adversaries, "fp|198.51.100.7")
+	if x.Stage != 1 || fmt.Sprint(x.IPs) != "[198.51.100.7 203.0.113.9]" || x.NIPs != 2 || x.Whitelisted || x.Last == nil ||
+		x.Last.Cmd != "cat /etc/shadow" || x.Last.CmdVia != "ssh_cmd" || x.Last.CmdOn != "hmp-db01" || x.Last.Where != "web site" || x.Last.World != "w1" {
+		t.Fatalf("adversary %+v %+v", x, x.Last)
+	}
+	if csp := do("GET", "/", "", nil).Header().Get("Content-Security-Policy"); !strings.Contains(csp, "connect-src 'self' https://cloudflare-dns.com https://rdap.org") {
+		t.Fatalf("CSP %s", csp)
+	}
+
+	// The whitelist: JSON from a signed-in page only.
+	cookie := map[string]string{"Cookie": c[0].Name + "=" + c[0].Value}
+	wl := func(body string, hdr map[string]string) int {
+		req := httptest.NewRequest("POST", "/api/whitelist", strings.NewReader(body))
+		for k, v := range hdr {
+			req.Header.Set(k, v)
+		}
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		return rec.Code
+	}
+	js := map[string]string{"Cookie": cookie["Cookie"], "Content-Type": "application/json"}
+	for _, c := range []struct {
+		body string
+		hdr  map[string]string
+		want int
+	}{
+		{`{"entry":"203.0.113.9","on":true}`, map[string]string{"Content-Type": "application/json"}, 401},
+		{`entry=203.0.113.9&on=true`, map[string]string{"Cookie": cookie["Cookie"], "Content-Type": "application/x-www-form-urlencoded"}, 400},
+		{`{"entry":"0.0.0.0/0","on":true}`, js, 400},
+		{`{"entry":"203.0.113.9","on":true}`, js, 200},
+	} {
+		if got := wl(c.body, c.hdr); got != c.want {
+			t.Errorf("POST %s: %d, want %d", c.body, got, c.want)
+		}
+	}
+	var st2 struct {
+		Adversaries []AdversaryView
+		Whitelist   []string
+	}
+	json.Unmarshal(do("GET", "/api/status", "", cookie).Body.Bytes(), &st2)
+	if !byFirst(st2.Adversaries, "fp|198.51.100.7").Whitelisted || byFirst(st2.Adversaries, "fp2|198.51.100.7").Whitelisted ||
+		fmt.Sprint(st2.Whitelist) != "[203.0.113.9/32]" || !strings.Contains(log.String(), `"event":"whitelist"`) {
+		t.Fatalf("after whitelisting: %+v", st2)
 	}
 }
 
@@ -105,5 +165,25 @@ func TestCheckAdminAddr(t *testing.T) {
 		if (warn != "") != c.warn || (err != nil) != c.fail {
 			t.Errorf("%s %v: warn %q err %v", c.admin, c.ls, warn, err)
 		}
+	}
+}
+
+func TestScannerOf(t *testing.T) {
+	for ips, want := range map[string]string{
+		"162.142.125.10":            "Censys",
+		"198.51.100.7 167.94.138.5": "Censys", // any of its addresses
+		"2602:80d:1003::17":         "Censys",
+		"85.217.149.33":             "Modat",
+		"205.210.31.4":              "Palo Alto Cortex Xpanse",
+		"87.236.176.9":              "Driftnet",
+		"198.51.100.7":              "",
+		"not-an-ip":                 "",
+	} {
+		if got := scannerOf(strings.Fields(ips)); got != want {
+			t.Errorf("%s: %q, want %q", ips, got, want)
+		}
+	}
+	if len(scannerNets) < 100 {
+		t.Fatalf("%d ranges read", len(scannerNets))
 	}
 }

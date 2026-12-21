@@ -1,0 +1,147 @@
+# Internet scanning services' own published scanner ranges, for the status page's labels (Shodan,
+# Censys and the like). Copied from each vendor's list on 2026-12-21; they change, so copy them again
+# now and then. Services that publish no list (Shodan, FOFA, ZoomEye) are labelled by their reverse
+# DNS instead (app.js). One CIDR and the service's name per line.
+#   Censys: https://docs.censys.com/docs/opt-out-of-data-collection
+#   Modat: https://scanner.modat.io/ipv4.txt
+#   Driftnet: https://internet-measurement.com/
+#   Palo Alto Cortex Xpanse: https://cortex-docs.paloaltonetworks.com/cortex-xpanse/reference/scanning-activity
+162.142.125.0/24 Censys
+167.248.133.0/24 Censys
+167.94.138.0/24 Censys
+167.94.145.0/24 Censys
+167.94.146.0/24 Censys
+199.45.154.0/24 Censys
+199.45.155.0/24 Censys
+206.168.34.0/24 Censys
+206.168.35.0/24 Censys
+66.132.148.0/24 Censys
+66.132.153.0/24 Censys
+66.132.159.0/24 Censys
+66.132.172.0/24 Censys
+66.132.186.0/24 Censys
+66.132.195.0/24 Censys
+66.132.224.0/24 Censys
+2602:80d:1000:b0cc:e::/80 Censys
+2602:80d:1003::/112 Censys
+2602:80d:1004::/112 Censys
+2620:96:e000:b0cc:e::/80 Censys
+142.91.102.186/31 Modat
+212.73.148.0/28 Modat
+212.73.148.16/29 Modat
+212.73.148.24/30 Modat
+212.73.148.28/32 Modat
+212.73.148.30/31 Modat
+212.73.148.32/28 Modat
+212.73.148.48/30 Modat
+212.73.148.52/32 Modat
+23.111.14.183/32 Modat
+23.111.14.184/29 Modat
+23.111.14.192/32 Modat
+31.14.32.4/30 Modat
+31.14.32.8/32 Modat
+85.217.140.0/28 Modat
+85.217.140.16/30 Modat
+85.217.140.20/32 Modat
+85.217.140.22/31 Modat
+85.217.140.24/31 Modat
+85.217.140.26/32 Modat
+85.217.140.28/30 Modat
+85.217.140.32/28 Modat
+85.217.140.48/30 Modat
+85.217.140.52/31 Modat
+85.217.140.54/32 Modat
+85.217.149.0/27 Modat
+85.217.149.32/30 Modat
+85.217.149.36/32 Modat
+85.217.149.38/31 Modat
+85.217.149.40/29 Modat
+85.217.149.48/28 Modat
+85.217.149.64/29 Modat
+85.217.149.72/31 Modat
+85.217.149.74/32 Modat
+107.170.65.169/32 Driftnet
+128.199.8.140/32 Driftnet
+157.245.243.118/32 Driftnet
+157.245.245.246/32 Driftnet
+159.65.216.50/32 Driftnet
+159.65.219.252/32 Driftnet
+162.243.114.171/32 Driftnet
+162.243.116.182/32 Driftnet
+162.243.208.127/32 Driftnet
+167.99.234.119/32 Driftnet
+185.247.137.0/24 Driftnet
+192.241.179.235/32 Driftnet
+193.163.125.0/24 Driftnet
+195.96.139.0/24 Driftnet
+45.55.151.3/32 Driftnet
+45.55.153.86/32 Driftnet
+45.55.158.168/32 Driftnet
+45.55.185.224/32 Driftnet
+45.55.186.92/32 Driftnet
+64.227.108.146/32 Driftnet
+64.227.109.89/32 Driftnet
+64.227.110.161/32 Driftnet
+64.227.99.138/32 Driftnet
+87.236.176.0/24 Driftnet
+2604:a880:0:202a::b41:8000/124 Driftnet
+2604:a880:0:202a::b41:a000/124 Driftnet
+2604:a880:0:202a::b41:b000/124 Driftnet
+2604:a880:0:202a::b42:d000/124 Driftnet
+2604:a880:0:202a::b42:e000/124 Driftnet
+2604:a880:400:d1::91e4:a000/124 Driftnet
+2604:a880:400:d1::91e4:b000/124 Driftnet
+2604:a880:400:d1::91e4:c000/124 Driftnet
+2604:a880:400:d1::91e4:d000/124 Driftnet
+2604:a880:400:d1::91e4:e000/124 Driftnet
+2604:a880:4:1d0::2fa6:a000/124 Driftnet
+2604:a880:4:1d0::2fa6:b000/124 Driftnet
+2604:a880:4:1d0::2fa6:c000/124 Driftnet
+2604:a880:4:1d0::2fa6:d000/124 Driftnet
+2604:a880:4:1d0::2fa6:e000/124 Driftnet
+2604:a880:800:14::5633:8000/124 Driftnet
+2604:a880:800:14::5633:9000/124 Driftnet
+2604:a880:800:14::5633:a000/124 Driftnet
+2604:a880:800:14::5633:b000/124 Driftnet
+2604:a880:800:14::5633:c000/124 Driftnet
+2a06:4880::/29 Driftnet
+104.197.69.115/32 Palo Alto Cortex Xpanse
+136.112.50.228/32 Palo Alto Cortex Xpanse
+136.116.116.163/32 Palo Alto Cortex Xpanse
+136.64.85.154/32 Palo Alto Cortex Xpanse
+136.65.232.232/32 Palo Alto Cortex Xpanse
+136.71.30.226/32 Palo Alto Cortex Xpanse
+144.86.173.0/24 Palo Alto Cortex Xpanse
+147.185.132.0/23 Palo Alto Cortex Xpanse
+162.216.149.0/24 Palo Alto Cortex Xpanse
+162.216.150.0/24 Palo Alto Cortex Xpanse
+172.105.147.0/24 Palo Alto Cortex Xpanse
+198.235.24.0/24 Palo Alto Cortex Xpanse
+205.210.31.0/24 Palo Alto Cortex Xpanse
+216.25.88.0/21 Palo Alto Cortex Xpanse
+34.10.239.243/32 Palo Alto Cortex Xpanse
+34.122.147.229/32 Palo Alto Cortex Xpanse
+34.123.170.104/32 Palo Alto Cortex Xpanse
+34.123.2.157/32 Palo Alto Cortex Xpanse
+34.134.147.26/32 Palo Alto Cortex Xpanse
+34.135.21.42/32 Palo Alto Cortex Xpanse
+34.170.62.41/32 Palo Alto Cortex Xpanse
+34.172.231.216/32 Palo Alto Cortex Xpanse
+34.27.211.173/32 Palo Alto Cortex Xpanse
+34.27.225.155/32 Palo Alto Cortex Xpanse
+34.30.190.3/32 Palo Alto Cortex Xpanse
+34.41.11.186/32 Palo Alto Cortex Xpanse
+34.59.252.78/32 Palo Alto Cortex Xpanse
+34.61.250.66/32 Palo Alto Cortex Xpanse
+34.68.144.43/32 Palo Alto Cortex Xpanse
+34.70.92.31/32 Palo Alto Cortex Xpanse
+34.72.176.129/32 Palo Alto Cortex Xpanse
+34.9.68.172/32 Palo Alto Cortex Xpanse
+35.188.181.143/32 Palo Alto Cortex Xpanse
+35.203.210.0/23 Palo Alto Cortex Xpanse
+35.225.160.130/32 Palo Alto Cortex Xpanse
+35.226.154.235/32 Palo Alto Cortex Xpanse
+35.253.67.164/32 Palo Alto Cortex Xpanse
+2604:a940:300:5b6::/64 Palo Alto Cortex Xpanse
+2604:a940:301:225::/64 Palo Alto Cortex Xpanse
+2604:a940:302:118::/64 Palo Alto Cortex Xpanse

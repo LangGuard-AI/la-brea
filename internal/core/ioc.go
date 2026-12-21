@@ -49,6 +49,7 @@ type IOCs struct {
 	Sensor   string         // added to the producer identity's name
 	Ignore   []netip.Prefix // -feed-ignore's addresses
 	IgnoreDN []string       // -feed-ignore's domain suffixes
+	allow    []netip.Prefix // the operator's whitelist from the admin page, kept in the store
 	ASN      *ASNTable      // nil: no AS data
 	ownNets  []netip.Prefix
 	ownNames []string
@@ -109,6 +110,7 @@ type iocFile struct {
 	Epoch       time.Time          `json:"epoch,omitzero"`
 	Pushed      map[string]string  `json:"pushed,omitempty"`
 	PushTo      string             `json:"push_to,omitempty"`
+	Allow       []netip.Prefix     `json:"allow,omitempty"`
 }
 
 // AddOwn adds a name of a world inside the maze to the world's own, which are never reported.
@@ -152,7 +154,7 @@ func LoadIOCs(path string, p *Persona) (*IOCs, error) {
 	if !f.Created.IsZero() {
 		c.created = f.Created
 	}
-	c.settings, c.epoch, c.pushTo = f.Settings, f.Epoch, f.PushTo
+	c.settings, c.epoch, c.pushTo, c.allow = f.Settings, f.Epoch, f.PushTo, f.Allow
 	if f.Pushed != nil {
 		c.pushed = f.Pushed
 	}
@@ -435,7 +437,7 @@ func (c *IOCs) Save() error {
 // every kind at its cap; make the store copy-on-write if that shows in the tarpit's latency.
 func (c *IOCs) snapshot() iocFile {
 	f := iocFile{Created: c.created, Observables: make([]*Observable, 0, len(c.obs)), Adversaries: make(map[string]*advIOC, len(c.adv)),
-		Published: make(map[string]*pubRec, len(c.pub)), Settings: c.settings, Epoch: c.epoch, Pushed: maps.Clone(c.pushed), PushTo: c.pushTo}
+		Published: make(map[string]*pubRec, len(c.pub)), Settings: c.settings, Epoch: c.epoch, Pushed: maps.Clone(c.pushed), PushTo: c.pushTo, Allow: slices.Clone(c.allow)}
 	for _, o := range c.obs {
 		x := *o
 		x.Services, x.Advs = slices.Clone(o.Services), slices.Clone(o.Advs)

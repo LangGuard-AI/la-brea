@@ -1,9 +1,36 @@
 "use strict";
-// Renders /api/status every 5 s. Everything an attacker could have influenced (events, fingerprints)
-// goes in through textContent, never innerHTML.
+// Renders /api/status every 5 s. Everything an attacker could have influenced (events, fingerprints,
+// commands) and everything a lookup service returns goes in through textContent, never innerHTML.
+// The lookups (reverse DNS, RDAP, the threat intelligence tabs) run here, in the operator's browser:
+// La Brea itself never contacts those services. admin.go's CSP lists their hosts.
 const $ = (id) => document.getElementById(id);
 const ACTIVE_MS = 15 * 60 * 1000;
 const TAGS = new Set(["ts", "event", "adversary", "persona", "sensor"]);
+const STAGES = ["Recon", "Attack attempts", "Code execution", "Credentials and discovery", "Lateral movement", "Domain and crown jewels"];
+
+// Internet scanning services: the reverse DNS suffixes their scanners resolve to, and the User-Agent
+// substrings they send (lowercase). A name counts only when it resolves back to the address
+// (forward-confirmed), as anyone can set their own reverse DNS; a User-Agent alone is only a claim.
+// Services that publish their ranges are also matched by address on the server (scanners.txt).
+// shortcut: FOFA, ZoomEye, Netlas and Criminal IP publish no ranges and have no reverse DNS of their
+// own, so they go unlabelled; add a curated list to scanners.txt if operators need them.
+const SCANNERS = [
+  ["Censys", ["censys-scanner.com"], ["censysinspect/"]],
+  ["Shodan", ["shodan.io"], []],
+  ["Shadowserver", ["shadowserver.org", "shadowserver.io"], []],
+  ["Driftnet", ["internet-measurement.com"], ["internetmeasurement/"]],
+  ["Palo Alto Cortex Xpanse", [], ["expanse, a palo alto networks company", "hello from palo alto networks"]],
+  ["Modat", ["scanner.modat.io"], ["modatscanner/"]],
+  ["Internet Census Group", ["internet-census.org"], []],
+  ["LeakIX", ["leakix.org"], ["l9scan/", "l9explore/", "l9tcpid/", "leakix/"]],
+  ["ONYPHE", ["probe.onyphe.net"], []],
+  ["BinaryEdge", ["binaryedge.ninja"], []],
+  ["OnlyScans", ["scanners.onlyscans.net"], ["keydrop.io/", "onlyscans.com"]],
+  ["Recyber", ["recyber.net"], []],
+  ["Stretchoid", ["stretchoid.com"], []],
+  ["IPIP.net", ["security.ipip.net"], ["security.ipip.net"]],
+  ["Nokia Deepfield Genome", [], ["genomecrawlerd/"]],
+];
 
 function el(tag, text, cls) {
   const e = document.createElement(tag);
@@ -15,6 +42,7 @@ function row(tbody, cells) {
   const tr = el("tr");
   for (const c of cells) tr.append(c instanceof Node ? c : el("td", String(c)));
   tbody.append(tr);
+  return tr;
 }
 function td(text, cls) { return el("td", text, cls); }
 function compact(n) { return new Intl.NumberFormat(undefined, { notation: "compact", maximumFractionDigits: 1 }).format(n); }
@@ -43,8 +71,321 @@ function details(e) {
     return k + "=" + (v.length > 200 ? v.slice(0, 200) + "…" : v);
   }).join("  ");
 }
+function cut(s, n) { return s.length > n ? s.slice(0, n) + "…" : s; }
+function link(href, text) {
+  const a = el("a", text);
+  a.href = href;
+  a.target = "_blank";
+  a.rel = "noopener noreferrer";
+  return a;
+}
+// kv is a definition list of [label, value] pairs; empty values are left out.
+function kv(pairs) {
+  const dl = el("dl", undefined, "kv");
+  for (const [k, v] of pairs) {
+    if (v === undefined || v === null || v === "" || (Array.isArray(v) && !v.length)) continue;
+    const dd = el("dd");
+    dd.append(v instanceof Node ? v : document.createTextNode(Array.isArray(v) ? v.join(", ") : String(v)));
+    dl.append(el("dt", k), dd);
+  }
+  return dl;
+}
+function stageText(n) { return n + " · " + (STAGES[n] || ""); }
+function whereText(l) { return l && l.where ? l.where + (l.world ? " (world " + l.world + ")" : "") : ""; }
+const isIP = (ip) => typeof ip === "string" && /^[0-9a-f.:]+$/i.test(ip);
 
+// ---- lookups, cached per address for this page's life ----
+const cache = new Map(); // kind + " " + ip -> {state: "loading" | "ok" | "error", data, error}
+const queue = [];
+let running = 0;
+function pump() {
+  while (running < 4 && queue.length) {
+    running++;
+    queue.shift()().finally(() => { running--; pump(); });
+  }
+}
+// lookup starts fn(ip) once per kind and address, and re-renders when it settles.
+function lookup(kind, ip, fn) {
+  const k = kind + " " + ip;
+  let c = cache.get(k);
+  if (!c) {
+    c = { state: "loading" };
+    cache.set(k, c);
+    queue.push(() => fn(ip).then((d) => { c.state = "ok"; c.data = d; }, (e) => { c.state = "error"; c.error = e; }).finally(redraw));
+    pump();
+  }
+  return c;
+}
+let redrawSoon = 0;
+function redraw() {
+  if (redrawSoon) return;
+  redrawSoon = setTimeout(() => { redrawSoon = 0; if (state.s) render(state.s); }, 200);
+}
+class LookupError extends Error {}
+async function getJSON(url, headers) {
+  let r;
+  try {
+    r = await fetch(url, { headers: headers || {}, credentials: "omit", referrerPolicy: "no-referrer", signal: AbortSignal.timeout(15000) });
+  } catch (e) {
+    throw new LookupError(e.name === "TimeoutError" ? "The service did not answer in time; reopen the tab after a reload to try again." :
+      "The browser could not reach the service, or it refused a request from a web page.");
+  }
+  if (r.status === 401 || r.status === 403) throw new LookupError("The service refused the request: check the key under Lookup keys.");
+  if (r.status === 429) throw new LookupError("The service's rate limit was reached; try again later.");
+  if (r.status === 404) return null;
+  if (!r.ok) throw new LookupError("The service answered " + r.status + ".");
+  return r.json();
+}
+function reverseName(ip) {
+  if (ip.includes(".") && !ip.includes(":")) return ip.split(".").reverse().join(".") + ".in-addr.arpa";
+  const [head, tail = ""] = ip.split("::");
+  const h = head ? head.split(":") : [], t = tail ? tail.split(":") : [];
+  const groups = ip.includes("::") ? [...h, ...Array(8 - h.length - t.length).fill("0"), ...t] : h;
+  return groups.map((g) => g.padStart(4, "0")).join("").split("").reverse().join(".") + ".ip6.arpa";
+}
+async function doh(name, type) {
+  const j = await getJSON("https://cloudflare-dns.com/dns-query?name=" + encodeURIComponent(name) + "&type=" + type, { accept: "application/dns-json" });
+  const code = { PTR: 12, A: 1, AAAA: 28 }[type];
+  return ((j && j.Answer) || []).filter((a) => a.type === code).map((a) => String(a.data).replace(/\.$/, "").toLowerCase());
+}
+// rdns is the address's reverse DNS names, each with whether it resolves back to the address.
+async function rdns(ip) {
+  const names = (await doh(reverseName(ip), "PTR")).slice(0, 4);
+  const out = [];
+  for (const n of names) {
+    const back = await doh(n, ip.includes(":") ? "AAAA" : "A").catch(() => []);
+    out.push({ name: n, confirmed: back.includes(ip.toLowerCase()) });
+  }
+  return out;
+}
+// scannerOf says which scanning service an adversary is, and how that is known: its address is in the
+// service's published ranges (the server checks, scanners.txt), its reverse DNS is the service's and
+// resolves back, or SANS ISC lists it under the service. Its User-Agent alone is only a claim.
+function scannerOf(a) {
+  if (a.scanner) return { name: a.scanner, confirmed: true, by: "its address is in " + a.scanner + "'s published scanner ranges" };
+  const bare = (x) => x.toLowerCase().replace(/[^a-z]/g, "");
+  for (const ip of a.ips || []) {
+    const c = cache.get("isc " + ip);
+    const feeds = Object.keys((c && c.data && c.data.ip && c.data.ip.threatfeeds) || {}).map(bare);
+    for (const [name] of SCANNERS) if (feeds.some((f) => f.startsWith(bare(name)))) return { name, confirmed: true, by: "SANS ISC lists it as a " + name + " scanner" };
+  }
+  let claim = "";
+  for (const ip of a.ips || []) {
+    const r = cache.get("rdns " + ip);
+    for (const n of (r && r.data) || []) {
+      for (const [name, sfx] of SCANNERS) {
+        if (sfx.some((x) => n.name === x || n.name.endsWith("." + x))) {
+          if (n.confirmed) return { name, confirmed: true, by: "its reverse DNS is " + name + "'s and resolves back to the address" };
+          claim = claim || name;
+        }
+      }
+    }
+  }
+  const fp = (a.first || "").toLowerCase();
+  for (const [name, , uas] of SCANNERS) if (uas.some((u) => fp.includes(u))) claim = claim || name;
+  return claim ? { name: claim, confirmed: false } : null;
+}
+function scannerChip(sc) {
+  if (!sc) return null;
+  const c = el("span", sc.confirmed ? "Scanner: " + sc.name : "Claims " + sc.name, sc.confirmed ? "chip scan" : "chip claim");
+  c.title = sc.confirmed ? "Known: " + sc.by : "Only its User-Agent or an unconfirmed reverse DNS name says so: anyone can claim it";
+  return c;
+}
+
+// isc asks SANS ISC about an address, once more after a pause: it turns some requests away at random.
+const isc = (ip) => {
+  const url = "https://isc.sans.edu/api/ip/" + encodeURIComponent(ip) + "?json";
+  return getJSON(url).catch(() => new Promise((r) => setTimeout(r, 2000)).then(() => getJSON(url)));
+};
+
+// ---- whitelist ----
+async function setWhitelisted(entry, on) {
+  const r = await fetch("/api/whitelist", { method: "POST", credentials: "same-origin", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ entry, on }) });
+  if (!r.ok) throw new Error((await r.text()).trim() || String(r.status));
+  await refresh();
+}
+function hostPrefix(ip) { return ip + (ip.includes(":") ? "/128" : "/32"); }
+function wlButton(a) {
+  const b = el("button", a.whitelisted ? "Remove" : "Whitelist");
+  b.type = "button";
+  const mine = (state.s.whitelist || []).filter((p) => a.ips.some((ip) => p === hostPrefix(ip)));
+  b.setAttribute("aria-label", (a.whitelisted ? "Take off the whitelist: " : "Whitelist ") + a.ips.join(", "));
+  if (a.whitelisted && !mine.length) {
+    b.disabled = true;
+    b.title = "Whitelisted by a CIDR or -feed-ignore: change it there";
+  }
+  b.onclick = async () => {
+    b.disabled = true;
+    try {
+      for (const e of a.whitelisted ? mine : a.ips) await setWhitelisted(e, !a.whitelisted);
+    } catch (e) { $("wl-err").textContent = " " + e.message; }
+  };
+  return b;
+}
+
+// ---- detail panel ----
+const state = { s: null, sel: null, ip: null, tab: "overview" };
+function openDetail(id) {
+  state.sel = id;
+  state.ip = null;
+  render(state.s);
+  $("detail").hidden = false;
+  $("detail").scrollIntoView({ block: "nearest" });
+}
+const TABS = {
+  overview: (a, ip) => {
+    const r = lookup("rdns", ip, rdns);
+    if (!a.scanner) lookup("isc", ip, isc); // SANS ISC knows scanners that have no reverse DNS of their own
+    const names = r.state === "ok" ? (r.data.length ? r.data.map((n) => n.name + (n.confirmed ? "" : " (does not resolve back)")) : ["None"]) : [r.state === "error" ? r.error.message : "Looking up…"];
+    const l = a.last || {};
+    const cmd = l.cmd ? el("pre", l.cmd, "cmd") : "None yet";
+    const sc = scannerOf(a);
+    return kv([
+      ["Stage", stageText(a.stage) + " (the furthest it got; it never goes down)"],
+      ["Where", whereText(l) || "Not seen past first contact"],
+      ["Last command", cmd],
+      ["Ran", l.cmd ? l.cmd_via + (l.cmd_on ? " on " + l.cmd_on : "") + ", " + new Date(l.cmd_at).toLocaleString() : ""],
+      ["Reverse DNS", names],
+      ["Scanner", sc && scannerChip(sc)],
+      ["Whitelisted", a.whitelisted ? "Yes" : ""],
+      ["Addresses", a.n_ips > a.ips.length ? a.ips.join(", ") + " and " + (a.n_ips - a.ips.length) + " more" : a.ips.join(", ")],
+      ["First contact", a.lures ? a.first + " via lure " + a.lures.join(", ") : a.first],
+      ["First seen", new Date(a.created).toLocaleString()],
+      ["Last seen", new Date(a.last_seen).toLocaleString()],
+      ["Steps in this stage", a.steps],
+      ["Requests held", a.held],
+      ["Issued secrets", a.issued],
+      ["Model calls", a.model_calls ? a.model_calls + " (" + compact(a.model_tokens) + " tokens)" : ""],
+      ["Deepest world", a.depth || ""],
+    ]);
+  },
+  whois: (a, ip) => show(lookup("rdap", ip, (x) => getJSON("https://rdap.org/ip/" + encodeURIComponent(x))), (j) => {
+    if (!j) return el("p", "The registry has no record of this address.", "muted");
+    const all = [];
+    const walk = (o) => { for (const e of o.entities || []) { all.push(e); walk(e); } };
+    walk(j);
+    const vc = (e, f) => {
+      const v = ((e.vcardArray || [])[1] || []).find((x) => x[0] === f);
+      return v ? (Array.isArray(v[3]) ? v[3].filter(Boolean).join(" ") : String(v[3])) : "";
+    };
+    const role = (r) => all.filter((e) => (e.roles || []).includes(r));
+    const org = all.find((e) => vc(e, "kind") === "org") || role("registrant")[0] || all.find((e) => !(e.roles || []).includes("abuse") && vc(e, "fn"));
+    const range = j.startAddress ? j.startAddress + " – " + j.endAddress : "";
+    const bare = (x) => x.replace(/[^0-9a-z.:]/gi, "");
+    const abuse = role("abuse")[0];
+    const ev = (act) => { const e = (j.events || []).find((x) => x.eventAction === act); return e ? new Date(e.eventDate).toLocaleDateString() : ""; };
+    const cidrs = (j.cidr0_cidrs || []).map((c) => (c.v4prefix || c.v6prefix) + "/" + c.length);
+    return [kv([
+      ["Network", j.name],
+      ["Handle", j.handle && bare(j.handle) !== bare(range) ? j.handle : ""], // RIPE's handle is the range itself
+      ["Range", range],
+      ["CIDR", cidrs],
+      ["Type", j.type],
+      ["Country", j.country],
+      ["Organization", org ? vc(org, "fn") + (org.handle && org.handle !== vc(org, "fn") ? " (" + org.handle + ")" : "") : ""],
+      ["Origin AS", (j.arin_originas0_originautnums || []).map((n) => "AS" + n)],
+      ["Abuse contact", abuse ? [vc(abuse, "fn"), vc(abuse, "email"), vc(abuse, "tel")].filter(Boolean).join(" · ") : ""],
+      ["Registered", ev("registration")],
+      ["Last changed", ev("last changed")],
+      ["Remarks", cut(((j.remarks || [])[0] || {}).description?.join(" ") || "", 400)],
+    ]), el("p", "From the registry over RDAP (rdap.org).", "muted")];
+  }),
+  shodan: (a, ip) => show(lookup("shodan", ip, (x) => getJSON("https://internetdb.shodan.io/" + encodeURIComponent(x))), (j) => [
+    j ? kv([["Open ports", (j.ports || []).join(", ") || "None seen"], ["Host names", j.hostnames], ["Tags", j.tags], ["Vulnerabilities", (j.vulns || []).slice(0, 40)], ["Software (CPE)", (j.cpes || []).slice(0, 20)]])
+      : el("p", "Shodan has no data on this address.", "muted"),
+    link("https://www.shodan.io/host/" + encodeURIComponent(ip), "Open in Shodan"),
+  ]),
+  otx: (a, ip) => {
+    const key = localStorage.getItem("labrea.key.otx");
+    const kind = ip.includes(":") ? "IPv6" : "IPv4";
+    return show(lookup("otx", ip, (x) => getJSON("https://otx.alienvault.com/api/v1/indicators/" + kind + "/" + encodeURIComponent(x) + "/general", key ? { "X-OTX-API-KEY": key } : {})), (j) => {
+      const pulses = ((j && j.pulse_info && j.pulse_info.pulses) || []).slice(0, 10);
+      const list = el("ul");
+      for (const p of pulses) {
+        const li = el("li");
+        if (/^[0-9a-f]{24}$/.test(p.id)) li.append(link("https://otx.alienvault.com/pulse/" + p.id, cut(String(p.name), 160)));
+        else li.textContent = cut(String(p.name), 160);
+        li.append(el("span", " · " + new Date(p.created).toLocaleDateString(), "muted"));
+        list.append(li);
+      }
+      return [kv([
+        ["Pulses", j && j.pulse_info ? String(j.pulse_info.count) : "0"],
+        ["AS", j && j.asn],
+        ["Country", j && j.country_name],
+        ["Recent pulses", pulses.length ? list : ""],
+      ]), link("https://otx.alienvault.com/indicator/ip/" + encodeURIComponent(ip), "Open in OTX")];
+    });
+  },
+  isc: (a, ip) => show(lookup("isc", ip, isc), (j) => {
+    const d = (j && j.ip) || {};
+    const feeds = Object.entries(d.threatfeeds || {}).map(([k, v]) => k + " (last " + (v.lastseen || "?") + ")");
+    return [kv([
+      ["Reports", d.count ? d.count + " reports, " + (d.attacks || 0) + " targets, " + d.mindate + " to " + d.maxdate : "None"],
+      ["Comment", d.comment],
+      ["AS", d.as ? "AS" + d.as + " " + (d.asname || "") + (d.ascountry ? " (" + d.ascountry + ")" : "") : ""],
+      ["Network", d.network],
+      ["Abuse contact", d.asabusecontact],
+      ["Lists", feeds],
+      ["Web logs", d.weblogs ? d.weblogs.count + " requests, " + d.weblogs.firstseen + " to " + d.weblogs.lastseen : ""],
+      ["SSH", d.ssh ? d.ssh.attempts + " login attempts, " + d.ssh.start + " to " + d.ssh.end : ""],
+    ]), link("https://isc.sans.edu/ipinfo/" + encodeURIComponent(ip), "Open in SANS ISC")];
+  }),
+  vt: (a, ip) => {
+    const key = localStorage.getItem("labrea.key.vt");
+    const gui = link("https://www.virustotal.com/gui/ip-address/" + encodeURIComponent(ip), "Open in VirusTotal");
+    if (!key) return [el("p", "Add a VirusTotal API key under Lookup keys (a free account has one).", "muted"), gui];
+    return show(lookup("vt", ip, (x) => getJSON("https://www.virustotal.com/api/v3/ip_addresses/" + encodeURIComponent(x), { "x-apikey": key })), (j) => {
+      const d = (j && j.data && j.data.attributes) || {};
+      const st = d.last_analysis_stats || {};
+      const flagged = Object.entries(d.last_analysis_results || {}).filter(([, r]) => r.category === "malicious" || r.category === "suspicious")
+        .slice(0, 15).map(([engine, r]) => engine + ": " + r.result);
+      return [kv([
+        ["Detections", (st.malicious || 0) + " malicious, " + (st.suspicious || 0) + " suspicious, " + (st.harmless || 0) + " harmless, " + (st.undetected || 0) + " undetected"],
+        ["Reputation", d.reputation],
+        ["Owner", d.as_owner ? d.as_owner + (d.asn ? " (AS" + d.asn + ")" : "") : ""],
+        ["Network", d.network],
+        ["Country", d.country],
+        ["Tags", d.tags],
+        ["Flagged by", flagged],
+        ["Last analysis", d.last_analysis_date ? new Date(d.last_analysis_date * 1000).toLocaleString() : ""],
+      ]), gui];
+    });
+  },
+};
+// show renders a lookup: its result through fn once it is in.
+function show(c, fn) {
+  if (c.state === "loading") return el("p", "Looking up…", "muted");
+  if (c.state === "error") return el("p", c.error instanceof LookupError ? c.error.message : "The lookup failed.", "status critical");
+  return fn(c.data);
+}
+function renderDetail(advs) {
+  const a = advs.find((x) => x.id === state.sel);
+  if (!a) { $("detail").hidden = true; state.sel = null; return; }
+  $("d-title").textContent = "Adversary " + a.id;
+  const sel = $("d-ip");
+  if (!a.ips.includes(state.ip)) state.ip = a.ips[0];
+  if (sel.dataset.for !== a.id + a.ips.join()) {
+    sel.replaceChildren(...a.ips.map((ip) => el("option", ip)));
+    sel.dataset.for = a.id + a.ips.join();
+  }
+  sel.value = state.ip;
+  for (const b of $("tabs").children) {
+    const on = b.dataset.tab === state.tab;
+    b.setAttribute("aria-selected", String(on));
+    b.tabIndex = on ? 0 : -1;
+  }
+  // redraw only on a change, so that the 5 s poll does not undo a selection or a scroll in the panel
+  const sig = JSON.stringify([state.tab, state.ip, a, ["rdns", "rdap", "shodan", "otx", "vt", "isc"].map((k) => (cache.get(k + " " + state.ip) || {}).state),
+    !!localStorage.getItem("labrea.key.vt")]);
+  if (sig === renderDetail.sig) return;
+  renderDetail.sig = sig;
+  const out = isIP(state.ip) ? TABS[state.tab](a, state.ip) : el("p", "No address", "muted");
+  $("panel").replaceChildren(...[out].flat().filter(Boolean));
+}
+
+// ---- the page ----
 function render(s) {
+  state.s = s;
   const now = new Date(s.now);
   $("persona").textContent = s.company ? s.persona + " as " + s.company : s.persona;
   const advs = s.adversaries || [];
@@ -56,16 +397,61 @@ function render(s) {
   $("t-model").textContent = s.model ? compact(advs.reduce((a, x) => a + x.model_calls, 0)) : "Off";
   $("t-uptime").textContent = span(now - new Date(s.started));
 
+  let shown = advs.filter((a) => !($("f-wl").checked && a.whitelisted));
+  for (const a of shown) for (const ip of a.ips.slice(0, 4)) if (isIP(ip)) lookup("rdns", ip, rdns);
+  shown = shown.filter((a) => !($("f-scan").checked && (scannerOf(a) || {}).confirmed));
+  const group = $("f-group").checked;
+  if (group) shown = shown.slice().sort((x, y) => x.ips[0].localeCompare(y.ips[0], undefined, { numeric: true }) || new Date(y.last_seen) - new Date(x.last_seen));
   const adv = $("adv");
   adv.replaceChildren();
-  for (const a of advs) {
+  let last = null;
+  for (const a of shown) {
+    if (group && a.ips[0] !== last) {
+      last = a.ips[0];
+      const n = shown.filter((x) => x.ips[0] === last).length;
+      row(adv, [Object.assign(td(last + " · " + n + (n === 1 ? " adversary" : " adversaries"), "group mono"), { colSpan: 11 })]);
+    }
     const on = active.includes(a);
+    const id = el("button", a.id, "linkish mono");
+    id.type = "button";
+    id.setAttribute("aria-label", "Show adversary " + a.id);
+    id.onclick = () => openDetail(a.id);
+    const idc = td("");
+    idc.append(id);
+    const addr = td("", "mono");
+    addr.append(el("div", a.ips[0] + (a.n_ips > 1 ? " +" + (a.n_ips - 1) : "")));
+    const r = cache.get("rdns " + a.ips[0]);
+    if (r && r.state === "ok" && r.data.length) addr.append(el("div", cut(r.data[0].name, 48), "muted small"));
+    const sc = scannerOf(a);
+    if (sc) addr.append(scannerChip(sc));
+    if (a.whitelisted) addr.append(el("span", "Whitelisted", "chip wl"));
     const st = td("");
     st.append(status(on ? "active" : "muted", on ? "●" : "○", on ? "Active" : "Idle"));
-    row(adv, [td(a.id, "mono"), st, td(a.stage, "num"), td(a.steps, "num"), td(a.lures ? a.first + " via lure " + a.lures.join(", ") : a.first, "mono"),
-      td(ago(a.created, now)), td(ago(a.last_seen, now)), td(a.held, "num"), td(a.issued, "num"), td(a.model_calls, "num")]);
+    const stage = td(stageText(a.stage));
+    stage.title = "The furthest it got; it never goes down";
+    const l = a.last || {};
+    const cmd = td(l.cmd ? cut(l.cmd, 80) : "", "mono details");
+    if (l.cmd) cmd.title = l.cmd_via + (l.cmd_on ? " on " + l.cmd_on : "");
+    const wl = td("");
+    wl.append(wlButton(a));
+    const tr = row(adv, [idc, addr, st, stage, td(whereText(l), "mono"), cmd, td(ago(a.last_seen, now), "time"), td(a.steps, "num"), td(a.issued, "num"), td(a.model_calls, "num"), wl]);
+    if (a.id === state.sel) tr.className = "sel";
   }
-  if (!advs.length) row(adv, [Object.assign(td("No adversaries yet", "muted"), { colSpan: 10 })]);
+  if (!shown.length) row(adv, [Object.assign(td(advs.length ? "None match the filters" : "No adversaries yet", "muted"), { colSpan: 11 })]);
+  if (state.sel) renderDetail(advs);
+
+  const wl = $("wl");
+  wl.replaceChildren();
+  for (const p of s.whitelist || []) {
+    const b = el("button", "Remove");
+    b.type = "button";
+    b.setAttribute("aria-label", "Take " + p + " off the whitelist");
+    b.onclick = () => setWhitelisted(p, false).catch((e) => { $("wl-err").textContent = " " + e.message; });
+    const c = td("", "num");
+    c.append(b);
+    row(wl, [td(p, "mono"), c]);
+  }
+  if (!(s.whitelist || []).length) row(wl, [td("No addresses whitelisted", "muted")]);
 
   const ls = $("listeners");
   ls.replaceChildren();
@@ -101,25 +487,62 @@ function render(s) {
   else setHealth("good", "✓", "Serving · updated " + now.toLocaleTimeString());
 }
 
+async function refresh() {
+  const r = await fetch("/api/status", { credentials: "same-origin" });
+  if (r.status === 401) {
+    $("status").hidden = true;
+    $("logout").hidden = true;
+    $("login").hidden = false;
+    $("bad").hidden = !location.search.includes("bad=1");
+    $("health").replaceChildren();
+    return;
+  }
+  if (!r.ok) throw new Error(r.status);
+  render(await r.json());
+  $("login").hidden = true;
+  $("status").hidden = false;
+  $("logout").hidden = false;
+}
 async function poll() {
   try {
-    const r = await fetch("/api/status", { credentials: "same-origin" });
-    if (r.status === 401) {
-      $("status").hidden = true;
-      $("logout").hidden = true;
-      $("login").hidden = false;
-      $("bad").hidden = !location.search.includes("bad=1");
-      $("health").replaceChildren();
-      return;
-    }
-    if (!r.ok) throw new Error(r.status);
-    render(await r.json());
-    $("login").hidden = true;
-    $("status").hidden = false;
-    $("logout").hidden = false;
+    await refresh();
   } catch {
     setHealth("critical", "✕", "Status unavailable, retrying");
   }
   setTimeout(poll, 5000);
+}
+
+for (const f of ["f-group", "f-wl", "f-scan"]) $(f).onchange = () => state.s && render(state.s);
+$("d-close").onclick = () => { state.sel = null; $("detail").hidden = true; render(state.s); };
+$("d-ip").onchange = (e) => { state.ip = e.target.value; render(state.s); };
+$("tabs").onclick = (e) => {
+  const t = e.target.closest("[data-tab]");
+  if (t) { state.tab = t.dataset.tab; render(state.s); }
+};
+$("tabs").onkeydown = (e) => { // arrow keys move between tabs, as the tabs pattern does
+  const tabs = [...$("tabs").children];
+  const i = tabs.findIndex((b) => b.dataset.tab === state.tab);
+  const j = e.key === "ArrowRight" ? (i + 1) % tabs.length : e.key === "ArrowLeft" ? (i + tabs.length - 1) % tabs.length : -1;
+  if (j < 0) return;
+  state.tab = tabs[j].dataset.tab;
+  render(state.s);
+  tabs[j].focus();
+};
+$("wl-form").onsubmit = async (e) => {
+  e.preventDefault();
+  $("wl-err").textContent = "";
+  try {
+    await setWhitelisted($("wl-entry").value.trim(), true);
+    $("wl-entry").value = "";
+  } catch (err) { $("wl-err").textContent = " " + err.message; }
+};
+for (const [id, k] of [["k-otx", "otx"], ["k-vt", "vt"]]) {
+  $(id).value = localStorage.getItem("labrea.key." + k) || "";
+  $(id).onchange = () => {
+    const v = $(id).value.trim();
+    if (v) localStorage.setItem("labrea.key." + k, v); else localStorage.removeItem("labrea.key." + k);
+    for (const key of [...cache.keys()]) if (key.startsWith(k + " ")) cache.delete(key); // look again with the new key
+    if (state.s) render(state.s);
+  };
 }
 poll();

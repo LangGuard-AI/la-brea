@@ -850,6 +850,54 @@ func TestFeedVersions(t *testing.T) {
 	}
 }
 
+// The admin page's whitelist withdraws an address from the feed as -feed-ignore does, and is kept
+// with the store.
+func TestFeedWhitelist(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "iocs.json")
+	c, _ := LoadIOCs(path, nil)
+	tr := NewTracker(DefaultBudget, nil)
+	tr.IOC = c
+	a, _ := tr.Resolve(nil, "fp|11.5.5.5")
+	c.See("ip", "11.5.5.5", "smb", a.ID, "11.5.5.5", "login", "")
+	state := func() (live, revoked int) {
+		for _, o := range checkBundle(t, must(c.Bundle())) {
+			if o["pattern"] == "[ipv4-addr:value = '11.5.5.5']" {
+				if o["revoked"] == true {
+					revoked++
+				} else {
+					live++
+				}
+			}
+		}
+		return live, revoked
+	}
+	if l, r := state(); l != 1 || r != 0 {
+		t.Fatalf("before: %d live, %d revoked", l, r)
+	}
+	for _, bad := range []string{"", "0.0.0.0/0", "::/8", "scanner.example.net", "11.5.5.999"} {
+		if c.SetWhitelisted(bad, true) == nil {
+			t.Errorf("%q whitelisted", bad)
+		}
+	}
+	if err := c.SetWhitelisted("11.5.5.0/24", true); err != nil {
+		t.Fatal(err)
+	}
+	if l, r := state(); l != 0 || r != 1 || !c.Whitelisted([]string{"10.0.0.1", "11.5.5.5"}) || c.Whitelisted([]string{"11.5.6.5"}) {
+		t.Fatalf("whitelisted: %d live, %d revoked", l, r)
+	}
+	if err := c.Save(); err != nil {
+		t.Fatal(err)
+	}
+	if d, err := LoadIOCs(path, nil); err != nil || fmt.Sprint(d.Whitelist()) != "[11.5.5.0/24]" {
+		t.Fatalf("reloaded: %v %v", d.Whitelist(), err)
+	}
+	c.SetWhitelisted("11.5.5.0/24", false)
+	c.See("ip", "11.5.5.5", "smb", a.ID, "11.5.5.5", "login", "")
+	if l, r := state(); l != 1 || r != 1 || c.Whitelisted([]string{"11.5.5.5"}) {
+		t.Fatalf("taken off: %d live, %d revoked", l, r)
+	}
+}
+
 func addedOf(c *IOCs, id string) time.Time {
 	for _, f := range c.Feed() {
 		if f.id() == id {
