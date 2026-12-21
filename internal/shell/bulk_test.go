@@ -103,3 +103,23 @@ func TestReplyFits(t *testing.T) {
 		}
 	}
 }
+
+// Loops that process nothing cost the tarpit milliseconds, not the run's 2 s wall clock: steps stop
+// them, and every pass over a big file is charged by its bytes.
+func TestEndlessLoopCheap(t *testing.T) {
+	h, f, _ := dbHost(t)
+	for _, cmd := range []string{
+		"while true; do :; done",
+		"while true; do grep -c x F; done",
+		"for i in $(seq 1 1000); do sort F; done",
+		"while true; do echo x | sed ':a;ba'; done",
+		"while true; do awk 'BEGIN { while (1); }'; done",
+		"cat F | while true; do :; done", // input it never reads buys nothing
+	} {
+		start := time.Now()
+		shell.Run(h.Clone(), strings.ReplaceAll(cmd, " F", " "+f), "")
+		if took := time.Since(start); took > time.Second {
+			t.Errorf("%s: %v", cmd, took)
+		}
+	}
+}

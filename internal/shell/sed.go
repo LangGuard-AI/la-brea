@@ -54,6 +54,7 @@ type sedEnv struct {
 	name  string
 	sep   byte                // the record separator: \n, or \0 under -z
 	sh    func(string) string // a command's output, for e
+	steps int                 // commands run, over every input
 }
 
 type sedErr string
@@ -609,7 +610,6 @@ func sedRun(cmds []*sedCmd, in string, quiet bool, out *strings.Builder, env *se
 			panic(e)
 		}
 	}()
-	steps := 0
 	restart := false
 	for {
 		if !restart && !read() {
@@ -629,7 +629,7 @@ func sedRun(cmds []*sedCmd, in string, quiet bool, out *strings.Builder, env *se
 		}
 	cycle:
 		for pc := 0; pc < len(cmds); pc++ {
-			if steps++; steps > 1_000_000 || out.Len() > maxOut || len(ps)+len(hs) > maxOut {
+			if env.steps++; env.steps > 1_000_000 || out.Len() > maxOut || len(ps)+len(hs) > maxOut {
 				panic(sedErr("program ran too long"))
 			}
 			c := cmds[pc]
@@ -891,6 +891,7 @@ func cmdSed(c *call) int {
 			}
 		}
 	}()
+	defer func() { c.s.steps += env.steps / 256 }() // the shell counts them: a sed step costs about 1/256 of a shell's
 	run := func(d string, out *strings.Builder) (int, bool) {
 		for _, cmd := range cmds {
 			cmd.active = false

@@ -41,15 +41,17 @@ type Cloud struct {
 	Pods      map[string]*k8s.Pod `json:"pods,omitempty"` // pod changes for the caller to keep: ns/name, nil for a deletion
 }
 
-// Limits on what one run may cost. The wall clock is what stops a long loop over a big file; the
-// step count is only a backstop.
+// Limits on what one run may cost the tarpit. Steps stop a loop in milliseconds; only bytes really
+// processed buy more (spent), so a loop over a big file finishes and an endless one costs nothing.
 const (
-	maxOut   = 4 << 20  // one stream: a whole bulk file fits
-	maxEsc   = 12 << 20 // stdout and stderr together once JSON-escaped: the sandbox's reply holds 16 MB
-	maxSteps = 10_000_000
-	maxWall  = 2 * time.Second // CPU one run may take; an endless loop of costly commands stops here
-	maxDepth = 8
-	maxInput = 64 << 10
+	maxOut    = 4 << 20         // one stream: a whole bulk file fits
+	maxEsc    = 12 << 20        // stdout and stderr together once JSON-escaped: the sandbox's reply holds 16 MB
+	maxSteps  = 20000           // about 40 ms of loop rounds and commands
+	maxCredit = 120_000         // the most steps read can earn: a read loop over a whole bulk file
+	spentAll  = 1 << 40         // steps once spent: credit earned later does not resume the run
+	maxWall   = 2 * time.Second // a backstop for work the steps do not count
+	maxDepth  = 8
+	maxInput  = 64 << 10
 )
 
 // Run answers cmd as /bin/sh -c would on h, as h.User in h.Cwd. Files it writes go to h.Files and
@@ -63,6 +65,7 @@ func Run(h *Host, cmd, stdin string) Out {
 
 func newSh(h *Host) *sh {
 	s := &sh{h: h, cwd: h.Cwd, name: "sh", env: map[string]string{}, out: &Out{}, start: time.Now()}
+	h.readB, h.credit = 0, 0
 	for k, v := range h.Env {
 		s.env[k] = v
 	}
@@ -1130,7 +1133,7 @@ func (s *sh) compound(c *compound, stdin string) (string, string) {
 			}
 		}
 		s.last = last
-		if o.Len() > maxOut || s.steps > maxSteps { // a loop that never ends: the request hangs until it times out
+		if o.Len() > maxOut || s.steps >= spentAll { // a loop that never ends: the request hangs until it times out
 			s.out.Sleep += 130
 		}
 		return o.String(), e.String()
@@ -2261,10 +2264,12 @@ func caseMatch(s *sh, pat, word string) bool {
 	return err == nil && m
 }
 
-// spent counts one step and reports whether the run is out of steps or time.
+// spent counts one step and reports whether the run is out of steps or time. Each 4 KB its commands
+// read from files counts a step too, and lines read takes earn steps (cmdRead): a run costs the
+// tarpit more only as it really processes more bytes.
 func (s *sh) spent() bool {
-	if s.steps++; s.steps > maxSteps || s.late() {
-		s.steps = maxSteps + 1
+	if s.steps++; s.steps+s.h.readB>>12 > maxSteps+s.h.credit || s.late() {
+		s.steps = spentAll
 		return true
 	}
 	return false

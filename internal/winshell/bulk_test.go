@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"strings"
 	"testing"
+	"time"
 
 	"labrea/internal/bulk"
 	"labrea/internal/winshell"
@@ -57,4 +58,21 @@ func commas(n int) string {
 		s = s[:i] + "," + s[i:]
 	}
 	return s
+}
+
+// Nested FOR loops, and loops re-reading the export, cost the tarpit milliseconds, not the run's
+// 2 s wall clock: a run's command lines are counted, each 2 KB read as one more.
+func TestEndlessForCheap(t *testing.T) {
+	h, f, _ := fileServer(t)
+	for _, cmd := range []string{
+		"for /L %a in (1,1,1000) do @for /L %b in (1,1,1000) do @rem",
+		"for /L %a in (1,1,1000) do @type FILE >nul",
+		"for /L %a in (1,1,100) do @for /L %b in (1,1,100) do @findstr x FILE >nul",
+	} {
+		start := time.Now()
+		winshell.Run(h.Clone(), strings.ReplaceAll(cmd, "FILE", f), nil)
+		if took := time.Since(start); took > time.Second {
+			t.Errorf("%s: %v", cmd, took)
+		}
+	}
 }

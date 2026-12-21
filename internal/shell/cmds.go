@@ -339,6 +339,7 @@ func cmdRead(c *call) int {
 	if nl {
 		c.s.took++
 	}
+	c.h.credit = min(c.h.credit+c.s.took/32, maxCredit) // a line read pays for the loop round that handles it
 	if len(names) == 0 {
 		names = []string{"REPLY"}
 	}

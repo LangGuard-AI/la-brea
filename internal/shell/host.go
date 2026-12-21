@@ -58,6 +58,8 @@ type Host struct {
 	Resolvers []string         `yaml:"-" json:"resolvers,omitempty"`
 	DNS       *dnsz.View       `yaml:"-" json:"dns,omitempty"`
 	slept     float64          // time this run's lookups took, not yet counted
+	readB     int              // bytes this run's commands read from files (run.go spent)
+	credit    int              // steps this run's read loops earned (run.go spent)
 	Bins      map[string]int64 `yaml:"bins" json:"-"` // extra installed programs: path -> size, e.g. /usr/local/bin/kubectl
 	// The persona's hardening (CIS 1.1.2-1.1.8): /tmp, /var/tmp and /dev/shm mounted nodev,nosuid,noexec.
 	NoexecTmp bool `yaml:"noexec_tmp" json:"noexec_tmp,omitempty"`
@@ -620,7 +622,9 @@ func (h *Host) read(p string) (string, error) {
 	case !h.can(r, k, 4):
 		return "", eacces
 	}
-	return h.content(r), nil
+	c := h.content(r)
+	h.readB += len(c)
+	return c, nil
 }
 
 // write stores data at p (appending when app is set), as the run's user, inside the quota.
