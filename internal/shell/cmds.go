@@ -16,8 +16,6 @@ import (
 	"strconv"
 	"strings"
 	"time"
-
-	"labrea/internal/salt"
 )
 
 // Output formats follow GNU coreutils, procps and iproute2 on Ubuntu 22.04. sed, awk and df are
@@ -2051,7 +2049,7 @@ func (h *Host) dfRows() []dfRow {
 	runUsed := int64(1104 + h.hash("df-run")%48*4)
 	if h.azure() {
 		root, rootUsed, rows := int64(64989528), int64(21673860), []dfRow{}
-		if salt.Active() { // a 30, 64 or 128 GiB OS disk, filled as far as its life has taken it
+		if h.salt().Active() { // a 30, 64 or 128 GiB OS disk, filled as far as its life has taken it
 			disk := []int64{30, 64, 64, 128}[h.hash("df-disk")%4] << 20
 			root = (disk - 113664) * 64989528 / 66994176
 			rootUsed = root * int64(12+h.hash("df-used")%40) / 100
@@ -2063,9 +2061,9 @@ func (h *Host) dfRows() []dfRow {
 			rows = append(rows, dfRow{"tmpfs", cisTmp, h.tmpUsed(), cisTmp - h.tmpUsed(), "/tmp"})
 		}
 		rows = append(rows, h.snapRows()...)
-		if !salt.Active() || h.hash("df-temp")%2 == 0 { // a Ddsv5's local temp disk; a Dsv5 has none
+		if !h.salt().Active() || h.hash("df-temp")%2 == 0 { // a Ddsv5's local temp disk; a Dsv5 has none
 			tmp := int64(16408452)
-			if salt.Active() {
+			if h.salt().Active() {
 				tmp = 76914652
 			}
 			rows = append(rows, dfRow{"/dev/sdb1", tmp, 28, tmp - 28 - tmp*521/10000, "/mnt"})
@@ -2073,7 +2071,7 @@ func (h *Host) dfRows() []dfRow {
 		return append(rows, h.userRun(total)...)
 	}
 	rootUsed := int64(21366284)
-	if salt.Active() {
+	if h.salt().Active() {
 		rootUsed = 50254368 * int64(10+h.hash("df-used")%45) / 100
 	}
 	rows := []dfRow{{"tmpfs", run, runUsed + 100, run - runUsed - 100, "/run"}, {"/dev/mapper/ubuntu--vg-ubuntu--lv", 50254368, rootUsed, 50254368 - rootUsed - 2585776, "/"},

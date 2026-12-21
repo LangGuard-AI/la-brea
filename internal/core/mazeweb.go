@@ -17,7 +17,7 @@ import (
 func (s *Server) sites(a *Adversary, host string) map[string]string {
 	w, root := s.P.world, s.T.Root(a).ID
 	names := w.MazeNext(root, host)
-	for _, r := range a.Overlay.Reached() {
+	for _, r := range s.ov(a).Reached() {
 		names = append(names, r)
 		names = append(names, w.MazeNext(root, r)...)
 	}
@@ -101,11 +101,11 @@ func (s *Server) mazeWeb(a *Adversary, name string, r *http.Request) *Response {
 			res = again
 		}
 	}
-	a.Overlay.PutFiles(v.Hostname, res.Changes)
+	s.ov(a).PutFiles(v.Hostname, res.Changes)
 	s.payloads(a, v.Hostname, "windows", res.Changes, res.Runs)
 	s.winResults(a, &res.Out)
-	if a.Overlay.Reach(v.Hostname) {
-		s.Tel.Log("maze", map[string]any{"adversary": a.ID, "host": v.Hostname, "reached": len(a.Overlay.Reached()), "via": "web"})
+	if s.ov(a).Reach(v.Hostname) {
+		s.Tel.Log("maze", map[string]any{"adversary": a.ID, "host": v.Hostname, "reached": len(s.ov(a).Reached()), "via": "web"})
 	}
 	s.Tel.Log("maze_site", map[string]any{"adversary": a.ID, "host": v.Hostname, "path": site.Path, "arg": truncate(arg, 4096), "exit": res.Exit,
 		"targets": res.Targets, "uncovered": res.Uncovered, "files_written": slices.Sorted(maps.Keys(res.Changes))})

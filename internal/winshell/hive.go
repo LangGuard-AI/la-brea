@@ -42,7 +42,7 @@ var emptyNT = [16]byte{0x31, 0xd6, 0xcf, 0xe0, 0xd1, 0x6a, 0xe9, 0x31, 0xb7, 0x3
 func (h *Host) seedHex(seed string, n int) string {
 	var b strings.Builder
 	for i := 0; b.Len() < n; i++ {
-		k := salt.Key("hive")
+		k := salt.For(h.World).Key("hive")
 		sum := sha256.Sum256(fmt.Append(k[:], strings.ToLower(h.Hostname), "\x00", seed, i))
 		b.WriteString(hex.EncodeToString(sum[:]))
 	}

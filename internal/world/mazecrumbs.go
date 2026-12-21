@@ -95,7 +95,7 @@ func (w *World) linCrumbsFor(h *shell.Host, files, meta map[string]string) *linC
 	_, _, generated := w.mazeKindOf(h.Hostname)
 	c.own = !generated
 	org := strings.ToLower(w.AD.NetBIOS)
-	st := newFake(h.Hostname, "habits")
+	st := w.newFake(h.Hostname, "habits")
 	names := append(slices.Clone(toolNames), org+"-ops", org+"-infra")
 	if generated {
 		names = append(append(names, jobNames...), org+"-jobs")
@@ -154,7 +154,7 @@ func (w *World) mazeLinuxCrumbs(adversary string, h *shell.Host, nested bool) (f
 	c := w.linCrumbsFor(h, files, meta)
 	c.adv, c.nested = adversary, nested
 	for _, n := range next {
-		f := newFake(adversary, h.Hostname, n, "crumb")
+		f := w.newFake(adversary, h.Hostname, n, "crumb")
 		if pg := w.MazeDB(n); !c.own && pg != nil && f.r.Intn(5) >= 3 { // the database's password, not ssh's: COPY ... PROGRAM is the way on
 			c.pgCrumb(f, n, pg)
 		} else if user, secret, ok := w.MazeLogin(n); ok {
@@ -551,7 +551,7 @@ func (c *linCrumbs) known(f fake, user, low string) {
 	for i := range salt {
 		salt[i] = byte(f.r.Intn(256))
 	}
-	c.appendTo(p, shell.HostKeyLine(low, salt))
+	c.appendTo(p, shell.HostKeyLine(c.w.ID, low, salt))
 	c.meta[p] = "0644 " + user + " " + user
 	c.dirsOf(p, user)
 }
@@ -910,7 +910,7 @@ func (c *linCrumbs) yamlVal(v string) string {
 
 func (c *linCrumbs) writeInventories() {
 	for _, p := range c.invOrder {
-		in, st := c.inv[p], newFake(c.h.Hostname, "inventory")
+		in, st := c.inv[p], c.w.newFake(c.h.Hostname, "inventory")
 		// the inventory of the servers this box looks after: itself and the company's own ones too, first
 		own := &inventory{yaml: in.yaml, hosts: map[string][][2]string{}}
 		g := st.pick([]string{"linux", "servers", "all_servers", "prod"})
@@ -1154,7 +1154,7 @@ func (c *linCrumbs) note(f fake, low, user, secret, remark string) {
 	if c.login != "" && strings.HasPrefix(c.notes, c.h.Account(c.login).Home+"/") {
 		owner = c.login
 	}
-	c.meta[c.notes] = c.mode(newFake(c.h.Hostname, "notes"), owner, false)
+	c.meta[c.notes] = c.mode(c.w.newFake(c.h.Hostname, "notes"), owner, false)
 	c.dirsOf(c.notes, owner)
 }
 
@@ -1728,7 +1728,7 @@ func (c *linCrumbs) site(f fake, next string, s MazeSite) {
 func (w *World) mazeWinToLinux(x uint64, next string, out map[string]string) {
 	user, secret, _ := w.MazeLogin(next)
 	low, addr := strings.ToLower(next), w.mazeAddrOf(next)
-	f := newFake(fmt.Sprint(x), next, "win-to-linux")
+	f := w.newFake(fmt.Sprint(x), next, "win-to-linux")
 	logs := "/var/log/syslog /var/log/auth.log"
 	if h := w.MazeLinux(next); h != nil {
 		for _, p := range keys(h.Files) {

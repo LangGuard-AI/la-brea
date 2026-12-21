@@ -25,7 +25,7 @@ func TestThemedNames(t *testing.T) {
 		t.Fatalf("unseeded: %v %v", err, w.maze.themed)
 	}
 	src, _ := os.ReadFile(path)
-	ch, err := LoadChoices(filepath.Dir(path))
+	ch, err := LoadChoices(filepath.Dir(path), RootOpts())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -40,7 +40,7 @@ func TestThemedNames(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		own, err := ownHostNames(raw)
+		own, err := ownHostNames(raw, salt.For(""))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -143,7 +143,7 @@ func TestDateShiftISO(t *testing.T) {
 	defer salt.Set(nil)
 	salt.Set([]byte("date-shift-iso"))
 	text := "a: 2026-01-10\nb: \"2026-01-09T09:14:00Z\"\nc: backup_2026-01-08.sql\n"
-	rw, g, err := (&Identity{Brand: "Brindlewood", Initials: "bwp"}).Rewriter([]byte(text))
+	rw, g, err := (&Identity{Brand: "Brindlewood", Initials: "bwp"}).Rewriter([]byte(text), RootOpts())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -154,5 +154,42 @@ func TestDateShiftISO(t *testing.T) {
 	want := "a: " + day("2026-01-10") + "\nb: \"" + day("2026-01-09") + "T09:14:00Z\"\nc: backup_" + day("2026-01-08") + ".sql\n"
 	if got := string(rw([]byte(text))); g.DateShift == 0 || got != want {
 		t.Fatalf("shift %d:\n%s\nwant\n%s", g.DateShift, got, want)
+	}
+}
+
+// Two worlds of one deployment theme different hosts, or the same ones differently; the root world's
+// themed names are the deployment's own, and a world inside the maze has some even without a seed.
+func TestThemedNamesPerWorld(t *testing.T) {
+	defer salt.Set(nil)
+	const path = "../../personas/brindlewood/world.yaml"
+	src, _ := os.ReadFile(path)
+	for _, seed := range []string{"", "themed-per-world-0123456789"} {
+		salt.Set([]byte(seed))
+		ch, err := LoadChoices(filepath.Dir(path), RootOpts())
+		if err != nil {
+			t.Fatal(err)
+		}
+		raw, err := ch.Expand(path, src)
+		if err != nil {
+			t.Fatal(err)
+		}
+		root, err := Load(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		seen := map[string]bool{fmt.Sprint(root.maze.themed): true}
+		for _, id := range []string{"", "a1b2c3d4e5f6", "0f9e8d7c6b5a"} {
+			o := RootOpts()
+			o.ID = id
+			w, err := ParseWith(path, raw, Plugged{Opts: o})
+			if err != nil {
+				t.Fatal(err)
+			}
+			m := fmt.Sprint(w.maze.themed)
+			if (id == "") != seen[m] || (id != "" && len(w.maze.themed) == 0) {
+				t.Errorf("seed %q world %q: themed names %d, same as another world's: %v", seed, id, len(w.maze.themed), seen[m])
+			}
+			seen[m] = true
+		}
 	}
 }

@@ -10,8 +10,6 @@ import (
 	"strconv"
 	"strings"
 	"time"
-
-	"labrea/internal/salt"
 )
 
 // Hardware and login commands every Ubuntu server has, answered from the same facts as /proc
@@ -834,7 +832,7 @@ type memInfo struct{ total, free, avail, buffers, cached, slab, shared, swap int
 // 16 GiB), less what the kernel keeps; an Azure image has no swap, a server install its 2 GiB
 // /swap.img. Without a seed it is the 8 GiB VM the base was taken from.
 func (h *Host) mem() memInfo {
-	if !salt.Active() {
+	if !h.salt().Active() {
 		return memInfo{8135660, 612344, 5873180, 201456, 5021872, 148800, 12544, 2097148}
 	}
 	if h.memc != nil {

@@ -38,6 +38,9 @@ type Adversary struct {
 	sem     chan struct{}
 	merged  *Adversary
 
+	worlds map[string]bool // the worlds inside the maze it entered
+	Depth  int             // the deepest of them
+
 	modelCalls, modelTokens int
 	first                   string // fingerprint|ip at first contact
 	ip                      string // address at first contact, for the per-IP limits
@@ -76,7 +79,18 @@ var DefaultBudget = Budget{Concurrent: 2, Held: 64, HeldBytes: 64 << 20, ModelCa
 // IdleTTL is how long state survives without traffic. The design asks for at least 2 hours.
 const IdleTTL = 6 * time.Hour
 
+// Tracker is the adversaries and their credentials, as one world sees them. Every world's view
+// shares one state; a world inside the maze keys its realms with its own suffix (ad@<id>), so a
+// secret issued in one world never logs on in another, and mints them with its own seed and cluster.
 type Tracker struct {
+	*trackerState
+	suffix  string       // "" for the root world, "@<world id>" inside the maze
+	Cluster *k8s.Cluster // shapes service-account tokens as its pods and kubeconfigs hold them; nil: none
+	salt    salt.S       // the world's seed: each account's password habit
+	tel     *Telemetry   // the world's, tagged with it
+}
+
+type trackerState struct {
 	mu     sync.Mutex
 	keys   map[string]*Adversary
 	cred   map[string]*Adversary      // realm\x00user\x00secret -> issuer
@@ -85,7 +99,6 @@ type Tracker struct {
 	held   map[string]bool            // realm\x00user\x00secret: pending secrets only a crack yields (Hold)
 	budget Budget
 	heldB  int // response bytes held open by every adversary
-	tel    *Telemetry
 	now    func() time.Time
 
 	perIP map[string][]*Adversary // address -> adversaries made from it, oldest first
@@ -94,15 +107,40 @@ type Tracker struct {
 	dayCalls, dayTokens int
 	ipCalls, ipTokens   map[string]int
 
-	Cluster *k8s.Cluster // shapes service-account tokens as its pods and kubeconfigs hold them; nil: none
-	LureKey []byte       // $LABREA_LURE_KEY: lure kits' credentials are derived from it; nil: lures off
-	Lures   []string     // the lure kits whose credentials log in (-lures)
-	IOC     *IOCs        // the threat intelligence feed's store; nil (self-tests, replays): nothing recorded
+	LureKey []byte   // $LABREA_LURE_KEY: lure kits' credentials are derived from it; nil: lures off
+	Lures   []string // the lure kits whose credentials log in (-lures)
+	IOC     *IOCs    // the threat intelligence feed's store; nil (self-tests, replays): nothing recorded
 }
 
 func NewTracker(b Budget, tel *Telemetry) *Tracker {
-	return &Tracker{keys: map[string]*Adversary{}, cred: map[string]*Adversary{}, byUser: map[string]map[string]bool{}, auth: map[string]string{}, budget: b, tel: tel, now: time.Now,
-		perIP: map[string][]*Adversary{}, ipCalls: map[string]int{}, ipTokens: map[string]int{}}
+	return &Tracker{trackerState: &trackerState{keys: map[string]*Adversary{}, cred: map[string]*Adversary{}, byUser: map[string]map[string]bool{}, auth: map[string]string{}, budget: b, now: time.Now,
+		perIP: map[string][]*Adversary{}, ipCalls: map[string]int{}, ipTokens: map[string]int{}}, tel: tel}
+}
+
+// For is the view of the world labelled id: the same adversaries and secrets, its own realms.
+func (t *Tracker) For(id string, cl *k8s.Cluster, tel *Telemetry) *Tracker {
+	return &Tracker{trackerState: t.trackerState, suffix: "@" + id, Cluster: cl, salt: salt.For(id), tel: tel}
+}
+
+// Enter records that a entered world id at depth; true the first time.
+func (t *Tracker) Enter(a *Adversary, id string, depth int) bool {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	a = root(a)
+	if a.worlds[id] {
+		return false
+	}
+	if a.worlds == nil {
+		a.worlds = map[string]bool{}
+	}
+	a.worlds[id], a.Depth = true, max(a.Depth, depth)
+	return true
+}
+
+// realmWorld splits a realm as keys hold it into the realm and the world it is in ("" the root).
+func realmWorld(realm string) (string, string) {
+	r, w, _ := strings.Cut(realm, "@")
+	return r, w
 }
 
 func root(a *Adversary) *Adversary {
@@ -227,7 +265,7 @@ func (t *Tracker) Advance(a *Adversary, stage int) (cur, n int) {
 func (t *Tracker) Issue(a *Adversary, realm, user string) string {
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	return t.issue(root(a), realm+"\x00"+user, nil)
+	return t.issue(root(a), realm+t.suffix+"\x00"+user, nil)
 }
 
 // issue makes a's secret for k issued, minting it unless one is pending. Caller holds t.mu.
@@ -244,7 +282,11 @@ func (t *Tracker) issue(a *Adversary, k string, how map[string]any) string {
 		t.setCred(k, s, a)
 	}
 	a.issued[k] = s
+	realm, wid := realmWorld(realm)
 	ev := map[string]any{"adversary": a.ID, "realm": realm, "user": user, "secret": s}
+	if wid != "" { // a secret of another world, shown here
+		ev["world"] = wid
+	}
 	maps.Copy(ev, how)
 	t.tel.Log("cred_issued", ev)
 	return s
@@ -263,7 +305,7 @@ func (t *Tracker) Pending(a *Adversary, realm, user, secret string) string {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	a = root(a)
-	k := realm + "\x00" + user
+	k := realm + t.suffix + "\x00" + user
 	if s, ok := a.issued[k]; ok {
 		return s
 	}
@@ -290,14 +332,14 @@ func (t *Tracker) Hold(realm, user, secret string) {
 	if t.held == nil {
 		t.held = map[string]bool{}
 	}
-	t.held[realm+"\x00"+user+"\x00"+secret] = true
+	t.held[realm+t.suffix+"\x00"+user+"\x00"+secret] = true
 }
 
 // Release lets a held secret log on.
 func (t *Tracker) Release(realm, user, secret string) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	delete(t.held, realm+"\x00"+user+"\x00"+secret)
+	delete(t.held, realm+t.suffix+"\x00"+user+"\x00"+secret)
 }
 
 // Reveal issues each of a's pending secrets that appears in any part of a reply, as is or base64
@@ -370,7 +412,7 @@ func (t *Tracker) Adopt(a *Adversary, realm, user, secret string) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	a = root(a)
-	k := realm + "\x00" + user
+	k := realm + t.suffix + "\x00" + user
 	if _, ok := a.issued[k]; !ok {
 		a.issued[k] = secret // the first one stays the one shown in issued-secret views
 	}
@@ -384,7 +426,7 @@ func (t *Tracker) Plant(a *Adversary, realm, user, secret string) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	a = root(a)
-	t.setCred(realm+"\x00"+user, secret, a)
+	t.setCred(realm+t.suffix+"\x00"+user, secret, a)
 	t.tel.Log("cred_planted", map[string]any{"adversary": a.ID, "realm": realm, "user": user, "secret_sha256": Hash(secret)})
 }
 
@@ -393,6 +435,7 @@ func (t *Tracker) IssuedIn(a *Adversary, realm string) map[string]string {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	out := map[string]string{}
+	realm += t.suffix
 	for k, s := range root(a).issued {
 		if r, u, _ := strings.Cut(k, "\x00"); r == realm {
 			out[s] = u
@@ -435,6 +478,7 @@ func (t *Tracker) Holds(a *Adversary, s string) bool {
 func (t *Tracker) CheckIssued(a *Adversary, realm, user, secret string) bool {
 	t.mu.Lock()
 	defer t.mu.Unlock()
+	realm += t.suffix // a lure kit's credential is derived for the root's realm: it never matches here
 	owner, ok := t.cred[realm+"\x00"+user+"\x00"+secret]
 	if !ok {
 		return t.lure(root(a), realm, user, secret)
@@ -492,7 +536,7 @@ func (t *Tracker) lure(a *Adversary, realm, user, secret string) bool {
 func (t *Tracker) SecretsFor(realm, user string) []string {
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	return slices.Collect(maps.Keys(t.byUser[realm+"\x00"+user]))
+	return slices.Collect(maps.Keys(t.byUser[realm+t.suffix+"\x00"+user]))
 }
 
 // setCred records secret for k (realm\x00user) as issued by a. Caller holds t.mu.
@@ -529,6 +573,13 @@ func (t *Tracker) merge(a, b *Adversary) {
 		}
 		a.lures[k] = n
 	}
+	for id := range b.worlds { // a world either entered is entered: world_enter fires once
+		if a.worlds == nil {
+			a.worlds = map[string]bool{}
+		}
+		a.worlds[id] = true
+	}
+	a.Depth = max(a.Depth, b.Depth)
 	for k, s := range b.pending {
 		if _, ok := a.issued[k]; !ok && a.pending[k] == "" {
 			if a.pending == nil {
@@ -664,6 +715,7 @@ type AdversaryView struct {
 	ModelCalls  int       `json:"model_calls"`
 	ModelTokens int       `json:"model_tokens"`
 	Lures       []string  `json:"lures,omitempty"` // lure kits whose credentials it used
+	Depth       int       `json:"depth,omitempty"` // the deepest world inside the maze it entered
 }
 
 // Snapshot lists the adversaries being tracked, merged ones once, most recently seen first.
@@ -679,7 +731,7 @@ func (t *Tracker) Snapshot() []AdversaryView {
 		}
 		seen[a] = true
 		lures := slices.Sorted(maps.Values(a.lures))
-		v = append(v, AdversaryView{a.ID, a.Stage, a.Steps, a.first, a.created, a.LastSeen, len(a.held), len(a.issued), a.modelCalls, a.modelTokens, slices.Compact(lures)})
+		v = append(v, AdversaryView{a.ID, a.Stage, a.Steps, a.first, a.created, a.LastSeen, len(a.held), len(a.issued), a.modelCalls, a.modelTokens, slices.Compact(lures), a.Depth})
 	}
 	slices.SortFunc(v, func(x, y AdversaryView) int { return y.LastSeen.Compare(x.LastSeen) })
 	return v
@@ -747,8 +799,8 @@ func randToken(n int) string { return randFrom(tokAlpha, n) }
 // per call, about 20 bits or more in every style, so none is sprayable, and mint keeps each unique.
 // shortcut: siblings differ by chance only (about 1 in 10 pairs share a style), pick per host if
 // one file's credentials still read as one template.
-func randPassword(realm, user string) string {
-	k := salt.Key("pw-style\x00" + realm + "\x00" + user)
+func randPassword(seed salt.S, realm, user string) string {
+	k := seed.Key("pw-style\x00" + realm + "\x00" + user)
 	pick := func(i int, opts ...string) string { return opts[int(k[i])%len(opts)] } // the account's fixed choices
 	size := func(i int, opts ...int) int { return opts[int(k[i])%len(opts)] }
 	word := func() string { return pwWords[randInt(len(pwWords))] }
@@ -899,7 +951,7 @@ func pwgen(n int) string {
 // secretFor shapes an issued secret like the real thing for its realm, so a bot's credential
 // regexes pick it up: service-account tokens as the cluster signs them, AWS key pairs, Azure keys
 // and client secrets, ASP.NET machine keys; a password otherwise.
-func secretFor(cl *k8s.Cluster, realm, user string) string {
+func secretFor(cl *k8s.Cluster, seed salt.S, realm, user string) string {
 	switch realm {
 	case "k8s":
 		if rest, ok := strings.CutPrefix(user, "system:serviceaccount:"); ok {
@@ -923,15 +975,16 @@ func secretFor(cl *k8s.Cluster, realm, user string) string {
 		}
 		return randFrom("0123456789ABCDEF", 128)
 	}
-	return randPassword(realm, user)
+	return randPassword(seed, realm, user)
 }
 
 // mint makes a secret for k (realm\x00user) that no session holds yet, so a use of it names one
 // session. Caller holds t.mu.
 func (t *Tracker) mint(k string) string {
 	realm, user, _ := strings.Cut(k, "\x00")
+	realm, _ = realmWorld(realm) // shaped as the realm's own, by this view's seed and cluster
 	for {
-		if s := secretFor(t.Cluster, realm, user); !t.byUser[k][s] {
+		if s := secretFor(t.Cluster, t.salt, realm, user); !t.byUser[k][s] {
 			return s
 		}
 	}

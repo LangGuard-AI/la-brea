@@ -1,0 +1,167 @@
+# Worlds inside the maze: generated hosts deep in the maze that lead into another company, the same
+# persona loaded again under a seed of its own (a different brand, forest, people, addresses, site and
+# maze, with gateways of its own). Data only: two gateway roles and the crumbs on their hosts.
+#
+# Off in the shipped persona. To turn it on, add worlds to the persona's plugins list
+# (personas/<name>/persona.yaml) and run with -seed-file; the far sides' domains are
+# <company>.<-domain-tld>, or <company>.<the company's own domain> without it, and the reseller is
+# drawn only with -domain-tld. labrea -identity -worlds 2 lists the companies a deployment holds.
+#
+# A gateway role is a maze role (world.yaml's maze section) with a gateway block:
+#   story        what the far side is to this company
+#   from         the maze roles whose generated hosts lead to one of these hosts
+#   rate         in how many of those hosts' next hosts per hundred, per adversary
+#   ad           the far side's forest: local (<brand>.local), corp (the persona's own) or either
+#   account      this company's account on the far side, {parent} its initials: ad:<name> is added to
+#                the far side's domain; ssh:<name> logs on to the far side's own host of this role
+#   needs_domain drawn only when the operator gives -domain-tld
+# Names are fixed, not choices: the far side's host of a role is named by them before it loads.
+# Files, their paths and meta may hold ${world:KEY}, which the core fills from the far side before it
+# loads: brand label domain ad netbios net via dc dc_addr fs fs_addr db db_addr web web_addr relay
+# relay_addr it_user it_pass login ssh_pass known_host parent admin home, and pass:<account>. Secrets
+# are issued per session in the far side's own realms. ${host} is the gateway host's name. The core
+# adds the far side's entry host to the admin's known_hosts and the route to the gateway.
+name: worlds
+category: hosts
+stage_map:
+  world.enter: 4 # into another company's network: lateral movement
+maze:
+  - role: subsidiary-gw
+    template: linux
+    tier: 2
+    names: [int-gw, acq-gw, mig-gw]
+    gateway: {story: subsidiary, from: [files, backup, app, sql], rate: 8, ad: either, account: "ad:svc-admt-{parent}"}
+    host: # the integration team's migration box: a route to the acquired company over the site-to-site VPN
+      dirs:
+        - /etc/netplan
+        - /srv/${world:label}-migration
+        - /srv/${world:label}-migration/keys
+        - /srv/${world:label}-migration/exports
+      meta:
+        /srv/${world:label}-migration: "2775 root ${world:admin}"
+        /srv/${world:label}-migration/keys: "0700 ${world:admin} ${world:admin}"
+        /srv/${world:label}-migration/keys/id_${world:label}: "0600 ${world:admin} ${world:admin}"
+        /etc/netplan/60-${world:label}-routes.yaml: "0600 root root"
+      procs: []
+      listen: []
+      env: {}
+      files:
+        /etc/hosts: |
+          127.0.0.1 localhost
+          127.0.1.1 ${host}
+
+          # The following lines are desirable for IPv6 capable hosts
+          ::1     ip6-localhost ip6-loopback
+          fe00::0 ip6-localnet
+          ff00::0 ip6-mcastprefix
+          ff02::1 ip6-allnodes
+          ff02::2 ip6-allrouters
+
+          # ${world:brand} over the S2S VPN -- conditional forwarder for ${world:ad} not done yet, use these
+          ${world:dc_addr}	${world:dc}.${world:ad} ${world:dc}
+          ${world:fs_addr}	${world:fs}.${world:ad} ${world:fs}
+          ${world:db_addr}	${world:db}.${world:ad} ${world:db}
+          ${world:web_addr}	${world:web}.${world:ad} ${world:web}
+        /etc/netplan/60-${world:label}-routes.yaml: |
+          # ${world:brand} (acquisition) -- S2S VPN terminates on the edge firewall
+          network:
+            version: 2
+            ethernets:
+              eth0:
+                routes:
+                  - to: ${world:net}
+                    via: ${world:via}
+        /srv/${world:label}-migration/README.md: |
+          # ${world:brand} migration
+
+          Legacy forest: ${world:ad} (NetBIOS ${world:netbios}), no trust yet -- separate creds for everything.
+          DC: ${world:dc} (${world:dc_addr}). File server: ${world:fs}. Their DB box: ${world:db} (${world:db_addr}).
+          Network: ${world:net}, routed via the firewall (${world:via}); see /etc/netplan/60-${world:label}-routes.yaml.
+
+          ## Accounts
+
+          ADMT service account (theirs): ${world:netbios}\${world:it_user}
+          Temporary password: ${world:it_pass}
+          (rotate after cutover -- their IT set it, not us)
+
+          DB box: ssh -i /srv/${world:label}-migration/keys/id_${world:label} ${world:login}@${world:db}
+
+          ## Steps
+
+          1. check the tunnel: ./check-tunnel.sh
+          2. ADMT user + group migration from the admin workstation (RDP to ${world:dc})
+          3. export their customer tables: psql on ${world:db}, dumps into exports/
+          4. compare their portal (http://${world:web}/) with ours before the rebrand
+        /srv/${world:label}-migration/check-tunnel.sh: |
+          #!/bin/sh
+          # is the S2S up? the first packets after idle get dropped while it renegotiates
+          nc -zv -w 5 ${world:dc_addr} 389
+          dig +short @${world:dc_addr} _ldap._tcp.${world:ad} SRV
+          ping -c 2 ${world:db_addr}
+        /srv/${world:label}-migration/keys/id_${world:label}: "${sshkey:${world:login}@${world:db}:${world:ssh_pass}}"
+  - role: reseller-relay
+    template: linux
+    tier: 2
+    names: [sftp-relay, settle-xfer, mft]
+    gateway: {story: reseller, from: [app, db, crown-db], rate: 8, ad: either, account: "ssh:{parent}_xfer", needs_domain: true}
+    host: # the box that pushes daily settlement and monthly residual reports to a reseller's SFTP relay
+      dirs: [/etc/ssh/ssh_config.d, /etc/settlement, /var/spool/settlement, /var/spool/settlement/out, /var/spool/settlement/sent]
+      meta:
+        /etc/settlement: "0750 ${world:admin} ${world:admin}"
+        /etc/settlement/${world:label}_xfer: "0600 ${world:admin} ${world:admin}"
+        /usr/local/bin/push-settlement.sh: "0755 root root"
+      procs: []
+      listen: []
+      env: {}
+      files:
+        /etc/hosts: |
+          127.0.0.1 localhost
+          127.0.1.1 ${host}
+
+          # The following lines are desirable for IPv6 capable hosts
+          ::1     ip6-localhost ip6-loopback
+          fe00::0 ip6-localnet
+          ff00::0 ip6-mcastprefix
+          ff02::1 ip6-allnodes
+          ff02::2 ip6-allrouters
+
+          ${world:relay_addr}	${world:relay}.${world:ad} ${world:relay}
+        /etc/netplan/60-${world:label}-routes.yaml: |
+          # ${world:brand} (reseller/ISO) extranet -- IPsec on the edge firewall
+          network:
+            version: 2
+            ethernets:
+              eth0:
+                routes:
+                  - to: ${world:net}
+                    via: ${world:via}
+        /etc/ssh/ssh_config.d/${world:label}.conf: |
+          # ${world:brand} (reseller/ISO) -- daily settlement and monthly residuals
+          Host ${world:relay} ${world:relay}.${world:ad}
+              HostName ${world:relay_addr}
+              User ${world:it_user}
+              IdentityFile /etc/settlement/${world:label}_xfer
+              IdentitiesOnly yes
+        /etc/settlement/${world:label}_xfer: "${sshkey:${world:it_user}@${host}:${world:ssh_pass}}"
+        /etc/cron.d/settlement-push: |
+          # push before the 16:30 cut-off
+          SHELL=/bin/sh
+          PATH=/usr/local/sbin:/usr/local/bin:/sbin:/bin:/usr/sbin:/usr/bin
+          10 16 * * 1-5 ${world:admin} /usr/local/bin/push-settlement.sh >> /var/spool/settlement/push.log 2>&1
+          20 6 1 * * ${world:admin} /usr/local/bin/push-settlement.sh residuals >> /var/spool/settlement/push.log 2>&1
+        /usr/local/bin/push-settlement.sh: |
+          #!/bin/sh
+          # settlement / residual files for ${world:brand} -- they pick them up from inbound/ at 16:30
+          set -e
+          cd /var/spool/settlement/out
+          if [ "$1" = residuals ]; then
+            f=${world:parent}_residuals_$(date -d 'last month' +%Y-%m).csv
+          else
+            f=${world:parent}_settlement_$(date +%F).csv
+          fi
+          [ -s "$f" ] || exit 0
+          sftp -b - ${world:relay}.${world:ad} <<EOF
+          cd inbound
+          put $f
+          EOF
+          mv "$f" ../sent/

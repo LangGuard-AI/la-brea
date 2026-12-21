@@ -5,7 +5,6 @@ import (
 	"crypto/sha256"
 	"encoding/binary"
 	"fmt"
-	"labrea/internal/salt"
 	"net/netip"
 	"regexp"
 	"slices"
@@ -42,6 +41,7 @@ func (w *World) mazeNamed(prefix string, n int) string {
 
 type maze struct {
 	kinds    []*mazeKind
+	gates    []*mazeKind // gateway kinds: no loop over kinds sees them, so they move no route or themed name
 	mu       sync.Mutex
 	cache    map[string]*winshell.Host
 	linCache map[string]*shell.Host
@@ -67,6 +67,7 @@ type mazeKind struct {
 	dc      bool           // a domain controller of a child domain named from domains
 	domains []string
 	near    []string // the persona's own hosts it stands beside
+	gate    *Gateway // a gateway kind's far side
 }
 
 // MazeVocab is the company's own words on generated hosts: its teams, chat channels, on-call
@@ -95,7 +96,27 @@ type MazeRole struct {
 	Domains  []string  `yaml:"domains"`   // child domain labels, e.g. payments → payments.<forest>
 	Host     yaml.Node `yaml:"host"`      // host fields laid over the template's: files, procs, listen
 	Near     []string  `yaml:"near"`      // the persona's own hosts whose files lead to its first name first (their standby, their git server); none: any named the company's way
+	Gateway  *Gateway  `yaml:"gateway"`   // its hosts lead into another company: a world inside the maze
 	From     string    `yaml:"-"`         // the plug-in file that adds it, for errors
+}
+
+// Gateway makes a Linux role's hosts the way into another company, the same persona loaded again
+// under a seed of its own (core/worlds.go). Every host of the role leads to the one far side.
+type Gateway struct {
+	Story string   `yaml:"story"` // what the far side is to this company, e.g. subsidiary, reseller
+	From  []string `yaml:"from"`  // the maze roles whose generated hosts lead to one
+	Rate  int      `yaml:"rate"`  // in how many of those hosts' next hosts per hundred, per adversary
+	// AD is the far side's forest: local (<brand>.local), corp (the persona's own, under its
+	// domain) or either (the seed picks).
+	AD string `yaml:"ad"`
+	// Account is this company's account on the far side, {parent} its initials: ad:<name> (a domain
+	// account) or ssh:<name> (a login on the far side's own host of this role, where its pushes land).
+	Account     string `yaml:"account"`
+	NeedsDomain bool   `yaml:"needs_domain"` // drawn only when the operator gives -domain-tld (an independent company)
+
+	Role  string   `yaml:"-"`
+	Kinds []string `yaml:"-"` // its kinds' name prefixes, lower case
+	tier  int
 }
 
 // mazeClass is the persona host a plug-in's role builds from, since a plug-in cannot know the
@@ -152,7 +173,7 @@ func (w *World) initMaze(raw, linRaw map[string][]byte, extra []MazeRole) error 
 		}
 	}
 	add := func(r MazeRole, prefix string) error {
-		k := &mazeKind{role: r.Role, tier: max(r.Tier, 1), db: r.Postgres, data: r.Data, repos: r.Repos, dbs: r.DBs, dc: r.DC, domains: r.Domains, near: r.Near}
+		k := &mazeKind{role: r.Role, tier: max(r.Tier, 1), db: r.Postgres, data: r.Data, repos: r.Repos, dbs: r.DBs, dc: r.DC, domains: r.Domains, near: r.Near, gate: r.Gateway}
 		for _, d := range r.Data {
 			if d != "customers" && d != "cards" && d != "source" {
 				return fmt.Errorf("maze role %s: unknown data %q", r.Role, d)
@@ -173,7 +194,7 @@ func (w *World) initMaze(raw, linRaw map[string][]byte, extra []MazeRole) error 
 		if k.prefix == "" || mazeName.MatchString(k.prefix) && slices.ContainsFunc(w.WinHosts, func(h *winshell.Host) bool { return strings.EqualFold(h.Hostname, prefix) }) {
 			return fmt.Errorf("maze role %s: bad name %q", r.Role, prefix)
 		}
-		if slices.ContainsFunc(m.kinds, func(o *mazeKind) bool { return strings.EqualFold(o.prefix, k.prefix) }) {
+		if slices.ContainsFunc(slices.Concat(m.kinds, m.gates), func(o *mazeKind) bool { return strings.EqualFold(o.prefix, k.prefix) }) {
 			return fmt.Errorf("maze role %s: name %q used twice", r.Role, prefix)
 		}
 		if r.Host.Kind != 0 {
@@ -207,6 +228,24 @@ func (w *World) initMaze(raw, linRaw map[string][]byte, extra []MazeRole) error 
 			if err := dec.Decode(check); err != nil {
 				return fmt.Errorf("maze role %s: host: %w", r.Role, err)
 			}
+		}
+		if g := k.gate; g != nil {
+			if k.lin == nil || len(g.From) == 0 || g.Rate < 1 || g.Rate > 100 || g.Story == "" || !slices.Contains([]string{"", "local", "corp", "either"}, g.AD) ||
+				!strings.HasPrefix(g.Account, "ad:") && !strings.HasPrefix(g.Account, "ssh:") {
+				return fmt.Errorf("maze role %s: a gateway needs a Linux template, story, from, a rate of 1-100, ad local, corp or either, and an ad: or ssh: account", r.Role)
+			}
+			if w.childTLD == "" || Reserved("x."+w.childTLD) || g.NeedsDomain && PublicTLD == "" {
+				return nil // a far side's domain must be one the operator holds: without one the role has no hosts
+			}
+			g.Role, g.Kinds, g.tier = r.Role, append(g.Kinds, k.prefix), k.tier
+			k.code = strings.ToLower(strings.Map(func(r rune) rune { // its whole prefix: no maze kind's code
+				if r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' {
+					return r
+				}
+				return -1
+			}, k.prefix))
+			m.gates = append(m.gates, k)
+			return nil
 		}
 		m.kinds = append(m.kinds, k)
 		return nil
@@ -269,7 +308,7 @@ func (w *World) initMaze(raw, linRaw map[string][]byte, extra []MazeRole) error 
 	v := &w.MazeVocab // each deployment's hosts use a share of each list
 	for _, l := range []*[]string{&v.Teams, &v.Channels, &v.Oncall, &v.Commits, &v.Merchants} {
 		if len(*l) > 5 {
-			*l = sample(*l, len(*l)*2/3, "vocab "+strings.Join(*l, ","))
+			*l = sample(w, *l, len(*l)*2/3, "vocab "+strings.Join(*l, ","))
 		}
 	}
 	if err := w.themeMaze(m); err != nil {
@@ -284,9 +323,9 @@ func (w *World) initMaze(raw, linRaw map[string][]byte, extra []MazeRole) error 
 }
 
 // mazeHash mixes well: FNV gives near-equal values for names that differ in one trailing digit.
-func mazeHash(parts ...string) uint64 {
+func (w *World) mazeHash(parts ...string) uint64 {
 	f := sha256.New()
-	salt.Mix(f)
+	w.salt().Mix(f)
 	for _, p := range parts {
 		f.Write([]byte(strings.ToLower(p)))
 		f.Write([]byte{0})
@@ -315,7 +354,7 @@ func (w *World) mazePattern(name string) (k *mazeKind, n int, ok bool) {
 	if m == nil || m[2] < "02" || w.WinHost(name) != nil || w.Host(name) != nil {
 		return nil, 0, false
 	}
-	for _, k := range w.maze.kinds {
+	for _, k := range slices.Concat(w.maze.kinds, w.maze.gates) {
 		if strings.ToUpper(k.prefix) == m[1] {
 			n, _ = strconv.Atoi(m[2])
 			return k, n, true
@@ -335,11 +374,11 @@ func (w *World) mazeParse(name string) (k *mazeKind, n int, ok bool) {
 // Unseeded (tests) it is always the first.
 var mazeSvc = [][2]string{{"svc_", ""}, {"svc-", ""}, {"", "_svc"}, {"sa_", ""}, {"adm-", ""}}
 
-func mazeSvcPattern() [2]string {
-	if !salt.Active() {
+func (w *World) mazeSvcPattern() [2]string {
+	if !w.salt().Active() {
 		return mazeSvc[0]
 	}
-	return mazeSvc[mazeHash("maze svc account pattern")%uint64(len(mazeSvc))]
+	return mazeSvc[w.mazeHash("maze svc account pattern")%uint64(len(mazeSvc))]
 }
 
 // MazeUser is the domain account that administers a generated host: the deployment's pattern
@@ -349,17 +388,17 @@ func (w *World) MazeUser(name string) *winshell.DomainUser {
 		name = name[i+1:]
 	}
 	name, _, _ = strings.Cut(name, "@")
-	pat := mazeSvcPattern()
+	pat := w.mazeSvcPattern()
 	rest, ok := strings.CutPrefix(strings.ToLower(name), pat[0])
 	rest, ok2 := strings.CutSuffix(rest, pat[1])
 	if !ok || !ok2 || w.maze == nil {
 		return nil
 	}
-	for _, k := range w.maze.kinds {
+	for _, k := range slices.Concat(w.maze.kinds, w.maze.gates) {
 		if num, ok := strings.CutPrefix(rest, k.code); ok && k.win != nil {
 			if k2, n, ok := w.mazePattern(k.prefix + num); ok && k2 == k {
 				u := pat[0] + rest + pat[1]
-				return &winshell.DomainUser{Name: u, RID: 20000 + int(mazeHash(k.prefix)%50)*1000 + n, Full: "Service " + strings.ToUpper(k.code) + num,
+				return &winshell.DomainUser{Name: u, RID: 20000 + int(w.mazeHash(k.prefix)%50)*1000 + n, Full: "Service " + strings.ToUpper(k.code) + num,
 					Groups: []string{"Domain Users"}, Password: "${issued:ad:" + u + "}"}
 			}
 		}
@@ -370,7 +409,7 @@ func (w *World) MazeUser(name string) *winshell.DomainUser {
 // MazeAdmin is the domain account that administers the generated host, nil for any other host.
 func (w *World) MazeAdmin(host string) *winshell.DomainUser {
 	if k, n, ok := w.mazeParse(host); ok {
-		pat := mazeSvcPattern()
+		pat := w.mazeSvcPattern()
 		return w.MazeUser(fmt.Sprintf("%s%s%02d%s", pat[0], k.code, n, pat[1]))
 	}
 	return nil
@@ -408,7 +447,7 @@ func (w *World) MazeHost(name string) *winshell.Host {
 }
 
 func (w *World) mazeBuild(k *mazeKind, name string) *winshell.Host {
-	t, h := k.win, &winshell.Host{}
+	t, h := k.win, &winshell.Host{World: w.ID}
 	if yaml.Unmarshal(k.raw, h) != nil {
 		return nil
 	}
@@ -440,8 +479,8 @@ func (w *World) mazeBuild(k *mazeKind, name string) *winshell.Host {
 		h.Files[p] = d
 		h.Dirs = append(h.Dirs, p[:strings.LastIndexByte(p, '\\')])
 	}
-	h.InstallDate = fmt.Sprintf("202%d-%02d-%02d", 2+mazeHash(name, "y")%3, 1+mazeHash(name, "m")%12, 1+mazeHash(name, "d")%28)
-	h.UptimeD = 1 + int(mazeHash(name, "up")%60)
+	h.InstallDate = fmt.Sprintf("202%d-%02d-%02d", 2+w.mazeHash(name, "y")%3, 1+w.mazeHash(name, "m")%12, 1+w.mazeHash(name, "d")%28)
+	h.UptimeD = 1 + int(w.mazeHash(name, "up")%60)
 	h.Peers = map[string]string{}
 	for k, v := range t.Peers {
 		h.Peers[k] = v
@@ -527,7 +566,7 @@ func (w *World) mazeAlloc(name string) string {
 				if j > 0 {
 					parts = append(parts, strconv.FormatUint(j, 10))
 				}
-				off = 20 + mazeHash(parts...)%(size-30)
+				off = 20 + w.mazeHash(parts...)%(size-30)
 			} else {
 				off = 20 + (i - 64) // every place in turn, once the hashed ones are taken
 			}
@@ -605,11 +644,11 @@ func (w *World) MazeNext(adversary, host string) []string {
 		if near := w.mazeNear(host, win); len(near) > 0 {
 			all, same = near, near
 		}
-		n, nums = 1+int(mazeHash(adversary, host, "n")%3/2), 8 // a small company's: 02-09
+		n, nums = 1+int(w.mazeHash(adversary, host, "n")%3/2), 8 // a small company's: 02-09
 	}
 	var out []string
 	for i := 0; len(out) < n && i < 16; i++ {
-		x := mazeHash(adversary, host, strconv.Itoa(i))
+		x := w.mazeHash(adversary, host, strconv.Itoa(i))
 		pool := all
 		if len(out) == 0 {
 			pool = same
@@ -620,6 +659,9 @@ func (w *World) MazeNext(adversary, host string) []string {
 		if !twin && !strings.EqualFold(name, host) && !slices.ContainsFunc(out, func(o string) bool { return strings.EqualFold(o, name) }) {
 			out = append(out, name)
 		}
+	}
+	if generated {
+		out = append(out, w.mazeGates(adversary, host, k0)...)
 	}
 	reg := out
 	for _, n := range out { // a backup host's rsync log names its database host's address: that host exists too
@@ -666,13 +708,13 @@ func (w *World) MazeCrumbs(adversary string, h *winshell.Host) (files map[string
 		u := w.MazeAdmin(next)
 		if u == nil {
 			if _, _, ok := w.MazeLogin(next); ok {
-				w.mazeWinToLinux(mazeHash(adversary, h.Hostname, next, "kind"), next, out)
+				w.mazeWinToLinux(w.mazeHash(adversary, h.Hostname, next, "kind"), next, out)
 			}
 			continue
 		}
 		low, pw, acct := strings.ToLower(next), u.Password, w.mazeAccount(next, u)
-		x := mazeHash(adversary, h.Hostname, next, "kind")
-		if _, ok := w.MazeSite(next); ok && mazeHash(adversary, h.Hostname, next, "web")%3 == 0 { // the way in is its web tool, not an account
+		x := w.mazeHash(adversary, h.Hostname, next, "kind")
+		if _, ok := w.MazeSite(next); ok && w.mazeHash(adversary, h.Hostname, next, "web")%3 == 0 { // the way in is its web tool, not an account
 			p, d := w.mazeSiteCrumb(x, next)
 			out[p] += d
 			continue

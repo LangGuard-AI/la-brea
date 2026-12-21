@@ -64,10 +64,14 @@ func (h *Host) query(server, name string, t uint16) (r dnsReply, ok bool) {
 	name = strings.ToLower(strings.TrimSuffix(name, "."))
 	r.server = stubAddr
 	direct := server != "" && server != stubAddr && server != "127.0.0.1"
+	view := h.view()
 	if direct {
 		known := false
 		for _, a := range h.Resolvers {
 			known = known || a == server
+		}
+		if v := h.DNSAt[server]; v != nil {
+			known, view = true, v
 		}
 		if !known {
 			return r, false // the firewall lets DNS out to the DCs only
@@ -91,7 +95,7 @@ func (h *Host) query(server, name string, t uint16) (r dnsReply, ok bool) {
 			return r, true
 		}
 	}
-	r.Answer = h.view().Lookup(name, t)
+	r.Answer = view.Lookup(name, t)
 	if r.Zone == "" {
 		r.Rcode = dnsz.ServFail
 		h.wait(fwdWait)

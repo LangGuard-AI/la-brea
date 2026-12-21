@@ -3,6 +3,7 @@ package core
 import (
 	"bytes"
 	"cmp"
+	"crypto/hmac"
 	"crypto/rand"
 	"crypto/rsa"
 	"crypto/sha256"
@@ -17,7 +18,6 @@ import (
 	"fmt"
 	"hash/fnv"
 	"io"
-	"labrea/internal/salt"
 	"maps"
 	"math/big"
 	mrand "math/rand/v2"
@@ -241,9 +241,9 @@ func (s *Server) hold(a *Adversary, dp DelayParams, stage int, work time.Duratio
 		return true
 	}
 	cur, n := s.T.Advance(a, stage)
-	s.inflight.Add(1)
-	defer s.inflight.Add(-1)
-	d := min(Delay(dp, cur, n, 1+float64(size)/(1<<20), Load(s.inflight.Load()), mrand.Float64(), s.Lim)+work, time.Duration(s.Lim.DMax*float64(time.Second)))
+	s.root().inflight.Add(1)
+	defer s.root().inflight.Add(-1)
+	d := min(Delay(dp, cur, n, 1+float64(size)/(1<<20), Load(s.root().inflight.Load()), mrand.Float64(), s.Lim)+work, time.Duration(s.Lim.DMax*float64(time.Second)))
 	select {
 	case <-time.After(d):
 		return true
@@ -337,12 +337,12 @@ func (s *Server) smbConn(c net.Conn) {
 	st := &smbState{a: a, ip: ip, srv: &proto.SMBServer{Started: time.Now().Add(-time.Duration(h.UptimeD) * 24 * time.Hour)},
 		trees: map[uint32]*smbTree{}, files: map[[16]byte]*smbFile{}}
 	g := fnv.New128a()
-	salt.Mix(g)
+	s.salt().Mix(g)
 	g.Write([]byte(h.Hostname))
 	if fc, ok := c.(*fwdConn); ok { // reached through an SSH forward: the server is that host
 		st.fwd = fc.host
 		g.Reset()
-		salt.Mix(g)
+		s.salt().Mix(g)
 		g.Write([]byte(strings.ToUpper(fc.host)))
 	}
 	copy(st.srv.GUID[:], g.Sum(nil))
@@ -643,6 +643,12 @@ func (s *Server) goldenTicket(a *Adversary, r *proto.KDCReq, realm string) (prot
 
 func (s *Server) tgtKey() []byte {
 	s.tgtOnce.Do(func() {
+		if s.top != nil { // a world's own, from the root's: its tickets outlive the world's eviction
+			m := hmac.New(sha256.New, s.top.tgtKey())
+			m.Write([]byte(s.P.world.ID))
+			s.tgtK = m.Sum(nil)
+			return
+		}
 		s.tgtK = make([]byte, 32)
 		rand.Read(s.tgtK)
 	})
@@ -865,14 +871,15 @@ func (s *Server) krbAccept(a *Adversary, ap *proto.KDCReq) (k krbLogon) {
 // as Windows' replay cache does. Old entries go once the cache passes 50000.
 func (s *Server) replayed(client string, ctime time.Time, cusec int64, host string, now time.Time) bool {
 	key := fmt.Sprintf("%s|%d|%d|%s", strings.ToLower(client), ctime.Unix(), cusec, strings.ToLower(host))
-	if _, seen := s.replay.LoadOrStore(key, now); seen {
+	r := s.root()
+	if _, seen := r.replay.LoadOrStore(s.wkey(key), now); seen {
 		return true
 	}
-	if s.replayN.Add(1) > 50000 {
-		s.replay.Range(func(k, v any) bool {
+	if r.replayN.Add(1) > 50000 {
+		r.replay.Range(func(k, v any) bool {
 			if now.Sub(v.(time.Time)) > 5*time.Minute {
-				s.replay.Delete(k)
-				s.replayN.Add(-1)
+				r.replay.Delete(k)
+				r.replayN.Add(-1)
 			}
 			return true
 		})
@@ -1383,7 +1390,7 @@ func (s *Server) winrmLogon(m *Module, a *Adversary, r *http.Request, body []byt
 		for _, d := range []string{"", `\Desktop`, `\Documents`, `\Downloads`, `\AppData\Local\Temp`, `\AppData\Roaming`} {
 			prof[home+d] = shell.Change{Dir: true, Mtime: now}
 		}
-		s.T.Root(a).Overlay.PutFiles(host, prof)
+		s.ov(s.T.Root(a)).PutFiles(host, prof)
 	}
 	sess := &winrmSess{user: user, host: host, view: view, seal: seal, krb: krb, shells: map[string]bool{}, cmds: map[string]winshell.Out{},
 		ps: map[string]*psShell{}, psOut: map[string][][]byte{}}
@@ -1694,7 +1701,7 @@ func (s *Server) winrmExec(r *http.Request, a *Adversary, sess *winrmSess, line,
 			res = again
 		}
 	}
-	a.Overlay.PutFiles(host, res.Changes)
+	s.ov(a).PutFiles(host, res.Changes)
 	s.payloads(a, host, "windows", res.Changes, res.Runs)
 	s.winResults(a, &res.Out)
 	s.Tel.Log("winrm_command", map[string]any{"adversary": a.ID, "user": sess.user.Name, "cmdline": truncate(line, 4096), "exit": res.Exit,

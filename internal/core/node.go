@@ -202,7 +202,7 @@ func (s *Server) nodeFetch(a *Adversary, host, addr, unit string, m *Module, met
 	}
 	a = s.T.Root(a)
 	s.T.Reveal(a, []byte(res.Body))
-	a.Overlay.PutAnswer(host, unit, shell.Answer{Stdout: "application/json\n" + res.Body, Exit: res.Status})
+	s.ov(a).PutAnswer(host, unit, shell.Answer{Stdout: "application/json\n" + res.Body, Exit: res.Status})
 	return true
 }
 

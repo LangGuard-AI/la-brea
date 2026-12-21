@@ -51,6 +51,11 @@ func TestDeterministic(t *testing.T) {
 	if Get(s) == a {
 		t.Fatal("another persona seed, the same bytes")
 	}
+	s = spec(300)
+	s.World = "a1b2c3d4e5f6"
+	if Get(s) == a {
+		t.Fatal("another world, the same bytes")
+	}
 	// The bytes are part of the world: a change here changes every deployment's files.
 	if h := fmt.Sprintf("%x", sha256.Sum256([]byte(Get(spec(50))))); h != golden {
 		t.Errorf("sha256 %s, want %s", h, golden)

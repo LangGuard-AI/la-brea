@@ -2,7 +2,6 @@ package shell
 
 import (
 	"fmt"
-	"labrea/internal/salt"
 	"regexp"
 	"slices"
 	"sort"
@@ -246,7 +245,7 @@ func (h *Host) vpnAddr(n uint64) string {
 	i := uint64(0)
 	for r := n % 100; i < 6 && r >= []uint64{50, 78, 90, 96, 98, 99}[i]; i++ {
 	}
-	return fmt.Sprintf("172.16.%d.%d", 200+salt.Key("admin-vpn")[0]%40, 2+i)
+	return fmt.Sprintf("172.16.%d.%d", 200+h.salt().Key("admin-vpn")[0]%40, 2+i)
 }
 
 func (h *Host) admins() []string {

@@ -104,6 +104,8 @@ func (s *Server) dnsAnswer(ip string, msg []byte, dc netip.Addr, udp bool) []byt
 		r.Rcode = dnsz.NotImp
 	case q.Class != 1 || q.Type == dnsz.AXFR || q.Type == dnsz.IXFR: // AD-integrated zones allow no transfers by default
 		r.Rcode = dnsz.Refused
+	case s.worlds.named(q.Name): // another company's: its DCs answer for it, inside its network only
+		r.Rcode = dnsz.Refused
 	default:
 		v := w.DNSOutside(dc.String())
 		if !dc.IsValid() {

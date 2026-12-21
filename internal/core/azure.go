@@ -45,7 +45,7 @@ func (s *Server) tenantView(a *Adversary, host string) *azure.Tenant {
 			t.Storage[i].Keys[j] = s.issueIn(a, k)
 		}
 	}
-	t.Apply(a.Overlay.Azure())
+	t.Apply(s.ov(a).Azure())
 	// The host's managed identity has a token per audience, like IMDS's cache.
 	for _, id := range t.Identities {
 		if id.Host != host {
@@ -84,12 +84,12 @@ func (s *Server) cloudResults(a *Adversary, calls []shell.Cloud, changes []*azur
 		}
 		kept := *c
 		kept.Issued = nil
-		a.Overlay.PutAzure(&kept)
+		s.ov(a).PutAzure(&kept)
 	}
 	plugin := map[string]string{"k8s": "kubernetes", "azure": "azure", "ad": "active-directory"}
 	for _, c := range calls {
-		a.Overlay.PutPods(c.Pods) // kubectl delete or a pod created with curl, from inside a shell
-		if c.Service == "sudo" {  // a password the attacker typed into sudo -S on a fake host
+		s.ov(a).PutPods(c.Pods)  // kubectl delete or a pod created with curl, from inside a shell
+		if c.Service == "sudo" { // a password the attacker typed into sudo -S on a fake host
 			user, host, _ := strings.Cut(c.Principal, "@")
 			s.Tel.Log("cred_tried", map[string]any{"adversary": a.ID, "realm": "sudo:" + host, "user_sha256": Hash(user), "secret_sha256": Hash(c.Call), "ok": false})
 			continue

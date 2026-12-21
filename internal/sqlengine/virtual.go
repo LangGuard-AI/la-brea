@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"labrea/internal/salt"
+	"labrea/internal/shell"
 	"maps"
 	"slices"
 	"strconv"
@@ -14,12 +15,16 @@ import (
 )
 
 // scram is PostgreSQL's stored SCRAM-SHA-256 verifier for password, with a salt derived from it
-// (stable across a session's queries; PostgreSQL's is random).
-func scram(password string) string {
+// (stable across a session's queries; PostgreSQL's is random) and from the server's world.
+func scram(h *shell.Host, password string) string {
 	if password == "" {
 		return ""
 	}
-	k := salt.Key("scram")
+	world := ""
+	if h != nil {
+		world = h.World
+	}
+	k := salt.For(world).Key("scram")
 	sum := sha256.Sum256(append(k[:], password...))
 	salt := sum[:16]
 	salted, _ := pbkdf2.Key(sha256.New, password, salt, 4096, 32)
@@ -154,7 +159,7 @@ func init() {
 		},
 		"pg_shadow": func(x *exec) ([]string, [][]Value) {
 			pw := Value{T: tyNull}
-			if v := scram(x.db.Password); v != "" {
+			if v := scram(x.db.Host, x.db.Password); v != "" {
 				pw = textV(v)
 			}
 			return []string{"usename", "usesysid", "usecreatedb", "usesuper", "userepl", "usebypassrls", "passwd", "valuntil", "useconfig"},
@@ -162,7 +167,7 @@ func init() {
 		},
 		"pg_authid": func(x *exec) ([]string, [][]Value) {
 			pw := Value{T: tyNull}
-			if v := scram(x.db.Password); v != "" {
+			if v := scram(x.db.Host, x.db.Password); v != "" {
 				pw = textV(v)
 			}
 			return []string{"oid", "rolname", "rolsuper", "rolinherit", "rolcreaterole", "rolcreatedb", "rolcanlogin", "rolreplication", "rolbypassrls", "rolconnlimit", "rolpassword", "rolvaliduntil"},

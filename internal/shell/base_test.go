@@ -105,3 +105,23 @@ func TestFilledUsersUnique(t *testing.T) {
 		t.Fatal("no seed gave the host chrony")
 	}
 }
+
+// A host by the same name in two worlds of one deployment has its own ssh host key and machine id;
+// the root world's are what they were before there were worlds.
+func TestWorldsApart(t *testing.T) {
+	defer salt.Set(nil)
+	salt.Set([]byte("worlds-apart-0123456789"))
+	ids := map[string]bool{}
+	keys := map[string]bool{}
+	for _, w := range []string{"", "a1b2c3d4e5f6", "0f9e8d7c6b5a"} {
+		h := &Host{Hostname: "db01", Addr: "10.1.0.4", World: w}
+		if err := h.Fill(); err != nil {
+			t.Fatal(err)
+		}
+		ids[h.Files["/etc/machine-id"]] = true
+		keys[string(HostKey(w, "db01"))] = true
+	}
+	if len(ids) != 3 || len(keys) != 3 {
+		t.Errorf("%d machine ids, %d host keys for one name in three worlds", len(ids), len(keys))
+	}
+}

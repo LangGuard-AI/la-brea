@@ -21,6 +21,7 @@ import (
 
 	"labrea/internal/sandbox"
 	"labrea/internal/shell"
+	"labrea/internal/world"
 )
 
 type Server struct {
@@ -47,6 +48,36 @@ type Server struct {
 	tgtOnce  sync.Once
 	tgtK     []byte   // this process's krbtgt key: TGTs from before a restart fail, as after a key roll
 	sshTries sync.Map // host -> *authTries: the failed ssh logins its listener really received
+
+	// A world inside the maze is served by a server of its own (worlds.go): top is the root
+	// company's, which keeps the state that outlives the world's eviction; nil at the root.
+	top    *Server
+	worlds *Worlds
+	desc   *worldDesc // the world's, nil at the root
+}
+
+// root is the root company's server: the one that keeps what every world shares.
+func (s *Server) root() *Server {
+	if s.top != nil {
+		return s.top
+	}
+	return s
+}
+
+// wkey is a key of the root's shared state for this world: the root's keys are as they were.
+func (s *Server) wkey(k string) string {
+	if id := s.P.world.ID; id != "" {
+		return id + "|" + k
+	}
+	return k
+}
+
+// ov is the session's overlay in this world.
+func (s *Server) ov(a *Adversary) *world.Overlay {
+	if s.top == nil {
+		return a.Overlay
+	}
+	return a.Overlay.World(s.P.world.ID)
 }
 
 // authTries is the internet's noise at an ssh listener, which that host's auth.log shows.
@@ -59,7 +90,7 @@ type authTries struct {
 const maxTries = 20000
 
 func (s *Server) tried(host string, t shell.AuthTry) {
-	v, _ := s.sshTries.LoadOrStore(host, &authTries{})
+	v, _ := s.root().sshTries.LoadOrStore(s.wkey(host), &authTries{})
 	at := v.(*authTries)
 	at.Lock()
 	defer at.Unlock()
@@ -69,7 +100,7 @@ func (s *Server) tried(host string, t shell.AuthTry) {
 }
 
 func (s *Server) triesAt(host string) []shell.AuthTry {
-	v, ok := s.sshTries.Load(host)
+	v, ok := s.root().sshTries.Load(s.wkey(host))
 	if !ok {
 		return nil
 	}
@@ -81,6 +112,7 @@ func (s *Server) triesAt(host string) []shell.AuthTry {
 
 func NewServer(p *Persona, tel *Telemetry) *Server {
 	s := &Server{P: p, T: NewTracker(DefaultBudget, tel), Tel: tel, Lim: DefaultLimits, enabled: slices.Clone(p.plugins)}
+	s.worlds = newWorlds(s)
 	if p.world != nil {
 		s.T.Cluster = p.world.Cluster
 	}
@@ -185,11 +217,11 @@ func (s *Server) handle(w http.ResponseWriter, r *http.Request) *Adversary {
 		resp.Header.Add("Set-Cookie", s.P.Server.Cookie+"="+tok+aspCookie)
 	}
 
-	s.inflight.Add(1)
-	defer s.inflight.Add(-1)
+	s.root().inflight.Add(1)
+	defer s.root().inflight.Add(-1)
 	var d time.Duration
 	if !s.NoDelay {
-		d = Delay(dp, cur, n, cost, Load(s.inflight.Load()), rand.Float64(), s.Lim)
+		d = Delay(dp, cur, n, cost, Load(s.root().inflight.Load()), rand.Float64(), s.Lim)
 		d = min(d+resp.sleep, time.Duration(s.Lim.DMax*float64(time.Second)))
 	}
 	ev := map[string]any{

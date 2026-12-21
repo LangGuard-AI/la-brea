@@ -39,8 +39,9 @@ type PublicName struct {
 	Internal bool   `yaml:"internal"` // only the inside resolves it: the operator publishes nothing for it
 }
 
-// DNSHostsFile keeps the generated hosts the world has given away and their addresses, a "name
-// address" line each, so the zone keeps them over restarts; empty keeps them in memory only.
+// DNSHostsFile keeps the generated hosts the root world has given away and their addresses, a
+// "name address" line each, so the zone keeps them over restarts; empty keeps them in memory only.
+// A world inside the maze has a file of its own (Opts.HostsFile).
 var DNSHostsFile string
 
 // dnsHostsMax bounds the registry. shortcut: past it new generated hosts still work but do not
@@ -106,8 +107,8 @@ func (w *World) registerHosts(names []string) {
 	}
 	if r.hold.Load() > 0 {
 		r.temp = append(r.temp, added...)
-	} else if len(added) > 0 && DNSHostsFile != "" {
-		if f, err := os.OpenFile(DNSHostsFile, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600); err == nil {
+	} else if len(added) > 0 && w.hostsFile != "" {
+		if f, err := os.OpenFile(w.hostsFile, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600); err == nil {
 			f.WriteString(strings.Join(lines, "\n") + "\n")
 			f.Close()
 		}
@@ -124,10 +125,18 @@ func (w *World) loadHosts() {
 		return
 	}
 	r.loaded, r.names, r.taken = true, map[string]string{}, map[string]bool{}
-	if DNSHostsFile == "" {
+	defer func() { // pinned hosts stand where another world's files name them, given away from the start
+		for n, p := range w.pins {
+			if old := r.names[n]; old != p.Addr {
+				delete(r.taken, old)
+				r.names[n], r.taken[p.Addr] = p.Addr, true
+			}
+		}
+	}()
+	if w.hostsFile == "" {
 		return
 	}
-	f, err := os.Open(DNSHostsFile)
+	f, err := os.Open(w.hostsFile)
 	if err != nil {
 		return
 	}
@@ -185,8 +194,8 @@ func (w *World) loadHosts() {
 	for _, l := range foreign {
 		b.WriteString(l + "\n")
 	}
-	if os.WriteFile(DNSHostsFile+".tmp", []byte(b.String()), 0o600) == nil {
-		os.Rename(DNSHostsFile+".tmp", DNSHostsFile)
+	if os.WriteFile(w.hostsFile+".tmp", []byte(b.String()), 0o600) == nil {
+		os.Rename(w.hostsFile+".tmp", w.hostsFile)
 	}
 }
 
@@ -255,8 +264,8 @@ func (w *World) DNSOutside(pub string) *dnsz.View {
 
 // dnsBase is a zone's SOA serial before the dynamic updates generated hosts make: AD-integrated
 // zones count every update a DC has taken, so a few years' worth.
-func dnsBase(zone string) int {
-	return 1000 + int(mazeHash("dns serial", zone)%9000)
+func (w *World) dnsBase(zone string) int {
+	return 1000 + int(w.mazeHash("dns serial", zone)%9000)
 }
 
 func (w *World) buildDNS() *dnsz.View {
@@ -280,8 +289,8 @@ func (w *World) buildDNS() *dnsz.View {
 		v.Zones = append(v.Zones, z)
 		return z
 	}
-	main := newZone(ad, dnsBase(ad)+len(w.dns.names))
-	msdcs := newZone("_msdcs."+ad, dnsBase("_msdcs."+ad))
+	main := newZone(ad, w.dnsBase(ad)+len(w.dns.names))
+	msdcs := newZone("_msdcs."+ad, w.dnsBase("_msdcs."+ad))
 	add := func(z *dnsz.Zone, name string, t uint16, ttl uint32, data string) {
 		z.RRs = append(z.RRs, dnsz.RR{Name: name, Type: t, TTL: ttl, Data: data})
 	}
@@ -376,13 +385,13 @@ func (w *World) buildDNS() *dnsz.View {
 			l := strings.Split(r, ".")
 			o := strings.Join(l[2:], ".") // the /16
 			if zones[o] == nil {
-				zones[o] = newZone(o, dnsBase(o)+len(w.dns.names))
+				zones[o] = newZone(o, w.dnsBase(o)+len(w.dns.names))
 			}
 			add(zones[o], r, dnsz.PTR, h.ttl, h.name)
 		}
 	}
 	if dom := strings.ToLower(w.Domain); dom != "" && len(w.DNSConf.Public) > 0 { // the company's own domain, as the inside has it
-		z := newZone(dom, dnsBase(dom))
+		z := newZone(dom, w.dnsBase(dom))
 		for _, p := range w.DNSConf.Public {
 			n := dom
 			if p.Name != "@" {

@@ -67,15 +67,15 @@ type namePools struct {
 	towns                       []struct{ town, area string }
 }
 
-func mazeNamePools() namePools {
-	return namePools{sample(fakeFirst, len(fakeFirst)*2/3, "first names"), sample(fakeLast, len(fakeLast)*2/3, "last names"),
-		sample(fakeStreetNames, len(fakeStreetNames)*2/3, "streets"), sample(fakeStreetKinds, len(fakeStreetKinds)*3/4, "street kinds"),
-		sample(fakeTowns, len(fakeTowns)/2, "towns")}
+func (w *World) mazeNamePools() namePools {
+	return namePools{sample(w, fakeFirst, len(fakeFirst)*2/3, "first names"), sample(w, fakeLast, len(fakeLast)*2/3, "last names"),
+		sample(w, fakeStreetNames, len(fakeStreetNames)*2/3, "streets"), sample(w, fakeStreetKinds, len(fakeStreetKinds)*3/4, "street kinds"),
+		sample(w, fakeTowns, len(fakeTowns)/2, "towns")}
 }
 
 // sample is n of pool's entries in an order of their own, the same everywhere in a deployment.
-func sample[T any](pool []T, n int, name string) []T {
-	f := newFake("sample", name)
+func sample[T any](w *World, pool []T, n int, name string) []T {
+	f := w.newFake("sample", name)
 	out := make([]T, 0, n)
 	for _, i := range f.r.Perm(len(pool))[:min(n, len(pool))] {
 		out = append(out, pool[i])
@@ -85,7 +85,9 @@ func sample[T any](pool []T, n int, name string) []T {
 
 type fake struct{ r *rand.Rand }
 
-func newFake(parts ...string) fake { return fake{rand.New(rand.NewSource(int64(mazeHash(parts...))))} }
+func (w *World) newFake(parts ...string) fake {
+	return fake{rand.New(rand.NewSource(int64(w.mazeHash(parts...))))}
+}
 
 func (f fake) pick(s []string) string { return s[f.r.Intn(len(s))] }
 
@@ -142,8 +144,8 @@ func (f fake) pan() string {
 }
 
 // iban is a GB IBAN with valid check digits on the deployment's invented bank code and sort codes.
-func (f fake) iban() string {
-	b := newFake("iban bank")
+func (w *World) iban(f fake) string {
+	b := w.newFake("iban bank")
 	bank, sorts := b.pick(fakeBanks), []string{fmt.Sprintf("%02d", 10+b.r.Intn(89)), fmt.Sprintf("%02d", 10+b.r.Intn(89))}
 	bban := bank + f.pick(sorts) + f.digits(4) + f.digits(8)
 	num := ""
@@ -182,8 +184,8 @@ type mazeLayout struct {
 	custStatus, cardStat []string
 }
 
-func mazeTableLayout() mazeLayout {
-	f := newFake("table layout")
+func (w *World) mazeTableLayout() mazeLayout {
+	f := w.newFake("table layout")
 	l := mazeLayout{ref: f.pick([]string{"CUS-%06d", "C%07d", "CU%06d", "CID-%06d", "CUST%06d", "%08d"}), phone: f.r.Intn(3),
 		txName: f.pick([]string{"card_transactions", "card_transactions", "transactions", "card_txns", "authorisations"})}
 	col := func(cs *[]mazeCol, role, typ string, names ...string) {
@@ -281,10 +283,10 @@ func (w *World) mazeTables(host string, data []string) []shell.PGTable {
 	if !slices.Contains(data, "customers") && !slices.Contains(data, "cards") {
 		return nil
 	}
-	f, l, p := newFake(host, "data"), mazeTableLayout(), mazeNamePools()
-	ef := newFake("email style")
-	emailStyles := sample([]string{"%[1]s.%[2]s%[3]d", "%[1]s%[2]s", "%.1[1]s%[2]s%[3]d", "%[1]s_%[2]s", "%[1]s.%[2]s"}, 2, "email styles")
-	domains := sample([]string{"example.com", "example.net", "example.org"}, 2+ef.r.Intn(2), "email domains")
+	f, l, p := w.newFake(host, "data"), w.mazeTableLayout(), w.mazeNamePools()
+	ef := w.newFake("email style")
+	emailStyles := sample(w, []string{"%[1]s.%[2]s%[3]d", "%[1]s%[2]s", "%.1[1]s%[2]s%[3]d", "%[1]s_%[2]s", "%[1]s.%[2]s"}, 2, "email styles")
+	domains := sample(w, []string{"example.com", "example.net", "example.org"}, 2+ef.r.Intn(2), "email domains")
 	next := mazeIDs(f)
 	var cust []map[string]string
 	names := make([][2]string, 120)
@@ -296,7 +298,7 @@ func (w *World) mazeTables(host string, data []string) []shell.PGTable {
 		created := f.stamp()
 		cust = append(cust, map[string]string{"id": strconv.Itoa(next()), "ref": fmt.Sprintf(l.ref, 100000+f.r.Intn(900000)), "first": fn, "last": ln,
 			"email": user + "@" + f.pick(domains), "phone": f.phone(l.phone), "dob": f.date(1956, 48), "addr": fmt.Sprintf("%d %s %s", 1+f.r.Intn(180), f.pick(p.streets), f.pick(p.kinds)),
-			"city": t.town, "postcode": f.postcode(t.area), "iban": f.iban(), "kyc": f.pick([]string{"verified", "verified", "verified", "pending", "rejected", "review"}),
+			"city": t.town, "postcode": f.postcode(t.area), "iban": w.iban(f), "kyc": f.pick([]string{"verified", "verified", "verified", "pending", "rejected", "review"}),
 			"risk": strconv.Itoa(1 + f.r.Intn(5)), "status": f.pick(l.custStatus), "created": created, "updated": created})
 	}
 	out := []shell.PGTable{tableOf("customers", l.cust, cust)}
@@ -314,7 +316,7 @@ func (w *World) mazeTables(host string, data []string) []shell.PGTable {
 	}
 	merch, cur := fakeMerch, "GBP"
 	if v := w.MazeVocab; len(v.Merchants) > 0 {
-		merch = sample(v.Merchants, max(6, len(v.Merchants)*2/3), "merchants")
+		merch = sample(w, v.Merchants, max(6, len(v.Merchants)*2/3), "merchants")
 	}
 	if w.MazeVocab.Currency != "" {
 		cur = w.MazeVocab.Currency
@@ -451,7 +453,7 @@ func (w *World) mazeContent(k *mazeKind, name string, h *shell.Host) map[string]
 	if w.AD != nil {
 		org = strings.ToLower(w.AD.NetBIOS)
 	}
-	day := fmt.Sprintf("2026-11-%02d", 1+mazeHash(name, "day")%28)
+	day := fmt.Sprintf("2026-11-%02d", 1+w.mazeHash(name, "day")%28)
 	tables := false
 	for _, d := range k.data {
 		switch d {
@@ -468,14 +470,14 @@ func (w *World) mazeContent(k *mazeKind, name string, h *shell.Host) map[string]
 				out[`D:\Exports\`+t.Name+`_`+day+`.csv`] = csvOf(t, "\r\n")
 			}
 		case "source":
-			root := newFake(name, "src-root").pick([]string{"/srv/src/" + org, "/opt/src", "/srv/checkout", "/opt/" + org, "/var/lib/builds/" + org + "/src"})
-			if k.lin != nil && newFake(name, "src-home").r.Intn(3) == 0 {
+			root := w.newFake(name, "src-root").pick([]string{"/srv/src/" + org, "/opt/src", "/srv/checkout", "/opt/" + org, "/var/lib/builds/" + org + "/src"})
+			if k.lin != nil && w.newFake(name, "src-home").r.Intn(3) == 0 {
 				root = "/home/" + k.lin.login + "/src"
 			}
 			if k.win != nil {
-				root = `C:\BuildAgent\work\` + strconv.Itoa(1+int(mazeHash(name, "agent")%9)) + `\s`
+				root = `C:\BuildAgent\work\` + strconv.Itoa(1+int(w.mazeHash(name, "agent")%9)) + `\s`
 			}
-			for p, c := range w.mazeRepos(name, org, root, mazeRepoNames(k.repos), k.win != nil, h) {
+			for p, c := range w.mazeRepos(name, org, root, w.mazeRepoNames(k.repos), k.win != nil, h) {
 				out[p] = c
 			}
 		}
@@ -487,6 +489,7 @@ func (w *World) mazeContent(k *mazeKind, name string, h *shell.Host) map[string]
 // the dumps and exports land and under what names, how long they stay, and when the database host
 // pushes them to its rsync daemon (after its own dump, as postgres).
 type backupPlan struct {
+	w              *World
 	src, db, owner string
 	tables         []shell.PGTable
 	root, layout   string // the daemon's module path; the time stamp in names, as Go writes it
@@ -500,7 +503,7 @@ type backupPlan struct {
 
 // took is how long the night of t's pg_dump ran before its push began.
 func (b *backupPlan) took(t time.Time) time.Duration {
-	return time.Duration(6+mazeHash(b.src, t.Format(time.DateOnly), "dump time")%40) * time.Second
+	return time.Duration(6+b.w.mazeHash(b.src, t.Format(time.DateOnly), "dump time")%40) * time.Second
 }
 
 // dateFmt is a Go time layout as date(1) writes it.
@@ -542,15 +545,15 @@ func (w *World) backupKinds() []*mazeKind {
 // pairNum is the number of the database host a backup host of kind b numbered n keeps the dumps of,
 // among the hosts of kind d: a permutation of 02-99, so each database host has one such backup
 // host per backup kind, found by pairInv.
-func pairNum(b, d string, n int) int {
-	x := mazeHash("backup pair", b, d)
+func (w *World) pairNum(b, d string, n int) int {
+	x := w.mazeHash("backup pair", b, d)
 	mul := []int{3, 5, 11, 13, 17, 19, 23, 29, 31, 37, 41, 43, 47, 53, 59, 61}[x%16] // prime to 98
 	return 2 + ((n-2)*mul+int(x>>8%98))%98
 }
 
-func pairInv(b, d string, m int) int {
+func (w *World) pairInv(b, d string, m int) int {
 	for n := 2; n < 100; n++ {
-		if pairNum(b, d, n) == m {
+		if w.pairNum(b, d, n) == m {
 			return n
 		}
 	}
@@ -569,8 +572,8 @@ func (w *World) mazeBackupSrc(k *mazeKind, name string) string {
 	if len(dbs) == 0 || !slices.Contains(w.backupKinds(), k) {
 		return ""
 	}
-	o := dbs[newFake(name, "backups").r.Intn(len(dbs))]
-	return w.mazeNamed(o.prefix, pairNum(k.prefix, o.prefix, n))
+	o := dbs[w.newFake(name, "backups").r.Intn(len(dbs))]
+	return w.mazeNamed(o.prefix, w.pairNum(k.prefix, o.prefix, n))
 }
 
 // mazeBackupsOf are the generated backup hosts the database host src pushes its dumps to.
@@ -581,7 +584,7 @@ func (w *World) mazeBackupsOf(src string) []string {
 	}
 	var out []string
 	for _, k := range w.backupKinds() {
-		if m := pairInv(k.prefix, d.prefix, n); m > 0 {
+		if m := w.pairInv(k.prefix, d.prefix, n); m > 0 {
 			if b := w.mazeNamed(k.prefix, m); strings.EqualFold(w.mazeBackupSrc(k, b), src) {
 				out = append(out, b)
 			}
@@ -592,8 +595,8 @@ func (w *World) mazeBackupsOf(src string) []string {
 
 // mazeBackupPlan is the plan of the backup host name of kind k.
 func (w *World) mazeBackupPlan(k *mazeKind, name string) *backupPlan {
-	f := newFake(name, "backup plan")
-	p := &backupPlan{src: strings.ToLower(name), owner: "postgres", db: strings.ToLower(w.AD.NetBIOS) + "_customers"}
+	f := w.newFake(name, "backup plan")
+	p := &backupPlan{w: w, src: strings.ToLower(name), owner: "postgres", db: strings.ToLower(w.AD.NetBIOS) + "_customers"}
 	if src := w.mazeBackupSrc(k, name); src != "" {
 		pg := w.MazeDB(src)
 		p.src, p.owner, p.db, p.tables = src, pg.User, pg.Database, pg.Tables
@@ -607,7 +610,7 @@ func (w *World) mazeBackupPlan(k *mazeKind, name string) *backupPlan {
 	p.layout = f.pick([]string{"2006-01-02", "20060102", "2006-01-02_1504", "20060102T1504"})
 	p.root = f.pick([]string{"/srv/backups", "/backup", "/data/backups", "/srv/dumps", "/var/backups/pg", "/srv/backup"})
 	p.style, p.csv, p.sep = f.r.Intn(3), f.r.Intn(3) > 0, f.pick([]string{"_", "-"})
-	r := newFake(name, "rsyncd")
+	r := w.newFake(name, "rsyncd")
 	p.mod, p.user = r.pick([]string{"backups", "dumps", "pg", "data", "nightly"}), r.pick([]string{"backup", "rsync", "pgdump", "dbbackup"})
 	return p
 }
@@ -617,7 +620,7 @@ func (w *World) mazeBackupPlan(k *mazeKind, name string) *backupPlan {
 // latest night's dump is in clear; the nights before were gzipped by the host's own job and rotate
 // out (sized only, on h).
 func (w *World) mazeBackups(name string, k *mazeKind, out map[string]string, h *shell.Host) {
-	p, f := w.mazeBackupPlan(k, name), newFake(name, "backup files")
+	p, f := w.mazeBackupPlan(k, name), w.newFake(name, "backup files")
 	runs := lastRuns(fmt.Sprintf("%d %d * * *", p.min, p.hour), time.Now().UTC(), p.keep)
 	dump := dumpOf(w.pgVersion(), p.owner, p.tables)
 	for i, t := range runs {

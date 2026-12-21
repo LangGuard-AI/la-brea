@@ -34,11 +34,11 @@ func gitSkeleton(put func(p, d, mode string), dir string) {
 
 // mazeRepoNames are this deployment's share of a role's repositories: most of them, so two
 // deployments of a persona do not run the same set.
-func mazeRepoNames(repos []string) []string {
+func (w *World) mazeRepoNames(repos []string) []string {
 	if len(repos) < 4 {
 		return repos
 	}
-	return sample(repos, max(3, len(repos)*3/4), "repos "+strings.Join(repos, ","))
+	return sample(w, repos, max(3, len(repos)*3/4), "repos "+strings.Join(repos, ","))
 }
 
 // mazePeople are the company's people (the AD's users with a first and last name), those in groups first.
@@ -72,7 +72,7 @@ func (w *World) gitIdent(f fake) string {
 		fs := strings.Fields(u.Full)
 		return fmt.Sprintf("%s <%s.%s@%s>", u.Full, strings.ToLower(fs[0]), strings.ToLower(fs[1]), dom)
 	}
-	p := mazeNamePools()
+	p := w.mazeNamePools()
 	fn, ln := f.pick(p.first), f.pick(p.last)
 	return fmt.Sprintf("%s %s <%s.%s@%s>", fn, ln, strings.ToLower(fn), strings.ToLower(ln), dom)
 }
@@ -88,9 +88,9 @@ var commitMsgs = []string{"Add health endpoint", "Bump dependencies", "Rotate co
 
 // mazeCommitMsgs are what a repository's developer writes, with the company's own words and ticket keys.
 func (w *World) mazeCommitMsgs(f fake) []string {
-	msgs := append(sample(commitMsgs, len(commitMsgs)/2, "commit msgs"), w.MazeVocab.Commits...)
+	msgs := append(sample(w, commitMsgs, len(commitMsgs)/2, "commit msgs"), w.MazeVocab.Commits...)
 	if keys := w.MazeVocab.Tickets; len(keys) > 0 {
-		form := newFake("ticket form").pick([]string{"%[1]s-%[2]d: %[3]s", "[%[1]s-%[2]d] %[3]s", "%[1]s-%[2]d %[3]s", "%[3]s (%[1]s-%[2]d)"})
+		form := w.newFake("ticket form").pick([]string{"%[1]s-%[2]d: %[3]s", "[%[1]s-%[2]d] %[3]s", "%[1]s-%[2]d %[3]s", "%[3]s (%[1]s-%[2]d)"})
 		for i := range msgs {
 			if f.r.Intn(3) == 0 && !strings.HasPrefix(msgs[i], "Merge") {
 				msgs[i] = fmt.Sprintf(form, f.pick(keys), 40+f.r.Intn(3000), msgs[i])
@@ -231,7 +231,7 @@ func (w *World) mazeReflog(f fake, who, url, branch string, ts int64, n int) *re
 // remote is one of the maze's git servers and its database one of its database hosts, so both resolve.
 // h, if not nil, takes the sizes of the clone's packs and index and the hooks' modes.
 func (w *World) mazeRepos(host, org, root string, repos []string, win bool, h *shell.Host) map[string]string {
-	f := newFake(host, "src")
+	f := w.newFake(host, "src")
 	sep, nl := "/", "\n"
 	if win {
 		sep, nl = `\`, "\r\n"

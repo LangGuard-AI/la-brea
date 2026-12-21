@@ -17,6 +17,8 @@ import (
 
 	"golang.org/x/crypto/ssh"
 
+	"labrea/internal/salt"
+
 	"labrea/internal/shell"
 )
 
@@ -65,9 +67,12 @@ func SSHKeyFile(path string) error {
 }
 
 // sshSigner is host's SSH host key: its own for every host, stable for the seed's life.
-func sshSigner(host string) (ssh.Signer, error) {
-	return ssh.NewSignerFromKey(shell.HostKey(host))
+func (s *Server) sshSigner(host string) (ssh.Signer, error) {
+	return ssh.NewSignerFromKey(shell.HostKey(s.P.world.ID, host))
 }
+
+// salt is the seed of the server's world.
+func (s *Server) salt() salt.S { return salt.For(s.P.world.ID) }
 
 // fwdTarget is a forwarding target as the session sees it from host: a reachable host's name and
 // whether it runs Windows; ok is false for anything the maze does not know.
@@ -83,8 +88,10 @@ func (s *Server) fwdTarget(a *Adversary, from, target string) (name string, win 
 	for _, h := range w.WinHosts {
 		names = append(names, h.Hostname)
 	}
-	names = append(names, w.MazeNext(root, from)...)
-	for _, r := range a.Overlay.Reached() {
+	if from != "" { // "": a gateway's tunnel into this world, which every host of it is behind
+		names = append(names, w.MazeNext(root, from)...)
+	}
+	for _, r := range s.ov(a).Reached() {
 		names = append(names, r)
 		names = append(names, w.MazeNext(root, r)...)
 	}
@@ -143,6 +150,22 @@ func (s *Server) sshForward(nc ssh.NewChannel, a *Adversary, from string, remote
 		}
 		nc.Reject(ssh.ConnectionFailed, "Connection refused")
 	}
+	t := s // the server of the world the target is in: past a gateway, its far side's
+	if d := s.gate(from); !ok && d != nil && d.behind(req.Host) {
+		ev["world"] = d.ID
+		far, release, loaded := s.worlds.acquire(d)
+		if !loaded { // the tunnel comes up on demand: the first packets go nowhere, the retry gets through
+			refuse("timeout")
+			return
+		}
+		defer release() // the tunnel holds the world for its whole life
+		if host, win, ok = far.fwdTarget(a, "", req.Host); !ok {
+			refuse("timeout")
+			return
+		}
+		far.enter(a, "fwd")
+		t = far
+	}
 	if !ok {
 		if ip := net.ParseIP(req.Host); ip != nil && !ip.IsPrivate() && !ip.IsLoopback() || ip == nil && strings.Contains(req.Host, ".") && (s.P.world.AD == nil || !strings.HasSuffix(strings.ToLower(req.Host), strings.ToLower(s.P.world.AD.DNS))) {
 			refuse("timeout")
@@ -152,7 +175,11 @@ func (s *Server) sshForward(nc ssh.NewChannel, a *Adversary, from string, remote
 		return
 	}
 	ev["host"] = host
-	port := int(req.Port)
+	t.serveFwd(nc, a, from, host, win, int(req.Port), ev, refuse, remote, depth, slots)
+}
+
+// serveFwd serves a forward to host's port as this world's host, once the target is found.
+func (s *Server) serveFwd(nc ssh.NewChannel, a *Adversary, from, host string, win bool, port int, ev map[string]any, refuse func(string), remote net.Addr, depth int, slots *sshSlots) {
 	var serve func(c *fwdConn)
 	switch {
 	case !win && port == 22:
@@ -160,7 +187,7 @@ func (s *Server) sshForward(nc ssh.NewChannel, a *Adversary, from string, remote
 			refuse("depth")
 			return
 		}
-		signer, err := sshSigner(host)
+		signer, err := s.sshSigner(host)
 		if err != nil {
 			refuse("refused")
 			return
@@ -208,6 +235,17 @@ func (s *Server) sshForward(nc ssh.NewChannel, a *Adversary, from string, remote
 			src = h.Addr
 		}
 		serve = func(c *fwdConn) { s.serviceConn(wrap(c), a, src, sv) }
+	case win && (port == 80 || port == 443) && s.top != nil && strings.EqualFold(host, s.P.world.Web.Host): // a far side's own site
+		wrap := func(c *fwdConn) net.Conn { return c }
+		if port == 443 {
+			cert, err := s.P.rdpCert(host)
+			if err != nil {
+				refuse("refused")
+				return
+			}
+			wrap = func(c *fwdConn) net.Conn { return tls.Server(c, &tls.Config{Certificates: []tls.Certificate{cert}}) }
+		}
+		serve = func(c *fwdConn) { s.serveOne(wrap(c), s, host) }
 	case win && port == 80:
 		if _, site := s.P.world.MazeSite(host); site {
 			serve = func(c *fwdConn) {

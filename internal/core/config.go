@@ -32,17 +32,19 @@ type Persona struct {
 	// Identity is what a deployment seed varies, so no two deployments are the same company.
 	Identity *world.Identity `yaml:"identity"`
 
-	dir      string
-	world    *world.World
-	plugins  []*Plugin
-	pages    map[string][]byte
-	notFound []byte
-	tooLong  []byte
-	rw       func([]byte) []byte  // the identity rewrite; nil reads files as written
-	ch       *world.Choices       // the persona's per-deployment choices in its files
-	static   map[string]time.Time // generated static files -> their time on the web server's disk
-	gen      *world.Generated
-	ownPaths []string // plug-in folders whose product has its own paths (paths: own)
+	dir       string
+	world     *world.World
+	plugins   []*Plugin
+	pages     map[string][]byte
+	notFound  []byte
+	tooLong   []byte
+	rw        func([]byte) []byte  // the identity rewrite; nil reads files as written
+	ch        *world.Choices       // the persona's per-deployment choices in its files
+	static    map[string]time.Time // generated static files -> their time on the web server's disk
+	gen       *world.Generated
+	ownPaths  []string // plug-in folders whose product has its own paths (paths: own)
+	path      string   // the persona file and plug-in folder it was loaded from: worlds inside the maze load them again
+	pluginDir string
 }
 
 // Generated is what the deployment seed made of the persona's identity; nil without one.
@@ -334,9 +336,15 @@ func expand(s string, vars map[string]string) (string, error) {
 	return out, nil
 }
 
-// LoadPersona reads a persona, its world and its plug-ins (from pluginDir/<name>/plugin.yaml).
+// LoadPersona reads a persona, its world and its plug-ins (from pluginDir/<name>/plugin.yaml), as
+// the operator's flags make it.
 func LoadPersona(path, pluginDir string) (*Persona, error) {
-	ch, err := world.LoadChoices(filepath.Dir(path))
+	return LoadPersonaWith(path, pluginDir, world.RootOpts())
+}
+
+// LoadPersonaWith is LoadPersona as the world o: the root, or a world inside the maze.
+func LoadPersonaWith(path, pluginDir string, o world.Opts) (*Persona, error) {
+	ch, err := world.LoadChoices(filepath.Dir(path), o)
 	if err != nil {
 		return nil, err
 	}
@@ -361,7 +369,7 @@ func LoadPersona(path, pluginDir string) (*Persona, error) {
 	if err != nil {
 		return nil, err
 	}
-	if p.rw, p.gen, err = p.Identity.Rewriter(slices.Concat(wraw, praw)); err != nil {
+	if p.rw, p.gen, err = p.Identity.Rewriter(slices.Concat(wraw, praw), o); err != nil {
 		return nil, fmt.Errorf("%s: %w", path, err)
 	}
 	if p.rw != nil { // the persona file names the company too (vars, page titles)
@@ -372,8 +380,12 @@ func LoadPersona(path, pluginDir string) (*Persona, error) {
 		q.Name, p = p.Name, q
 		wraw = p.rw(wraw)
 	}
+	if o.ID == "" && o.ChildTLD == "" {
+		o.ChildTLD = childTLD(p)
+	}
 	// Plug-ins are read before the world: their maze roles are kinds of host the world builds.
-	add := world.Plugged{Crumbs: map[string]map[string]string{}}
+	add := world.Plugged{Crumbs: map[string]map[string]string{}, Opts: o}
+	add.AD.Users = slices.Clone(o.AddUsers)
 	for _, name := range p.Plugins {
 		pl, err := readPlugin(filepath.Join(pluginDir, name), p)
 		if err != nil {
@@ -381,6 +393,11 @@ func LoadPersona(path, pluginDir string) (*Persona, error) {
 		}
 		for _, r := range pl.Maze {
 			r.From = filepath.Join(pl.dir, "plugin.yaml")
+			if b, _ := yaml.Marshal(&r.Host); r.Gateway != nil {
+				if err := checkWorldRefs(r.From, string(b)); err != nil {
+					return nil, err
+				}
+			}
 			add.Roles = append(add.Roles, r)
 		}
 		if err := pl.plant(p); err != nil {
@@ -469,6 +486,7 @@ func LoadPersona(path, pluginDir string) (*Persona, error) {
 	if err := checkServices(p.plugins); err != nil {
 		return nil, fmt.Errorf("%s: %w", path, err)
 	}
+	p.path, p.pluginDir = path, pluginDir
 	return p, nil
 }
 

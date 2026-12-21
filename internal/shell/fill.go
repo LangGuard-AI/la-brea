@@ -3,7 +3,6 @@ package shell
 import (
 	_ "embed"
 	"fmt"
-	"labrea/internal/salt"
 	"slices"
 	"sort"
 	"strconv"
@@ -439,8 +438,8 @@ func (h *Host) Fill() error {
 	h.setMeta("/usr/bin/egrep", "0755 root root")
 	h.setMeta("/usr/bin/fgrep", "0755 root root")
 
-	base := append(h.stockThreads(2), stockServices(h.azure(), h.chrony())...)
-	d := salt.Offset(h.Hostname, 400) // userland PIDs differ per machine with the kernel threads before them
+	base := append(h.stockThreads(2), stockServices(h.salt(), h.azure(), h.chrony())...)
+	d := h.salt().Offset(h.Hostname, 400) // userland PIDs differ per machine with the kernel threads before them
 	listen := []Sock{{"tcp", "127.0.0.53%lo:53", 604, "systemd-resolve"}, {"tcp", "0.0.0.0:22", 744, "sshd"},
 		{"tcp6", "[::]:22", 744, "sshd"}, {"udp", "127.0.0.53%lo:53", 604, "systemd-resolve"}}
 	for i := range base {
@@ -520,7 +519,7 @@ func (h *Host) searchDomain() string {
 	if !h.azure() {
 		return "."
 	}
-	k := salt.Key("azure-vnet-dns")
+	k := h.salt().Key("azure-vnet-dns")
 	b := make([]byte, 26)
 	for i := range b {
 		b[i] = "abcdefghijklmnopqrstuvwxyz0123456789"[k[i]%36]

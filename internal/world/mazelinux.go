@@ -13,7 +13,6 @@ import (
 
 	"gopkg.in/yaml.v3"
 
-	"labrea/internal/salt"
 	"labrea/internal/shell"
 )
 
@@ -52,7 +51,7 @@ func (w *World) MazeDB(host string) *shell.PGServer {
 	if !ok || !k.db {
 		return nil
 	}
-	f := newFake(name, "pg naming")
+	f := w.newFake(name, "pg naming")
 	dbs := k.dbs
 	if len(dbs) == 0 {
 		dbs = []string{"reporting", "etl", "analytics", "billing", "audit"}
@@ -120,7 +119,7 @@ func (w *World) MazeLinux(name string) *shell.Host {
 // cron times, shell histories and (a database copy) database name. The template's own secrets stay
 // behind, and with them the kit they sat in (a deploy folder under /opt or /srv).
 func (w *World) mazeLinuxBuild(k *mazeKind, name string) *shell.Host {
-	t, h := k.lin, &shell.Host{}
+	t, h := k.lin, &shell.Host{World: w.ID}
 	if yaml.Unmarshal(k.raw, h) != nil {
 		return nil
 	}
@@ -147,13 +146,13 @@ func (w *World) mazeLinuxBuild(k *mazeKind, name string) *shell.Host {
 		}
 		p, d = rename(p), rename(d)
 		if strings.HasPrefix(p, "/etc/cron.d/") {
-			d = recomment(retime(d, name), name, p)
+			d = w.recomment(w.retime(d, name), name, p)
 		}
-		files[p] = reseal(d, name, p)
+		files[p] = w.reseal(d, name, p)
 	}
 	h.Files = files
 	for i, p := range h.Procs { // a backend's database and client port are the copy's own
-		h.Procs[i].Cmd = clientPort.ReplaceAllString(rename(p.Cmd), fmt.Sprintf("(%d)", 32768+mazeHash(name, "port", strconv.Itoa(i))%28000))
+		h.Procs[i].Cmd = clientPort.ReplaceAllString(rename(p.Cmd), fmt.Sprintf("(%d)", 32768+w.mazeHash(name, "port", strconv.Itoa(i))%28000))
 	}
 	h.Dirs = slices.DeleteFunc(h.Dirs, func(d string) bool { return kit[d] })
 	for i, d := range h.Dirs {
@@ -191,7 +190,7 @@ func (w *World) mazeLinuxBuild(k *mazeKind, name string) *shell.Host {
 			root = plan.root
 		}
 		if strings.Contains(p.Cmd, "rsync --daemon") && root != "" {
-			f := newFake(name, "rsyncd")
+			f := w.newFake(name, "rsyncd")
 			mod, user := f.pick([]string{"backups", "dumps", "pg", "data", "nightly"}), f.pick([]string{"backup", "rsync", "pgdump", "dbbackup"})
 			if plan != nil {
 				mod, user = plan.mod, plan.user
@@ -210,17 +209,31 @@ func (w *World) mazeLinuxBuild(k *mazeKind, name string) *shell.Host {
 		w.mazeGitServer(h, k, name)
 	}
 	if pg != nil {
-		mazeBackends(h, name, pg)
+		w.mazeBackends(h, name, pg)
 	}
 	w.mazeOwn(h, k, name, pg)
-	mazePids(h, name)
-	h.UptimeD = 1 + int(mazeHash(name, "up")%90)
+	w.mazePids(h, name)
+	h.UptimeD = 1 + int(w.mazeHash(name, "up")%90)
 	h.Peers, h.SSHPeers, h.Domains, h.Web = map[string]string{}, t.host.SSHPeers, t.host.Domains, t.host.Web
 	h.Resolvers = t.host.Resolvers
 	for k, v := range t.host.Peers {
 		h.Peers[k] = v
 	}
 	h.Peers[old] = t.host.Addr
+	if pin := w.pins[name]; pin.User != "" && h.Account(pin.User) == nil { // another world's account: its pushes land here
+		uid := 1001
+		for _, u := range h.Users {
+			uid = max(uid, u.UID+1)
+		}
+		home := "/home/" + pin.User
+		h.Users = append(h.Users, shell.User{Name: pin.User, UID: uid, GID: uid, Home: home, Shell: "/bin/bash"})
+		h.Groups = append(h.Groups, shell.Group{Name: pin.User, GID: uid})
+		h.Dirs = append(h.Dirs, home, home+"/.ssh", home+"/inbound")
+		h.Files[home+"/.ssh/authorized_keys"] = "${sshpub:" + pin.User + ":${issued:ssh:" + pin.User + "@" + name + "}}\n"
+		for p, m := range map[string]string{home: "0750", home + "/.ssh": "0700", home + "/.ssh/authorized_keys": "0600", home + "/inbound": "0770"} {
+			h.Meta[p] = m + " " + pin.User + " " + pin.User
+		}
+	}
 	if h.Fill() != nil {
 		return nil
 	}
@@ -239,7 +252,7 @@ func (w *World) mazeLinuxBuild(k *mazeKind, name string) *shell.Host {
 // rsyncdLog is the rsync daemon's log since it started (or the last month): its start, and each
 // night's push from the database host whose dumps it keeps, of the files that push left here.
 func (w *World) rsyncdLog(h *shell.Host, p *backupPlan, pid int, now time.Time) string {
-	f, clock := newFake(h.Hostname, "rsyncd log"), h.Clone() // the clone's pid clock: the cached host keeps none
+	f, clock := w.newFake(h.Hostname, "rsyncd log"), h.Clone() // the clone's pid clock: the cached host keeps none
 	boot := h.BootTime()
 	rot := time.Date(now.Year(), now.Month(), now.Day()-int(now.Weekday()), 6, 25, 0, 0, time.UTC) // rotated weekly by cron.daily's logrotate, early on Sunday
 	if rot.After(now) {
@@ -337,10 +350,10 @@ var secretKV = regexp.MustCompile(`(?m)^([ \t]*[A-Z0-9_]*(?:SECRET|TOKEN)[A-Z0-9
 
 // reseal gives a copied file's random keys (JWT secrets, internal tokens) values of the copy's own:
 // two servers built from one image were not installed with the same keys.
-func reseal(d, host, p string) string {
+func (w *World) reseal(d, host, p string) string {
 	return secretKV.ReplaceAllStringFunc(d, func(l string) string {
 		m := secretKV.FindStringSubmatch(l)
-		f, b := newFake(host, p, m[1]), []byte(m[2])
+		f, b := w.newFake(host, p, m[1]), []byte(m[2])
 		if parts := strings.Split(m[2], "."); len(parts) == 3 && strings.HasPrefix(m[2], "eyJ") { // a JWT: the header stays, its own nbf and signature
 			b = []byte(parts[0] + "." + base64.RawURLEncoding.EncodeToString([]byte(fmt.Sprintf(`{"nbf":%d}`, 1690000000+f.r.Intn(60000000)))) + "." + parts[2])
 			for i := len(b) - len(parts[2]); i < len(b); i++ {
@@ -382,8 +395,8 @@ var (
 )
 
 // recomment words a copied cron file's comments as the copy's own admin did, or leaves them out.
-func recomment(d, host, p string) string {
-	f, alt := newFake(host, p, "comment"), []string{"", ""}
+func (w *World) recomment(d, host, p string) string {
+	f, alt := w.newFake(host, p, "comment"), []string{"", ""}
 	if m := pgDumpOf.FindStringSubmatch(d); m != nil {
 		alt = append(alt, "# nightly dump of "+m[1]+"\n", "# "+m[1]+" logical backup, the backup host picks it up\n", "# pg_dump "+m[1]+" (plain, gzipped)\n", "# backup - do not remove\n")
 	}
@@ -400,12 +413,12 @@ var cronMH = regexp.MustCompile(`(?m)^(\d+)(\s+)(\d+)(\s)`)
 
 // retime moves a copied cron job to this host's own minute, and an hour in the same quarter of the day:
 // two servers built from one image do not run their nightly jobs in the same minute.
-func retime(d, host string) string {
+func (w *World) retime(d, host string) string {
 	i := 0
 	return cronMH.ReplaceAllStringFunc(d, func(l string) string {
 		m := cronMH.FindStringSubmatch(l)
 		hr, _ := strconv.Atoi(m[3])
-		x := mazeHash(host, "cron", strconv.Itoa(i))
+		x := w.mazeHash(host, "cron", strconv.Itoa(i))
 		i++
 		return fmt.Sprintf("%d%s%d%s", x%60, m[2], hr-hr%6+int(x/60%6), m[4])
 	})
@@ -414,7 +427,7 @@ func retime(d, host string) string {
 // mazePids starts the copy's own services after its base processes (shell.Fill puts sshd at 744 and
 // the rest of the image below it, moved by the deployment's offset for this host), in the
 // template's order, with their parents, sockets, pid files and *_PID variables.
-func mazePids(h *shell.Host, name string) {
+func (w *World) mazePids(h *shell.Host, name string) {
 	first := 0
 	for _, p := range h.Procs {
 		if p.PID >= 300 && (first == 0 || p.PID < first) {
@@ -424,7 +437,7 @@ func mazePids(h *shell.Host, name string) {
 	if first == 0 {
 		return
 	}
-	d := 744 + salt.Offset(name, 400) + 9 + int(mazeHash(name, "pid")%120) - first
+	d := 744 + w.salt().Offset(name, 400) + 9 + int(w.mazeHash(name, "pid")%120) - first
 	own := map[int]bool{}
 	for i, p := range h.Procs {
 		if p.PID >= 300 {
@@ -459,7 +472,7 @@ func mazePids(h *shell.Host, name string) {
 // their own: weeks of sessions of what people type on a server like it, the everyday commands
 // over and over, about its own services, data (under root) and database.
 func (w *World) mazeHistories(h *shell.Host, k *mazeKind, name string, pg *shell.PGServer, root string) {
-	f := newFake(name, "history")
+	f := w.newFake(name, "history")
 	everyday := []string{"ls", "ls -la", "ll", "cd", "cd ..", "df -h", "free -m", "uptime", "w", "top", "htop", "clear", "history", "ps aux | grep -v grep | grep " + f.pick([]string{"rsync", "cron", "python", "java"})}
 	admin := []string{"sudo apt update", "sudo apt list --upgradable", "sudo apt upgrade -y", "ip a", "ip r", "sudo ss -tlnp", "ss -tnp", "journalctl -xe", "last -n 20", "lastlog | head",
 		"sudo tail -n 100 /var/log/syslog", "sudo tail -f /var/log/auth.log", "ls -lah /var/log", "cd /tmp", "cat /etc/os-release", "uname -a", "timedatectl",
@@ -574,7 +587,7 @@ func keys(m map[string]string) []string {
 // admin is not an administrator), its own authorized key, kubectl only where its team uses it,
 // and no database account where it runs no database.
 func (w *World) mazeOwn(h *shell.Host, k *mazeKind, name string, pg *shell.PGServer) {
-	f := newFake(name, "own")
+	f := w.newFake(name, "own")
 	login := k.lin.login
 	h.SSHLogin = map[string]string{login: "${issued:ssh:" + login + "@" + name + "}"}
 	for i, u := range h.Users {
@@ -610,7 +623,7 @@ func (w *World) mazeOwn(h *shell.Host, k *mazeKind, name string, pg *shell.PGSer
 // mazeLoginKey is the type (as keyRef names it: "" for ed25519, -rsa, -ecdsa) and comment of the
 // key that logs on to host as login, wherever a copy of it lies.
 func (w *World) mazeLoginKey(host, login string) (kind, comment string) {
-	f := newFake(strings.ToLower(host), "login key")
+	f := w.newFake(strings.ToLower(host), "login key")
 	kind = f.pick([]string{"", "", "-rsa", "-rsa", "-ecdsa"})
 	comment = f.pick([]string{login + "@" + strings.ToLower(w.Hostname), "ansible", "backup@" + f.pick([]string{"bastion", "jump01", "ops"}), "deploy",
 		login + "-" + time.Now().AddDate(0, -f.r.Intn(30), 0).Format("2006"), login + "@" + f.pick([]string{"laptop", "admin-pc", "ops-ws"}) + strconv.Itoa(1+f.r.Intn(20))})
@@ -620,7 +633,7 @@ func (w *World) mazeLoginKey(host, login string) (kind, comment string) {
 // mazeBackupJob gives a database copy a nightly dump job of its own: its own file name, format,
 // folder, wrapper and retention, and the dumps it has made, kept as long as it says.
 func (w *World) mazeBackupJob(h *shell.Host, name string, pg *shell.PGServer, now time.Time) {
-	f := newFake(name, "backup job")
+	f := w.newFake(name, "backup job")
 	db, ver := pg.Database, strings.Split(w.DBVersion+".", ".")[0]
 	for p, d := range h.Files {
 		if strings.HasPrefix(p, "/etc/cron.d/") && strings.Contains(d, "pg_dump") {
@@ -738,7 +751,7 @@ func (w *World) mazePushJob(h *shell.Host, f fake, pg *shell.PGServer, b string)
 // applications' connections dropping and their errors, at its own times, with its own
 // checkpointer's pid. Its tables are small: no statement of its nightly dump is slow enough to log.
 func (w *World) mazePGLog(h *shell.Host, name string, pg *shell.PGServer, now time.Time) {
-	f := newFake(name, "pg log")
+	f := w.newFake(name, "pg log")
 	ckpt, pm := 0, 0
 	for _, p := range h.Procs {
 		if strings.Contains(p.Cmd, "checkpointer") {
@@ -868,8 +881,8 @@ func (w *World) mazePGLog(h *shell.Host, name string, pg *shell.PGServer, now ti
 
 // mazeBackends are a database copy's open client connections: none to a few of its own role's,
 // idle, from its own subnet, in place of the template's.
-func mazeBackends(h *shell.Host, name string, pg *shell.PGServer) {
-	f := newFake(name, "backends")
+func (w *World) mazeBackends(h *shell.Host, name string, pg *shell.PGServer) {
+	f := w.newFake(name, "backends")
 	pm, top, prefix := 0, 0, ""
 	for _, p := range h.Procs {
 		top = max(top, p.PID)
@@ -904,7 +917,7 @@ const giteaHookLoop = "#!/usr/bin/env bash\n# AUTO GENERATED BY GITEA, DO NOT MO
 // mazeGitServer gives a Gitea copy what its service keeps: bare repositories under its ROOT, each
 // packed, and its SQLite database.
 func (w *World) mazeGitServer(h *shell.Host, k *mazeKind, name string) {
-	f := newFake(name, "gitea")
+	f := w.newFake(name, "gitea")
 	root := "/srv/git"
 	for _, l := range strings.Split(h.Files["/etc/gitea/app.ini"], "\n") {
 		if v, ok := strings.CutPrefix(l, "ROOT = "); ok && strings.HasPrefix(v, "/") {

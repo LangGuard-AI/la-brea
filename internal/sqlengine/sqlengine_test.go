@@ -284,7 +284,7 @@ func TestPgShadowShowsSCRAMVerifier(t *testing.T) {
 	db := testDB()
 	db.Password = "S3cret!pw"
 	r := Exec(Request{Template: tmpl, Input: "' UNION SELECT usename||':'||passwd,NULL,NULL FROM pg_shadow--", DB: db})
-	if len(r.Rows) != 1 || *r.Rows[0][0] != "postgres:"+scram("S3cret!pw") || !strings.HasPrefix(*r.Rows[0][0], "postgres:SCRAM-SHA-256$4096:") {
+	if len(r.Rows) != 1 || *r.Rows[0][0] != "postgres:"+scram(nil, "S3cret!pw") || !strings.HasPrefix(*r.Rows[0][0], "postgres:SCRAM-SHA-256$4096:") {
 		t.Fatalf("%+v", r)
 	}
 	r = Exec(Request{Template: tmpl, Input: "' UNION SELECT rolname,NULL,NULL FROM pg_authid WHERE rolpassword IS NOT NULL--", DB: db})

@@ -31,6 +31,9 @@ type Cluster struct {
 	Secrets    []Secret  `yaml:"secrets" json:"secrets"`
 	Accounts   []Account `yaml:"accounts" json:"accounts"`
 
+	// World is the world inside the maze the cluster is in: its keys are that world's.
+	World string `yaml:"-" json:"world,omitempty"`
+
 	// CA is the cluster CA's certificate (PEM), set by whoever makes the serving certificates:
 	// kube-root-ca.crt carries it.
 	CA string `yaml:"-" json:"ca,omitempty"`
@@ -172,6 +175,8 @@ func (c *Cluster) Pod(ns, name string) *Pod {
 	return nil
 }
 
+// shortcut: object hashes and uids use the deployment's seed, so an object of the same name has the
+// same uid in every world; key them by Cluster.World once child worlds rename their objects (stage 3).
 func hash(s string) uint64 {
 	f := fnv.New64a()
 	salt.Mix(f)

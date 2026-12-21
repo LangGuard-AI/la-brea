@@ -236,6 +236,53 @@ every crumb. Without a seed (tests, replays) every host keeps its pattern name.
 
 The data is fake by construction: drama phone ranges, example domains, test card BINs.
 
+### Worlds inside the maze
+
+With the `worlds` plug-in on, a few generated hosts deep in the maze lead into another company: the
+same persona loaded again under a seed of its own, so a different brand, forest, staff, addresses,
+site and maze, with gateways of its own. Two stories ship:
+
+- **A subsidiary.** An integration team's migration box (`int-gw`, `acq-gw`, `mig-gw`) routes to an
+  acquired company over a site-to-site VPN. Its README gives the acquired forest, its DC and file
+  server, an ADMT service account with a temporary password, and a key for the acquired company's
+  database host. Drawn from file, backup, app and SQL servers.
+- **A reseller.** A box that pushes settlement files (`sftp-relay`, `settle-xfer`, `mft`) sends them
+  to a reseller's SFTP relay with a key it keeps. Drawn from the database servers, and only with
+  `-domain-tld`: the reseller is an independent company, so its domain must be one you control.
+
+```
+company A (root)                     company B (A's subsidiary)            company C (B's ...)
+  bwp-db01 -> ... -> bkp08 -> mig-gw15 ==VPN==> mlp-db01 -> ... -> int-gw07 ==VPN==> ...
+                          ip route: 10.12.0.0/16 via 10.92.3.246
+```
+
+Each gateway role is drawn for about 8 in 100 of its source hosts' next hosts, per session, after
+their own next hosts, so every route the maze gave before stays as it was. The gateway shows the
+route in `ip route` and netplan, the far side's hosts in `/etc/hosts`, and its DC answers `dig @dc`
+from there. `ssh`, `psql` and `curl` from the gateway, and the SSH listener's `-J`, `-L` and
+`-D` through it, reach the far side: its database host, its relay, its site on 80/443, and its DC's
+KDC and LDAP. Every credential there is issued per session in the far side's own realms, so a
+password from one company never logs on at another, and lure kits' credentials fail. Crossing logs
+`world_enter` once a session and moves the stage to lateral movement (4).
+
+A far side loads when a session nears its gateway, on one goroutine, in about 0.7 s. A reply never
+waits for a load: a crossing before the world is ready times out like a VPN tunnel coming up, and
+the retry gets through. At most `-worlds-max` worlds (default 16) stay loaded; the least recently
+used one not in use goes. Its sessions' changes, failed logons, Kerberos replay cache and tickets
+are kept by the root and are there again when it reloads.
+
+The domain rule: a far side's domain ends in `-domain-tld` when you give one, else in the root
+company's own domain, and its AD forest is `corp.<its domain>` or `<brand>.local`. No name in any
+world ends in a reserved name such as `.example`. Without a seed, or without a domain that can be
+used, no gateway is drawn. The DNS listener REFUSES the far sides' names (their DCs answer them only
+inside their network), `-dns-records` lists none of them, and the threat intelligence feed never
+reports them.
+
+The plug-in ships off. To turn it on, add `worlds` to the persona's `plugins:` list and run with
+`-seed-file` (and `-domain-tld` for the reseller). `labrea -identity -worlds 2` lists the companies a
+deployment holds, two levels down, with their domains and networks. Each world keeps its registry of
+revealed hosts in `worlds/<id>.hosts` beside `dns-hosts`.
+
 ### World DNS
 
 One resolver (`internal/dnsz`) answers for the whole world. It serves `dig`, `host`, `nslookup`,
@@ -325,7 +372,9 @@ fuzz targets (`go test -fuzz`).
 - **Events.** One JSON object per line, to `-telemetry` (default stdout). Events include
   `adversary_new`, `adversary_detected`, `stage`, `link`, `request`, `cred_tried`, `cred_issued`,
   `lure_used`, `ssh_cmd`, `ssh_forward`, `sql`, `webshell`, `upload`, `payload_drop`, `payload_run`,
-  `maze`, `dns_query`, `model`, and the CVE plug-ins' `vite`, `drupal`, `vmdir` and `node`. `request`
+  `maze`, `dns_query`, `model`, `world_load`, `world_evict`, `world_enter`, `world_error`, and the CVE
+  plug-ins' `vite`, `drupal`, `vmdir` and `node`. Events from a world inside the maze carry its
+  `world` ID. `request`
   carries the client's User-Agent (`ua`, cut at 512 bytes). Credentials an attacker tries are logged
   as `user_sha256` and `secret_sha256`. The fake secrets La Brea issued are logged as issued, so you
   can follow them.
@@ -339,7 +388,7 @@ fuzz targets (`go test -fuzz`).
   Queues never hold up a reply.
 - **Status page.** `-admin-listen ADDR` with `LABREA_ADMIN_TOKEN` (16 characters or more) serves the
   operator's page: adversaries with their stage and first contact, listeners, plug-ins, queues,
-  event counts and the last 200 events. `GET /api/status` with `Authorization: Bearer` gives the same
+  event counts and the last 200 events (and, with the worlds plug-in, the worlds loaded). `GET /api/status` with `Authorization: Bearer` gives the same
   as JSON. It is plain HTTP: keep it on loopback or a management address. La Brea refuses an admin
   IP that a tarpit listener is bound to. It only warns when the listeners or the admin page listen on
   every address.
@@ -759,6 +808,8 @@ All flags, from `labrea -h`:
 | | `-phone NUMBER` | The company's phone number on the site: one you own and answer |
 | | `-crash-dir DIR` | Keep inputs that crashed, hung or panicked a parsing engine |
 | Identity and DNS | `-identity` | Print what the seed makes of the persona, and exit |
+| | `-worlds N` | With `-identity`: list the companies inside the maze, N levels down (worlds plug-in) |
+| | `-worlds-max N` | Worlds inside the maze kept loaded at once (default 16; 0 loads none) |
 | | `-domain-tld TLD` | End the company's domain in this TLD (falls back to `LABREA_DOMAIN_TLD`) |
 | | `-dns-zone LABELS` | The AD zone, as labels under the domain, e.g. `ad` (falls back to `LABREA_DNS_ZONE`; default `corp`) |
 | | `-dns-records` | Print the records to publish as a BIND zone file, and exit. Needs `-public-ip` |
@@ -985,6 +1036,13 @@ The maze role fields:
 - In files, `${host}` is the generated host's name, and a line with `${next}` repeats once per host
   this one leads to (it is dropped if there are none). Credentials are written
   `${issued:maze:<what>.<user>@${host}}`, so each session gets its own.
+- `gateway`: the role's hosts lead into another company (a world inside the maze): `story`, `from`
+  (the roles whose generated hosts lead to one), `rate` (per hundred of their next hosts), `ad`
+  (`local`, `corp` or `either`), `account` (`ad:<name>` added to the far side's domain, or
+  `ssh:<name>` on the far side's host of this role; `{parent}` is the gateway company's initials) and
+  `needs_domain` (only with `-domain-tld`). Its `names` are fixed, not picks, and its template is
+  Linux. Its files, paths and `meta` may hold `${world:KEY}`, filled from the far side before it
+  loads; `plugins/worlds/plugin.yaml` lists the keys.
 - The persona must have a maze: an `active_directory` section and a Windows member server.
 
 For a real host kind, copy the software's files verbatim from its packages, at their default paths.
@@ -1084,6 +1142,7 @@ attacker can find.
 | `vite-dev-server` | web-service | A Vite 7.3.7 dev server, CVE-2026-140097 | gated |
 | `drupal-newsroom` | web-service | A Drupal JSON:API newsroom, CVE-2026-154269 | gated |
 | `vcenter-vmdir` | web-service | vCenter 8.0 U3's directory service, CVE-2026-123903 | gated |
+| `worlds` | hosts | Gateways to other companies inside the maze: a subsidiary and a reseller | off |
 
 `node-rules-runner` answers a JSON `POST` the way a service calling `JSON.parse` on Node 26.15.0 does:
 V8's exact error messages, positions and lines (checked against 2078 inputs to real Node), Node's
@@ -1107,6 +1166,10 @@ attacker may tell it from the real product:
 - `vcenter-vmdir`: the SRP exchange replays lab recordings; the HTTPS and VAMI replies are not
   captured from an appliance yet. Its services are `vmdir`, `vmdir-ldaps`, `vcenter` and
   `vcenter-vami` (`-plugin-listen vmdir=:389,vmdir-ldaps=:636,vcenter=:443,vcenter-vami=:5480`).
+
+`worlds` is off, not gated: it emulates no product, but its far sides have not had a realism round
+yet (do they read as two companies, side by side?). Enable it the same way, with `-seed-file`; see
+[worlds inside the maze](#worlds-inside-the-maze).
 
 ## Limits and status
 

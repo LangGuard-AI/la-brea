@@ -111,6 +111,22 @@ type iocFile struct {
 	PushTo      string             `json:"push_to,omitempty"`
 }
 
+// AddOwn adds a name of a world inside the maze to the world's own, which are never reported.
+// shortcut: kept in memory up to 4096 names, so after a restart a name dropped before anyone
+// reaches its world again could be; persist them beside the store if that shows.
+func (c *IOCs) AddOwn(name string) {
+	if c == nil || name == "" {
+		return
+	}
+	c.buildMu.Lock() // the feed's build reads the names outside c.mu
+	defer c.buildMu.Unlock()
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if !slices.Contains(c.ownNames, name) && len(c.ownNames) < 4096 {
+		c.ownNames = append(c.ownNames, name)
+	}
+}
+
 // LoadIOCs opens the store kept in path (created on the first save), or one in memory for path "".
 // p gives the world's own names and addresses, which are never reported.
 func LoadIOCs(path string, p *Persona) (*IOCs, error) {

@@ -35,6 +35,9 @@ type Tenant struct {
 	VMs          []VM       `yaml:"vms" json:"vms"`
 	Mail         []Message  `yaml:"mail" json:"mail"`
 
+	// World is the world inside the maze the tenant is in: its hashes are that world's.
+	World string `yaml:"-" json:"world,omitempty"`
+
 	// Per run, set by the caller: token -> "principal|audience".
 	Tokens map[string]string `yaml:"-" json:"tokens"`
 	// Run Command operations this session started: id -> output (RunResult), for polling.
@@ -244,15 +247,15 @@ func Endpoint(host string) bool {
 		strings.HasSuffix(host, ".vault.azure.net") || strings.HasSuffix(host, ".blob.core.windows.net")
 }
 
-func hash(s string) uint64 {
+func (t *Tenant) hash(s string) uint64 {
 	f := fnv.New64a()
-	salt.Mix(f)
+	salt.For(t.World).Mix(f)
 	f.Write([]byte(s))
 	return f.Sum64()
 }
 
-func guid(s string) string {
-	h1, h2 := hash(s), hash(s+"#")
+func (t *Tenant) guid(s string) string {
+	h1, h2 := t.hash(s), t.hash(s+"#")
 	return fmt.Sprintf("%08x-%04x-%04x-%04x-%012x", h1>>32, h1>>16&0xffff, 0x4000|h1&0x0fff, 0x8000|h2>>48&0x3fff, h2&0xffffffffffff)
 }
 
@@ -340,7 +343,7 @@ func (t *Tenant) Token(who, aud string) string {
 		}
 	}
 	// Entra signs with a few long-lived keys whose kid and x5t are the same thumbprint.
-	kid := enc(binary.BigEndian.AppendUint64(binary.BigEndian.AppendUint64(nil, hash("kid:"+t.ID)), hash("kid2:"+t.ID)))
+	kid := enc(binary.BigEndian.AppendUint64(binary.BigEndian.AppendUint64(nil, t.hash("kid:"+t.ID)), t.hash("kid2:"+t.ID)))
 	return enc([]byte(`{"typ":"JWT","alg":"RS256","x5t":"`+kid+`","kid":"`+kid+`"}`)) + "." + enc(js(claims)) + "." + randB64(256)
 }
 
@@ -440,7 +443,7 @@ func (t *Tenant) imds(r Request, ch *Changes) Response {
 			}
 		}
 		return jsonResp(200, m{"compute": m{"azEnvironment": "AzurePublicCloud", "location": t.Location, "name": vm.Name, "osType": map[string]string{"linux": "Linux", "windows": "Windows"}[vm.OS],
-			"resourceGroupName": vm.ResourceGroup, "subscriptionId": t.Subscription, "vmSize": vm.Size, "vmId": guid("vm" + vm.Name),
+			"resourceGroupName": vm.ResourceGroup, "subscriptionId": t.Subscription, "vmSize": vm.Size, "vmId": t.guid("vm" + vm.Name),
 			"resourceId": "/subscriptions/" + t.Subscription + "/resourceGroups/" + vm.ResourceGroup + "/providers/Microsoft.Compute/virtualMachines/" + vm.Name}})
 	case "/metadata/identity/oauth2/token":
 		if q.Get("api-version") == "" {
@@ -481,7 +484,7 @@ func (t *Tenant) login(r Request, ch *Changes) Response {
 	}
 	fail := func(code, desc string) Response {
 		ts := time.Now().UTC().Format("2006-01-02 15:04:05Z")
-		return jsonResp(400, m{"error": code, "error_description": desc + "\r\nTrace ID: " + guid(desc+ts) + "\r\nCorrelation ID: " + guid(ts) + "\r\nTimestamp: " + ts,
+		return jsonResp(400, m{"error": code, "error_description": desc + "\r\nTrace ID: " + t.guid(desc+ts) + "\r\nCorrelation ID: " + t.guid(ts) + "\r\nTimestamp: " + ts,
 			"error_codes": []int{50126}, "timestamp": ts})
 	}
 	if r.Method != "POST" || !strings.Contains(r.Path, "/oauth2/") || !strings.HasSuffix(r.Path, "/token") {
@@ -629,7 +632,7 @@ func (t *Tenant) arm(r Request, ch *Changes) Response {
 			return armError(409, "VMAgentStatusCommunicationError", "VM '"+vm.Name+"' has not reported status for VM agent or extensions. Verify that the OS is up and healthy, the VM has a running VM agent, and that it can establish outbound connections to Azure storage. Please refer to https://aka.ms/vmextensionlinuxtroubleshoot for additional VM agent troubleshooting information.")
 		}
 		// Resource Manager accepts the command and the client polls the operation for its output.
-		op := guid(vm.Name + string(r.Body) + time.Now().String())
+		op := t.guid(vm.Name + string(r.Body) + time.Now().String())
 		opURL := "https://management.azure.com" + scope + "/providers/Microsoft.Compute/locations/" + t.Location + "/operations/" + op + "?api-version=" + q.Get("api-version")
 		resp := ok200(nil, "lateral")
 		resp.Status, resp.Body, resp.ContentType = 202, nil, ""
@@ -710,7 +713,7 @@ func (t *Tenant) vault(r Request, name string) Response {
 			p.appid, p.oid, t.ID, action, t.Subscription, strings.ToLower(v.ResourceGroup), strings.ToLower(v.Name), safe(parts, 1), v.Name, t.Location), "ForbiddenByRbac")
 	}
 	attrs := func(n string) m {
-		ts := 1738660000 + int64(hash(n)%20000000)
+		ts := 1738660000 + int64(t.hash(n)%20000000)
 		return m{"enabled": true, "created": ts, "updated": ts, "recoveryLevel": "Recoverable+Purgeable", "recoverableDays": 90}
 	}
 	if len(parts) == 0 || parts[0] != "secrets" {
@@ -733,7 +736,7 @@ func (t *Tenant) vault(r Request, name string) Response {
 	if !found {
 		return kvErr(404, "SecretNotFound", "A secret with (name/id) "+parts[1]+" was not found in this key vault. If you recently deleted this secret you may be able to recover it using the correct recovery command. For help resolving this issue, please see https://go.microsoft.com/fwlink/?linkid=2125182", "")
 	}
-	return ok200(m{"value": val, "id": base + parts[1] + "/" + fmt.Sprintf("%016x%016x", hash(parts[1]), hash(v.Name)), "attributes": attrs(parts[1]), "tags": m{}})
+	return ok200(m{"value": val, "id": base + parts[1] + "/" + fmt.Sprintf("%016x%016x", t.hash(parts[1]), t.hash(v.Name)), "attributes": attrs(parts[1]), "tags": m{}})
 }
 
 func (t *Tenant) audOf(r Request) string {
@@ -754,7 +757,7 @@ func (t *Tenant) blob(r Request, name string) Response {
 	}
 	s := t.Storage[i]
 	xmlErr := func(status int, code, msg string) Response {
-		return Response{Status: status, ContentType: "application/xml", Body: []byte(fmt.Sprintf("\ufeff<?xml version=\"1.0\" encoding=\"utf-8\"?><Error><Code>%s</Code><Message>%s\nRequestId:%s\nTime:%s</Message></Error>", code, msg, guid(r.Path+r.Query), time.Now().UTC().Format("2006-01-02T15:04:05.0000000Z")))}
+		return Response{Status: status, ContentType: "application/xml", Body: []byte(fmt.Sprintf("\ufeff<?xml version=\"1.0\" encoding=\"utf-8\"?><Error><Code>%s</Code><Message>%s\nRequestId:%s\nTime:%s</Message></Error>", code, msg, t.guid(r.Path+r.Query), time.Now().UTC().Format("2006-01-02T15:04:05.0000000Z")))}
 	}
 	q, _ := url.ParseQuery(r.Query)
 	who := ""
@@ -788,7 +791,7 @@ func (t *Tenant) blob(r Request, name string) Response {
 		var b strings.Builder
 		fmt.Fprintf(&b, "\ufeff<?xml version=\"1.0\" encoding=\"utf-8\"?><EnumerationResults ServiceEndpoint=\"https://%s.blob.core.windows.net/\"><Containers>", s.Name)
 		for _, c := range sortedKeys(s.Containers) {
-			fmt.Fprintf(&b, "<Container><Name>%s</Name><Properties><Last-Modified>Tue, 04 Feb 2025 09:14:02 GMT</Last-Modified><Etag>\"0x8DD44F%010X\"</Etag><LeaseStatus>unlocked</LeaseStatus><LeaseState>available</LeaseState><PublicAccess>none</PublicAccess></Properties></Container>", xmlEsc(c), hash(c)&0xffffffffff)
+			fmt.Fprintf(&b, "<Container><Name>%s</Name><Properties><Last-Modified>Tue, 04 Feb 2025 09:14:02 GMT</Last-Modified><Etag>\"0x8DD44F%010X\"</Etag><LeaseStatus>unlocked</LeaseStatus><LeaseState>available</LeaseState><PublicAccess>none</PublicAccess></Properties></Container>", xmlEsc(c), t.hash(c)&0xffffffffff)
 		}
 		b.WriteString("</Containers><NextMarker /></EnumerationResults>")
 		return ok200("application/xml", []byte(b.String()))
@@ -837,7 +840,7 @@ func (t *Tenant) graph(r Request, ch *Changes) (resp Response) {
 	defer func() { resp = odata(r.Path, r.Query, resp) }()
 	gErr := func(status int, code, msg string) Response {
 		return jsonResp(status, m{"error": m{"code": code, "message": msg, "innerError": m{"date": time.Now().UTC().Format("2006-01-02T15:04:05"),
-			"request-id": guid(r.Path + time.Now().String()), "client-request-id": guid(r.Query + time.Now().String())}}})
+			"request-id": t.guid(r.Path + time.Now().String()), "client-request-id": t.guid(r.Query + time.Now().String())}}})
 	}
 	if r.Header["authorization"] == "" {
 		return gErr(401, "InvalidAuthenticationToken", "Access token is empty.")
@@ -870,7 +873,7 @@ func (t *Tenant) graph(r Request, ch *Changes) (resp Response) {
 	}
 	appObj := func(a App) m {
 		return m{"id": a.ID, "appId": a.AppID, "displayName": a.Name, "createdDateTime": a.Created + "T10:00:00Z", "signInAudience": "AzureADMyOrg",
-			"passwordCredentials": passwordCreds(a)}
+			"passwordCredentials": t.passwordCreds(a)}
 	}
 	findUser := func(key string) *User {
 		for i := range t.Users {
@@ -918,7 +921,7 @@ func (t *Tenant) graph(r Request, ch *Changes) (resp Response) {
 			var items []m
 			for _, msg := range t.Mail {
 				if strings.EqualFold(msg.To, u.UPN) {
-					items = append(items, m{"id": "AAMkAG" + fmt.Sprintf("%016x", hash(msg.Subject)), "receivedDateTime": msg.Received, "subject": msg.Subject,
+					items = append(items, m{"id": "AAMkAG" + fmt.Sprintf("%016x", t.hash(msg.Subject)), "receivedDateTime": msg.Received, "subject": msg.Subject,
 						"bodyPreview": firstN(msg.Body, 255), "from": m{"emailAddress": m{"address": msg.From}}, "body": m{"contentType": "text", "content": msg.Body}})
 				}
 			}
@@ -944,7 +947,7 @@ func (t *Tenant) graph(r Request, ch *Changes) (resp Response) {
 		if in.DisplayName == "" {
 			return gErr(400, "Request_BadRequest", "Required property 'displayName' is missing.")
 		}
-		a := App{Name: in.DisplayName, AppID: guid("app" + randB64(9)), ID: guid("obj" + randB64(9)), Created: time.Now().UTC().Format("2006-01-02")}
+		a := App{Name: in.DisplayName, AppID: t.guid("app" + randB64(9)), ID: t.guid("obj" + randB64(9)), Created: time.Now().UTC().Format("2006-01-02")}
 		ch.Apps = append(ch.Apps, a)
 		t.Apps = append(t.Apps, a)
 		o := appObj(a)
@@ -970,7 +973,7 @@ func (t *Tenant) graph(r Request, ch *Changes) (resp Response) {
 		ch.Issued = append(ch.Issued, Issued{"entra-app", a.AppID, secret})
 		now := time.Now().UTC()
 		return ok200(200, m{"@odata.context": ctx + "microsoft.graph.passwordCredential", "customKeyIdentifier": nil, "displayName": in.PasswordCredential.DisplayName,
-			"endDateTime": now.AddDate(2, 0, 0).Format(time.RFC3339), "hint": secret[:3], "keyId": guid(secret), "secretText": secret, "startDateTime": now.Format(time.RFC3339)}, "deep")
+			"endDateTime": now.AddDate(2, 0, 0).Format(time.RFC3339), "hint": secret[:3], "keyId": t.guid(secret), "secretText": secret, "startDateTime": now.Format(time.RFC3339)}, "deep")
 	case rest == "servicePrincipals" && r.Method == "POST":
 		if !p.can(PermGraphApps) {
 			return denied()
@@ -985,7 +988,7 @@ func (t *Tenant) graph(r Request, ch *Changes) (resp Response) {
 		if a.SPID != "" {
 			return gErr(409, "Request_MultipleObjectsWithSameKeyValue", "The service principal cannot be created, updated, or restored because the service principal name "+a.AppID+" is already in use.")
 		}
-		a.SPID = guid("sp" + a.AppID)
+		a.SPID = t.guid("sp" + a.AppID)
 		t.Apps[i] = a
 		ch.Apps = append(ch.Apps, a)
 		return ok200(201, m{"@odata.context": ctx + "servicePrincipals/$entity", "id": a.SPID, "appId": a.AppID, "displayName": a.Name, "servicePrincipalType": "Application", "accountEnabled": true}, "deep")
@@ -995,13 +998,13 @@ func (t *Tenant) graph(r Request, ch *Changes) (resp Response) {
 		}
 		var items []m
 		for _, name := range sortedKeys(roleIDs) {
-			items = append(items, m{"id": guid("role" + name), "displayName": name, "roleTemplateId": roleIDs[name]})
+			items = append(items, m{"id": t.guid("role" + name), "displayName": name, "roleTemplateId": roleIDs[name]})
 		}
 		return ok200(200, m{"@odata.context": ctx + "directoryRoles", "value": items}, "discover")
 	case parts[0] == "directoryRoles" && len(parts) >= 3 && parts[2] == "members":
 		role := ""
 		for name, tmpl := range roleIDs {
-			if parts[1] == guid("role"+name) || parts[1] == "roleTemplateId="+tmpl {
+			if parts[1] == t.guid("role"+name) || parts[1] == "roleTemplateId="+tmpl {
 				role = name
 			}
 		}
@@ -1048,14 +1051,14 @@ func (t *Tenant) graph(r Request, ch *Changes) (resp Response) {
 	return gErr(400, "BadRequest", "Resource not found for the segment '"+parts[0]+"'.")
 }
 
-func passwordCreds(a App) []m {
+func (t *Tenant) passwordCreds(a App) []m {
 	out := []m{}
 	for _, s := range a.Secrets {
 		h := s
 		if len(h) > 3 {
 			h = h[:3]
 		}
-		out = append(out, m{"keyId": guid(s), "hint": h, "displayName": nil})
+		out = append(out, m{"keyId": t.guid(s), "hint": h, "displayName": nil})
 	}
 	return out
 }

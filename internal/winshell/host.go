@@ -23,6 +23,7 @@ import (
 // Host is one fake Windows machine as the world store holds it.
 type Host struct {
 	Hostname    string              `yaml:"hostname" json:"hostname"` // NetBIOS name, e.g. BWP-WEB01
+	World       string              `yaml:"-" json:"world,omitempty"` // the world inside the maze it is in (shell.Host.World)
 	Addr        string              `yaml:"addr" json:"addr"`
 	Prefix      int                 `yaml:"prefix" json:"prefix"`
 	Gateway     string              `yaml:"gateway" json:"gateway"`
@@ -135,7 +136,7 @@ func (h *Host) Fill() error {
 		}
 	}
 	base, listen := baseProcs(), slices.Clone(baseListen)
-	if d := 4 * salt.Offset(h.Hostname, 256); d > 0 { // boot order differs per machine; System (4) and Idle (0) do not move
+	if d := 4 * salt.For(h.World).Offset(h.Hostname, 256); d > 0 { // boot order differs per machine; System (4) and Idle (0) do not move
 		for i := range base {
 			if base[i].PID > 4 {
 				base[i].PID += d
@@ -522,7 +523,7 @@ func fnv64(s string) uint64 {
 
 func (h *Host) hash(s string) uint64 {
 	f := fnv.New64a()
-	salt.Mix(f)
+	salt.For(h.World).Mix(f)
 	f.Write([]byte(h.Hostname + "\x00" + strings.ToLower(s)))
 	return f.Sum64()
 }

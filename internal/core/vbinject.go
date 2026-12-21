@@ -57,7 +57,7 @@ func (s *Server) vbinject(m *Module, a *Adversary, r *http.Request, out outFn) *
 		resp := out(404, "probe", s.P.notFound, "text/html")
 		return resp
 	}
-	a.Overlay.PutFiles(w.Web.Host, res.Changes)
+	s.ov(a).PutFiles(w.Web.Host, res.Changes)
 	s.payloads(a, w.Web.Host, "windows", res.Changes, res.Runs)
 	s.winResults(a, &res.Out)
 	s.Tel.Log("nemesiis", map[string]any{"adversary": a.ID, "signs": res.Signs, "injected": true, "code": truncate(res.Code, 4096),

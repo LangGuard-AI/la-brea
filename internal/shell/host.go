@@ -22,7 +22,10 @@ import (
 // The world loads the base records from a persona; the core adds the session's changes and
 // identity (User, Cwd, Answers) before each run.
 type Host struct {
-	Hostname string            `yaml:"hostname" json:"hostname"`
+	Hostname string `yaml:"hostname" json:"hostname"`
+	// World is the label of the world inside the maze the host is in, "" for the persona's own company:
+	// every value the host derives comes from that world's seed, wherever the host is run.
+	World    string            `yaml:"-" json:"world,omitempty"`
 	Addr     string            `yaml:"addr" json:"addr"`
 	Prefix   int               `yaml:"prefix" json:"prefix"` // network prefix length of Addr
 	Iface    string            `yaml:"iface" json:"iface"`
@@ -61,6 +64,11 @@ type Host struct {
 	readB     int              // bytes this run's commands read from files (run.go spent)
 	credit    int              // steps this run's read loops earned (run.go spent)
 	Bins      map[string]int64 `yaml:"bins" json:"-"` // extra installed programs: path -> size, e.g. /usr/local/bin/kubectl
+
+	// DNSAt are DNS servers of another network this host reaches (a subsidiary's DCs over its VPN):
+	// address -> the zones they hold, for dig @server and its kin.
+	DNSAt  map[string]*dnsz.View `yaml:"-" json:"dns_at,omitempty"`
+	Routes []Route               `yaml:"-" json:"routes,omitempty"` // static routes beside the default one
 	// The persona's hardening (CIS 1.1.2-1.1.8): /tmp, /var/tmp and /dev/shm mounted nodev,nosuid,noexec.
 	NoexecTmp bool `yaml:"noexec_tmp" json:"noexec_tmp,omitempty"`
 	// Generated files (Files holds ""): path -> what makes their bytes.
@@ -90,6 +98,12 @@ type Host struct {
 	Tries []AuthTry `yaml:"-" json:"tries,omitempty"`
 	// Authored are the paths the world gave the host before Fill (the admins' and services' files, not the image's).
 	Authored map[string]bool `yaml:"-" json:"authored,omitempty"`
+}
+
+// Route is a static route: a network reached via a router on the host's own subnet.
+type Route struct {
+	Dst string `json:"dst"` // e.g. 172.18.0.0/16
+	Via string `json:"via"`
 }
 
 type User struct {
@@ -309,14 +323,17 @@ const (
 
 func (h *Host) seed() uint64 {
 	f := fnv.New64a()
-	salt.Mix(f)
+	h.salt().Mix(f)
 	f.Write([]byte(h.Hostname))
 	return f.Sum64()
 }
 
+// salt is the seed of the host's world.
+func (h *Host) salt() salt.S { return salt.For(h.World) }
+
 func (h *Host) hash(s string) uint64 {
 	f := fnv.New64a()
-	salt.Mix(f)
+	h.salt().Mix(f)
 	f.Write([]byte(h.Hostname + "\x00" + s))
 	return f.Sum64()
 }
@@ -838,7 +855,7 @@ func IsNotExist(err error) bool { return err == enoent }
 func (h *Host) azure() bool { return strings.HasSuffix(h.Kernel, "-azure") }
 
 // chrony: the company's Azure fleet syncs time with chronyd from the Hyper-V PTP clock in place of timesyncd.
-func (h *Host) chrony() bool { return h.azure() && salt.Key("chrony")[0]%2 == 0 }
+func (h *Host) chrony() bool { return h.azure() && h.salt().Key("chrony")[0]%2 == 0 }
 
 // kernelBuild is uname -v for the host's kernel.
 func (h *Host) kernelBuild() string {

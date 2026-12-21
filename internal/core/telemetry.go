@@ -42,6 +42,26 @@ type Telemetry struct {
 
 	recent [][]byte       // the last recentN lines, oldest first, for the admin page
 	counts map[string]int // events logged since start, by name
+
+	up   *Telemetry     // With's: the telemetry it logs through
+	with map[string]any // and the fields it adds
+}
+
+// With is telemetry that logs through t with field k set to v in every event that has none.
+func (t *Telemetry) With(k string, v any) *Telemetry {
+	if t == nil {
+		return nil
+	}
+	c := &Telemetry{up: t, with: map[string]any{k: v}}
+	if t.up != nil {
+		c.up = t.up
+		for k2, v2 := range t.with {
+			if k2 != k {
+				c.with[k2] = v2
+			}
+		}
+	}
+	return c
 }
 
 const recentN = 200
@@ -50,6 +70,15 @@ func NewTelemetry(w io.Writer) *Telemetry { return &Telemetry{w: w} }
 
 func (t *Telemetry) Log(event string, f map[string]any) {
 	if t == nil {
+		return
+	}
+	if t.up != nil {
+		for k, v := range t.with {
+			if _, set := f[k]; !set {
+				f[k] = v
+			}
+		}
+		t.up.Log(event, f)
 		return
 	}
 	f["ts"] = time.Now().UTC().Format(time.RFC3339Nano)

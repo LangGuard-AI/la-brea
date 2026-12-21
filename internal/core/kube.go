@@ -47,7 +47,7 @@ func (s *Server) clusterView(a *Adversary) *k8s.Cluster {
 		}
 		c.Secrets[i] = sec
 	}
-	c.Apply(a.Overlay.Pods())
+	c.Apply(s.ov(a).Pods())
 	c.Tokens = s.T.IssuedIn(a, "k8s")
 	return &c
 }
@@ -196,7 +196,7 @@ func (s *Server) kubeCall(ctx context.Context, a *Adversary, kr shell.KubeReques
 		res = k8s.Response{Status: 504, ContentType: "application/json",
 			Body: []byte(`{"kind":"Status","apiVersion":"v1","metadata":{},"status":"Failure","message":"Timeout: request did not complete within requested timeout - context deadline exceeded","reason":"Timeout","details":{},"code":504}` + "\n")}
 	}
-	a.Overlay.PutPods(res.Changes)
+	s.ov(a).PutPods(res.Changes)
 	if len(res.Writes) > 0 {
 		var w map[string]map[string]shell.Change
 		if json.Unmarshal(res.Writes, &w) == nil {
@@ -238,7 +238,7 @@ func kubeCA(cl *k8s.Cluster) (*x509.Certificate, *ecdsa.PrivateKey, error) {
 	created = created.Add(5*time.Hour + 30*time.Minute + 57*time.Second)
 	// The same deployment has the same CA after a restart: its key comes from the seed and the
 	// signature is RFC 6979's (a nil reader), so a kubeconfig an adversary kept stays valid.
-	k := salt.Key("k3s-server-ca\x00" + cl.Created)
+	k := salt.For(cl.World).Key("k3s-server-ca\x00" + cl.Created)
 	d := new(big.Int).SetBytes(k[:])
 	d.Mod(d, new(big.Int).Sub(elliptic.P256().Params().N, big.NewInt(1))).Add(d, big.NewInt(1))
 	caKey := &ecdsa.PrivateKey{D: d, PublicKey: ecdsa.PublicKey{Curve: elliptic.P256()}}

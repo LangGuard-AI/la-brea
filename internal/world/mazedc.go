@@ -23,8 +23,8 @@ func (w *World) MazeDomain(host string) *winshell.Domain {
 	if len(labels) == 0 {
 		labels = []string{"child"}
 	}
-	label := labels[mazeHash(name, "label")%uint64(len(labels))]
-	f := newFake(label, "domain")
+	label := labels[w.mazeHash(name, "label")%uint64(len(labels))]
+	f := w.newFake(label, "domain")
 	nb := strings.ToUpper(label)
 	if len(nb) > 15 {
 		nb = nb[:15]
@@ -44,7 +44,7 @@ func (w *World) MazeDomain(host string) *winshell.Domain {
 	admin := *w.MazeAdmin(name) // the same account (and password) the crumbs that lead here name
 	admin.RID, admin.Groups = 1103, []string{"Domain Admins", "Domain Users"}
 	add(admin)
-	rid, pools := 1104, mazeNamePools()
+	rid, pools := 1104, w.mazeNamePools()
 	login := strings.NewReplacer("'", "", "ś", "s", " ", "") // as an account name has it
 	for i := 0; i < 2; i++ {
 		fn, ln := f.pick(pools.first), f.pick(pools.last)

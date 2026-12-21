@@ -81,6 +81,9 @@ func (s *Server) Admin(token, feedToken string, listeners *[]Listening) http.Han
 		if g := s.P.Generated(); g != nil {
 			st["company"] = g.Brand // what this deployment's seed made the persona
 		}
+		if s.P.world != nil && len(s.P.world.Gateways()) > 0 {
+			st["worlds"] = s.worlds.Loaded() // the worlds inside the maze loaded now, and their pins
+		}
 		if s.Model != nil { // host and model name only: never the key
 			st["model"] = map[string]string{"host": outbound.Host(s.Model.URL), "name": s.Model.Model}
 		}

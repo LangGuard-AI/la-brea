@@ -867,18 +867,29 @@ func cmdIP(c *call) int {
 		}
 	case "r", "ro", "route":
 		gw := pfx.Masked().Addr().Next()
+		// after the default route, in address order, as the kernel's table walk gives them
+		var lines []string
 		if c.h.azure() { // DHCP routes, with the wireserver and IMDS host routes Azure's DHCP hands out
 			for _, dst := range []string{"default", pfx.Masked().String(), "168.63.129.16", "169.254.169.254"} {
 				switch dst {
 				case pfx.Masked().String():
-					fmt.Fprintf(&c.out, "%s dev %s proto kernel scope link src %s metric 100 \n", dst, c.h.Iface, c.h.Addr)
+					lines = append(lines, fmt.Sprintf("%s dev %s proto kernel scope link src %s metric 100 \n", dst, c.h.Iface, c.h.Addr))
 				default:
-					fmt.Fprintf(&c.out, "%s via %s dev %s proto dhcp src %s metric 100 \n", dst, gw, c.h.Iface, c.h.Addr)
+					lines = append(lines, fmt.Sprintf("%s via %s dev %s proto dhcp src %s metric 100 \n", dst, gw, c.h.Iface, c.h.Addr))
 				}
 			}
-			break
+		} else {
+			lines = append(lines, fmt.Sprintf("default via %s dev %s proto static \n", gw, c.h.Iface), fmt.Sprintf("%s dev %s proto kernel scope link src %s \n", pfx.Masked(), c.h.Iface, c.h.Addr))
 		}
-		fmt.Fprintf(&c.out, "default via %s dev %s proto static \n%s dev %s proto kernel scope link src %s \n", gw, c.h.Iface, pfx.Masked(), c.h.Iface, c.h.Addr)
+		for _, r := range c.h.Routes { // netplan's routes: to, via
+			lines = append(lines, fmt.Sprintf("%s via %s dev %s proto static \n", r.Dst, r.Via, c.h.Iface))
+		}
+		addr := func(l string) netip.Addr {
+			a, _ := netip.ParseAddr(strings.Split(strings.Fields(l)[0], "/")[0])
+			return a
+		}
+		slices.SortStableFunc(lines[1:], func(x, y string) int { return addr(x).Compare(addr(y)) })
+		c.out.WriteString(strings.Join(lines, ""))
 	default:
 		return uncov
 	}

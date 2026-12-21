@@ -105,7 +105,7 @@ func (d *DrupalSpec) prepare(p *Persona, pl *Plugin, sv *Service) error {
 		}
 		return string(p.gen.Names([]byte(s)))
 	}
-	own := drupalIDs()
+	own := drupalIDs(salt.For(p.world.ID))
 	text := func(s string) string { return own(names(s)) }
 	d.recHost, d.draft, d.draftPath = names(d.RecordedHost), names(d.DraftHost), names(d.DraftPath)
 	if d.recHost == "" || d.draft == "" || d.Reuse == "" || len(d.Recordings) == 0 {
@@ -132,8 +132,8 @@ func (d *DrupalSpec) prepare(p *Persona, pl *Plugin, sv *Service) error {
 		return err
 	}
 	back := time.Duration(0) // when this deployment's composer wrote core's files: before the lab's day
-	if salt.Active() {
-		k := salt.Key("drupal files")
+	if seed := salt.For(p.world.ID); seed.Active() {
+		k := seed.Key("drupal files")
 		back = time.Duration(86400+binary.BigEndian.Uint32(k[:4])%(19*86400)) * time.Second
 	}
 	d.objs, d.pages, d.login, d.resetName = &drupal.Objects{}, map[string]*drupal.Exchange{}, map[string]*drupal.Exchange{}, map[string]string{}
@@ -190,11 +190,11 @@ var (
 // drupalIDs remaps what a Drupal site makes up for itself at install (its entities' and config's
 // UUIDs, the permissions hash its private key signs) per deployment, keyed so every recording
 // and the content agree. The lengths stay. Without a deployment seed it changes nothing.
-func drupalIDs() func(string) string {
-	if !salt.Active() {
+func drupalIDs(seed salt.S) func(string) string {
+	if !seed.Active() {
 		return func(s string) string { return s }
 	}
-	k := salt.Key("drupal site")
+	k := seed.Key("drupal site")
 	mac := func(s string) []byte { h := hmac.New(sha256.New, k[:]); h.Write([]byte(s)); return h.Sum(nil) }
 	return func(s string) string {
 		s = anyUUID.ReplaceAllStringFunc(s, func(u string) string {
@@ -411,7 +411,7 @@ func weakPassword(taken func(string) bool) string {
 			return pw
 		}
 	}
-	return randPassword("drupal", "") // every likely one taken: a person's stronger one
+	return randPassword(salt.For(""), "drupal", "") // every likely one taken: a person's stronger one
 }
 
 // password is name's password in a's session: weak and held, or strong and issued only if shown.
