@@ -1105,9 +1105,10 @@ A `web-service` plug-in emulates one product and its CVE. They are built like th
 3. Prove it: a replay test plays every recording through the engine and compares the bytes, fuzz
    targets cover each parser, and the plug-in's `tests:` cover the chain and show guessed passwords
    fail.
-4. Gate it. Until every reply is a lab recording, the plug-in stays out of the persona's `plugins:`
-   list, with a comment in `persona.yaml` saying why, and the missing captures are listed in
-   [IMPROVEMENTS.md](IMPROVEMENTS.md).
+4. Gate it. Until every reply is a lab recording, or is emulated and checked against lab recordings
+   by a replay test that explains each remaining difference, the plug-in stays out of the persona's
+   `plugins:` list, with a comment in `persona.yaml` saying why, and the missing captures are listed
+   in [IMPROVEMENTS.md](IMPROVEMENTS.md).
 
 A gated plug-in stays gated because a reply that differs from the real product is a tell a careful
 attacker can find.
@@ -1131,6 +1132,7 @@ attacker can find.
 |---|---|---|---|
 | `exposed-backups` | attack-type | A database dump left in the site's backup folder; `web.config` refused | enabled |
 | `node-rules-runner` | web-service | A Node 26.15.0 rules API that crashes on CVE-2026-143945's `JSON.parse` bug | enabled |
+| `vite-dev-server` | web-service | A Vite 7.3.7 dev server, CVE-2026-140097 | enabled |
 | `login-bruteforce` | attack-type | The back-office login: only issued or leaked passwords work | enabled |
 | `sqli-os-command` | attack-type | SQL injection in the tracking page, to `COPY FROM PROGRAM` on the database host | enabled |
 | `upload-webshell` | attack-type | The KYC upload's case-sensitive filter and the web shells uploaded through it | enabled |
@@ -1140,7 +1142,6 @@ attacker can find.
 | `monitoring` | hosts | Prometheus and Grafana servers in the maze | enabled |
 | `linux-tools` | attack-type | Tool profiles: linpeas, LinEnum, pspy, chisel, ligolo-ng, socat, PwnKit, Dirty Pipe, Baron Samedit | enabled |
 | `iis-nemesiis` | web-service | IIS and ASP.NET NemesIIS, CVE-2026-142748 | gated |
-| `vite-dev-server` | web-service | A Vite 7.3.7 dev server, CVE-2026-140097 | gated |
 | `drupal-newsroom` | web-service | A Drupal JSON:API newsroom, CVE-2026-154269 | gated |
 | `vcenter-vmdir` | web-service | vCenter 8.0 U3's directory service, CVE-2026-123903 | gated |
 | `worlds` | hosts | Gateways to other companies inside the maze: a subsidiary and a reseller | off |
@@ -1155,14 +1156,19 @@ runs in the host's emulated shell as `rules`. Serve it with `-plugin-listen rule
 maze, a cron script on `bwp-db01` posts rules to `10.20.5.42:3000`; `curl` from a maze shell and
 `ssh -L` both reach it.
 
+`vite-dev-server` answers the app's own files from lab recordings and emulates the rest from Vite's
+source: the CVE's `import.meta.glob` and `import(...)` sinks, Range requests, `?raw`/`?url`/`?inline`
+and JSON imports, `import.meta.env`, HMR clients that get errors pushed to them, and the restart a
+write to `vite.config.js` or an `.env` file causes. Its replay test checks it against four lab runs
+of the real server; the few replies that still differ are listed there with the reason. Serve it
+with `-plugin-listen vite=ADDR`, or reach it with `ssh -L` to the dev host's port 5173.
+
 Gated means built and tested, but not in the persona's `plugins:` list. To enable one, add its name
 to that list, or name it in `-enable-plugins` (`all` turns on every plug-in, as `deploy/install.sh`
 and so `deploy/ec2.sh` do). Enabling one means some of its replies are not lab recordings yet, so a careful
 attacker may tell it from the real product:
 
 - `iis-nemesiis`: its replies are hand-made.
-- `vite-dev-server`: the app files and probes replay lab recordings; replies beyond them are emulated.
-  Serve it with `-plugin-listen vite=ADDR`, or reach it with `ssh -L` to the dev host's port 5173.
 - `drupal-newsroom`: pages are recordings, but filtered JSON:API documents are composed from
   recorded objects. It answers on its vhost, `ssh -L` to port 80 of its host, or `-plugin-listen cms=ADDR`.
 - `vcenter-vmdir`: the SRP exchange replays lab recordings; the HTTPS and VAMI replies are not
@@ -1181,7 +1187,7 @@ don't have or kept on purpose, with the reason. The main ones:
 
 - The IIS error and login pages are hand-written approximations, and HTTP.sys's URL limit is not
   measured. They must be replaced by lab recordings before a serious deployment.
-- The four CVE plug-ins stay gated until their replies are all lab recordings.
+- The IIS, Drupal and vCenter CVE plug-ins stay gated until their replies are all lab recordings.
 - RDP stops after the logon: no desktop is drawn.
 - The SSH listener serves no SFTP subsystem.
 - `-kerberos-listen` always serves TCP and UDP. UDP can be used for reflection, up to the shared cap

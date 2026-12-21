@@ -190,7 +190,7 @@ func TestDNSConsistent(t *testing.T) {
 	defer salt.Set(nil)
 	for _, seed := range []string{"dns-1", "dns-2", "dns-3"} {
 		salt.Set([]byte(seed))
-		s := loadWith(t, "vite-dev-server", "newsroom")
+		s := loadWith(t, "newsroom")
 		w := s.P.world
 		dom := strings.ToLower(w.AD.DNS)
 		dc := netip.MustParseAddr(w.WinHost(w.AD.DCs[0]).Addr)
@@ -348,7 +348,7 @@ func TestNoReservedNames(t *testing.T) {
 	for _, c := range []struct{ seed, tld, zone string }{{"tld-1", "", ""}, {"tld-2", "", "ad"}, {"tld-3", "com", ""}, {"tld-4", "co.uk", "ad"}} {
 		salt.Set([]byte(c.seed))
 		world.PublicTLD, world.DNSZone = c.tld, c.zone // the AD zone renamed to the operator's delegated subdomain, as labels
-		p, err := LoadPersona(personaWith(t, "vite-dev-server", "newsroom"))
+		p, err := LoadPersona(personaWith(t, "newsroom"))
 		if err != nil {
 			t.Fatal(err)
 		}

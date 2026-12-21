@@ -105,10 +105,18 @@ func (h *labHost) List(p string) ([]string, error) {
 
 func (h *labHost) Write(p, data string, appendTo bool) error {
 	h.wrote[p] = data
+	if f, ok := h.files[p]; ok && appendTo {
+		data = f.data + data
+	}
+	h.files[p] = labFile{data, 1797567600000, true}
 	return nil
 }
 
 func (h *labHost) Exec(line string) Exec {
+	if line == "echo VITE_SH=1 >> .env.development; echo ok" { // the one recorded command that writes
+		h.Write(h.root+"/.env.development", "VITE_SH=1\n", true)
+		return Exec{Stdout: "ok\n"}
+	}
 	if x, ok := h.cmds[line]; ok {
 		return x
 	}
@@ -206,6 +214,20 @@ var run1 = map[string]string{
 	"/src/App.css#direct": "034-src-app-css-text-css", "/src/App.jsx?raw": "035-src-app-raw", "/vite.config.js": "100-vite-config-js",
 }
 
+// run3 is the 400s: the replies the plug-in was gated on, from a later lab run (its own deps hash and token).
+var run3 = map[string]string{
+	"/index.html": "400-index-html", "/@vite/client": "401-vite-client", "/src/main.jsx": "419-main-jsx-curl", "/src/App.jsx": "484-app-jsx",
+	"/node_modules/.vite/deps/react.js?v=928b60f1": "494-dep-react", // recorded without ?v: its map names react.js
+	"/eslint.config.js":                            "402-eslint-config-js",
+}
+
+// run5 is the 600s, a follow-up run: its own deps hash and token, App.jsx recorded after a restart.
+var run5 = map[string]string{
+	"/index.html": "600-index-html", "/@vite/client": "601-vite-client", "/src/App.jsx": "655-after-restart-app",
+	"/node_modules/.vite/deps/react.js?v=6d9e9cad": "621-dep-react-v-t",
+	"/src/main.jsx": "630-main-jsx-v", // fetched only with ?v=1: its ids carry the query already
+}
+
 var run2 = map[string]string{
 	"/index.html": "247-dotdot-be", "/src/api.js?raw": "200-src-api-raw", "/src/main.jsx": "201-src-main-t",
 	"/src/App.jsx": "202-src-app-import", "/@id/react": "207-id-react", "/src/api.js": "203-fs-root-api-js",
@@ -235,7 +257,42 @@ func normalize(b []byte) string {
 var known = map[string]string{
 	"060-glob-rce-special-chars": "both evaluations fail; Vite reports whichever finished rollup's native parse first (index 1 here), the emulation reports the first",
 	"068-glob-obfuscated":        "by policy an obfuscated payload (computed names, string building) is answered as an options value that threw",
+	"436-write-lab4css-css":      "glob race: Vite reported index 1",
+	"531-write-config-restore":   "glob race: Vite reported index 1",
+	"530-ws-config-restored":     "glob race: the broadcast of 531",
+	"500-ws-error-broadcast":     "on connect it gets the error buffered from 449, which the emulation cannot compile; then the glob race",
+	"441-get-Lab4-jsx":           "a JSX file the payload wrote: compiling it takes esbuild",
+	"442-get-lab4-ts":            "a TS file the payload wrote: compiling it takes esbuild",
+	"447-get-lab4-jsx-again":     "a JSX file the payload wrote: compiling it takes esbuild",
+	"449-get-lab4-ts-curl":       "a TS file the payload wrote: compiling it takes esbuild",
+	"457-be-jsx-markup":          "JSX inside an id ending .jsx: esbuild compiles it to jsxDEV calls",
+	"458-be-ts-types":            "TS syntax inside an id ending .ts: esbuild strips it",
+	"459-be-tsx-glob":            "esbuild reprints the expressions around a glob in an id ending .tsx",
+	"507-ws-new-deps":            "the optimizer found a new dep in that run and reloaded the page; the emulation's deps are fixed",
+	"533-touch-src":              "the lab re-optimized deps after a restart: a new browserHash in the imports",
+	"634-app-jsx-x-import":       "the site's App.jsx is from after the restart, whose re-optimized deps have a new browserHash",
+	"625-dep-metadata":           "the lab's optimizer rewrote _metadata.json during the run (mtime, fileHash)",
+	"644-deps-metadata-import":   "the lab's optimizer rewrote _metadata.json during the run (fileHash)",
+	"651-allowed":                "the lab's /etc/hostname was written when its namespace started",
 }
+
+// batches are the lab runs: from which recording, the site the core answers from recordings, the
+// token the server started with and the ones its restarts made, and react's optimized URL.
+var batches = []struct {
+	from, react string
+	site        map[string]string
+	tokens      []string
+}{
+	{"000", "/node_modules/.vite/deps/react.js?v=f32bd9fa", run1, []string{"Z4qttZabxw0G"}},
+	{"200", "/node_modules/.vite/deps/react.js?v=f32bd9fa", run2, []string{"Z4qttZabxw0G"}},
+	{"400", "/node_modules/.vite/deps/react.js?v=928b60f1", run3, []string{"idyj0tXAXc6-", "BzHqfvWbqwAL"}},
+	{"600", "/node_modules/.vite/deps/react.js?v=6d9e9cad", run5, []string{"Mg-XOX76zg-0", "TlBiEwmKcxMw", "wmHI9FR2IO2k", "szP7kxBAD2zw"}},
+	{"700", "", map[string]string{}, []string{"x"}},
+}
+
+// wsUntil is when the lab's HMR clients hung up: before this recording (default: the next one).
+var wsUntil = map[string]string{"500-ws-error-broadcast": "504", "507-ws-new-deps": "510", "510-ws-env-restart": "518",
+	"520-ws-config-broken": "525", "530-ws-config-restored": "533", "540-ws-exit": "543", "652-ws-config-valid-restart": "654", "660-ws-kill": "663"}
 
 func TestReplay(t *testing.T) {
 	files, _ := filepath.Glob(filepath.Join(plugDir, "recordings", "*.req"))
@@ -244,31 +301,67 @@ func TestReplay(t *testing.T) {
 	var st State
 	var front *Front
 	now := time.Date(2026, 12, 18, 4, 11, 7, 0, time.UTC)
-	batch := ""
+	check := func(name string, got []byte) {
+		want, _ := os.ReadFile(filepath.Join(plugDir, "recordings", name+".resp"))
+		want = regexp.MustCompile(`(?m)\n?\[(no further bytes|\[Errno)[^\n]*\]\n?$`).ReplaceAll(want, nil)
+		if normalize(got) == normalize(want) {
+			return
+		}
+		if why, ok := known[name]; ok {
+			t.Logf("%s: known difference: %s", name, why)
+			return
+		}
+		g, w := normalize(got), normalize(want)
+		i := 0
+		for i < len(g) && i < len(w) && g[i] == w[i] {
+			i++
+		}
+		lo := max(0, i-200)
+		if d := os.Getenv("VITE_DUMP"); d != "" { // a folder for the whole answers
+			os.WriteFile(filepath.Join(d, "got-"+name), []byte(g), 0o644)
+			os.WriteFile(filepath.Join(d, "want-"+name), []byte(w), 0o644)
+		}
+		t.Errorf("%s differs at %d:\n got: %q\nwant: %q", name, i, g[lo:min(len(g), i+300)], w[lo:min(len(w), i+300)])
+	}
+	type session struct {
+		name string
+		got  bytes.Buffer
+	}
+	var open []*session
+	hangUp := func(byServer bool, before string) { // the clients whose time is up, or all of them
+		var keep []*session
+		for _, w := range open {
+			if !byServer && before != "" && before < wsUntil[w.name] {
+				keep = append(keep, w)
+				continue
+			}
+			if byServer {
+				w.got.WriteString("\n[closed by server]\n")
+			}
+			check(w.name, w.got.Bytes())
+		}
+		open = keep
+	}
+	b, down, tokens := -1, false, []string(nil)
 	for _, f := range files {
 		name := strings.TrimSuffix(filepath.Base(f), ".req")
-		b := "rec2"
-		if name >= "200" {
-			b = "rec3"
-		}
-		if b != batch {
-			batch, h, st = b, newLab(t), State{}
-			m := run1
-			tok := "Z4qttZabxw0G"
-			if b == "rec3" {
-				m = run2
-			}
-			front = &Front{Token: tok, Site: labSite(t, m),
-				Config: Config{Root: h.root, Site: siteKeys(m), Deps: map[string]string{"react": "/node_modules/.vite/deps/react.js?v=f32bd9fa"}}}
+		hangUp(false, name)
+		if b+1 < len(batches) && name >= batches[b+1].from {
+			hangUp(false, "")
+			b++
+			x := batches[b]
+			h, st, down, tokens = newLab(t), State{}, false, x.tokens[1:]
+			front = &Front{Token: x.tokens[0], Site: labSite(t, x.site),
+				Config: Config{Root: h.root, Site: siteKeys(x.site), Deps: map[string]string{"react": x.react}}}
 			front.Serve = func(r Request) Response { return Serve(h, r) }
 		}
-		if name == "300-after-crash" {
+		if name == "300-after-crash" || down { // nothing listens
+			check(name, nil)
 			continue
 		}
 		req, _ := os.ReadFile(f)
-		want, _ := os.ReadFile(strings.TrimSuffix(f, ".req") + ".resp")
-		want = regexp.MustCompile(`(?m)\n?\[(no further bytes|\[Errno)[^\n]*\]\n?$`).ReplaceAll(want, nil)
 		var got bytes.Buffer
+		hmr := false // the request became an HMR client, checked when it hangs up
 		br := bufio.NewReader(bytes.NewReader(req))
 		for {
 			r, err := ReadRequest(br)
@@ -285,26 +378,35 @@ func TestReplay(t *testing.T) {
 			}
 			rep := front.Handle(r, &st, now)
 			got.Write(rep.Out)
+			// what the core does for the server's HMR clients: an error goes to each, a restart or an exit drops them
+			if rep.Res != nil && rep.Res.Error != "" && len(open) > 0 {
+				for _, w := range open {
+					w.got.Write(Frame(`{"type":"error","err":` + rep.Res.Error + `}`))
+				}
+				st.Err = ""
+			}
+			if rep.Restart {
+				hangUp(true, "")
+				front.Site, front.Token, st = Retoken(front.Site, front.Token, tokens[0], map[string]string{"/@vite/client": "client"}), tokens[0], State{}
+				tokens = tokens[1:]
+			}
+			if rep.Exit {
+				hangUp(true, "")
+				down = true
+			}
+			if rep.WS == "hmr" {
+				w := &session{name: name}
+				w.got.Write(got.Bytes())
+				open, hmr = append(open, w), true
+				break
+			}
 			if rep.Close || rep.WS != "" || rep.Crash {
 				break
 			}
 		}
-		if normalize(got.Bytes()) != normalize(want) {
-			if why, ok := known[name]; ok {
-				t.Logf("%s: known difference: %s", name, why)
-				continue
-			}
-			g, w := normalize(got.Bytes()), normalize(want)
-			i := 0
-			for i < len(g) && i < len(w) && g[i] == w[i] {
-				i++
-			}
-			lo := max(0, i-200)
-			if d := os.Getenv("VITE_DUMP"); d != "" { // a folder for the whole answers
-				os.WriteFile(filepath.Join(d, "got-"+name), []byte(g), 0o644)
-				os.WriteFile(filepath.Join(d, "want-"+name), []byte(w), 0o644)
-			}
-			t.Errorf("%s differs at %d:\n got: %q\nwant: %q", name, i, g[lo:min(len(g), i+300)], w[lo:min(len(w), i+300)])
+		if !hmr {
+			check(name, got.Bytes())
 		}
 	}
+	hangUp(false, "")
 }

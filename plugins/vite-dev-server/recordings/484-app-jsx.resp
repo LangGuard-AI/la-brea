@@ -1,0 +1,218 @@
+HTTP/1.1 200 OK
+Vary: Origin
+Content-Type: text/javascript
+Cache-Control: no-cache
+Etag: W/"22d3-4HCRloc+GZuBgdtAMX9f4lal+gI"
+Date: Mon, 21 Dec 2026 12:26:26 GMT
+Connection: close
+Content-Length: 15926
+
+import { createHotContext as __vite__createHotContext } from "/@vite/client";import.meta.hot = __vite__createHotContext("/src/App.jsx");import __vite__cjsImport0_react_jsxDevRuntime from "/node_modules/.vite/deps/react_jsx-dev-runtime.js?v=928b60f1"; const Fragment = __vite__cjsImport0_react_jsxDevRuntime["Fragment"]; const jsxDEV = __vite__cjsImport0_react_jsxDevRuntime["jsxDEV"];
+var _s = $RefreshSig$();
+import __vite__cjsImport1_react from "/node_modules/.vite/deps/react.js?v=928b60f1"; const useEffect = __vite__cjsImport1_react["useEffect"]; const useState = __vite__cjsImport1_react["useState"];
+import { getSummary, getTransfers } from "/src/api.js";
+import "/src/App.css";
+const MERCHANT_ID = "MER-20417";
+const money = (minor, currency = "GBP") => new Intl.NumberFormat("en-GB", { style: "currency", currency }).format(minor / 100);
+function SummaryCards({ summary }) {
+  if (!summary) return null;
+  return /* @__PURE__ */ jsxDEV("div", { className: "cards", children: [
+    /* @__PURE__ */ jsxDEV("div", { className: "card", children: [
+      /* @__PURE__ */ jsxDEV("h3", { children: "Volume (30 days)" }, void 0, false, {
+        fileName: "/home/azureuser/merchant-dashboard/src/App.jsx",
+        lineNumber: 16,
+        columnNumber: 9
+      }, this),
+      /* @__PURE__ */ jsxDEV("p", { children: money(summary.volume_30d) }, void 0, false, {
+        fileName: "/home/azureuser/merchant-dashboard/src/App.jsx",
+        lineNumber: 17,
+        columnNumber: 9
+      }, this)
+    ] }, void 0, true, {
+      fileName: "/home/azureuser/merchant-dashboard/src/App.jsx",
+      lineNumber: 15,
+      columnNumber: 7
+    }, this),
+    /* @__PURE__ */ jsxDEV("div", { className: "card", children: [
+      /* @__PURE__ */ jsxDEV("h3", { children: "Transfers" }, void 0, false, {
+        fileName: "/home/azureuser/merchant-dashboard/src/App.jsx",
+        lineNumber: 20,
+        columnNumber: 9
+      }, this),
+      /* @__PURE__ */ jsxDEV("p", { children: summary.count_30d }, void 0, false, {
+        fileName: "/home/azureuser/merchant-dashboard/src/App.jsx",
+        lineNumber: 21,
+        columnNumber: 9
+      }, this)
+    ] }, void 0, true, {
+      fileName: "/home/azureuser/merchant-dashboard/src/App.jsx",
+      lineNumber: 19,
+      columnNumber: 7
+    }, this),
+    /* @__PURE__ */ jsxDEV("div", { className: "card", children: [
+      /* @__PURE__ */ jsxDEV("h3", { children: "Next payout" }, void 0, false, {
+        fileName: "/home/azureuser/merchant-dashboard/src/App.jsx",
+        lineNumber: 24,
+        columnNumber: 9
+      }, this),
+      /* @__PURE__ */ jsxDEV("p", { children: money(summary.next_payout) }, void 0, false, {
+        fileName: "/home/azureuser/merchant-dashboard/src/App.jsx",
+        lineNumber: 25,
+        columnNumber: 9
+      }, this)
+    ] }, void 0, true, {
+      fileName: "/home/azureuser/merchant-dashboard/src/App.jsx",
+      lineNumber: 23,
+      columnNumber: 7
+    }, this)
+  ] }, void 0, true, {
+    fileName: "/home/azureuser/merchant-dashboard/src/App.jsx",
+    lineNumber: 14,
+    columnNumber: 5
+  }, this);
+}
+_c = SummaryCards;
+function App() {
+  _s();
+  const [summary, setSummary] = useState(null);
+  const [transfers, setTransfers] = useState([]);
+  const [error, setError] = useState(null);
+  useEffect(() => {
+    getSummary(MERCHANT_ID).then(setSummary).catch((e) => setError(e.message));
+    getTransfers(MERCHANT_ID).then((r) => setTransfers(r.items ?? [])).catch((e) => setError(e.message));
+  }, []);
+  return /* @__PURE__ */ jsxDEV(Fragment, { children: [
+    /* @__PURE__ */ jsxDEV("header", { children: [
+      /* @__PURE__ */ jsxDEV("h1", { children: "Merchant dashboard" }, void 0, false, {
+        fileName: "/home/azureuser/merchant-dashboard/src/App.jsx",
+        lineNumber: 46,
+        columnNumber: 9
+      }, this),
+      /* @__PURE__ */ jsxDEV("span", { className: "env", children: "dev" }, void 0, false, {
+        fileName: "/home/azureuser/merchant-dashboard/src/App.jsx",
+        lineNumber: 47,
+        columnNumber: 9
+      }, this)
+    ] }, void 0, true, {
+      fileName: "/home/azureuser/merchant-dashboard/src/App.jsx",
+      lineNumber: 45,
+      columnNumber: 7
+    }, this),
+    error && /* @__PURE__ */ jsxDEV("p", { className: "error", children: [
+      "Could not load data: ",
+      error
+    ] }, void 0, true, {
+      fileName: "/home/azureuser/merchant-dashboard/src/App.jsx",
+      lineNumber: 49,
+      columnNumber: 17
+    }, this),
+    /* @__PURE__ */ jsxDEV(SummaryCards, { summary }, void 0, false, {
+      fileName: "/home/azureuser/merchant-dashboard/src/App.jsx",
+      lineNumber: 50,
+      columnNumber: 7
+    }, this),
+    /* @__PURE__ */ jsxDEV("table", { children: [
+      /* @__PURE__ */ jsxDEV("thead", { children: /* @__PURE__ */ jsxDEV("tr", { children: [
+        /* @__PURE__ */ jsxDEV("th", { children: "Reference" }, void 0, false, {
+          fileName: "/home/azureuser/merchant-dashboard/src/App.jsx",
+          lineNumber: 54,
+          columnNumber: 13
+        }, this),
+        /* @__PURE__ */ jsxDEV("th", { children: "Created" }, void 0, false, {
+          fileName: "/home/azureuser/merchant-dashboard/src/App.jsx",
+          lineNumber: 55,
+          columnNumber: 13
+        }, this),
+        /* @__PURE__ */ jsxDEV("th", { children: "Amount" }, void 0, false, {
+          fileName: "/home/azureuser/merchant-dashboard/src/App.jsx",
+          lineNumber: 56,
+          columnNumber: 13
+        }, this),
+        /* @__PURE__ */ jsxDEV("th", { children: "Status" }, void 0, false, {
+          fileName: "/home/azureuser/merchant-dashboard/src/App.jsx",
+          lineNumber: 57,
+          columnNumber: 13
+        }, this)
+      ] }, void 0, true, {
+        fileName: "/home/azureuser/merchant-dashboard/src/App.jsx",
+        lineNumber: 53,
+        columnNumber: 11
+      }, this) }, void 0, false, {
+        fileName: "/home/azureuser/merchant-dashboard/src/App.jsx",
+        lineNumber: 52,
+        columnNumber: 9
+      }, this),
+      /* @__PURE__ */ jsxDEV("tbody", { children: transfers.map(
+        (t) => /* @__PURE__ */ jsxDEV("tr", { children: [
+          /* @__PURE__ */ jsxDEV("td", { children: t.reference }, void 0, false, {
+            fileName: "/home/azureuser/merchant-dashboard/src/App.jsx",
+            lineNumber: 63,
+            columnNumber: 15
+          }, this),
+          /* @__PURE__ */ jsxDEV("td", { children: new Date(t.created_at).toLocaleString("en-GB") }, void 0, false, {
+            fileName: "/home/azureuser/merchant-dashboard/src/App.jsx",
+            lineNumber: 64,
+            columnNumber: 15
+          }, this),
+          /* @__PURE__ */ jsxDEV("td", { children: money(t.amount, t.currency) }, void 0, false, {
+            fileName: "/home/azureuser/merchant-dashboard/src/App.jsx",
+            lineNumber: 65,
+            columnNumber: 15
+          }, this),
+          /* @__PURE__ */ jsxDEV("td", { children: t.status }, void 0, false, {
+            fileName: "/home/azureuser/merchant-dashboard/src/App.jsx",
+            lineNumber: 66,
+            columnNumber: 15
+          }, this)
+        ] }, t.reference, true, {
+          fileName: "/home/azureuser/merchant-dashboard/src/App.jsx",
+          lineNumber: 62,
+          columnNumber: 11
+        }, this)
+      ) }, void 0, false, {
+        fileName: "/home/azureuser/merchant-dashboard/src/App.jsx",
+        lineNumber: 60,
+        columnNumber: 9
+      }, this)
+    ] }, void 0, true, {
+      fileName: "/home/azureuser/merchant-dashboard/src/App.jsx",
+      lineNumber: 51,
+      columnNumber: 7
+    }, this)
+  ] }, void 0, true, {
+    fileName: "/home/azureuser/merchant-dashboard/src/App.jsx",
+    lineNumber: 44,
+    columnNumber: 5
+  }, this);
+}
+_s(App, "urTD8SFiGTzA4d/xiz+2qEvHTCU=");
+_c2 = App;
+export default App;
+var _c, _c2;
+$RefreshReg$(_c, "SummaryCards");
+$RefreshReg$(_c2, "App");
+import * as RefreshRuntime from "/@react-refresh";
+const inWebWorker = typeof WorkerGlobalScope !== "undefined" && self instanceof WorkerGlobalScope;
+if (import.meta.hot && !inWebWorker) {
+  if (!window.$RefreshReg$) {
+    throw new Error(
+      "@vitejs/plugin-react can't detect preamble. Something is wrong."
+    );
+  }
+  RefreshRuntime.__hmr_import(import.meta.url).then((currentExports) => {
+    RefreshRuntime.registerExportsForReactRefresh("/home/azureuser/merchant-dashboard/src/App.jsx", currentExports);
+    import.meta.hot.accept((nextExports) => {
+      if (!nextExports) return;
+      const invalidateMessage = RefreshRuntime.validateRefreshBoundaryAndEnqueueUpdate("/home/azureuser/merchant-dashboard/src/App.jsx", currentExports, nextExports);
+      if (invalidateMessage) import.meta.hot.invalidate(invalidateMessage);
+    });
+  });
+}
+function $RefreshReg$(type, id) {
+  return RefreshRuntime.register(type, "/home/azureuser/merchant-dashboard/src/App.jsx " + id);
+}
+function $RefreshSig$() {
+  return RefreshRuntime.createSignatureFunctionForTransform();
+}
+
+//# sourceMappingURL=data:application/json;base64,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QUNYLHVCQUFDLFFBQUcsc0JBQUo7QUFBQTtBQUFBO0FBQUE7QUFBQSxlQUFVO0FBQUEsUUFDVix1QkFBQyxRQUFHLHNCQUFKO0FBQUE7QUFBQTtBQUFBO0FBQUEsZUFBVTtBQUFBLFdBSlo7QUFBQTtBQUFBO0FBQUE7QUFBQSxhQUtBLEtBTkY7QUFBQTtBQUFBO0FBQUE7QUFBQSxhQU9BO0FBQUEsTUFDQSx1QkFBQyxXQUNFRixvQkFBVVU7QUFBQUEsUUFBSSxDQUFDQyxNQUNkLHVCQUFDLFFBQ0M7QUFBQSxpQ0FBQyxRQUFJQSxZQUFFQyxhQUFQO0FBQUE7QUFBQTtBQUFBO0FBQUEsaUJBQWlCO0FBQUEsVUFDakIsdUJBQUMsUUFBSSxjQUFJQyxLQUFLRixFQUFFRyxVQUFVLEVBQUVDLGVBQWUsT0FBTyxLQUFsRDtBQUFBO0FBQUE7QUFBQTtBQUFBLGlCQUFvRDtBQUFBLFVBQ3BELHVCQUFDLFFBQUkvQixnQkFBTTJCLEVBQUVLLFFBQVFMLEVBQUV6QixRQUFRLEtBQS9CO0FBQUE7QUFBQTtBQUFBO0FBQUEsaUJBQWlDO0FBQUEsVUFDakMsdUJBQUMsUUFBSXlCLFlBQUVNLFVBQVA7QUFBQTtBQUFBO0FBQUE7QUFBQSxpQkFBYztBQUFBLGFBSlBOLEVBQUVDLFdBQVg7QUFBQTtBQUFBO0FBQUE7QUFBQSxlQUtBO0FBQUEsTUFDRCxLQVJIO0FBQUE7QUFBQTtBQUFBO0FBQUEsYUFTQTtBQUFBLFNBbEJGO0FBQUE7QUFBQTtBQUFBO0FBQUEsV0FtQkE7QUFBQSxPQTFCRjtBQUFBO0FBQUE7QUFBQTtBQUFBLFNBMkJBO0FBRUo7QUFBQ2QsR0ExQ1FELEtBQUc7QUFBQSxNQUFIQTtBQTRDVCxlQUFlQTtBQUFHLElBQUFELElBQUFzQjtBQUFBLGFBQUF0QixJQUFBO0FBQUEsYUFBQXNCLEtBQUEiLCJuYW1lcyI6WyJ1c2VFZmZlY3QiLCJ1c2VTdGF0ZSIsImdldFN1bW1hcnkiLCJnZXRUcmFuc2ZlcnMiLCJNRVJDSEFOVF9JRCIsIm1vbmV5IiwibWlub3IiLCJjdXJyZW5jeSIsIkludGwiLCJOdW1iZXJGb3JtYXQiLCJzdHlsZSIsImZvcm1hdCIsIlN1bW1hcnlDYXJkcyIsInN1bW1hcnkiLCJ2b2x1bWVfMzBkIiwiY291bnRfMzBkIiwibmV4dF9wYXlvdXQiLCJfYyIsIkFwcCIsIl9zIiwic2V0U3VtbWFyeSIsInRyYW5zZmVycyIsInNldFRyYW5zZmVycyIsImVycm9yIiwic2V0RXJyb3IiLCJ0aGVuIiwiY2F0Y2giLCJlIiwibWVzc2FnZSIsInIiLCJpdGVtcyIsIm1hcCIsInQiLCJyZWZlcmVuY2UiLCJEYXRlIiwiY3JlYXRlZF9hdCIsInRvTG9jYWxlU3RyaW5nIiwiYW1vdW50Iiwic3RhdHVzIiwiX2MyIl0sImlnbm9yZUxpc3QiOltdLCJzb3VyY2VzIjpbIkFwcC5qc3giXSwic291cmNlc0NvbnRlbnQiOlsiaW1wb3J0IHsgdXNlRWZmZWN0LCB1c2VTdGF0ZSB9IGZyb20gJ3JlYWN0J1xuaW1wb3J0IHsgZ2V0U3VtbWFyeSwgZ2V0VHJhbnNmZXJzIH0gZnJvbSAnLi9hcGkuanMnXG5pbXBvcnQgJy4vQXBwLmNzcydcblxuLy8gVE9ETzogbWVyY2hhbnQgaWQgZnJvbSB0aGUgc2Vzc2lvbiBvbmNlIFNTTyBsYW5kcyAoTUQtNDEpOyBoYXJkY29kZWQgdGVzdCBtZXJjaGFudCBmb3Igbm93XG5jb25zdCBNRVJDSEFOVF9JRCA9ICdNRVItMjA0MTcnXG5cbmNvbnN0IG1vbmV5ID0gKG1pbm9yLCBjdXJyZW5jeSA9ICdHQlAnKSA9PlxuICBuZXcgSW50bC5OdW1iZXJGb3JtYXQoJ2VuLUdCJywgeyBzdHlsZTogJ2N1cnJlbmN5JywgY3VycmVuY3kgfSkuZm9ybWF0KG1pbm9yIC8gMTAwKVxuXG5mdW5jdGlvbiBTdW1tYXJ5Q2FyZHMoeyBzdW1tYXJ5IH0pIHtcbiAgaWYgKCFzdW1tYXJ5KSByZXR1cm4gbnVsbFxuICByZXR1cm4gKFxuICAgIDxkaXYgY2xhc3NOYW1lPVwiY2FyZHNcIj5cbiAgICAgIDxkaXYgY2xhc3NOYW1lPVwiY2FyZFwiPlxuICAgICAgICA8aDM+Vm9sdW1lICgzMCBkYXlzKTwvaDM+XG4gICAgICAgIDxwPnttb25leShzdW1tYXJ5LnZvbHVtZV8zMGQpfTwvcD5cbiAgICAgIDwvZGl2PlxuICAgICAgPGRpdiBjbGFzc05hbWU9XCJjYXJkXCI+XG4gICAgICAgIDxoMz5UcmFuc2ZlcnM8L2gzPlxuICAgICAgICA8cD57c3VtbWFyeS5jb3VudF8zMGR9PC9wPlxuICAgICAgPC9kaXY+XG4gICAgICA8ZGl2IGNsYXNzTmFtZT1cImNhcmRcIj5cbiAgICAgICAgPGgzPk5leHQgcGF5b3V0PC9oMz5cbiAgICAgICAgPHA+e21vbmV5KHN1bW1hcnkubmV4dF9wYXlvdXQpfTwvcD5cbiAgICAgIDwvZGl2PlxuICAgIDwvZGl2PlxuICApXG59XG5cbmZ1bmN0aW9uIEFwcCgpIHtcbiAgY29uc3QgW3N1bW1hcnksIHNldFN1bW1hcnldID0gdXNlU3RhdGUobnVsbClcbiAgY29uc3QgW3RyYW5zZmVycywgc2V0VHJhbnNmZXJzXSA9IHVzZVN0YXRlKFtdKVxuICBjb25zdCBbZXJyb3IsIHNldEVycm9yXSA9IHVzZVN0YXRlKG51bGwpXG5cbiAgdXNlRWZmZWN0KCgpID0+IHtcbiAgICBnZXRTdW1tYXJ5KE1FUkNIQU5UX0lEKS50aGVuKHNldFN1bW1hcnkpLmNhdGNoKChlKSA9PiBzZXRFcnJvcihlLm1lc3NhZ2UpKVxuICAgIGdldFRyYW5zZmVycyhNRVJDSEFOVF9JRClcbiAgICAgIC50aGVuKChyKSA9PiBzZXRUcmFuc2ZlcnMoci5pdGVtcyA/PyBbXSkpXG4gICAgICAuY2F0Y2goKGUpID0+IHNldEVycm9yKGUubWVzc2FnZSkpXG4gIH0sIFtdKVxuXG4gIHJldHVybiAoXG4gICAgPD5cbiAgICAgIDxoZWFkZXI+XG4gICAgICAgIDxoMT5NZXJjaGFudCBkYXNoYm9hcmQ8L2gxPlxuICAgICAgICA8c3BhbiBjbGFzc05hbWU9XCJlbnZcIj5kZXY8L3NwYW4+XG4gICAgICA8L2hlYWRlcj5cbiAgICAgIHtlcnJvciAmJiA8cCBjbGFzc05hbWU9XCJlcnJvclwiPkNvdWxkIG5vdCBsb2FkIGRhdGE6IHtlcnJvcn08L3A+fVxuICAgICAgPFN1bW1hcnlDYXJkcyBzdW1tYXJ5PXtzdW1tYXJ5fSAvPlxuICAgICAgPHRhYmxlPlxuICAgICAgICA8dGhlYWQ+XG4gICAgICAgICAgPHRyPlxuICAgICAgICAgICAgPHRoPlJlZmVyZW5jZTwvdGg+XG4gICAgICAgICAgICA8dGg+Q3JlYXRlZDwvdGg+XG4gICAgICAgICAgICA8dGg+QW1vdW50PC90aD5cbiAgICAgICAgICAgIDx0aD5TdGF0dXM8L3RoPlxuICAgICAgICAgIDwvdHI+XG4gICAgICAgIDwvdGhlYWQ+XG4gICAgICAgIDx0Ym9keT5cbiAgICAgICAgICB7dHJhbnNmZXJzLm1hcCgodCkgPT4gKFxuICAgICAgICAgICAgPHRyIGtleT17dC5yZWZlcmVuY2V9PlxuICAgICAgICAgICAgICA8dGQ+e3QucmVmZXJlbmNlfTwvdGQ+XG4gICAgICAgICAgICAgIDx0ZD57bmV3IERhdGUodC5jcmVhdGVkX2F0KS50b0xvY2FsZVN0cmluZygnZW4tR0InKX08L3RkPlxuICAgICAgICAgICAgICA8dGQ+e21vbmV5KHQuYW1vdW50LCB0LmN1cnJlbmN5KX08L3RkPlxuICAgICAgICAgICAgICA8dGQ+e3Quc3RhdHVzfTwvdGQ+XG4gICAgICAgICAgICA8L3RyPlxuICAgICAgICAgICkpfVxuICAgICAgICA8L3Rib2R5PlxuICAgICAgPC90YWJsZT5cbiAgICA8Lz5cbiAgKVxufVxuXG5leHBvcnQgZGVmYXVsdCBBcHBcbiJdLCJmaWxlIjoiL2hvbWUvYXp1cmV1c2VyL21lcmNoYW50LWRhc2hib2FyZC9zcmMvQXBwLmpzeCJ9

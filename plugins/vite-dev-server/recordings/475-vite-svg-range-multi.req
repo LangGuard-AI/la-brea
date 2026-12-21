@@ -1,0 +1,7 @@
+GET /vite.svg HTTP/1.1
+Host: 127.0.0.1:5173
+User-Agent: Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36
+Accept: */*
+Range: bytes=0-1,5-6
+Connection: close
+

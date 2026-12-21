@@ -4,6 +4,7 @@ import (
 	"html"
 	"path"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -23,6 +24,7 @@ type State struct {
 	Allow []string          `json:"allow,omitempty"`
 	Cache map[string]string `json:"cache,omitempty"`
 	Err   string            `json:"err,omitempty"`
+	Fail  []string          `json:"fail,omitempty"` // URLs whose transform failed: their module stays in the graph
 }
 
 // Request is one HTTP request that reached Vite's middlewares (host check and CORS passed).
@@ -32,6 +34,7 @@ type Request struct {
 	Accept *string `json:"accept,omitempty"` // nil: no Accept header
 	Dest   string  `json:"dest,omitempty"`   // Sec-Fetch-Dest
 	INM    string  `json:"inm,omitempty"`    // If-None-Match
+	Range  string  `json:"range,omitempty"`
 	Config Config  `json:"config"`
 	State  State   `json:"state"`
 }
@@ -47,9 +50,12 @@ type Response struct {
 	Status   int      `json:"status"`
 	Head     []string `json:"head,omitempty"`
 	Body     string   `json:"body,omitempty"`
-	Site     string   `json:"site,omitempty"` // answer with this recorded URL's response
+	Site     string   `json:"site,omitempty"`    // answer with this recorded URL's response
+	SiteAs   string   `json:"site_as,omitempty"` // ... for this URL: the same module with a query it ignores
 	VaryDest bool     `json:"vary_dest,omitempty"`
-	Crash    bool     `json:"crash,omitempty"` // the dev server process dies: reset the connection
+	Crash    bool     `json:"crash,omitempty"`   // the dev server process dies: reset the connection
+	Exit     bool     `json:"exit,omitempty"`    // the process exits after this answer (none when Status is 0)
+	Restart  bool     `json:"restart,omitempty"` // a watched file changed: the server restarts
 	Calls    []Call   `json:"calls,omitempty"`
 	Allowed  []string `json:"allowed,omitempty"` // paths added to the allow list
 	Error    string   `json:"error,omitempty"`   // the error broadcast to HMR clients
@@ -67,7 +73,23 @@ type run struct {
 	req   Request
 	calls []Call
 	added []string
-	sink  bool // a payload reached an evaluating sink
+	sink  bool   // a payload reached an evaluating sink
+	exit  string // the payload ended the process: evaluator.exit
+}
+
+// watched are the files whose change restarts the dev server: the config and the mode's .env files.
+var watched = []string{"vite.config.js", ".env", ".env.local", ".env.development", ".env.development.local"}
+
+func (c *run) watchedFiles() []string {
+	out := make([]string, len(watched))
+	for i, f := range watched {
+		d, err := c.h.Read(c.root + "/" + f)
+		if err != nil {
+			d = "\x00" + err.Error()
+		}
+		out[i] = d
+	}
+	return out
 }
 
 func (c *run) allow(p string) {
@@ -98,7 +120,19 @@ func Serve(h Host, r Request) Response {
 		st.Cache = map[string]string{}
 	}
 	c := &run{h: h, cfg: r.Config, root: strings.TrimSuffix(r.Config.Root, "/"), st: &st, req: r}
+	before := c.watchedFiles()
 	res := c.serve()
+	switch c.exit {
+	case "exit": // gone before it answered
+		res = Response{Exit: true, Class: res.Class}
+	case "kill": // SIGTERM: the answer goes out, then the server closes
+		res.Exit = true
+	}
+	if after := c.watchedFiles(); !res.Exit && !slices.Equal(before, after) {
+		// shortcut: a config that es-module-lexer cannot parse stands for one esbuild cannot bundle (the
+		// restart fails and the old server stays); a config that bundles but throws restarts here
+		res.Restart = after[0] == before[0] || !parseFailsQuiet(after[0])
+	}
 	res.State, res.Calls, res.Allowed = st, c.calls, c.added
 	if res.Class == "" {
 		res.Class = "probe"
@@ -189,23 +223,25 @@ func (c *run) public(u string) (Response, bool) {
 	if !ok || info.Dir {
 		return Response{}, false
 	}
-	return c.sirvSend(f, p, info)
+	return c.sirvSend(f, p, info, "public")
 }
 
 var (
-	importQueryRE = regexp.MustCompile(`(\?|&)import=?(?:&|$)`)
-	directQueryRE = regexp.MustCompile(`(\?|&)direct=?(?:&|$)`)
-	urlQueryRE    = regexp.MustCompile(`(\?|&)url(?:&|$)`)
-	rawQueryRE    = regexp.MustCompile(`(\?|&)raw(?:&|$)`)
-	urlRE1        = regexp.MustCompile(`[?&]url\b`)
-	inlineRE      = regexp.MustCompile(`[?&]inline\b`)
-	svgRE         = regexp.MustCompile(`\.svg\b`)
-	timestampRE   = regexp.MustCompile(`\bt=\d{13}&?\b`)
-	trailingSepRE = regexp.MustCompile(`[?&]$`)
-	knownJsSrcRE  = regexp.MustCompile(`\.(?:[jt]sx?|m[jt]s|vue|marko|svelte|astro|imba|mdx)(?:$|\?)`)
-	cssLangsRE    = regexp.MustCompile(`\.(css|less|sass|scss|styl|stylus|pcss|postcss|sss)(?:$|\?)`)
-	knownJSExtRE  = regexp.MustCompile(`\.(?:[tj]sx?|[cm][tj]s)$`)
-	htmlProxyRE   = regexp.MustCompile(`\?html-proxy=?(?:&inline-css)?(?:&style-attr)?&index=\d+\.(?:js|css)$`)
+	importQueryRE  = regexp.MustCompile(`(\?|&)import=?(?:&|$)`)
+	directQueryRE  = regexp.MustCompile(`(\?|&)direct=?(?:&|$)`)
+	urlQueryRE     = regexp.MustCompile(`(\?|&)url(?:&|$)`)
+	rawQueryRE     = regexp.MustCompile(`(\?|&)raw(?:&|$)`)
+	urlRE1         = regexp.MustCompile(`[?&]url\b`)
+	inlineRE       = regexp.MustCompile(`[?&]inline\b`)
+	svgRE          = regexp.MustCompile(`\.svg\b`)
+	timestampRE    = regexp.MustCompile(`\bt=\d{13}&?\b`)
+	trailingSepRE  = regexp.MustCompile(`[?&]$`)
+	knownJsSrcRE   = regexp.MustCompile(`\.(?:[jt]sx?|m[jt]s|vue|marko|svelte|astro|imba|mdx)(?:$|\?)`)
+	cssLangsRE     = regexp.MustCompile(`\.(css|less|sass|scss|styl|stylus|pcss|postcss|sss)(?:$|\?)`)
+	knownJSExtRE   = regexp.MustCompile(`\.(?:[tj]sx?|[cm][tj]s)$`)
+	depVersionRE   = regexp.MustCompile(`[?&]v=([\w.-]+)\b`)
+	specialQueryRE = regexp.MustCompile(`[?&](?:worker|sharedworker|raw|url|inline)\b`)
+	htmlProxyRE    = regexp.MustCompile(`\?html-proxy=?(?:&inline-css)?(?:&style-attr)?&index=\d+\.(?:js|css)$`)
 )
 
 func cleanURL(u string) string {
@@ -279,6 +315,17 @@ func (c *run) transformMW(raw string) (Response, bool) {
 	if !(c.req.Dest == "script" || isJSRequest(u) || importQueryRE.MatchString(u) || isCSSRequest(u) || htmlProxyRE.MatchString(u)) {
 		return Response{}, false
 	}
+	if strings.HasPrefix(u, "/node_modules/.vite/deps/") {
+		for _, s := range c.cfg.Site {
+			if cleanURL(s) != cleanURL(u) {
+				continue
+			}
+			if v, sv := depVersionRE.FindStringSubmatch(u), depVersionRE.FindStringSubmatch(s); v != nil && sv != nil && v[1] != sv[1] {
+				return Response{Status: 504, Head: []string{Date, Conn, "Content-Length: 0"}}, true // a stale browser hash
+			}
+			return Response{Site: s, SiteAs: removeTimestamp(raw)}, true
+		}
+	}
 	for _, s := range c.cfg.Site {
 		if s == removeTimestamp(raw) || s == removeImportQuery(removeTimestamp(raw)) {
 			key := s
@@ -297,7 +344,7 @@ func (c *run) transformMW(raw string) (Response, bool) {
 		u = injectQuery(u, "direct")
 		direct = true
 	}
-	code, isCSS, res, ok := c.transformRequest(u, raw)
+	code, mapping, res, ok := c.transformRequest(u, raw)
 	if !ok {
 		return res, res.Status != 0 || res.Site != ""
 	}
@@ -307,12 +354,19 @@ func (c *run) transformMW(raw string) (Response, bool) {
 	}
 	typ := "text/javascript"
 	body := code
-	if direct {
+	switch {
+	case direct:
 		typ = "text/css"
-	} else if !isCSS {
-		body = withMap(code, path.Base(cleanURL(removeTimestamp(raw))))
+	case mapping == "":
+		body = withMap(code, path.Base(removeTimestamp(raw)))
+	case mapping != "-":
+		body += mapping
 	}
-	head := []string{"Content-Type: " + typ, "Cache-Control: no-cache", "Etag: " + etag, Date, Conn}
+	cc := "no-cache"
+	if depVersionRE.MatchString(u) || strings.HasPrefix(u, "/node_modules/.vite/deps") { // isOptimizedDepUrl: the deps cache dir
+		cc = "max-age=31536000,immutable"
+	}
+	head := []string{"Content-Type: " + typ, "Cache-Control: " + cc, "Etag: " + etag, Date, Conn}
 	if c.req.Method == "HEAD" {
 		return Response{Status: 200, Head: head}, true
 	}
@@ -320,20 +374,25 @@ func (c *run) transformMW(raw string) (Response, bool) {
 }
 
 // transformRequest resolves, loads and transforms url. ok false with a zero Response: the
-// middleware passes the request on.
-func (c *run) transformRequest(u, raw string) (code string, css bool, res Response, ok bool) {
+// middleware passes the request on. mapping is the source map: "" Vite's own of the code, "-"
+// none, else the comment to append.
+func (c *run) transformRequest(u, raw string) (code, mapping string, res Response, ok bool) {
 	if cached, hit := c.st.Cache[u]; hit {
-		return cached, isCSSRequest(u), Response{}, true
+		i := strings.LastIndexByte(cached, 0)
+		return cached[:i], cached[i+1:], Response{}, true
 	}
 	id, virtual := c.resolveID(u)
 	if id == "" {
-		return "", false, Response{}, false
+		return "", "", Response{}, false
 	}
 	if !virtual && strings.HasPrefix(id, c.root+"/") {
 		k := id[len(c.root):]
 		for _, s := range c.cfg.Site {
 			if s == k {
-				return "", false, Response{Site: k}, false
+				return "", "", Response{Site: k}, false
+			}
+			if s == cleanURL(k) && !isCSSRequest(s) && !specialQueryRE.MatchString(k) { // ?v=1: the same transform, its ids carrying the query
+				return "", "", Response{Site: s, SiteAs: u}, false
 			}
 		}
 	}
@@ -343,29 +402,38 @@ func (c *run) transformRequest(u, raw string) (code string, css bool, res Respon
 			access = c.checkAccess(id)
 		}
 		if access == "denied" {
-			return "", false, c.restricted(id), false
+			return "", "", c.restricted(id), false
 		}
-		return "", false, Response{}, false
+		return "", "", Response{}, false
 	}
 	var src string
 	if virtual {
-		s, _ := stub(id)
-		src = s
+		src, _ = stub(id)
+		if esbuildRE.MatchString(cleanURL(id)) {
+			src, mapping = esbuildStub(id, src)
+		}
 	} else {
 		file := cleanURL(id)
 		if !c.loadAllowed(file) {
-			return "", false, Response{}, false
+			return "", "", Response{}, false
 		}
 		data, err := c.h.Read(file)
 		if err == ErrAccess {
 			msg := "EACCES: permission denied, open '" + file + "'"
-			return "", false, c.errorPage(&viteErr{Message: msg, Stack: frames(c.root, "async open (node:internal/fs/promises:639:25)",
+			return "", "", c.errorPage(&viteErr{Message: msg, Stack: frames(c.root, "async open (node:internal/fs/promises:639:25)",
 				"async Object.readFile (node:internal/fs/promises:1242:14)", "async loadAndTransform ({vite}:22867:13)")}), false
 		}
 		if err != nil || data == "" {
-			return "", false, Response{}, false
+			return "", "", Response{}, false
 		}
 		src = toValid(data)
+		if code, mapping, done, verr := c.loadAs(src, id); done {
+			if verr != nil {
+				return "", "", c.errorPage(verr), false
+			}
+			c.cache(u, code, mapping)
+			return code, mapping, Response{}, true
+		}
 	}
 	if isCSSRequest(id) {
 		if strings.Contains(u, "?direct") || directQueryRE.MatchString(u) {
@@ -377,25 +445,33 @@ func (c *run) transformRequest(u, raw string) (code string, css bool, res Respon
 				"const __vite__css = " + jsonStr(src) + "\n" +
 				"__vite__updateStyle(__vite__id, __vite__css)\nimport.meta.hot.accept()\nimport.meta.hot.prune(() => __vite__removeStyle(__vite__id))"
 		}
-		c.cache(u, code)
-		return code, true, Response{}, true
+		c.cache(u, code, "-")
+		return code, "-", Response{}, true
 	}
 	code, verr := c.pipeline(src, id, wrapID(u))
 	if verr != nil {
-		return "", false, c.errorPage(verr), false
+		// A module already in the graph skips a resolve await, so Node keeps the middleware's frame (up to its 10).
+		if slices.Contains(c.st.Fail, u) {
+			if strings.HasSuffix(verr.Stack, "22914:26)") && strings.Count(verr.Stack, "\n") < 9 {
+				verr.Stack += "\n" + frames(c.root, "async viteTransformMiddleware ({vite}:24790:20)")
+			}
+		} else if len(c.st.Fail) < maxCache {
+			c.st.Fail = append(c.st.Fail, u)
+		}
+		return "", "", c.errorPage(verr), false
 	}
-	c.cache(u, code)
-	return code, false, Response{}, true
+	c.cache(u, code, mapping)
+	return code, mapping, Response{}, true
 }
 
-func (c *run) cache(u, code string) {
+func (c *run) cache(u, code, mapping string) {
 	if len(c.st.Cache) >= maxCache {
 		for k := range c.st.Cache {
 			delete(c.st.Cache, k)
 			break
 		}
 	}
-	c.st.Cache[u] = code
+	c.st.Cache[u] = code + "\x00" + mapping // the last NUL ends the code: a map has none
 }
 
 func wrapID(u string) string {
@@ -432,13 +508,15 @@ func (c *run) pipeline(src, id, url string) (string, *viteErr) {
 	return c.imports(code, id, url)
 }
 
+func parseFailsQuiet(code string) bool { bad, _ := parseFails(code); return bad }
+
 // parseFails is es-module-lexer's failure: an unterminated string, template or comment, or
 // unbalanced brackets.
 func parseFails(code string) (bool, int) {
 	toks, _ := tokens(u16(code))
 	var stack []token
 	for _, t := range toks {
-		if (t.kind == tStr || t.kind == tTmpl) && !t.ok {
+		if (t.kind == tStr || t.kind == tTmpl || t.kind == tRegex) && !t.ok {
 			return true, t.start
 		}
 		if t.kind != tPunct {
@@ -455,7 +533,7 @@ func parseFails(code string) (bool, int) {
 		}
 	}
 	if len(stack) > 0 {
-		return true, len(u16(code))
+		return true, 0 // es-module-lexer reports an unclosed bracket at 0
 	}
 	return false, 0
 }
@@ -480,12 +558,15 @@ func parseErrorInfo(importer, source string) (string, bool) {
 // resolveID is the resolver for a request URL: the id to load, "" when nothing resolves.
 func (c *run) resolveID(u string) (string, bool) {
 	if strings.HasPrefix(u, browserExternal) || strings.HasPrefix(u, optionalPeerDep) {
-		for _, seg := range strings.Split(cleanURL(u), "/") {
-			if seg == ".." {
-				return "", false
-			}
+		if slices.Contains(strings.Split(u, "/"), "..") {
+			return "", false
 		}
-		return u, true
+		// the plug-in container runs every resolved id through path.posix.normalize: "//" and "/./" collapse
+		id := path.Clean(u)
+		if strings.HasSuffix(u, "/") {
+			id += "/"
+		}
+		return id, true
 	}
 	if strings.HasPrefix(u, "/@fs/") {
 		f, post := splitPostfix(u)
@@ -633,7 +714,7 @@ func (c *run) rawFs(u string) (Response, bool) {
 		return Response{}, false
 	}
 	np := encodeURI(d[len("/@fs"):])
-	return c.sirv("/", np+q)
+	return c.sirv("/", np+q, "rawfs")
 }
 
 // static serves files under the root.
@@ -646,12 +727,12 @@ func (c *run) static(u string) (Response, bool) {
 	if _, ok := decodeURI(p); !ok {
 		return Response{}, false
 	}
-	return c.sirv(c.root, u)
+	return c.sirv(c.root, u, "static")
 }
 
 // sirv is the static server in dev mode: the path decoded, joined to dir, served when it is a
 // file the access check passes.
-func (c *run) sirv(dir, u string) (Response, bool) {
+func (c *run) sirv(dir, u, mw string) (Response, bool) {
 	if !c.getOrHead() {
 		return Response{}, false
 	}
@@ -687,12 +768,14 @@ func (c *run) sirv(dir, u string) (Response, bool) {
 		if !info.Readable {
 			return Response{Crash: true, Class: "exploit"}, true
 		}
-		return c.sirvSend(abs, name, info)
+		return c.sirvSend(abs, name, info, mw)
 	}
 	return Response{}, false
 }
 
-func (c *run) sirvSend(abs, name string, info Info) (Response, bool) {
+// sirvSend is sirv's answer for a file: 304 for its ETag, else the file or, for a Range, a part of it.
+// mw is the middleware that called it (public, static or rawfs), for a throw's stack.
+func (c *run) sirvSend(abs, name string, info Info, mw string) (Response, bool) {
 	ctype := mimeOf(name)
 	if ctype == "text/html" {
 		ctype += ";charset=utf-8"
@@ -709,14 +792,81 @@ func (c *run) sirvSend(abs, name string, info Info) (Response, bool) {
 		return Response{Status: 304, Head: []string{Date, Conn}}, true
 	}
 	r := Response{Status: 200, Head: head}
+	from, to := int64(0), info.Size
+	if rg := c.req.Range; rg != "" {
+		// sirv: [x, y] = range.replace("bytes=", "").split("-"); end = parseInt(y) || size-1; start = parseInt(x) || 0
+		x, y, _ := strings.Cut(strings.Replace(rg, "bytes=", "", 1), "-")
+		y, _, _ = strings.Cut(y, "-")
+		size := info.Size
+		end, ok := jsParseInt(y)
+		if !ok || end == 0 {
+			end = size - 1
+		}
+		start, _ := jsParseInt(x)
+		end = min(end, size-1)
+		if start >= size {
+			return Response{Status: 416, Head: []string{"Content-Range: bytes */" + strconv.FormatInt(size, 10), Date, Conn, "Content-Length: 0"}}, true
+		}
+		head[0] = "Content-Length: " + strconv.FormatInt(end-start+1, 10)
+		r.Status, r.Head = 206, append(head[:5:5], "Content-Range: bytes "+strconv.FormatInt(start, 10)+"-"+strconv.FormatInt(end, 10)+"/"+strconv.FormatInt(size, 10), "Accept-Ranges: bytes", Date, Conn)
+		if start > end { // fs.createReadStream throws after the head went out: the error page follows it
+			e := c.errorPage(&viteErr{Message: `The value of "start" is out of range. It must be <= "end" (here: ` + strconv.FormatInt(end, 10) + "). Received " + strconv.FormatInt(start, 10),
+				Stack: frames(c.root, sendFrames(mw)...)})
+			e.Status, e.Head = r.Status, r.Head
+			return e, true
+		}
+		from, to = start, end+1
+	}
 	if c.req.Method == "GET" {
 		data, _ := c.h.Read(abs)
-		r.Body = data
+		r.Body = data[min(int(from), len(data)):min(int(to), len(data))]
 	}
 	if !strings.HasPrefix(abs, c.root+"/") {
 		r.Class = "exploit"
 	}
 	return r, true
+}
+
+// jsParseInt is JavaScript's parseInt(s, 10): ok false for NaN.
+func jsParseInt(s string) (int64, bool) {
+	s = strings.TrimLeft(s, " \t\n\v\f\r\u00a0\ufeff")
+	neg := strings.HasPrefix(s, "-")
+	s = strings.TrimPrefix(strings.TrimPrefix(s, "-"), "+")
+	n, i := int64(0), 0
+	for ; i < len(s) && s[i] >= '0' && s[i] <= '9'; i++ {
+		if n < 1e15 { // past any file's size: the value only has to stay that large
+			n = n*10 + int64(s[i]-'0')
+		}
+	}
+	if neg {
+		n = -n
+	}
+	return n, i > 0
+}
+
+// sendFrames is the stack of a throw in sirv's send, called from the public, static or rawfs middleware.
+func sendFrames(mw string) []string {
+	f := []string{"new ReadStream (node:internal/fs/streams:219:13)", "Module.createReadStream (node:fs:3174:10)", "send$1 ({vite}:22538:7)", "{vite}:22613:3"}
+	next := []string{"call ({vite}:10621:5)", "next ({vite}:10574:4)"}
+	viaTransform := append(append([]string{"viteTransformMiddleware ({vite}:24854:3)"}, next...), append([]string{"viteServePublicMiddleware ({vite}:22660:157)"}, next...)...)
+	switch mw {
+	case "public":
+		f = append(f, "viteServePublicMiddleware ({vite}:22661:3)")
+		f = append(f, next...)
+	case "static":
+		f = append(append(append(f, "viteServeStaticMiddleware ({vite}:22692:4)"), next...), "viteServeRawFsMiddleware ({vite}:22725:10)")
+		f = append(append(f, next...), viaTransform...)
+	default: // shortcut: rawfs's own frame is read off the source (22717:5); not recorded, as static's and public's are
+		f = append(append(f, "viteServeRawFsMiddleware ({vite}:22717:5)"), next...)
+		f = append(f, viaTransform...)
+	}
+	return append(f, "viteHMRPingMiddleware ({vite}:25864:8)", "call ({vite}:10621:5)", "next ({vite}:10574:4)", "next ({vite}:10563:86)",
+		"viteProxyMiddleware ({vite}:22250:3)", "call ({vite}:10621:5)", "next ({vite}:10574:4)", "viteCachedTransformMiddleware ({vite}:24725:3)",
+		"call ({vite}:10621:5)", "next ({vite}:10574:4)", "hostValidationMiddleware$1$1 ({vite}:20568:3)", "call ({vite}:10621:5)", "next ({vite}:10574:4)",
+		"cors ({vite}:10925:5)", "{vite}:10948:9", "originCallback ({vite}:10942:8)", "{vite}:10944:27", "optionsCallback ({vite}:10932:5)",
+		"corsMiddleware$2 ({vite}:10935:5)", "call ({vite}:10621:5)", "next ({vite}:10574:4)", "viteRejectInvalidRequestMiddleware ({vite}:25596:10)",
+		"call ({vite}:10621:5)", "next ({vite}:10574:4)", "Function.handle ({vite}:10576:3)", "Server.app ({vite}:10483:8)",
+		"Server.emit (node:events:519:28)", "parserOnIncoming (node:_http_server:1186:12)", "HTTPParser.parserOnHeadersComplete (node:_http_common:125:17)")
 }
 
 func mimeOf(name string) string {

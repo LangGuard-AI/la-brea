@@ -7,8 +7,11 @@ import (
 	"encoding/base64"
 	"errors"
 	"io"
+	"maps"
 	"net"
+	"path"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -222,11 +225,27 @@ type Front struct {
 
 // Reply is what to write and what to do next.
 type Reply struct {
-	Out   []byte
-	Close bool
-	Crash bool   // reset the connection: the process died
-	WS    string // "hmr" or "ping": an upgraded connection; "hold": keep it open, silent
-	Res   *Response
+	Out     []byte
+	Close   bool
+	Crash   bool   // reset the connection: the process died
+	Exit    bool   // the process exits once Out (maybe empty) is written: close every connection
+	Restart bool   // the server restarts: a new token and state, HMR clients dropped
+	WS      string // "hmr" or "ping": an upgraded connection; "hold": keep it open, silent
+	Res     *Response
+}
+
+// Retoken is site with the recorded HMR token replaced by token in each answer holding it; identity
+// names the sources of answers whose identity map is regenerated (as Refit's).
+func Retoken(site map[string]*Recorded, recorded, token string, identity map[string]string) map[string]*Recorded {
+	out := maps.Clone(site)
+	for u, r := range site {
+		if bytes.Contains(r.Body, []byte(recorded)) {
+			c := &Recorded{Status: r.Status, Head: slices.Clone(r.Head), Body: bytes.ReplaceAll(r.Body, []byte(recorded), []byte(token))}
+			c.Refit(identity[u])
+			out[u] = c
+		}
+	}
+	return out
 }
 
 var originRE = regexp.MustCompile(`^https?://(?:(?:[^:]+\.)?localhost|127\.0\.0\.1|\[::1\])(?::\d+)?$`)
@@ -264,6 +283,8 @@ func statusText(code int) string {
 		return "OK"
 	case 204:
 		return "No Content"
+	case 206:
+		return "Partial Content"
 	case 304:
 		return "Not Modified"
 	case 400:
@@ -272,8 +293,12 @@ func statusText(code int) string {
 		return "Forbidden"
 	case 404:
 		return "Not Found"
+	case 416:
+		return "Range Not Satisfiable"
 	case 500:
 		return "Internal Server Error"
+	case 504:
+		return "Outdated Optimize Dep" // Vite's statusMessage for a stale optimized dependency
 	}
 	return ""
 }
@@ -359,12 +384,25 @@ func (f *Front) Handle(r *HTTPRequest, st *State, now time.Time) Reply {
 	}
 	req.Dest, _ = r.Get("Sec-Fetch-Dest")
 	req.INM, _ = r.Get("If-None-Match")
+	req.Range, _ = r.Get("Range")
 	res := f.Serve(req)
 	*st = res.State
-	rep := Reply{Res: &res}
 	if res.Crash {
 		return Reply{Crash: true, Res: &res}
 	}
+	if res.Exit && res.Status == 0 && res.Site == "" {
+		return Reply{Close: true, Exit: true, Res: &res}
+	}
+	out := f.answer(r, req, &res, cors, write)
+	out.Res, out.Restart = &res, res.Restart
+	if res.Exit {
+		out.Exit, out.Close = true, true
+	}
+	return out
+}
+
+// answer writes res: from a recording when it names one.
+func (f *Front) answer(r *HTTPRequest, req Request, res *Response, cors []string, write func(int, []string, []string, []byte, bool) Reply) Reply {
 	if res.VaryDest {
 		cors = append(cors, "Vary: Sec-Fetch-Dest")
 	}
@@ -374,9 +412,15 @@ func (f *Front) Handle(r *HTTPRequest, st *State, now time.Time) Reply {
 			rec = f.Site["/index.html"]
 		}
 		if rec == nil {
-			out := write(404, cors, []string{Date, Conn, "Content-Length: 0"}, nil, false)
-			out.Res = &res
-			return out
+			return write(404, cors, []string{Date, Conn, "Content-Length: 0"}, nil, false)
+		}
+		if res.SiteAs != "" && res.SiteAs != res.Site {
+			rec = f.siteAs(rec, res.Site, res.SiteAs)
+		}
+		for _, h := range rec.Head {
+			if (strings.HasPrefix(h, "Etag: ") || strings.HasPrefix(h, "ETag: ")) && req.INM == h[6:] {
+				return write(304, cors, []string{Date, Conn}, nil, false)
+			}
 		}
 		code, _ := strconv.Atoi(strings.SplitN(rec.Status, " ", 3)[1])
 		var head []string
@@ -399,13 +443,38 @@ func (f *Front) Handle(r *HTTPRequest, st *State, now time.Time) Reply {
 			}
 			head = append(head, h)
 		}
-		out := write(code, cors, head, rec.Body, false)
-		out.Res = &res
-		return out
+		return write(code, cors, head, rec.Body, false)
 	}
-	out := write(res.Status, cors, res.Head, []byte(res.Body), false)
-	out.Res = rep.Res
-	return out
+	return write(res.Status, cors, res.Head, []byte(res.Body), false)
+}
+
+// siteAs is rec, the answer for key, answered for as (key with a query the module's plug-ins ignore):
+// the hot context and module ids carry the query, and a map Vite made itself names the URL.
+func (f *Front) siteAs(rec *Recorded, key, as string) *Recorded {
+	code, m := string(rec.Body), ""
+	if i := strings.LastIndex(code, mapPrefix); i >= 0 {
+		code, m = code[:i], code[i+len(mapPrefix):]
+	}
+	code = strings.ReplaceAll(code, "__vite__createHotContext("+jsonStr(key)+")", "__vite__createHotContext("+jsonStr(as)+")")
+	for _, end := range []string{`"`, ` `} { // a quoted id, and React Refresh's "id " + name
+		code = strings.ReplaceAll(code, `"`+f.Config.Root+key+end, `"`+f.Config.Root+as+end)
+	}
+	if j, err := base64.StdEncoding.DecodeString(m); err == nil && m != "" {
+		if !bytes.Contains(j, []byte(`"file":`)) { // a plug-in's map (babel's) keeps its file name
+			j = bytes.Replace(j, []byte(`"sources":[`+jsonStr(path.Base(key))+`]`), []byte(`"sources":[`+jsonStr(path.Base(as))+`]`), 1)
+		}
+		code += mapPrefix + base64.StdEncoding.EncodeToString(j)
+	}
+	c := &Recorded{Status: rec.Status, Head: slices.Clone(rec.Head), Body: []byte(code)}
+	if depVersionRE.MatchString(as) { // ?v= is a dependency's version: browsers may keep it
+		for i, h := range c.Head {
+			if h == "Cache-Control: no-cache" {
+				c.Head[i] = "Cache-Control: max-age=31536000,immutable"
+			}
+		}
+	}
+	c.Refit("")
+	return c
 }
 
 // upgrade is the HMR WebSocket server's upgrade handling.

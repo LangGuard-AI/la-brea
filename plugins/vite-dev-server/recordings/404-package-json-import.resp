@@ -1,0 +1,24 @@
+HTTP/1.1 200 OK
+Vary: Origin
+Content-Type: text/javascript
+Cache-Control: no-cache
+Etag: W/"299-d58r/WFV3j5ymbSVTT+K8No/+VM"
+Date: Mon, 21 Dec 2026 12:26:25 GMT
+Connection: close
+Content-Length: 665
+
+export const name = "merchant-dashboard";
+export const version = "0.0.0";
+export const type = "module";
+export const scripts = {"dev":"vite","build":"vite build","lint":"eslint .","preview":"vite preview"};
+export const dependencies = {"react":"^19.1.1","react-dom":"^19.1.1"};
+export const devDependencies = {"@eslint/js":"^9.36.0","@types/react":"^19.1.13","@types/react-dom":"^19.1.9","@vitejs/plugin-react":"^5.0.3","eslint":"^9.36.0","eslint-plugin-react-hooks":"^5.2.0","eslint-plugin-react-refresh":"^0.4.20","globals":"^16.4.0","vite":"7.3.7"};
+export default {
+  name,
+  "private": true,
+  version,
+  type,
+  scripts,
+  dependencies,
+  devDependencies,
+};

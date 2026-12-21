@@ -2,10 +2,13 @@ package core
 
 import (
 	"bufio"
+	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -51,9 +54,9 @@ func personaWith(t testing.TB, names ...string) (persona, plugins string) {
 	return persona, plugins
 }
 
-// The Vite plug-in ships gated; its tests have to pass when an operator enables it.
+// The Vite plug-in's tests pass in the shipped persona.
 func TestVitePluginWhenEnabled(t *testing.T) {
-	s := loadWith(t, "vite-dev-server")
+	s := load(t)
 	if r := s.SelfTest(); len(r) > 0 {
 		t.Fatal(r)
 	}
@@ -77,7 +80,7 @@ func TestVitePluginWhenEnabled(t *testing.T) {
 
 // A real connection: keep-alive, a crash resets the connection and the server stays down.
 func TestViteListener(t *testing.T) {
-	s := loadWith(t, "vite-dev-server")
+	s := load(t)
 	s.NoDelay = true
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
@@ -132,7 +135,7 @@ func TestViteListener(t *testing.T) {
 
 // After the downtime the developer starts it again: a new token, nothing allowed.
 func TestViteRestart(t *testing.T) {
-	s := loadWith(t, "vite-dev-server")
+	s := load(t)
 	v := s.service("vite").module("vite").Respond.Vite
 	vs := v.state(&Adversary{ID: "x"})
 	tok := vs.token
@@ -143,5 +146,88 @@ func TestViteRestart(t *testing.T) {
 	defer c2.Close()
 	if v.isDown(c1, vs) || vs.token == tok || len(vs.st.Allow) > 0 || !strings.Contains(string(vs.site["/@vite/client"].Body), `"`+vs.token+`"`) {
 		t.Fatalf("not restarted: %q %q %v", tok, vs.token, vs.st.Allow)
+	}
+}
+
+// HMR clients: an error is pushed to them; a write to .env restarts the server (they are dropped,
+// the token changes); process.exit takes it down.
+func TestViteHMR(t *testing.T) {
+	s := load(t)
+	s.NoDelay = true
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	go s.ServePlugin("vite", ln)
+	enc := strings.NewReplacer("{", "%7B", "}", "%7D", `"`, "%22", "`", "%60", " ", "%20", `\`, "%5C")
+	send := func(raw string) (net.Conn, *bufio.Reader) {
+		c, err := net.Dial("tcp", ln.Addr().String())
+		if err != nil {
+			t.Fatal(err)
+		}
+		c.SetDeadline(time.Now().Add(30 * time.Second))
+		c.Write([]byte(raw))
+		return c, bufio.NewReader(c)
+	}
+	get := func(p string) string {
+		c, br := send("GET " + enc.Replace(p) + " HTTP/1.1\r\nHost: 127.0.0.1:5173\r\nAccept: */*\r\nSec-Fetch-Dest: script\r\nConnection: close\r\n\r\n")
+		defer c.Close()
+		res, err := http.ReadResponse(br, nil)
+		if err != nil {
+			return ""
+		}
+		defer res.Body.Close()
+		b, _ := io.ReadAll(res.Body)
+		return res.Status + "\n" + string(b)
+	}
+	token := func() string {
+		m := regexp.MustCompile(`wsToken = "([^"]+)"`).FindStringSubmatch(get("/@vite/client"))
+		if m == nil {
+			t.Fatal("no token in /@vite/client")
+		}
+		return m[1]
+	}
+	hmr := func(tok string) (net.Conn, *bufio.Reader) {
+		c, br := send("GET /?token=" + tok + " HTTP/1.1\r\nHost: 127.0.0.1:5173\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n" +
+			"Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Protocol: vite-hmr\r\n\r\n")
+		if l, _ := br.ReadString('\n'); !strings.Contains(l, " 101 ") {
+			t.Fatalf("no upgrade: %q", l)
+		}
+		for l, _ := br.ReadString('\n'); l != "\r\n"; l, _ = br.ReadString('\n') {
+		}
+		return c, br
+	}
+	ext := "/@id/__vite-browser-external:x${import.meta.glob(\"/src/*.js\",{query:%s})}"
+	tok := token()
+	c, br := hmr(tok)
+	defer c.Close()
+	if st := get(fmt.Sprintf(ext, "5")); !strings.HasPrefix(st, "500 ") {
+		t.Fatalf("the glob did not fail: %.200s", st)
+	}
+	c.SetReadDeadline(time.Now().Add(5 * time.Second))
+	buf := make([]byte, 64<<10)
+	n, _ := io.ReadAtLeast(br, buf, 1)
+	for n < len(buf) && !strings.Contains(string(buf[:n]), "got number") {
+		m, err := br.Read(buf[n:])
+		if err != nil {
+			break
+		}
+		n += m
+	}
+	if !strings.Contains(string(buf[:n]), `{"type":"error","err":{"message":"Expected glob option \"query\" to be of type object or string, but got number"`) {
+		t.Fatalf("no error pushed: %q", buf[:n])
+	}
+	write := "Function`return process.getBuiltinModule(\"fs\").appendFileSync(\"/home/azureuser/merchant-dashboard/.env\",\"%23 x\\\\n\")```"
+	get(fmt.Sprintf(ext, write))
+	if _, err := io.ReadAll(br); err != nil {
+		t.Fatalf("the restart did not drop the HMR client: %v", err)
+	}
+	if token() == tok {
+		t.Fatal("the restart kept the token")
+	}
+	get(fmt.Sprintf(ext, "Function`return process.exit()```"))
+	if st := get("/"); st != "" {
+		t.Fatalf("exited, but answered %.100s", st)
 	}
 }

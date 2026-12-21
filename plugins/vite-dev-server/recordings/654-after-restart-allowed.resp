@@ -1,0 +1,20 @@
+HTTP/1.1 403 Forbidden
+Vary: Origin
+Date: Mon, 21 Dec 2026 12:34:31 GMT
+Connection: close
+Transfer-Encoding: chunked
+
+191
+
+    <body>
+      <h1>403 Restricted</h1>
+      <p>The request id &quot;/etc/hostname?raw&quot; is outside of Vite serving allow list.<br/><br/>- /home/azureuser/merchant-dashboard<br/><br/>Refer to docs https://vite.dev/config/server-options.html#server-fs-allow for configurations and more details.</p>
+      <style>
+        body {
+          padding: 1em 2em;
+        }
+      </style>
+    </body>
+  
+0
+

@@ -232,7 +232,7 @@ func (c *run) workerType(code, clean []uint16, from int, id string) (string, *vi
 	}
 	ev := &evaluator{h: c.h, sink: "worker"}
 	v, err := ev.evalOptions(raw)
-	c.calls = append(c.calls, ev.calls...)
+	c.calls, c.exit = append(c.calls, ev.calls...), max(c.exit, ev.exit)
 	src := str16(code)
 	fail := func(msg string) *viteErr {
 		e := &viteErr{Message: msg, Stack: workerStack(c.root)}
@@ -369,7 +369,8 @@ func (c *run) glob(code, id string) (string, *viteErr) {
 	cl := stripped(cu)
 	clean := str16(cl)
 	bi := u16Index(clean)
-	virtual := !strings.Contains(id, "/")
+	sid := strings.ReplaceAll(id, "\\", "/") // transformGlobImport slash()es the id: a payload's "\\n" adds path segments
+	virtual := !strings.Contains(sid, "/")
 	var ms []*globMatch
 	for i, m := range globRE.FindAllStringIndex(clean, 64) {
 		start, open := bi[m[0]], bi[m[1]]
@@ -391,7 +392,7 @@ func (c *run) glob(code, id string) (string, *viteErr) {
 	}
 	dir := ""
 	if !virtual {
-		dir = path.Dir(id)
+		dir = path.Dir(sid)
 	}
 	var edits []edit
 	var statics []string
@@ -402,7 +403,7 @@ func (c *run) glob(code, id string) (string, *viteErr) {
 			if !strings.HasPrefix(g, ".") && !strings.HasPrefix(g, "!") {
 				relative = false
 			}
-			a, ok := c.absGlob(g, id, gm.opts.base)
+			a, ok := c.absGlob(g, sid, gm.opts.base)
 			if !ok {
 				return "", pluginErr(`Invalid glob: "`+g+`" (resolved: "`+g+`"). It must start with '/' or './'`, frames(c.root, append([]string{"toAbsoluteGlob ({vite}:28546:8)", "async Promise.all (index 0)", "async {vite}:28388:27", "async Promise.all (index " + strconv.Itoa(index) + ")"}, tail...)...), "vite:import-glob", id, code, gm.start)
 			}
@@ -411,7 +412,7 @@ func (c *run) glob(code, id string) (string, *viteErr) {
 		files := globFiles(c.h, abs, gm.opts.exhaustive)
 		var props []string
 		for i, f := range files {
-			if f == id {
+			if f == sid {
 				continue
 			}
 			var filePath, importPath string
@@ -746,7 +747,7 @@ func (c *run) globOptions(raw string, at, index int) (globOpts, *viteErr) {
 	}
 	ev := &evaluator{h: c.h, sink: "glob"}
 	v, err := ev.evalOptions(raw)
-	c.calls = append(c.calls, ev.calls...)
+	c.calls, c.exit = append(c.calls, ev.calls...), max(c.exit, ev.exit)
 	if err != nil {
 		return o, fail("28298:9", "Vite is unable to parse the glob options as the value is not static")
 	}
@@ -925,12 +926,24 @@ func (c *run) imports(code, id, url string) (string, *viteErr) {
 	var edits []edit
 	var first *viteErr
 	toks, _ := tokens(cu)
-	hot := false
-	for i := 0; i+4 < len(toks); i++ {
-		if toks[i].text == "import" && toks[i+1].text == "." && toks[i+2].text == "meta" && toks[i+3].text == "." && toks[i+4].text == "hot" {
-			hot = true
+	hot, env, inject := false, false, false
+	eachToken(toks, func(ts []token, i int) {
+		if ts[i].kind != tIdent || ts[i].text != "import" || i+1 >= len(ts) || i > 0 && (ts[i-1].text == "." || ts[i-1].text == "?.") {
+			return
 		}
-	}
+		if i+2 < len(ts) && ts[i+1].text == "." && ts[i+2].text == "meta" {
+			switch str16(cu[ts[i+2].end:min(ts[i+2].end+4, len(cu))]) { // es-module-lexer's import.meta, then Vite reads 4 characters
+			case ".hot":
+				hot = true
+			case ".env":
+				env = true
+			}
+			return
+		}
+		if e, ok := dynamicImport(cu, ts, i); ok {
+			edits, inject = append(edits, e), true
+		}
+	})
 	importer := relPath(c.root, resolvePath(c.root, id))
 	if !strings.Contains(id, "/") {
 		importer = id
@@ -964,10 +977,104 @@ func (c *run) imports(code, id, url string) (string, *viteErr) {
 		return "", first
 	}
 	out := str16(applyEdits(cu, edits))
+	if env {
+		out = c.importMetaEnv() + out
+	}
 	if hot {
 		out = `import { createHotContext as __vite__createHotContext } from "/@vite/client";import.meta.hot = __vite__createHotContext(` + jsonStr(url) + `);` + out
 	}
+	if inject {
+		out = `import { injectQuery as __vite__injectQuery } from "/@vite/client";` + out
+	}
 	return out, nil
+}
+
+var urlIsStringRE = regexp.MustCompile("^(?:'.*'|\".*\"|`.*`)$")
+
+// dynamicImport is import analysis's rewrite of import(expression) when the argument is not a
+// literal es-module-lexer reads: Vite adds ?import at run time unless the URL is a script.
+func dynamicImport(cu []uint16, ts []token, i int) (edit, bool) {
+	if i+2 >= len(ts) || ts[i+1].kind != tPunct || ts[i+1].text != "(" {
+		return edit{}, false
+	}
+	a := ts[i+2]
+	if a.kind == tPunct && a.text == ")" || (a.kind == tStr && a.ok || a.kind == tTmpl && a.ok && len(a.tmpl.exprs) == 0) &&
+		i+3 < len(ts) && ts[i+3].kind == tPunct && (ts[i+3].text == ")" || ts[i+3].text == ",") {
+		return edit{}, false // none, or a literal: dynImports has it
+	}
+	end, d := a.end, 0
+	for k := i + 2; k < len(ts); k++ {
+		t := ts[k]
+		if t.kind == tPunct {
+			switch t.text {
+			case "(", "[", "{":
+				d++
+			case ")", "]", "}":
+				d--
+			}
+			if d < 0 || d == 0 && t.text == "," {
+				break
+			}
+		}
+		end = t.end
+	}
+	raw := str16(cu[a.start:end])
+	if urlIsStringRE.MatchString(raw) && !isExplicitImportRequired(raw[1:len(raw)-1]) {
+		return edit{}, false
+	}
+	return edit{a.start, end, "__vite__injectQuery(" + raw + ", 'import')"}, true
+}
+
+func isExplicitImportRequired(u string) bool { return !isJSRequest(u) && !isCSSRequest(u) }
+
+// importMetaEnv is the import.meta.env Vite defines in development: its own keys and the VITE_
+// variables of the process and the mode's .env files, keys sorted.
+func (c *run) importMetaEnv() string {
+	env := map[string]string{"BASE_URL": `"/"`, "DEV": "true", "MODE": `"development"`, "PROD": "false", "SSR": "false"}
+	for _, f := range []string{".env", ".env.local", ".env.development", ".env.development.local"} { // later wins
+		if data, err := c.h.Read(c.root + "/" + f); err == nil {
+			for k, v := range dotenv(data) {
+				if strings.HasPrefix(k, "VITE_") {
+					env[k] = jsonStr(v)
+				}
+			}
+		}
+	}
+	for k, v := range c.h.Env() {
+		if strings.HasPrefix(k, "VITE_") {
+			env[k] = jsonStr(v)
+		}
+	}
+	keys := make([]string, 0, len(env))
+	for k := range env {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	var p []string
+	for _, k := range keys {
+		p = append(p, jsonStr(k)+": "+env[k])
+	}
+	return "import.meta.env = {" + strings.Join(p, ", ") + "};"
+}
+
+var dotenvRE = regexp.MustCompile("(?m)^\\s*(?:export\\s+)?([\\w.-]+)(?:\\s*=\\s*?|:\\s+?)(\\s*'(?:\\\\'|[^'])*'|\\s*\"(?:\\\\\"|[^\"])*\"|\\s*`(?:\\\\`|[^`])*`|[^#\\r\\n]+)?\\s*(?:#.*)?$")
+
+// dotenv is the dotenv package's parse.
+// shortcut: no dotenv-expand (${VAR} stays as written); expand it if a persona's .env uses it.
+func dotenv(src string) map[string]string {
+	out := map[string]string{}
+	for _, m := range dotenvRE.FindAllStringSubmatch(strings.ReplaceAll(src, "\r\n", "\n"), -1) {
+		v := strings.TrimSpace(m[2])
+		q := byte(0)
+		if len(v) >= 2 && (v[0] == '\'' || v[0] == '"' || v[0] == '`') && v[len(v)-1] == v[0] {
+			q, v = v[0], v[1:len(v)-1]
+		}
+		if q == '"' {
+			v = strings.NewReplacer(`\n`, "\n", `\r`, "\r").Replace(v)
+		}
+		out[m[1]] = v
+	}
+	return out
 }
 
 func isExternal(s string) bool {
@@ -984,8 +1091,8 @@ func (c *run) normalizeURL(spec, importer string) (u, resolved string, interop, 
 	switch {
 	case strings.HasPrefix(spec, "/") || strings.HasPrefix(spec, "./") || strings.HasPrefix(spec, "../") || spec == "." || spec == "..":
 		f, found := c.resolveFile(file, importer)
-		if !found {
-			return "", "", false, false, false
+		if !found { // a relative miss fails in tryFsResolve before any await; "/" goes on to the async resolvers
+			return "", "", false, spec[0] != '/', false
 		}
 		resolved = f + post
 	default:
@@ -1015,8 +1122,10 @@ func (c *run) normalizeURL(spec, importer string) (u, resolved string, interop, 
 // files only; it answers the real path, as tryFsResolve does.
 func (c *run) resolveFile(file, importer string) (string, bool) {
 	try := func(p string) (string, bool) {
-		if info, ok := c.h.Stat(p); ok && !info.Dir {
-			return c.h.Realpath(p), true
+		for _, ext := range []string{"", ".mjs", ".js", ".mts", ".ts", ".jsx", ".tsx", ".json"} { // resolve.extensions
+			if info, ok := c.h.Stat(p + ext); ok && !info.Dir {
+				return c.h.Realpath(p + ext), true
+			}
 		}
 		return "", false
 	}

@@ -1,0 +1,15 @@
+HTTP/1.1 200 OK
+Vary: Origin
+Content-Type: text/javascript
+Cache-Control: max-age=31536000,immutable
+Etag: W/"79-GkjPiNlJKXY11RPaaEC01w+La+c"
+Date: Mon, 21 Dec 2026 12:34:28 GMT
+Connection: close
+Content-Length: 716
+
+import {
+  require_react
+} from "/node_modules/.vite/deps/chunk-SU6MV2YM.js?v=16b2928e";
+export default require_react();
+
+//# sourceMappingURL=data:application/json;base64,eyJ2ZXJzaW9uIjozLCJzb3VyY2VzIjpbInJlYWN0LmpzP2ltcG9ydCJdLCJzb3VyY2VzQ29udGVudCI6WyJpbXBvcnQge1xuICByZXF1aXJlX3JlYWN0XG59IGZyb20gXCIvbm9kZV9tb2R1bGVzLy52aXRlL2RlcHMvY2h1bmstU1U2TVYyWU0uanM/dj0xNmIyOTI4ZVwiO1xuZXhwb3J0IGRlZmF1bHQgcmVxdWlyZV9yZWFjdCgpO1xuIl0sIm5hbWVzIjpbXSwibWFwcGluZ3MiOiJBQUFBLE1BQU0sQ0FBQztBQUNQLENBQUMsQ0FBQztBQUNGLENBQUMsQ0FBQyxJQUFJLENBQUMsQ0FBQyxDQUFDLFlBQVksQ0FBQyxDQUFDLElBQUksQ0FBQyxJQUFJLENBQUMsS0FBSyxDQUFDLFFBQVEsQ0FBQyxFQUFFLENBQUMsQ0FBQyxDQUFDLFFBQVEsQ0FBQztBQUM5RCxNQUFNLENBQUMsT0FBTyxDQUFDLGFBQWEsQ0FBQyxDQUFDOyJ9

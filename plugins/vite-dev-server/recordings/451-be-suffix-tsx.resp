@@ -1,0 +1,16 @@
+HTTP/1.1 200 OK
+Vary: Origin
+Content-Type: text/javascript
+Cache-Control: no-cache
+Etag: W/"14d-gPaWwVVaamkeUP/DCoMmCoVm0sg"
+Date: Mon, 21 Dec 2026 12:26:26 GMT
+Connection: close
+Content-Length: 1308
+
+export default new Proxy({}, {
+  get(_, key) {
+    throw new Error(`Module "labrea-marker-7q3.tsx" has been externalized for browser compatibility. Cannot access "labrea-marker-7q3.tsx.${key}" in client code.  See https://vite.dev/guide/troubleshooting.html#module-externalized-for-browser-compatibility for more details.`);
+  }
+});
+
+//# sourceMappingURL=data:application/json;base64,eyJ2ZXJzaW9uIjozLCJtYXBwaW5ncyI6IkFBQUUsZUFBZSxJQUFJQSxNQUFNLENBQUMsR0FBRztBQUFBLEVBQzNCQyxJQUFJQyxHQUFHQyxLQUFLO0FBQ1YsVUFBTSxJQUFJQyxNQUFNLHdIQUF3SEQsR0FBRyxvSUFBb0k7QUFBQSxFQUNqUjtBQUNGLENBQUMiLCJuYW1lcyI6WyJQcm94eSIsImdldCIsIl8iLCJrZXkiLCJFcnJvciJdLCJpZ25vcmVMaXN0IjpbXSwic291cmNlcyI6WyJfX3ZpdGUtYnJvd3Nlci1leHRlcm5hbDpsYWJyZWEtbWFya2VyLTdxMy50c3giXSwic291cmNlc0NvbnRlbnQiOlsiICBleHBvcnQgZGVmYXVsdCBuZXcgUHJveHkoe30sIHtcbiAgICBnZXQoXywga2V5KSB7XG4gICAgICB0aHJvdyBuZXcgRXJyb3IoYE1vZHVsZSBcImxhYnJlYS1tYXJrZXItN3EzLnRzeFwiIGhhcyBiZWVuIGV4dGVybmFsaXplZCBmb3IgYnJvd3NlciBjb21wYXRpYmlsaXR5LiBDYW5ub3QgYWNjZXNzIFwibGFicmVhLW1hcmtlci03cTMudHN4LiR7a2V5fVwiIGluIGNsaWVudCBjb2RlLiAgU2VlIGh0dHBzOi8vdml0ZS5kZXYvZ3VpZGUvdHJvdWJsZXNob290aW5nLmh0bWwjbW9kdWxlLWV4dGVybmFsaXplZC1mb3ItYnJvd3Nlci1jb21wYXRpYmlsaXR5IGZvciBtb3JlIGRldGFpbHMuYClcbiAgICB9XG4gIH0pIl0sImZpbGUiOiJfX3ZpdGUtYnJvd3Nlci1leHRlcm5hbDpsYWJyZWEtbWFya2VyLTdxMy50c3gifQ==

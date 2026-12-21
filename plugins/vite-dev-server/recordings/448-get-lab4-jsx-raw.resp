@@ -1,0 +1,12 @@
+HTTP/1.1 200 OK
+Vary: Origin
+Content-Type: text/javascript
+Cache-Control: no-cache
+Etag: W/"66-IinNzsjiLfyZTk/NhI1LmFfu6o4"
+Date: Mon, 21 Dec 2026 12:26:26 GMT
+Connection: close
+Content-Length: 521
+
+export default 'export default function Lab4() {\n  return <p className="x">labrea-jsx-7q3</p>\n}\n';
+
+//# sourceMappingURL=data:application/json;base64,eyJ2ZXJzaW9uIjozLCJtYXBwaW5ncyI6IkFBQUEsZUFBZSIsIm5hbWVzIjpbXSwiaWdub3JlTGlzdCI6W10sInNvdXJjZXMiOlsiTGFiNC5qc3giXSwic291cmNlc0NvbnRlbnQiOlsiZXhwb3J0IGRlZmF1bHQgXCJleHBvcnQgZGVmYXVsdCBmdW5jdGlvbiBMYWI0KCkge1xcbiAgcmV0dXJuIDxwIGNsYXNzTmFtZT1cXFwieFxcXCI+bGFicmVhLWpzeC03cTM8L3A+XFxufVxcblwiIl0sImZpbGUiOiIvaG9tZS9henVyZXVzZXIvbWVyY2hhbnQtZGFzaGJvYXJkL3NyYy9MYWI0LmpzeCJ9
