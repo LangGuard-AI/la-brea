@@ -17,8 +17,11 @@
 # answered; recordings/lab/ the lab host's own files), which internal/vite's replay test replays;
 # the core answers the app's own files (site below) from them and the rest from the emulation.
 #
-# GATED: the persona does not enable it. Replies outside the recordings (transforms of other project
-# files, more error variants) are emulated from Vite's source, not recorded; see the README notes.
+# Enabled in the shipped persona. Replies outside the recordings are emulated from Vite's source and
+# checked against three more lab runs (recordings 400-704: Range, ?raw/?url/?inline, JSON imports,
+# import.meta.env, restarts and exits, HMR errors); what still differs is listed, with the reason,
+# in internal/vite/replay_test.go (known): races in Vite itself, lab timing, and compiling JSX/TS a
+# payload wrote, which takes esbuild.
 name: vite-dev-server
 category: web-service
 delay:
@@ -136,6 +139,9 @@ modules:
           /node_modules/.vite/deps/react.js?v=98095c38: recordings/011-dep-react-js.resp
           /node_modules/.vite/deps/react-dom_client.js?v=f52f395c: recordings/012-dep-react-dom-client-js.resp
           /vite.config.js: recordings/100-vite-config-js.resp
+          # shortcut: from a later run, so the deps it imports (found when it was first fetched) are
+          # not served; record them, or a run that fetches it first, if anyone follows them
+          /eslint.config.js: recordings/402-eslint-config-js.resp
 tests:
   - name: the app as a browser loads it
     steps:

@@ -15,10 +15,8 @@ identity:
   web_root: 'C:\inetpub\bwpay'
   tlds: [co.uk, co.uk, co.uk, co.uk, com, com, uk, io] # a UK payments firm's own name, without -domain-tld
   paths: {Track.aspx: track, Upload.aspx: upload, kyc: verify, admin: admin, uploads: uploads, backups: backups, Content: assets}
-plugins: [exposed-backups, node-rules-runner, login-bruteforce, sqli-os-command, upload-webshell, kubernetes, azure, active-directory, monitoring, linux-tools]
+plugins: [exposed-backups, node-rules-runner, login-bruteforce, sqli-os-command, upload-webshell, kubernetes, azure, active-directory, monitoring, linux-tools, vite-dev-server]
 # iis-nemesiis (CVE-2026-142748) is built and tested but stays off until its replies are lab recordings.
-# vite-dev-server (CVE-2026-140097) likewise: its app files and probes replay lab recordings, but the
-# replies it emulates beyond them are not all recorded yet.
 # drupal-newsroom (CVE-2026-154269) likewise: its pages are lab recordings, but filtered JSON:API
 # documents are composed by the emulation, not replayed whole.
 # vcenter-vmdir (CVE-2026-123903) likewise: its SRP exchange replays the lab recordings, but its HTTPS

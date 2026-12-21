@@ -54,9 +54,9 @@ func personaWith(t testing.TB, names ...string) (persona, plugins string) {
 	return persona, plugins
 }
 
-// The Vite plug-in ships gated; its tests have to pass when an operator enables it.
+// The Vite plug-in's tests pass in the shipped persona.
 func TestVitePluginWhenEnabled(t *testing.T) {
-	s := loadWith(t, "vite-dev-server")
+	s := load(t)
 	if r := s.SelfTest(); len(r) > 0 {
 		t.Fatal(r)
 	}
@@ -80,7 +80,7 @@ func TestVitePluginWhenEnabled(t *testing.T) {
 
 // A real connection: keep-alive, a crash resets the connection and the server stays down.
 func TestViteListener(t *testing.T) {
-	s := loadWith(t, "vite-dev-server")
+	s := load(t)
 	s.NoDelay = true
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
@@ -135,7 +135,7 @@ func TestViteListener(t *testing.T) {
 
 // After the downtime the developer starts it again: a new token, nothing allowed.
 func TestViteRestart(t *testing.T) {
-	s := loadWith(t, "vite-dev-server")
+	s := load(t)
 	v := s.service("vite").module("vite").Respond.Vite
 	vs := v.state(&Adversary{ID: "x"})
 	tok := vs.token
@@ -152,7 +152,7 @@ func TestViteRestart(t *testing.T) {
 // HMR clients: an error is pushed to them; a write to .env restarts the server (they are dropped,
 // the token changes); process.exit takes it down.
 func TestViteHMR(t *testing.T) {
-	s := loadWith(t, "vite-dev-server")
+	s := load(t)
 	s.NoDelay = true
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {

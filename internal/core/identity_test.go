@@ -122,7 +122,8 @@ func TestDeploymentsDiffer(t *testing.T) {
 		if !strings.Contains(strings.ToLower(string(world)), strings.ToLower(orig)) {
 			t.Errorf("%q is not in the shipped persona; the check proves nothing", orig)
 		}
-		for name, out := range map[string]string{"one": a1, "two": b1} {
+		hash := regexp.MustCompile(`sha512-[A-Za-z0-9+/]+=*`) // npm integrity hashes: base64 may spell a name by chance
+		for name, out := range map[string]string{"one": hash.ReplaceAllString(a1, ""), "two": hash.ReplaceAllString(b1, "")} {
 			if i := strings.Index(strings.ToLower(out), strings.ToLower(orig)); i >= 0 {
 				t.Errorf("seed %s: %q survives: ...%s...", name, orig, out[max(0, i-60):min(len(out), i+60)])
 			}

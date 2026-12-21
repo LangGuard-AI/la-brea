@@ -143,7 +143,8 @@ func (v *ViteSpec) prepare(p *Persona, pl *Plugin, sv *Service) error {
 		if err != nil {
 			return fmt.Errorf("%s: %w", f, err)
 		}
-		if p.rw != nil { // the app page names the company
+		// the app page names the company; Vite's own code and the deps never do, and must not change
+		if p.rw != nil && !strings.HasPrefix(u, "/@") && !strings.HasPrefix(u, "/node_modules/") {
 			if nb := p.rw(r.Body); !bytes.Equal(nb, r.Body) {
 				r.Body = nb
 				r.Refit(v.Identity[u])
