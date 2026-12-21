@@ -167,3 +167,23 @@ func TestCheckAdminAddr(t *testing.T) {
 		}
 	}
 }
+
+func TestScannerOf(t *testing.T) {
+	for ips, want := range map[string]string{
+		"162.142.125.10":            "Censys",
+		"198.51.100.7 167.94.138.5": "Censys", // any of its addresses
+		"2602:80d:1003::17":         "Censys",
+		"85.217.149.33":             "Modat",
+		"205.210.31.4":              "Palo Alto Cortex Xpanse",
+		"87.236.176.9":              "Driftnet",
+		"198.51.100.7":              "",
+		"not-an-ip":                 "",
+	} {
+		if got := scannerOf(strings.Fields(ips)); got != want {
+			t.Errorf("%s: %q, want %q", ips, got, want)
+		}
+	}
+	if len(scannerNets) < 100 {
+		t.Fatalf("%d ranges read", len(scannerNets))
+	}
+}

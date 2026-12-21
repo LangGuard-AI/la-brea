@@ -718,8 +718,9 @@ type AdversaryView struct {
 	Depth       int       `json:"depth,omitempty"` // the deepest world inside the maze it entered
 	IPs         []string  `json:"ips"`             // its addresses, first contact's first, at most ipsMax
 	NIPs        int       `json:"n_ips"`           // how many it used
-	Last        *Activity `json:"last,omitempty"`  // the admin page adds these two
+	Last        *Activity `json:"last,omitempty"`  // the admin page adds these three
 	Whitelisted bool      `json:"whitelisted,omitempty"`
+	Scanner     string    `json:"scanner,omitempty"` // the scanning service whose published ranges hold an address
 }
 
 const ipsMax = 32

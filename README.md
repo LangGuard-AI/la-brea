@@ -390,10 +390,12 @@ fuzz targets (`go test -fuzz`).
   operator's page: listeners, plug-ins, queues, event counts and the last 200 events (and, with the
   worlds plug-in, the worlds loaded). Each adversary shows its addresses, stage, where it is (the
   host or service it last touched, and the world inside the maze) and the last command it ran, with
-  filters and grouping by address. It is labelled as an internet scanner (Censys, Shodan,
-  Shadowserver and a dozen more) when its reverse DNS is the scanner's and resolves back to the
-  address; a scanner's User-Agent alone shows only as a claim. Opening one gives tabs on each
-  address: reverse DNS, WHOIS over RDAP, Shodan InternetDB, AlienVault OTX and VirusTotal. Your
+  filters and grouping by address. Internet scanning services such as Shodan and Censys are
+  labelled: by the ranges Censys, Modat, Driftnet and Palo Alto Xpanse publish (`scanners.txt`), by
+  reverse DNS that is the service's and resolves back to the address (Shodan, Shadowserver,
+  BinaryEdge, ONYPHE, LeakIX and more), or, once an adversary is opened, by SANS ISC's lists. A
+  scanner's User-Agent alone shows only as a claim. Opening one gives tabs on each address: reverse
+  DNS, WHOIS over RDAP, Shodan InternetDB, SANS ISC, AlienVault OTX and VirusTotal. Your
   browser makes those lookups, straight to each service; La Brea never does. The OTX and VirusTotal
   keys you enter stay in the browser. The **whitelist** (a button on each adversary, or any address
   or CIDR) takes addresses out of the threat intelligence feed, which withdraws what it reported

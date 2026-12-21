@@ -11,6 +11,7 @@ import (
 	"io/fs"
 	"net"
 	"net/http"
+	"net/netip"
 	"strings"
 	"time"
 
@@ -19,6 +20,35 @@ import (
 
 //go:embed admin
 var adminFiles embed.FS
+
+// scannerNets are internet scanning services' published ranges (scanners.txt), for the status page.
+//
+//go:embed scanners.txt
+var scannersFile string
+
+var scannerNets = func() (m map[netip.Prefix]string) {
+	m = map[netip.Prefix]string{}
+	for _, l := range strings.Split(scannersFile, "\n") {
+		if c, name, ok := strings.Cut(l, " "); ok && !strings.HasPrefix(l, "#") {
+			m[netip.MustParsePrefix(c)] = name
+		}
+	}
+	return m
+}()
+
+// scannerOf names the internet scanning service whose published ranges hold one of ips; "" if none.
+func scannerOf(ips []string) string {
+	for _, ip := range ips {
+		if a, err := netip.ParseAddr(ip); err == nil {
+			for p, name := range scannerNets {
+				if p.Contains(a.Unmap()) {
+					return name
+				}
+			}
+		}
+	}
+	return ""
+}
 
 // Listening is one listener the process serves, for the admin page.
 type Listening struct {
@@ -73,6 +103,7 @@ func (s *Server) Admin(token, feedToken string, listeners *[]Listening) http.Han
 		for i := range advs {
 			advs[i].Last = s.Tel.Activity(advs[i].ID)
 			advs[i].Whitelisted = s.T.IOC != nil && s.T.IOC.Whitelisted(advs[i].IPs)
+			advs[i].Scanner = scannerOf(advs[i].IPs)
 		}
 		st := map[string]any{
 			"persona": s.P.Name, "started": started.UTC(), "now": time.Now().UTC(),
@@ -140,7 +171,7 @@ func (s *Server) Admin(token, feedToken string, listeners *[]Listening) http.Han
 // threat intelligence lookups. La Brea itself never contacts them.
 const lookupHosts = "https://cloudflare-dns.com https://rdap.org https://rdap.arin.net https://rdap.db.ripe.net https://rdap.apnic.net " +
 	"https://rdap.lacnic.net https://rdap.registro.br https://rdap.afrinic.net https://internetdb.shodan.io https://otx.alienvault.com " +
-	"https://www.virustotal.com"
+	"https://www.virustotal.com https://isc.sans.edu"
 
 func sinkStats(t *Telemetry, hook bool) map[string]any {
 	if t == nil {

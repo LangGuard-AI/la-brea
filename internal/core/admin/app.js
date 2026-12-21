@@ -11,8 +11,9 @@ const STAGES = ["Recon", "Attack attempts", "Code execution", "Credentials and d
 // Internet scanning services: the reverse DNS suffixes their scanners resolve to, and the User-Agent
 // substrings they send (lowercase). A name counts only when it resolves back to the address
 // (forward-confirmed), as anyone can set their own reverse DNS; a User-Agent alone is only a claim.
-// shortcut: services known only by IP lists (Rapid7 Sonar, Microsoft, FOFA, ZoomEye) are not named;
-// load those lists if operators need them labelled.
+// Services that publish their ranges are also matched by address on the server (scanners.txt).
+// shortcut: FOFA, ZoomEye, Netlas and Criminal IP publish no ranges and have no reverse DNS of their
+// own, so they go unlabelled; add a curated list to scanners.txt if operators need them.
 const SCANNERS = [
   ["Censys", ["censys-scanner.com"], ["censysinspect/"]],
   ["Shodan", ["shodan.io"], []],
@@ -157,14 +158,24 @@ async function rdns(ip) {
   }
   return out;
 }
+// scannerOf says which scanning service an adversary is, and how that is known: its address is in the
+// service's published ranges (the server checks, scanners.txt), its reverse DNS is the service's and
+// resolves back, or SANS ISC lists it under the service. Its User-Agent alone is only a claim.
 function scannerOf(a) {
+  if (a.scanner) return { name: a.scanner, confirmed: true, by: "its address is in " + a.scanner + "'s published scanner ranges" };
+  const bare = (x) => x.toLowerCase().replace(/[^a-z]/g, "");
+  for (const ip of a.ips || []) {
+    const c = cache.get("isc " + ip);
+    const feeds = Object.keys((c && c.data && c.data.ip && c.data.ip.threatfeeds) || {}).map(bare);
+    for (const [name] of SCANNERS) if (feeds.some((f) => f.startsWith(bare(name)))) return { name, confirmed: true, by: "SANS ISC lists it as a " + name + " scanner" };
+  }
   let claim = "";
   for (const ip of a.ips || []) {
     const r = cache.get("rdns " + ip);
     for (const n of (r && r.data) || []) {
       for (const [name, sfx] of SCANNERS) {
         if (sfx.some((x) => n.name === x || n.name.endsWith("." + x))) {
-          if (n.confirmed) return { name, confirmed: true };
+          if (n.confirmed) return { name, confirmed: true, by: "its reverse DNS is " + name + "'s and resolves back to the address" };
           claim = claim || name;
         }
       }
@@ -177,9 +188,15 @@ function scannerOf(a) {
 function scannerChip(sc) {
   if (!sc) return null;
   const c = el("span", sc.confirmed ? "Scanner: " + sc.name : "Claims " + sc.name, sc.confirmed ? "chip scan" : "chip claim");
-  c.title = sc.confirmed ? "Its reverse DNS is " + sc.name + "'s and resolves back to the address" : "Only its User-Agent or an unconfirmed reverse DNS name says so: anyone can claim it";
+  c.title = sc.confirmed ? "Known: " + sc.by : "Only its User-Agent or an unconfirmed reverse DNS name says so: anyone can claim it";
   return c;
 }
+
+// isc asks SANS ISC about an address, once more after a pause: it turns some requests away at random.
+const isc = (ip) => {
+  const url = "https://isc.sans.edu/api/ip/" + encodeURIComponent(ip) + "?json";
+  return getJSON(url).catch(() => new Promise((r) => setTimeout(r, 2000)).then(() => getJSON(url)));
+};
 
 // ---- whitelist ----
 async function setWhitelisted(entry, on) {
@@ -218,6 +235,7 @@ function openDetail(id) {
 const TABS = {
   overview: (a, ip) => {
     const r = lookup("rdns", ip, rdns);
+    if (!a.scanner) lookup("isc", ip, isc); // SANS ISC knows scanners that have no reverse DNS of their own
     const names = r.state === "ok" ? (r.data.length ? r.data.map((n) => n.name + (n.confirmed ? "" : " (does not resolve back)")) : ["None"]) : [r.state === "error" ? r.error.message : "Looking up…"];
     const l = a.last || {};
     const cmd = l.cmd ? el("pre", l.cmd, "cmd") : "None yet";
@@ -298,6 +316,20 @@ const TABS = {
       ]), link("https://otx.alienvault.com/indicator/ip/" + encodeURIComponent(ip), "Open in OTX")];
     });
   },
+  isc: (a, ip) => show(lookup("isc", ip, isc), (j) => {
+    const d = (j && j.ip) || {};
+    const feeds = Object.entries(d.threatfeeds || {}).map(([k, v]) => k + " (last " + (v.lastseen || "?") + ")");
+    return [kv([
+      ["Reports", d.count ? d.count + " reports, " + (d.attacks || 0) + " targets, " + d.mindate + " to " + d.maxdate : "None"],
+      ["Comment", d.comment],
+      ["AS", d.as ? "AS" + d.as + " " + (d.asname || "") + (d.ascountry ? " (" + d.ascountry + ")" : "") : ""],
+      ["Network", d.network],
+      ["Abuse contact", d.asabusecontact],
+      ["Lists", feeds],
+      ["Web logs", d.weblogs ? d.weblogs.count + " requests, " + d.weblogs.firstseen + " to " + d.weblogs.lastseen : ""],
+      ["SSH", d.ssh ? d.ssh.attempts + " login attempts, " + d.ssh.start + " to " + d.ssh.end : ""],
+    ]), link("https://isc.sans.edu/ipinfo/" + encodeURIComponent(ip), "Open in SANS ISC")];
+  }),
   vt: (a, ip) => {
     const key = localStorage.getItem("labrea.key.vt");
     const gui = link("https://www.virustotal.com/gui/ip-address/" + encodeURIComponent(ip), "Open in VirusTotal");
@@ -343,7 +375,7 @@ function renderDetail(advs) {
     b.tabIndex = on ? 0 : -1;
   }
   // redraw only on a change, so that the 5 s poll does not undo a selection or a scroll in the panel
-  const sig = JSON.stringify([state.tab, state.ip, a, ["rdns", "rdap", "shodan", "otx", "vt"].map((k) => (cache.get(k + " " + state.ip) || {}).state),
+  const sig = JSON.stringify([state.tab, state.ip, a, ["rdns", "rdap", "shodan", "otx", "vt", "isc"].map((k) => (cache.get(k + " " + state.ip) || {}).state),
     !!localStorage.getItem("labrea.key.vt")]);
   if (sig === renderDetail.sig) return;
   renderDetail.sig = sig;
