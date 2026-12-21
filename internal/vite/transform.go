@@ -833,7 +833,8 @@ func contains(l []string, s string) bool {
 	return false
 }
 
-// enumerate is for...in over a value: own enumerable keys in order.
+// enumerate is for...in over a value: own enumerable keys in order (object.set keeps an object's
+// keys in that order).
 func enumerate(v value) ([]string, func(string) value) {
 	switch v.k {
 	case vObj:
@@ -1089,6 +1090,9 @@ func (c *run) normalizeURL(spec, importer string) (u, resolved string, interop, 
 		return "", "", false, true, false
 	}
 	switch {
+	case strings.HasPrefix(file, "/@fs/"):
+		// the resolve plugin takes the path as it is, with no existence check
+		resolved = fsPathFromID(file) + post
 	case strings.HasPrefix(spec, "/") || strings.HasPrefix(spec, "./") || strings.HasPrefix(spec, "../") || spec == "." || spec == "..":
 		f, found := c.resolveFile(file, importer)
 		if !found { // a relative miss fails in tryFsResolve before any await; "/" goes on to the async resolvers
@@ -1106,16 +1110,34 @@ func (c *run) normalizeURL(spec, importer string) (u, resolved string, interop, 
 		}
 		return "", "", false, false, false
 	}
+	// normalizeResolvedIdToUrl: an absolute path that does not exist is its own URL, and any other
+	// path (C:/x on Linux) goes in /@id/
 	switch {
 	case strings.HasPrefix(resolved, strings.TrimSuffix(c.root, "/")+"/"):
 		u = resolved[len(c.root):]
+	case strings.HasPrefix(resolved, "/") && c.exists(cleanURL(resolved)):
+		u = cleanPath("/@fs/"+cleanURL(resolved)) + post
 	default:
-		u = path.Join("/@fs", cleanURL(resolved)) + post
+		u = wrapID(resolved)
 	}
 	if !isJSRequest(u) && !isCSSRequest(u) {
 		u = injectQuery(u, "import")
 	}
 	return u, resolved, false, false, true
+}
+
+func (c *run) exists(p string) bool { _, ok := c.h.Stat(p); return ok }
+
+var volumeRE = regexp.MustCompile(`^[A-Za-z]:`)
+
+// fsPathFromID is Vite's fsPathFromId, then the plug-in container's normalization: /@fs/ off, a
+// volume path (C:/x) kept, any other made absolute.
+func fsPathFromID(id string) string {
+	p := cleanPath(strings.TrimPrefix(id, "/@fs/"))
+	if strings.HasPrefix(p, "/") || volumeRE.MatchString(p) {
+		return p
+	}
+	return cleanPath("/" + p)
 }
 
 // resolveFile is the resolver's file lookup: root-relative first, then the absolute path, for

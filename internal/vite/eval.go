@@ -4,6 +4,7 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"math"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -12,11 +13,12 @@ import (
 )
 
 // A reader for the JavaScript that Vite's evalValue runs: glob and Worker options. It does not
-// run JavaScript. It understands literals, objects, arrays, + and the Node calls exploits make
-// with literal arguments (child_process, fs, os, through process.getBuiltinModule and Function
-// tagged templates), and emulates their effects on the dev host. Anything else (computed
-// names, String.fromCharCode, atob, eval, loops) is "unsupported": Vite answers it as an
-// options value that threw, which is what the plug-in's policy wants for obfuscated payloads.
+// run JavaScript. It understands literals, objects (computed keys too), arrays, + and the Node
+// calls exploits make with literal arguments (child_process, fs, os, through
+// process.getBuiltinModule and Function tagged templates), and emulates their effects on the dev
+// host. Anything else (computed member names, String.fromCharCode, atob, eval, loops) is
+// "unsupported": Vite answers it as an options value that threw, which is what the plug-in's
+// policy wants for obfuscated payloads.
 
 type vkind int
 
@@ -50,11 +52,24 @@ type object struct {
 
 func newObj() *object { return &object{m: map[string]value{}} }
 
+// set adds or changes a property. keys stay in JavaScript's own-key order: array indexes first,
+// ascending, then the other names as they were added.
 func (o *object) set(k string, v value) {
 	if _, ok := o.m[k]; !ok {
-		o.keys = append(o.keys, k)
+		if n, ok := arrayIndex(k); ok {
+			i := sort.Search(len(o.keys), func(i int) bool { m, ok := arrayIndex(o.keys[i]); return !ok || m > n })
+			o.keys = slices.Insert(o.keys, i, k)
+		} else {
+			o.keys = append(o.keys, k)
+		}
 	}
 	o.m[k] = v
+}
+
+// arrayIndex is k as an array index: the canonical decimal form of an integer below 2^32-1.
+func arrayIndex(k string) (uint64, bool) {
+	n, err := strconv.ParseUint(k, 10, 32)
+	return n, err == nil && n < math.MaxUint32 && strconv.FormatUint(n, 10) == k
 }
 
 type fn struct {
@@ -544,7 +559,18 @@ func (p *parser) object() (value, error) {
 			case tNum:
 				key = numStr(must(strconv.ParseFloat(kt.text, 64)))
 			default:
-				return undef, unsupported("computed key")
+				if kt.kind != tPunct || kt.text != "[" {
+					return undef, unsupported("key")
+				}
+				// a computed key: evaluated like any value, then made a string as ToPropertyKey does
+				k, err := p.expr()
+				if err != nil {
+					return undef, err
+				}
+				if !p.eat("]") {
+					return undef, throwf("SyntaxError")
+				}
+				key = k.toStr()
 			}
 			if p.eat(":") {
 				v, err := p.expr()
