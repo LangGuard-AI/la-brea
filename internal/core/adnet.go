@@ -243,7 +243,13 @@ func (s *Server) hold(a *Adversary, dp DelayParams, stage int, work time.Duratio
 	cur, n := s.T.Advance(a, stage)
 	s.root().inflight.Add(1)
 	defer s.root().inflight.Add(-1)
-	d := min(Delay(dp, cur, n, 1+float64(size)/(1<<20), Load(s.root().inflight.Load()), mrand.Float64(), s.Lim)+work, time.Duration(s.Lim.DMax*float64(time.Second)))
+	dd := Delay(dp, cur, n, 1+float64(size)/(1<<20), Load(s.root().inflight.Load()), mrand.Float64(), s.Lim) // the scheduler's part
+	d := min(dd+work, time.Duration(s.Lim.DMax*float64(time.Second)))
+	t0 := time.Now()
+	// what it slept, without the commands' own run time (work): less if the hold is killed.
+	// shortcut: a client that leaves mid-pause is still credited the whole pause, as the connection
+	// is not watched here; pass a done channel if it matters.
+	defer func() { s.T.Slowed(a, min(time.Since(t0), dd)) }()
 	select {
 	case <-time.After(d):
 		return true
@@ -1703,7 +1709,7 @@ func (s *Server) winrmExec(r *http.Request, a *Adversary, sess *winrmSess, line,
 	}
 	s.ov(a).PutFiles(host, res.Changes)
 	s.payloads(a, host, "windows", res.Changes, res.Runs)
-	s.winResults(a, &res.Out)
+	s.winResults(a, host, &res.Out)
 	s.Tel.Log("winrm_command", map[string]any{"adversary": a.ID, "host": strings.ToLower(host), "user": sess.user.Name, "cmdline": truncate(line, 4096), "exit": res.Exit,
 		"targets": res.Targets, "uncovered": res.Uncovered, "class": res.Class, "files_written": slices.Sorted(maps.Keys(res.Changes)), "out_bytes": len(res.Stdout) + len(res.Stderr)})
 	for _, e := range res.Events {

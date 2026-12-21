@@ -466,6 +466,31 @@ func (w *Worlds) Loaded() map[string]int {
 	return out
 }
 
+// Known lists the worlds inside the maze described so far (those whose gateways a session's view or
+// a DNS name has needed), shallowest first, for the status page's map. Nothing is loaded.
+func (w *Worlds) Known() []*worldDesc {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	out := make([]*worldDesc, 0, len(w.descs))
+	for _, d := range w.descs {
+		out = append(out, d)
+	}
+	slices.SortFunc(out, func(a, b *worldDesc) int {
+		if a.Depth != b.Depth {
+			return a.Depth - b.Depth
+		}
+		return strings.Compare(a.ID, b.ID)
+	})
+	return out
+}
+
+// Desc is world id's descriptor if it is described; nil otherwise.
+func (w *Worlds) Desc(id string) *worldDesc {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.descs[id]
+}
+
 // pin pins the loaded world id; nil if it is not loaded.
 func (w *Worlds) pin(id string) (*Server, func()) {
 	w.mu.Lock()

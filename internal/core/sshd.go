@@ -108,7 +108,7 @@ func (s *Server) sshConn(c net.Conn, host string, signer ssh.Signer) {
 	user := conn.User()
 	s.Tel.Log("listener", map[string]any{"adversary": a.ID, "service": "ssh", "ip": ip, "user": user, "host": hostKey, "client": string(conn.ClientVersion()), "result": "ok"})
 	if s.P.world.MazeLinux(host) != nil { // a jump to a generated host: it is reached
-		s.linuxResults(a, nil, []string{hostKey})
+		s.linuxResults(a, "", nil, []string{hostKey}) // the listener event placed it
 	}
 	depth := 0
 	slots := &sshSlots{sessions: make(chan struct{}, sshMaxSessions), forwards: make(chan struct{}, sshMaxForwards)}
@@ -651,8 +651,11 @@ func (s *Server) sshHop(ch ssh.Channel, in *bufio.Reader, a *Adversary, from, fr
 		ch.Write([]byte("ssh_exchange_identification: read: Connection reset by peer\r\n"))
 		return 255, true
 	}
+	if t.top != nil { // a hop into a world inside the maze: the crossing first, so the path has the world before the host
+		t.enter(a, "ssh")
+	}
 	t.Tel.Log("ssh_hop", map[string]any{"adversary": a.ID, "from": strings.ToLower(from), "host": hk, "user": user, "depth": depth + 1})
-	t.linuxResults(a, nil, []string{t.wkey(hk)})
+	t.linuxResults(a, "", nil, []string{t.wkey(hk)}) // ssh_hop placed it, with its from: t may be the far side's, which from is not in
 	code := t.shellLoop(ch, in, a, hk, user, net.JoinHostPort(v.Addr, fmt.Sprint(32768+rand.IntN(28232))), pty, depth+1)
 	fmt.Fprintf(ch, "Connection to %s closed.\r\n", dest)
 	return code, true
@@ -715,7 +718,7 @@ func (s *Server) sshRun(a *Adversary, host, user string, sess *shell.Session, li
 		}
 	}
 	s.cloudResults(a, res.Cloud, res.Azure)
-	s.linuxResults(a, res.Remote, res.Reached)
+	s.linuxResults(a, host, res.Remote, res.Reached)
 	s.T.Reveal(a, []byte(res.Stdout), []byte(res.Stderr))
 	out := len(res.Stdout) + len(res.Stderr)
 	s.Tel.Log("ssh_cmd", map[string]any{"adversary": a.ID, "host": strings.ToLower(host), "user": user, "cmd": truncate(line, 4096),

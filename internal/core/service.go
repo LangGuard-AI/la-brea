@@ -201,11 +201,7 @@ func (s *Server) serviceSites(from string) map[string]string {
 
 // vhost is the serving http service that claims a request's Host, nil for the IIS site's.
 func (s *Server) vhost(r *http.Request) *Service {
-	h := strings.ToLower(r.Host)
-	if hp, _, err := net.SplitHostPort(h); err == nil {
-		h = hp
-	}
-	h = strings.TrimSuffix(h, ".")
+	h := bareHost(r.Host)
 	if h == "" || net.ParseIP(h) != nil {
 		return nil
 	}
@@ -217,6 +213,15 @@ func (s *Server) vhost(r *http.Request) *Service {
 		}
 	}
 	return nil
+}
+
+// bareHost is a Host header as a vhost matches it: in lower case, without a port or a trailing dot.
+func bareHost(h string) string {
+	h = strings.ToLower(h)
+	if hp, _, err := net.SplitHostPort(h); err == nil {
+		h = hp
+	}
+	return strings.TrimSuffix(h, ".")
 }
 
 // module is the service's module of kind, nil if none.

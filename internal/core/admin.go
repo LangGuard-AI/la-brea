@@ -12,6 +12,7 @@ import (
 	"net"
 	"net/http"
 	"net/netip"
+	"slices"
 	"strings"
 	"time"
 
@@ -100,8 +101,20 @@ func (s *Server) Admin(token, feedToken string, listeners *[]Listening) http.Han
 		}
 		events, counts := s.Tel.Recent()
 		advs := s.T.Snapshot()
+		places := map[[3]string]*Place{} // most adversaries are at a few places (the web site, ssh): each is worked out once
+		at := func(world, kind, node string) *Place {
+			k := [3]string{world, kind, node}
+			if places[k] == nil {
+				p := s.place(world, kind, node)
+				places[k] = &p
+			}
+			return places[k]
+		}
 		for i := range advs {
 			advs[i].Last = s.Tel.Activity(advs[i].ID)
+			if l := advs[i].Last; l != nil && l.Where != "" {
+				advs[i].At = at(l.World, l.kind, l.Where)
+			}
 			advs[i].Whitelisted = s.T.IOC != nil && s.T.IOC.Whitelisted(advs[i].IPs)
 			advs[i].Scanner = scannerOf(advs[i].IPs)
 		}
@@ -120,6 +133,18 @@ func (s *Server) Admin(token, feedToken string, listeners *[]Listening) http.Han
 		if s.T.IOC != nil {
 			st["whitelist"] = s.T.IOC.Whitelist()
 		}
+		// ?adv=ID: where that adversary has been. Only on request: every path on each poll is too much.
+		// One the idle sweep dropped has none, as it has no row: its path stays in memory until
+		// actMax newer adversaries push it out.
+		if id := r.URL.Query().Get("adv"); id != "" && slices.ContainsFunc(advs, func(v AdversaryView) bool { return v.ID == id }) {
+			if hops, dropped, ok := s.Tel.Path(id); ok {
+				ph := make([]pathHop, len(hops))
+				for i, h := range hops {
+					ph[i] = pathHop{Hop: h, At: *at(h.World, h.Kind, h.Node)}
+				}
+				st["path"] = map[string]any{"id": id, "hops": ph, "dropped": dropped}
+			}
+		}
 		if s.P.world != nil && len(s.P.world.Gateways()) > 0 {
 			st["worlds"] = s.worlds.Loaded() // the worlds inside the maze loaded now, and their pins
 		}
@@ -128,6 +153,16 @@ func (s *Server) Admin(token, feedToken string, listeners *[]Listening) http.Han
 		}
 		w.Header().Set("Content-Type", "application/json")
 		json.NewEncoder(w).Encode(st)
+	})
+	// The map's places. They change only as worlds inside the maze are described, so the page asks
+	// rarely; which worlds are loaded now stays in /api/status.
+	mux.HandleFunc("GET /api/world", func(w http.ResponseWriter, r *http.Request) {
+		if !authed(r) {
+			http.Error(w, "unauthorized", http.StatusUnauthorized)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		json.NewEncoder(w).Encode(s.worldMap(*listeners))
 	})
 	// POST {"entry": "198.51.100.7" or a CIDR, "on": true to whitelist, false to take it off}. JSON only:
 	// a cross-site form cannot send it, and the cookie is SameSite=Strict besides.

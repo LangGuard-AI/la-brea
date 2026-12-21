@@ -49,9 +49,12 @@ func TestAdminStatusPage(t *testing.T) {
 	s.T.Advance(a, 1)
 	s.T.Resolve(nil, "fp2|198.51.100.7")
 	b, _ := s.T.Resolve(nil, "fp|203.0.113.9")
+	s.Tel.Log("request", map[string]any{"adversary": b.ID, "listener": "k8s-api", "method": "GET", "uri": "/version"})
 	s.T.merge(a, b) // linked: one adversary, two addresses
 	s.Tel.Log("ssh_cmd", map[string]any{"adversary": a.ID, "host": "hmp-db01", "cmd": "cat /etc/shadow"})
 	s.Tel.Log("edr", map[string]any{"adversary": a.ID, "host": "hmp-db01", "cmdline": "/usr/bin/cat /etc/shadow"})
+	maze := s.P.world.MazeNext(a.ID, "BWP-WEB01")[0]
+	s.Tel.Reached(a.ID, "", maze, "BWP-WEB01")
 	s.Tel.With("world", "w1").Log("request", map[string]any{"adversary": a.ID, "listener": ""})
 
 	if r := do("GET", "/api/status", "", nil); r.Code != 401 {
@@ -106,6 +109,89 @@ func TestAdminStatusPage(t *testing.T) {
 	}
 	if csp := do("GET", "/", "", nil).Header().Get("Content-Security-Policy"); !strings.Contains(csp, "connect-src 'self' https://cloudflare-dns.com https://rdap.org") {
 		t.Fatalf("CSP %s", csp)
+	}
+
+	// Where it is now, what it did last, what it cost it; the path only on request.
+	if x.At == nil || *x.At != (Place{Node: "svc:web", Zone: "edge"}) { // a world's site La Brea has not described: the root's
+		t.Fatalf("at %+v", x.At)
+	}
+	var evs []string
+	for _, r := range x.Last.Recent {
+		evs = append(evs, strings.TrimSpace(r.Event+" "+r.What))
+	}
+	if strings.Join(evs, "|") != "request GET /version|ssh_cmd cat /etc/shadow|request" {
+		t.Fatalf("recent %q", evs)
+	}
+	for _, k := range []string{`"slowed_ms":`, `"held_ms":`, `"holds":`} {
+		if !strings.Contains(body, k) {
+			t.Fatalf("no %s in %s", k, body)
+		}
+	}
+	if strings.Contains(body, `"hops"`) {
+		t.Fatal("a path without ?adv")
+	}
+	bearer := map[string]string{"Authorization": "Bearer " + tok}
+	var sp struct {
+		Path struct {
+			ID      string
+			Dropped int
+			Hops    []pathHop
+		}
+	}
+	if err := json.Unmarshal(do("GET", "/api/status?adv="+a.ID, "", bearer).Body.Bytes(), &sp); err != nil {
+		t.Fatal(err)
+	}
+	role, tier, _ := s.P.world.MazePlace(maze)
+	var got []string
+	for i, h := range sp.Path.Hops {
+		got = append(got, fmt.Sprintf("%s/%s/%s %s/%s/%s/%d", h.World, h.Node, h.From, h.At.Node, h.At.Zone, h.At.Role, h.At.Tier))
+		if i > 0 && h.First.Before(sp.Path.Hops[i-1].First) {
+			t.Fatalf("hop %d out of order", i)
+		}
+	}
+	want := []string{"/k8s-api/ svc:k8s-api/edge//0", "/hmp-db01/ hmp-db01/net//0", "/bwp-web01/ bwp-web01/net//0",
+		fmt.Sprintf("/%s/bwp-web01 %[1]s/maze/%s/%d", strings.ToLower(maze), role, tier), "w1/web site/ svc:web/edge//0"}
+	if sp.Path.ID != a.ID || sp.Path.Dropped != 0 || tier < 1 || strings.Join(got, "\n") != strings.Join(want, "\n") {
+		t.Fatalf("path %s:\n%s\nwant\n%s", sp.Path.ID, strings.Join(got, "\n"), strings.Join(want, "\n"))
+	}
+	s.Tel.Log("request", map[string]any{"adversary": "swept", "method": "GET", "uri": "/"}) // its path outlives its row
+	for _, id := range []string{"nobody", "swept"} {
+		var top map[string]json.RawMessage
+		json.Unmarshal(do("GET", "/api/status?adv="+id, "", bearer).Body.Bytes(), &top)
+		if _, ok := top["path"]; ok || top["adversaries"] == nil {
+			t.Fatalf("a path for %s, an adversary the table does not list", id)
+		}
+	}
+
+	// The map's places.
+	if r := do("GET", "/api/world", "", nil); r.Code != 401 {
+		t.Fatalf("map without a token: %d", r.Code)
+	}
+	r = do("GET", "/api/world", "", bearer)
+	var m mapData
+	if err := json.Unmarshal(r.Body.Bytes(), &m); err != nil || r.Code != 200 || !strings.Contains(r.Body.String(), `"worlds":[]`) {
+		t.Fatalf("map %d %v: %.300s", r.Code, err, r.Body.String())
+	}
+	nodes := map[string]mapNode{}
+	for _, n := range m.Nodes {
+		nodes[n.ID] = n
+	}
+	web := s.P.world.WinHost(s.P.world.Web.Host)
+	if n := nodes["svc:web"]; n.Zone != "edge" || n.Addr != ":8080" || n.Label != "web" {
+		t.Fatalf("svc:web %+v", n)
+	}
+	if n := nodes[strings.ToLower(web.Hostname)]; n.Zone != "net" || n.Addr != web.Addr || n.OS != "windows" || n.Group != net24(web.Addr) || n.Group == "" {
+		t.Fatalf("web host %+v", n)
+	}
+	tiers, roles := map[int]bool{}, map[string]bool{}
+	for _, r := range m.Roles {
+		if roles[r.Role] || r.Tier < 1 || r.Tier > 4 {
+			t.Fatalf("role %+v twice or out of tiers 1-4", r)
+		}
+		roles[r.Role], tiers[r.Tier] = true, true
+	}
+	if !tiers[1] || !tiers[2] || !tiers[3] || !tiers[4] || len(m.Worlds) != 0 || m.Domain == "" {
+		t.Fatalf("roles %v, worlds %v, domain %q", m.Roles, m.Worlds, m.Domain)
 	}
 
 	// The whitelist: JSON from a signed-in page only.

@@ -7,16 +7,19 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
+	"unicode/utf8"
 )
 
 type collector struct {
@@ -156,6 +159,243 @@ func TestSpoolResendsAfterOutage(t *testing.T) {
 	if len(files) != 0 {
 		t.Fatalf("spool not emptied: %v", files)
 	}
+}
+
+// TestActivityPath: each place an adversary reaches is one hop, keyed by world and name in lower
+// case, with the move that first reached it; the path keeps the way in and the latest.
+func TestActivityPath(t *testing.T) {
+	tel := NewTelemetry(io.Discard)
+	w1 := tel.With("world", "w1")
+	const id = "a1"
+	tel.Log("request", map[string]any{"adversary": id, "listener": ""})
+	tel.Log("webshell", map[string]any{"adversary": id, "host": "BWP-WEB01"})
+	tel.Log("edr", map[string]any{"adversary": id, "host": "bwp-web01"})
+	tel.Log("listener", map[string]any{"adversary": id, "service": "ssh", "host": "bwp-db01", "user": "app", "result": "ok"})
+	tel.Log("ssh_hop", map[string]any{"adversary": id, "from": "bwp-db01", "host": "bwp-git05"})
+	w1.Log("ssh_hop", map[string]any{"adversary": id, "from": "bwp-db01", "host": "bwp-git05"}) // the same name in another world
+	w1.Log("world_enter", map[string]any{"adversary": id, "parent": "", "story": "subsidiary", "depth": 1, "via": "ssh"})
+	w1.Reached(id, "w1", "PAY-SQL-PRD07", "bwp-db01")
+	w1.Log("maze", map[string]any{"adversary": id, "host": "PAY-SQL-PRD07"})
+	tel.Log("ssh_forward", map[string]any{"adversary": id, "from": "bwp-fe-dev01", "target": "localhost", "host": "bwp-fe-dev01"})
+	tel.Reached("nobody", "", "BWP-FS01", "bwp-web01") // an adversary that logged nothing: nothing kept
+	hops, cut, ok := tel.Path(id)
+	want := []string{
+		"/web site/site//request/1",
+		"/bwp-web01/host//webshell/2",
+		"/ssh/service//listener/1",
+		"/bwp-db01/host/ssh/listener/1",
+		"/bwp-git05/host/bwp-db01/ssh_hop/1",
+		"w1/bwp-git05/host/bwp-db01/ssh_hop/1",
+		"/w1/world//world_enter/1",
+		"w1/bwp-db01/host//run/1",
+		"w1/pay-sql-prd07/host/bwp-db01/reach/2",
+		"/bwp-fe-dev01/host//ssh_forward/1",
+	}
+	var got []string
+	for _, h := range hops {
+		got = append(got, fmt.Sprintf("%s/%s/%s/%s/%s/%d", h.World, h.Node, h.Kind, h.From, h.Via, h.N))
+	}
+	if !ok || cut != 0 || strings.Join(got, "\n") != strings.Join(want, "\n") {
+		t.Fatalf("path (%v, cut %d):\n%s", ok, cut, strings.Join(got, "\n"))
+	}
+	if _, _, ok := tel.Path("nobody"); ok {
+		t.Fatal("a path for an adversary that logged nothing")
+	}
+	hops[0].Node = "changed"
+	if again, _, _ := tel.Path(id); again[0].Node != "web site" {
+		t.Fatal("Path gave the store, not a copy")
+	}
+	if b, _ := json.Marshal(tel.Activity(id)); strings.Contains(string(b), "path") || strings.Contains(string(b), "hops") {
+		t.Fatalf("the path is in the status list: %s", b)
+	}
+	// 40 more hosts: the way in stays first, then the latest 31
+	tel.Log("request", map[string]any{"adversary": "a2", "listener": ""})
+	for i := range 40 {
+		tel.Log("ssh_cmd", map[string]any{"adversary": "a2", "host": fmt.Sprintf("host%02d.corp.example", i)})
+	}
+	hops, cut, _ = tel.Path("a2")
+	if len(hops) != pathMax || cut != 9 || hops[0].Node != "web site" || hops[1].Node != "host09" || hops[31].Node != "host39" {
+		t.Fatalf("%d hops, cut %d: %v ... %v", len(hops), cut, hops[:2], hops[len(hops)-1])
+	}
+}
+
+// TestActivityPathLink: a link joins both adversaries' paths, and takes the merged one's place if
+// it moved last.
+func TestActivityPathLink(t *testing.T) {
+	tel := NewTelemetry(io.Discard)
+	step := func() { time.Sleep(2 * time.Millisecond) } // distinct times
+	tel.Log("listener", map[string]any{"adversary": "b", "service": "ssh", "host": "bwp-db01", "user": "app", "result": "ok"})
+	step()
+	tel.Log("request", map[string]any{"adversary": "a", "listener": ""})
+	step()
+	tel.Log("webshell", map[string]any{"adversary": "a", "host": "BWP-DB01"})
+	step()
+	tel.Log("ssh_cmd", map[string]any{"adversary": "b", "host": "bwp-db01", "cmd": "id"})
+	step()
+	tel.Log("link", map[string]any{"adversary": "a", "merged": "b"})
+	hops, _, _ := tel.Path("a")
+	var got []string
+	for _, h := range hops {
+		got = append(got, fmt.Sprintf("%s/%s/%s/%d", h.Node, h.From, h.Via, h.N))
+	}
+	if want := "ssh//listener/1 bwp-db01/ssh/listener/3 web site//request/1"; strings.Join(got, " ") != want {
+		t.Fatalf("merged path %v, want %s", got, want)
+	}
+	if tel.Activity("b") != nil {
+		t.Fatal("the merged adversary's activity is kept")
+	}
+	if x := tel.Activity("a"); x.Where != "bwp-db01" || x.kind != "host" {
+		t.Fatalf("where %q (%s), want b's later bwp-db01", x.Where, x.kind)
+	}
+	tel.Log("link", map[string]any{"adversary": "c", "merged": "a"}) // c has done nothing of its own
+	if x := tel.Activity("c"); x.Where != "bwp-db01" || x.kind != "host" {
+		t.Fatalf("a new owner's where %q", x.Where)
+	}
+	if hops, _, _ := tel.Path("c"); len(hops) != 3 {
+		t.Fatalf("c's path %v", hops)
+	}
+}
+
+// TestActivityRecent: an adversary's last five actions, oldest first, as what it did; noise and
+// La Brea's own events are not actions, and a credential shows no hash.
+func TestActivityRecent(t *testing.T) {
+	tel := NewTelemetry(io.Discard)
+	long := strings.Repeat("é", 200) // 400 bytes
+	for _, e := range []struct {
+		ev string
+		f  map[string]any
+	}{
+		{"request", map[string]any{"method": "GET", "uri": "/old"}},
+		{"dns_query", map[string]any{"name": "x"}},
+		{"listener", map[string]any{"service": "smb", "ip": "192.0.2.1"}}, // a bare connection
+		{"cred_tried", map[string]any{"realm": "ssh", "user_sha256": Hash("u"), "secret_sha256": Hash("p"), "ok": false}},
+		{"ssh_cmd", map[string]any{"host": "bwp-db01", "cmd": long}},
+		{"edr", map[string]any{"host": "bwp-db01", "cmdline": "/bin/sh"}},
+		{"cred_issued", map[string]any{"realm": "ssh", "user": "u", "secret": "s3cret"}},
+		{"file_rename", map[string]any{"service": "smb", "path": `a.txt`, "to": `b.txt`}},
+		{"request", map[string]any{"method": "POST", "uri": "/x"}},
+	} {
+		e.f["adversary"] = "a"
+		tel.Log(e.ev, e.f)
+	}
+	tel.With("world", "w1").Log("webshell", map[string]any{"adversary": "b", "host": "bwp-web01", "arg": "whoami"})
+	tel.Log("link", map[string]any{"adversary": "a", "merged": "b"})
+	x := tel.Activity("a")
+	var got []string
+	for _, r := range x.Recent {
+		got = append(got, r.Event+"|"+r.Where+"|"+r.World)
+	}
+	if want := "cred_tried|| ssh_cmd|bwp-db01| file_rename|smb| request|web site| webshell|bwp-web01|w1"; strings.Join(got, " ") != want {
+		t.Fatalf("recent %v, want %s", got, want)
+	}
+	if w := x.Recent[0].What; w != "ssh logon failed" {
+		t.Fatalf("cred_tried shows %q", w)
+	}
+	if w := x.Recent[1].What; len(w) > whatMax || len(w) < whatMax-1 || !utf8.ValidString(w) {
+		t.Fatalf("a long command shows %d bytes, valid %v", len(w), utf8.ValidString(w))
+	}
+	if x.Recent[2].What != "a.txt -> b.txt" || x.Recent[3].What != "POST /x" || x.Recent[4].What != "whoami" {
+		t.Fatalf("what: %+v", x.Recent)
+	}
+	b, _ := json.Marshal(x)
+	if strings.Contains(string(b), Hash("p")) || strings.Contains(string(b), Hash("u")) || strings.Contains(string(b), "s3cret") {
+		t.Fatalf("a credential in the actions: %s", b)
+	}
+	x.Recent[0].What = "changed"
+	if tel.Activity("a").Recent[0].What == "changed" {
+		t.Fatal("Activity gave the store's actions, not a copy")
+	}
+}
+
+// TestActivityCloudSide: a cloud event is a side record of another event. It names no place; the
+// probe a listener's connection records and the record a logon or LDAP search adds after its own
+// event are no second action. A shell run's cloud call is an action.
+func TestActivityCloudSide(t *testing.T) {
+	tel := NewTelemetry(io.Discard)
+	for _, e := range []struct {
+		ev string
+		f  map[string]any
+	}{
+		{"request", map[string]any{"method": "GET", "uri": "/"}},
+		{"listener", map[string]any{"service": "smb", "ip": "192.0.2.1"}}, // a scanner's connect, as logon logs it
+		{"cloud", map[string]any{"service": "ad", "class": "probe", "call": "smb"}},
+		{"listener", map[string]any{"service": "smb", "ip": "192.0.2.1", "user": "it", "result": "ok"}},
+		{"cloud", map[string]any{"service": "ad", "class": "lateral", "principal": "it", "call": "smb"}},
+		{"ldap_search", map[string]any{"user": "it", "filter": "(objectClass=user)"}},
+		{"cloud", map[string]any{"service": "ad", "class": "discover", "principal": "it", "call": "ldap (objectClass=user)"}},
+		{"cloud", map[string]any{"service": "azure", "class": "discover", "call": "GET management.azure.com/subscriptions"}},
+	} {
+		e.f["adversary"] = "a"
+		tel.Log(e.ev, e.f)
+	}
+	x := tel.Activity("a")
+	var got []string
+	for _, r := range x.Recent {
+		got = append(got, r.Event+"|"+r.Where)
+	}
+	if want := "request|web site listener|smb ldap_search| cloud|"; strings.Join(got, " ") != want {
+		t.Fatalf("recent %v, want %s", got, want)
+	}
+	hops, _, _ := tel.Path("a")
+	if x.Where != "smb" || len(hops) != 2 || hops[1].Node != "smb" {
+		t.Fatalf("where %q, path %+v: a cloud service is no place", x.Where, hops)
+	}
+}
+
+// TestActivityADAttacks: the AD record that names an attack is the only event that says what was
+// done, so it is an action even right after a logon; the records that repeat a logon or a share
+// connection are not. The events come in adnet.go's and smbshare.go's order.
+func TestActivityADAttacks(t *testing.T) {
+	tel := NewTelemetry(io.Discard)
+	for _, e := range []struct {
+		ev string
+		f  map[string]any
+	}{
+		{"listener", map[string]any{"service": "smb", "user": "it", "result": "ok"}},
+		{"cloud", map[string]any{"service": "ad", "class": "lateral", "call": "smb"}},
+		{"listener", map[string]any{"service": "smb", "host": "bwp-fs01", "path": `\\BWP-FS01\c$`, "user": "it"}}, // a tree connect
+		{"cloud", map[string]any{"service": "ad", "class": "lateral", "call": `smb \\bwp-fs01\c$`}},
+		{"cloud", map[string]any{"service": "ad", "class": "deep", "call": "golden ticket"}}, // tgs logs it before its logon
+		{"listener", map[string]any{"service": "kerberos", "user": "administrator", "result": "ok"}},
+		{"cloud", map[string]any{"service": "ad", "class": "lateral", "call": "kerberos"}},
+		{"listener", map[string]any{"service": "kerberos", "user": "it", "result": "ok"}},
+		{"cloud", map[string]any{"service": "ad", "class": "lateral", "call": "kerberos"}},
+		{"cloud", map[string]any{"service": "ad", "class": "deep", "call": "kerberoast http/bwp-web01"}},
+	} {
+		e.f["adversary"] = "a"
+		tel.Log(e.ev, e.f)
+	}
+	var got []string
+	for _, r := range tel.Activity("a").Recent {
+		got = append(got, r.Event+"|"+r.What)
+	}
+	if want := `listener|\\BWP-FS01\c$ cloud|golden ticket listener|administrator listener|it cloud|kerberoast http/bwp-web01`; strings.Join(got, " ") != want {
+		t.Fatalf("recent %q, want %s", got, want)
+	}
+}
+
+// TestActivityKeepsNoEventStrings: the last actions and the path keep copies of what they cut from
+// an event: a 32 KiB URI or Host header would otherwise stay in memory behind each one.
+func TestActivityKeepsNoEventStrings(t *testing.T) {
+	tel := NewTelemetry(io.Discard)
+	heap := func() uint64 {
+		var m runtime.MemStats
+		runtime.GC()
+		runtime.ReadMemStats(&m)
+		return m.HeapAlloc
+	}
+	before := heap()
+	for i := range 300 {
+		for range 6 {
+			tel.Log("request", map[string]any{"adversary": fmt.Sprint("a", i), "method": "GET", "uri": "/" + strings.Repeat("A", 32<<10),
+				"vhost": strings.Repeat("h", 32<<10)[:200]}) // cut as server.go cuts a Host header
+		}
+	}
+	// the last 200 events' lines (about 7 MiB) are kept on purpose; the 300 adversaries should add little
+	if grew := int64(heap()) - int64(before); grew > 20<<20 {
+		t.Fatalf("300 adversaries keep %d MiB", grew>>20)
+	}
+	runtime.KeepAlive(tel)
 }
 
 func TestWebhookTextSummary(t *testing.T) {

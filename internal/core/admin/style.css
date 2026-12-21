@@ -66,4 +66,30 @@ dl.kv dd { margin:0; word-break:break-word; }
 pre.cmd { margin:0; white-space:pre-wrap; word-break:break-all; font:12.5px/1.4 ui-monospace, "SFMono-Regular", Menlo, monospace; background:var(--tile); padding:6px 8px; border-radius:6px; }
 #panel ul { margin:0; padding-left:18px; }
 form.inline { display:flex; flex-wrap:wrap; gap:8px; align-items:center; margin-bottom:8px; }
+#panel ul.acts { list-style:none; margin:0; padding:0; }
+ul.acts li + li { margin-top:6px; }
+ul.acts pre.cmd { margin-top:2px; }
+/* the map (map.js): drawn 1:1 in pixels and scrolled sideways when the window is narrow */
+.mhead { display:flex; flex-wrap:wrap; align-items:baseline; gap:8px 16px; }
+.map { display:block; }
+.map text { fill:var(--fg); font:12px system-ui, -apple-system, "Segoe UI", sans-serif; }
+.map .colh { fill:var(--muted); font-weight:600; }
+.map .frame { fill:none; stroke:var(--line); stroke-dasharray:3 3; }
+.map .frameh, .map .more { fill:var(--muted); font-size:11px; }
+.map .node > .box { fill:var(--tile); stroke:var(--line); }
+.map .seen > .box { stroke:var(--accent); stroke-width:2; }
+.map .dim > .box { stroke-dasharray:4 3; }
+.map .dim > .lbl { fill:var(--muted); }
+.map .now { fill:none; stroke:var(--fg); stroke-width:2.5; }
+.map .nowt { font-weight:700; }
+.map .count rect, .map .badge rect { fill:var(--bg); stroke:var(--accent); }
+.map .count text, .map .badge text { font-size:11px; font-weight:600; font-variant-numeric:tabular-nums; }
+.map .edge { fill:none; stroke:var(--accent); stroke-width:1.5; }
+.map .edge.seq { stroke:var(--muted); stroke-dasharray:5 4; }
+.map .arr { fill:var(--accent); }
+.map .arr.seq { fill:var(--muted); }
+.crumbs { display:flex; flex-wrap:wrap; align-items:center; gap:6px; margin:0 0 8px; }
+.crumbs button[aria-pressed=true] { border-color:var(--accent); font-weight:600; }
+ol.hops { margin:8px 0 0; padding-left:32px; }
+ol.hops li { margin:2px 0; }
 .keys { display:grid; grid-template-columns:max-content minmax(0, 320px); gap:8px 12px; align-items:center; }

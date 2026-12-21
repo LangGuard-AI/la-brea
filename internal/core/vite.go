@@ -358,7 +358,7 @@ func (s *Server) shellResults(a *Adversary, host string, files map[string]shell.
 			}
 		}
 		s.cloudResults(a, o.Cloud, o.Azure)
-		s.linuxResults(a, o.Remote, o.Reached)
+		s.linuxResults(a, host, o.Remote, o.Reached)
 		s.T.Reveal(a, []byte(o.Stdout), []byte(o.Stderr))
 		switch {
 		case len(o.Reached) > 0 || len(o.Remote) > 0 || len(o.PGWrites) > 0:

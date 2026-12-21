@@ -387,24 +387,45 @@ fuzz targets (`go test -fuzz`).
 - **Spool.** `-telemetry-spool DIR` keeps batches the receiver refused and resends them every 30 s.
   Queues never hold up a reply.
 - **Status page.** `-admin-listen ADDR` with `LABREA_ADMIN_TOKEN` (16 characters or more) serves the
-  operator's page: listeners, plug-ins, queues, event counts and the last 200 events (and, with the
-  worlds plug-in, the worlds loaded). Each adversary shows its addresses, stage, where it is (the
-  host or service it last touched, and the world inside the maze) and the last command it ran, with
-  filters and grouping by address. Internet scanning services such as Shodan and Censys are
+  operator's page: listeners, plug-ins, queues, event counts and the last 200 events, and a map of
+  the company as an attacker meets it, from the internet inward: the public services, the company's
+  own servers by subnet (with the cluster and the Azure tenant), the maze's generated hosts by role
+  and tier (1 ordinary to 4 child domain controllers) and, with the worlds plug-in, the other
+  companies inside the maze (a selector shows each one and whether it is loaded). It is La Brea's
+  own world, not geography. Each place shows how many adversaries are there now; the table's
+  filters apply. Each adversary shows its addresses, stage, where it is (the host or service it
+  last touched, and the company inside the maze), the last command it ran and how long La Brea
+  slowed it down. Hide whitelisted, Hide scanners and Group by address are on by default; switch
+  them off to see every adversary. Internet scanning services such as Shodan and Censys are
   labelled: by the ranges Censys, Modat, Driftnet and Palo Alto Xpanse publish (`scanners.txt`), by
   reverse DNS that is the service's and resolves back to the address (Shodan, Shadowserver,
   BinaryEdge, ONYPHE, LeakIX and more), or, once an adversary is opened, by SANS ISC's lists. A
-  scanner's User-Agent alone shows only as a claim. Opening one gives tabs on each address: reverse
-  DNS, WHOIS over RDAP, Shodan InternetDB, SANS ISC, AlienVault OTX and VirusTotal. Your
-  browser makes those lookups, straight to each service; La Brea never does. The OTX and VirusTotal
-  keys you enter stay in the browser. The **whitelist** (a button on each adversary, or any address
-  or CIDR) takes addresses out of the threat intelligence feed, which withdraws what it reported
-  from them. It is kept in `iocs.json` beside `-seed-file`. The tarpit still serves and logs
-  whitelisted addresses as before. `GET /api/status` with `Authorization: Bearer` gives the page's
-  data as JSON, and `POST /api/whitelist` with `{"entry": "198.51.100.7", "on": true}` edits the
-  whitelist. It is plain HTTP: keep it on loopback or a management address. La Brea refuses an admin
-  IP that a tarpit listener is bound to. It only warns when the listeners or the admin page listen on
-  every address.
+  scanner's User-Agent alone shows only as a claim. Opening one rings where it is now on the map.
+  Its Overview lists its last 5 actions (newest first) and its time: engaged is first to last
+  contact, idle time included; slowed down is the time La Brea's delays actually made it wait, not
+  the run time of its own commands such as a `sleep` (a web client that hangs up early is credited
+  less, but a pause on ssh, SMB, LDAP, Kerberos and the other raw protocols is credited in full even
+  if the client leaves during it; waits on parallel requests add up, so it can be more than the
+  engaged time); held open is the wall-clock time it had at least one request or connection held
+  (when two adversaries turn out to be one, time both held at once counts once, as far back as
+  each one's last 16 stretches); holds is how many requests and messages were held. Its Path tab
+  draws where it has been: up to 32 places in the order it reached them (the first and the 31
+  latest), the moves between them where La Brea knows them, how deep into the maze, and in which
+  company. The other tabs look up each address: reverse DNS, WHOIS over RDAP, Shodan InternetDB,
+  SANS ISC, AlienVault OTX and VirusTotal. Your browser makes those lookups, straight to each
+  service; La Brea never does. The OTX and VirusTotal keys you enter stay in the browser. Paths,
+  last actions and the time totals are kept in memory only, like the rest of the page: they reset
+  when the service restarts, and the page and the API stop showing an adversary's when the idle
+  sweep drops it (the memory its path and last actions use is freed later, once La Brea keeps
+  32768 adversaries' paths). The **whitelist** (a button on each adversary, or any address or
+  CIDR) takes addresses out of the threat intelligence feed, which withdraws what it reported from
+  them. It is kept in `iocs.json` beside `-seed-file`. The tarpit still serves and logs
+  whitelisted addresses as before. `GET /api/status` with
+  `Authorization: Bearer` gives the page's data as JSON (`?adv=ID` adds that adversary's path),
+  `GET /api/world` the map's places, and `POST /api/whitelist` with
+  `{"entry": "198.51.100.7", "on": true}` edits the whitelist. It is plain HTTP: keep it on loopback
+  or a management address. La Brea refuses an admin IP that a tarpit listener is bound to. It only
+  warns when the listeners or the admin page listen on every address.
 
 ### Threat intelligence feed (STIX 2.1 / TAXII 2.1)
 

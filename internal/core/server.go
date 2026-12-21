@@ -219,10 +219,10 @@ func (s *Server) handle(w http.ResponseWriter, r *http.Request) *Adversary {
 
 	s.root().inflight.Add(1)
 	defer s.root().inflight.Add(-1)
-	var d time.Duration
+	var d, dd time.Duration // the whole wait; dd, the scheduler's part of it
 	if !s.NoDelay {
-		d = Delay(dp, cur, n, cost, Load(s.root().inflight.Load()), rand.Float64(), s.Lim)
-		d = min(d+resp.sleep, time.Duration(s.Lim.DMax*float64(time.Second)))
+		dd = Delay(dp, cur, n, cost, Load(s.root().inflight.Load()), rand.Float64(), s.Lim)
+		d = min(dd+resp.sleep, time.Duration(s.Lim.DMax*float64(time.Second)))
 	}
 	ev := map[string]any{
 		"adversary": a.ID, "ip": ip, "fp": fp, "ua": truncate(r.UserAgent(), 512), "method": r.Method, "uri": truncate(r.RequestURI, 32<<10),
@@ -249,17 +249,25 @@ func (s *Server) handle(w http.ResponseWriter, r *http.Request) *Adversary {
 		}
 	}
 	defer release()
-	s.write(w, r, h, resp, d)
+	// the time the delay really held it: less if the client leaves or the request is killed (a
+	// deferred call runs on that panic too), and never the run time of its own command (resp.sleep:
+	// a real server takes that too)
+	var waited time.Duration
+	defer func() { s.T.Slowed(a, min(waited, dd)) }()
+	s.write(w, r, h, resp, d, &waited)
 	return a
 }
 
 // write holds most of the delay before the first byte, then drip-feeds the body
-// over the rest so the connection stays open (design: Progressive slowdown).
-func (s *Server) write(w http.ResponseWriter, r *http.Request, h *held, resp *Response, d time.Duration) {
+// over the rest so the connection stays open (design: Progressive slowdown). It adds the time it
+// actually waited to waited.
+func (s *Server) write(w http.ResponseWriter, r *http.Request, h *held, resp *Response, d time.Duration, waited *time.Duration) {
 	wait := func(d time.Duration) bool {
 		if d <= 0 {
 			return true
 		}
+		t0 := time.Now()
+		defer func() { *waited += time.Since(t0) }()
 		t := time.NewTimer(d)
 		defer t.Stop()
 		select {

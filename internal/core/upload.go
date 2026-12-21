@@ -245,7 +245,7 @@ func (s *Server) webshell(m *Module, a *Adversary, r *http.Request, out outFn) *
 	}
 	s.ov(a).PutFiles(w.Web.Host, res.Changes)
 	s.payloads(a, w.Web.Host, "windows", res.Changes, res.Runs)
-	s.winResults(a, &res.Out)
+	s.winResults(a, w.Web.Host, &res.Out)
 	s.Tel.Log("webshell", map[string]any{"adversary": a.ID, "host": strings.ToLower(w.Web.Host), "path": canon, "role": res.Handler.Role, "params": res.Handler.Params,
 		"arg": truncate(res.Arg, 4096), "status": res.Status, "error": res.Error, "targets": res.Targets, "uncovered": res.Uncovered,
 		"class": res.Class, "files_written": slices.Sorted(maps.Keys(res.Changes)), "sleep": res.Sleep})
@@ -378,9 +378,10 @@ func (s *Server) winRunView(a *Adversary, name string) *winshell.Host {
 	return h
 }
 
-// winResults keeps what a run did beyond its host: writes on other hosts, the logon session, and
-// domain actions for the active-directory plug-in.
-func (s *Server) winResults(a *Adversary, out *winshell.Out) {
+// winResults keeps what a run on host from did beyond it: writes on other hosts, the hosts it
+// reached (for the adversary's path), the logon session, and domain actions for the
+// active-directory plug-in.
+func (s *Server) winResults(a *Adversary, from string, out *winshell.Out) {
 	for host, ch := range out.Remote {
 		if wh := s.P.world.WinHost(host); wh != nil {
 			s.ov(a).PutFiles(wh.Hostname, ch)
@@ -391,6 +392,7 @@ func (s *Server) winResults(a *Adversary, out *winshell.Out) {
 		}
 	}
 	for _, r := range out.Reached {
+		s.Tel.Reached(s.T.Root(a).ID, s.P.world.ID, r, from) // named hosts too, which no event names
 		if s.P.world.WinHost(r) == nil && s.P.world.MazeHost(r) != nil && s.ov(a).Reach(strings.ToUpper(r)) {
 			s.Tel.Log("maze", map[string]any{"adversary": s.T.Root(a).ID, "host": strings.ToUpper(r), "reached": len(s.ov(a).Reached())})
 		}

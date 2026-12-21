@@ -35,7 +35,7 @@ func TestMazeDC(t *testing.T) {
 	run := func(cmd string) string {
 		h := s.winRunView(a, "BWP-WEB01")
 		o := winshell.Run(h, cmd, s.tools())
-		s.winResults(a, &o)
+		s.winResults(a, "BWP-WEB01", &o)
 		return o.Stdout + o.Stderr
 	}
 	if h := s.winRunView(a, "BWP-WEB01"); h.Remotes[strings.ToLower(dc)] == nil {

@@ -128,7 +128,7 @@ func on(s *Server, a *Adversary, host, cmd string) string {
 	if len(o.Fetch) > 0 && s.fetch(context.Background(), a, host, v.Addr, o.Fetch) {
 		o = shell.Run(view(), cmd, "")
 	}
-	s.linuxResults(a, o.Remote, o.Reached)
+	s.linuxResults(a, host, o.Remote, o.Reached)
 	return o.Stdout + o.Stderr
 }
 
@@ -616,11 +616,30 @@ func TestWorldCrossing(t *testing.T) {
 	if n := strings.Count(tel.String(), `"event":"world_enter"`); n != 1 || s.T.Root(a).Stage < 4 {
 		t.Fatalf("%d world_enter events, stage %d", n, s.T.Root(a).Stage)
 	}
+	// the status page's map: the crossing is on the session's path, and the far side is a company on the map
+	hops, _, _ := s.Tel.Path(s.T.Root(a).ID)
+	cross := slices.IndexFunc(hops, func(h Hop) bool { return h.World == "" && h.Node == d.ID && h.Kind == "world" })
+	in := slices.IndexFunc(hops, func(h Hop) bool { return h.World == d.ID && h.Node == entry && h.From == strings.ToLower(gw) })
+	web := slices.IndexFunc(hops, func(h Hop) bool {
+		return h.World == d.ID && h.Node == hopNode("host", d.Web) && h.From == strings.ToLower(gw)
+	})
+	if cross < 0 || in < cross || web < cross { // the crossing comes before any place on the far side
+		t.Fatalf("path (world %d, entry %d, web %d) %+v", cross, in, web, hops)
+	}
+	if !slices.ContainsFunc(s.worldMap(nil).Worlds, func(w mapWorld) bool { return w.ID == d.ID && w.Brand == d.Brand }) {
+		t.Fatalf("map worlds %+v", s.worldMap(nil).Worlds)
+	}
+	if p := s.place(d.ID, "host", entry); p.Zone != "net" || p.Node != entry {
+		t.Fatalf("entry placed at %+v", p)
+	}
 	// eviction mid-session: the far side comes back as it was, the session's write with it
 	v1 := c.hostView(a, entry)
 	s.worlds.mu.Lock()
 	delete(s.worlds.loaded, d.ID)
 	s.worlds.mu.Unlock()
+	if p := s.place(d.ID, "host", entry); p.Zone != "net" || p.Node != entry {
+		t.Fatalf("entry placed at %+v once its world is gone", p)
+	}
 	if out := on(s, a, gw, ssh+"hostname"); !strings.Contains(out, "Connection timed out") {
 		t.Fatalf("after eviction: %q", out)
 	}

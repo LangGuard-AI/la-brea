@@ -181,6 +181,137 @@ func TestAdmitClosesOldestOverBudget(t *testing.T) {
 	}
 }
 
+// What an adversary was made to wait and held open: overlapping holds count once, a hold still
+// open counts so far, and a link sums both and keeps the first contact and the latest.
+func TestTrackerTimeCounters(t *testing.T) {
+	tr := NewTracker(DefaultBudget, nil)
+	t0 := time.Unix(1_700_000_000, 0)
+	now := t0
+	tr.now = func() time.Time { return now }
+	view := func() AdversaryView {
+		t.Helper()
+		v := tr.Snapshot()
+		if len(v) != 1 {
+			t.Fatalf("%d adversaries", len(v))
+		}
+		return v[0]
+	}
+	b, _ := tr.Resolve(nil, "fp|203.0.113.2") // the first contact
+	now = now.Add(time.Minute)
+	a, _ := tr.Resolve(nil, "fp|203.0.113.1")
+	_, rel1, _ := tr.Admit(a, 0, nil) // 0-4 s
+	now = now.Add(time.Second)
+	_, rel2, _ := tr.Admit(a, 0, nil) // 1-3 s: inside the first
+	now = now.Add(2 * time.Second)
+	rel2()
+	now = now.Add(time.Second)
+	rel1()
+	now = now.Add(time.Minute)
+	tr.Slowed(b, 3*time.Second) // b's, and it is seen now
+	seen := now
+	_, relB, _ := tr.Admit(b, 0, nil)
+	now = now.Add(2 * time.Second)
+	relB()
+	tr.mu.Lock()
+	tr.merge(a, b)
+	tr.mu.Unlock()
+	if v := view(); v.SlowedMS != 3000 || v.HeldMS != 6000 || v.Holds != 3 || !v.Created.Equal(t0) || !v.LastSeen.Equal(seen) ||
+		v.First != "fp|203.0.113.2" || v.IPs[0] != "203.0.113.1" { // first contact is b's; the model limits still count a's address
+		t.Fatalf("after the link: %+v", v)
+	}
+	now = now.Add(time.Minute)
+	tr.Slowed(b, 2*time.Second) // after the link: a's
+	_, rel3, _ := tr.Admit(a, 0, nil)
+	now = now.Add(1500 * time.Millisecond)
+	if v := view(); v.SlowedMS != 5000 || v.HeldMS != 7500 || v.Holds != 4 || !v.LastSeen.Equal(now.Add(-1500*time.Millisecond)) {
+		t.Fatalf("a hold still open: %+v", v)
+	}
+	rel3()
+	now = now.Add(time.Hour)
+	if v := view(); v.HeldMS != 7500 {
+		t.Fatalf("after the hold: %+v", v)
+	}
+}
+
+// TestTrackerHeldAcrossLink: holds open on both adversaries when they link are one stretch from the
+// earlier start, and a hold still open on the merged one counts now, not only when it ends.
+func TestTrackerHeldAcrossLink(t *testing.T) {
+	tr := NewTracker(DefaultBudget, nil)
+	now := time.Unix(1_700_000_000, 0)
+	tr.now = func() time.Time { return now }
+	held := func() int64 {
+		t.Helper()
+		v := tr.Snapshot()
+		if len(v) != 1 {
+			t.Fatalf("%d adversaries", len(v))
+		}
+		return v[0].HeldMS
+	}
+	a, _ := tr.Resolve(nil, "fp|203.0.113.1")
+	b, _ := tr.Resolve(nil, "fp|203.0.113.2")
+	_, relB, _ := tr.Admit(b, 0, nil) // b: 0-20 s
+	now = now.Add(5 * time.Second)
+	_, relA, _ := tr.Admit(a, 0, nil) // a: 5-15 s
+	now = now.Add(5 * time.Second)
+	tr.mu.Lock()
+	tr.merge(a, b)
+	tr.mu.Unlock()
+	if h := held(); h != 10000 {
+		t.Fatalf("at the link, open on both since 0 s: held %d ms", h)
+	}
+	now = now.Add(5 * time.Second)
+	relA()
+	now = now.Add(5 * time.Second)
+	relB()
+	now = now.Add(time.Minute)
+	if h := held(); h != 20000 {
+		t.Fatalf("overlapping holds count once: held %d ms", h)
+	}
+}
+
+// TestTrackerHeldOverlapLink: held time is wall-clock time, so what two adversaries held at once
+// before they link counts once, whether both had ended or one is still open.
+func TestTrackerHeldOverlapLink(t *testing.T) {
+	type step struct {
+		s  int    // seconds from the start
+		op string // a+ or b+: a hold starts; a- or b-: it ends; link; held: the held time is ms
+		ms int64
+	}
+	for name, steps := range map[string][]step{
+		"parallel":         {{0, "a+", 0}, {0, "b+", 0}, {10, "a-", 0}, {10, "b-", 0}, {12, "link", 0}, {12, "held", 10000}},
+		"partial":          {{0, "a+", 0}, {5, "b+", 0}, {10, "a-", 0}, {15, "b-", 0}, {20, "link", 0}, {20, "held", 15000}},
+		"inside open one":  {{0, "b+", 0}, {2, "a+", 0}, {4, "a-", 0}, {6, "link", 0}, {6, "held", 6000}, {8, "b-", 0}, {99, "held", 8000}},
+		"into an open one": {{0, "a+", 0}, {1, "b+", 0}, {2, "a-", 0}, {5, "link", 0}, {5, "held", 5000}, {7, "b-", 0}, {99, "held", 7000}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			tr := NewTracker(DefaultBudget, nil)
+			t0 := time.Unix(1_700_000_000, 0)
+			now := t0
+			tr.now = func() time.Time { return now }
+			adv, rel := map[byte]*Adversary{}, map[byte]func(){}
+			adv['a'], _ = tr.Resolve(nil, "fp|203.0.113.1")
+			adv['b'], _ = tr.Resolve(nil, "fp|203.0.113.2")
+			for _, x := range steps {
+				now = t0.Add(time.Duration(x.s) * time.Second)
+				switch {
+				case x.op == "link":
+					tr.mu.Lock()
+					tr.merge(adv['a'], adv['b'])
+					tr.mu.Unlock()
+				case x.op == "held":
+					if v := tr.Snapshot(); len(v) != 1 || v[0].HeldMS != x.ms {
+						t.Fatalf("at %d s: %+v, want held %d ms", x.s, v, x.ms)
+					}
+				case x.op[1] == '+':
+					_, rel[x.op[0]], _ = tr.Admit(adv[x.op[0]], 0, nil)
+				default:
+					rel[x.op[0]]()
+				}
+			}
+		})
+	}
+}
+
 func TestURLTooLongAndPersonaHeaders(t *testing.T) {
 	s := load(t)
 	s.NoDelay = true
@@ -211,11 +342,57 @@ func TestDelayIsAppliedAndDripFed(t *testing.T) {
 	}
 	var b bytes.Buffer
 	b.ReadFrom(res.Body)
-	if el := time.Since(start); el < 300*time.Millisecond {
+	el := time.Since(start)
+	if el < 300*time.Millisecond {
 		t.Fatalf("stage 3 reply took only %v", el)
 	}
 	if !bytes.Contains(b.Bytes(), []byte("PostgreSQL database dump complete")) {
 		t.Fatal("dump truncated")
+	}
+	// the wait it served is credited once the handler returns, a moment after the client has the body
+	if ms := slowedMS(t, s, 300); ms > el.Milliseconds() {
+		t.Fatalf("slowed %d ms, more than the %v the client waited", ms, el)
+	}
+}
+
+// slowedMS waits up to 3 s for the only adversary's slowed_ms to reach at least least, and returns it.
+func slowedMS(t *testing.T, s *Server, least int64) int64 {
+	t.Helper()
+	var ms int64
+	for end := time.Now().Add(3 * time.Second); time.Now().Before(end); time.Sleep(10 * time.Millisecond) {
+		v := s.T.Snapshot()
+		if len(v) != 1 {
+			t.Fatalf("%d adversaries", len(v))
+		}
+		if ms = v[0].SlowedMS; ms >= least {
+			return ms
+		}
+	}
+	t.Fatalf("slowed %d ms, want at least %d", ms, least)
+	return 0
+}
+
+// A client that gives up during the delay is credited only the time it waited.
+func TestDelayCreditsOnlyTimeWaited(t *testing.T) {
+	s := load(t)
+	s.Lim.Jitter = 0
+	var log lockedBuf
+	s.Tel = NewTelemetry(&log)
+	srv := httptest.NewServer(s)
+	defer srv.Close()
+	c := &http.Client{Transport: &http.Transport{}, Timeout: 150 * time.Millisecond}
+	if _, err := c.Get(srv.URL + "/backups/bwpay_db_2026-11-28.sql"); err == nil {
+		t.Fatal("the reply came before the client gave up")
+	}
+	ms := slowedMS(t, s, 50)
+	var ev struct {
+		Delay int64 `json:"delay_ms"`
+	}
+	if m := regexp.MustCompile(`\{[^\n]*"event":"request"[^\n]*\}`).FindString(log.String()); m == "" || json.Unmarshal([]byte(m), &ev) != nil || ev.Delay < 300 {
+		t.Fatalf("request event %q", m)
+	}
+	if ms >= ev.Delay*6/10 { // gone during the wait before the headers, 60% of the delay
+		t.Fatalf("slowed %d ms of a %d ms delay the client left", ms, ev.Delay)
 	}
 }
 
@@ -613,7 +790,7 @@ func TestWebHostIdentityReadsVault(t *testing.T) {
 	a, _ := s.T.Resolve(nil, "fp|192.0.2.61")
 	run := func(cmd string) string {
 		o := winshell.Run(s.winRunView(a, "BWP-WEB01"), cmd, s.tools())
-		s.winResults(a, &o)
+		s.winResults(a, "BWP-WEB01", &o)
 		return o.Stdout + o.Stderr
 	}
 	tok := regexp.MustCompile(`"access_token":"([^"]+)"`).FindStringSubmatch(run(`curl -s -H "Metadata: true" "http://169.254.169.254/metadata/identity/oauth2/token?api-version=2018-02-01&resource=https://vault.azure.net"`))
@@ -645,7 +822,7 @@ func TestADChain(t *testing.T) {
 		h := s.winRunView(a, host)
 		o := winshell.Run(h, cmd, tools)
 		a.Overlay.PutFiles(host, h.Changes)
-		s.winResults(a, &o)
+		s.winResults(a, host, &o)
 		return o.Stdout + o.Stderr
 	}
 	want := func(cmd string, subs ...string) string {
@@ -689,7 +866,7 @@ func TestADChain(t *testing.T) {
 		t.Fatal("sessions linked too early")
 	}
 	ob := winshell.Run(s.winRunView(b, host), `net use \\bwp-dc01\backups$ /user:BWPAY\svc_settle `+pw, tools)
-	s.winResults(b, &ob)
+	s.winResults(b, host, &ob)
 	if s.T.Root(b) != s.T.Root(a) {
 		t.Fatal("an issued domain password used in another session did not link them")
 	}
@@ -700,7 +877,7 @@ func TestADChain(t *testing.T) {
 	d, _ := s.T.Resolve(nil, "fp|192.0.2.63")
 	d.Overlay.PutFiles(host, map[string]shell.Change{`C:\Temp\r.exe`: {Size: 446976, Tool: "rubeus"}})
 	od := winshell.Run(s.winRunView(d, host), `C:\Temp\r.exe asktgt /user:adm.n.okafor /rc4:`+ntlm, tools)
-	s.winResults(d, &od)
+	s.winResults(d, host, &od)
 	if s.T.Root(d) != s.T.Root(a) {
 		t.Fatal("an issued NT hash used in another session did not link them")
 	}
@@ -1013,7 +1190,7 @@ func TestPodWritesKept(t *testing.T) {
 	run := func(cmd string) string {
 		o := shell.Run(s.hostView(a, "bwp-db01"), cmd, "")
 		s.cloudResults(a, o.Cloud, o.Azure)
-		s.linuxResults(a, o.Remote, o.Reached)
+		s.linuxResults(a, "bwp-db01", o.Remote, o.Reached)
 		return o.Stdout + o.Stderr
 	}
 	cl := s.P.world.Cluster
