@@ -40,8 +40,9 @@ type Telemetry struct {
 	hook   *sink
 	hookOn map[string]bool
 
-	recent [][]byte       // the last recentN lines, oldest first, for the admin page
-	counts map[string]int // events logged since start, by name
+	recent [][]byte             // the last recentN lines, oldest first, for the admin page
+	counts map[string]int       // events logged since start, by name
+	act    map[string]*Activity // each adversary's latest moves, by ID, for the admin page
 
 	up   *Telemetry     // With's: the telemetry it logs through
 	with map[string]any // and the fields it adds
@@ -102,11 +103,102 @@ func (t *Telemetry) Log(event string, f map[string]any) {
 		t.counts = map[string]int{}
 	}
 	t.counts[event]++
+	if id, _ := f["adversary"].(string); id != "" {
+		t.note(id, event, f)
+	}
 	t.mu.Unlock()
 	t.export.put(line)
 	if t.hookOn[event] {
 		t.hook.put(hookBody(t.HookFormat, t.HookKey, event, f, line))
 	}
+}
+
+// Activity is an adversary's latest moves, from its events: the last command it ran and where it
+// last did anything.
+type Activity struct {
+	Cmd    string    `json:"cmd,omitempty"`     // the last command, query or web shell argument it ran
+	CmdVia string    `json:"cmd_via,omitempty"` // the event that carried it: ssh_cmd, winrm_command, webshell...
+	CmdOn  string    `json:"cmd_on,omitempty"`  // the host it ran on
+	CmdAt  time.Time `json:"cmd_at,omitzero"`
+	Where  string    `json:"where,omitempty"` // the host or service it last touched
+	World  string    `json:"world,omitempty"` // the world inside the maze that was in; "" for the root world
+	At     time.Time `json:"at"`
+}
+
+// actMax bounds the adversaries Activity is kept for. shortcut: past it, those idle past IdleTTL go,
+// then the longest idle; key it on the tracker's sweep if the tracker gets a cap of its own.
+const actMax = 1 << 15
+
+// note records event's place and command in adversary id's Activity. Caller holds t.mu.
+func (t *Telemetry) note(id, event string, f map[string]any) {
+	str := func(keys ...string) string {
+		for _, k := range keys {
+			if v, _ := f[k].(string); v != "" {
+				return v
+			}
+		}
+		return ""
+	}
+	a := t.act[id]
+	if a == nil {
+		if t.act == nil {
+			t.act = map[string]*Activity{}
+		}
+		if len(t.act) >= actMax {
+			old, cut := "", time.Now().Add(-IdleTTL)
+			for k, x := range t.act {
+				if x.At.Before(cut) {
+					delete(t.act, k)
+				} else if old == "" || x.At.Before(t.act[old].At) {
+					old = k
+				}
+			}
+			if len(t.act) >= actMax {
+				delete(t.act, old)
+			}
+		}
+		a = &Activity{}
+		t.act[id] = a
+	}
+	now := time.Now().UTC()
+	a.At = now
+	if event == "link" { // the merged adversary's moves are this one's now
+		if b := t.act[str("merged")]; b != nil && b != a {
+			if b.CmdAt.After(a.CmdAt) {
+				a.Cmd, a.CmdVia, a.CmdOn, a.CmdAt = b.Cmd, b.CmdVia, b.CmdOn, b.CmdAt
+			}
+			delete(t.act, str("merged"))
+		}
+		return
+	}
+	where := str("host", "vhost", "pod", "service", "listener")
+	if where == "" && event == "request" {
+		where = "web site"
+	}
+	if where != "" {
+		a.Where, a.World = where, str("world")
+	}
+	// edr events repeat a command's processes; the command's own event carries what was typed
+	if c := str("cmd", "cmdline", "sql", "arg"); c != "" && event != "edr" {
+		a.Cmd, a.CmdVia, a.CmdOn, a.CmdAt = truncate(c, 1024), event, where, now
+	}
+}
+
+// Activity is a copy of adversary id's latest moves; nil if none were logged.
+func (t *Telemetry) Activity(id string) *Activity {
+	if t == nil {
+		return nil
+	}
+	for t.up != nil {
+		t = t.up
+	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if a := t.act[id]; a != nil {
+		x := *a
+		return &x
+	}
+	return nil
 }
 
 // Export sends every event to url as batched NDJSON (application/x-ndjson), with token as a Bearer

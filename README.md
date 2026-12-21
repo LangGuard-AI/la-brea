@@ -372,8 +372,8 @@ fuzz targets (`go test -fuzz`).
 - **Events.** One JSON object per line, to `-telemetry` (default stdout). Events include
   `adversary_new`, `adversary_detected`, `stage`, `link`, `request`, `cred_tried`, `cred_issued`,
   `lure_used`, `ssh_cmd`, `ssh_forward`, `sql`, `webshell`, `upload`, `payload_drop`, `payload_run`,
-  `maze`, `dns_query`, `model`, `world_load`, `world_evict`, `world_enter`, `world_error`, and the CVE
-  plug-ins' `vite`, `drupal`, `vmdir` and `node`. Events from a world inside the maze carry its
+  `maze`, `dns_query`, `model`, `world_load`, `world_evict`, `world_enter`, `world_error`, `whitelist`
+  (an operator's change on the status page), and the CVE plug-ins' `vite`, `drupal`, `vmdir` and `node`. Events from a world inside the maze carry its
   `world` ID. `request`
   carries the client's User-Agent (`ua`, cut at 512 bytes). Credentials an attacker tries are logged
   as `user_sha256` and `secret_sha256`. The fake secrets La Brea issued are logged as issued, so you
@@ -387,9 +387,20 @@ fuzz targets (`go test -fuzz`).
 - **Spool.** `-telemetry-spool DIR` keeps batches the receiver refused and resends them every 30 s.
   Queues never hold up a reply.
 - **Status page.** `-admin-listen ADDR` with `LABREA_ADMIN_TOKEN` (16 characters or more) serves the
-  operator's page: adversaries with their stage and first contact, listeners, plug-ins, queues,
-  event counts and the last 200 events (and, with the worlds plug-in, the worlds loaded). `GET /api/status` with `Authorization: Bearer` gives the same
-  as JSON. It is plain HTTP: keep it on loopback or a management address. La Brea refuses an admin
+  operator's page: listeners, plug-ins, queues, event counts and the last 200 events (and, with the
+  worlds plug-in, the worlds loaded). Each adversary shows its addresses, stage, where it is (the
+  host or service it last touched, and the world inside the maze) and the last command it ran, with
+  filters and grouping by address. It is labelled as an internet scanner (Censys, Shodan,
+  Shadowserver and a dozen more) when its reverse DNS is the scanner's and resolves back to the
+  address; a scanner's User-Agent alone shows only as a claim. Opening one gives tabs on each
+  address: reverse DNS, WHOIS over RDAP, Shodan InternetDB, AlienVault OTX and VirusTotal. Your
+  browser makes those lookups, straight to each service; La Brea never does. The OTX and VirusTotal
+  keys you enter stay in the browser. The **whitelist** (a button on each adversary, or any address
+  or CIDR) takes addresses out of the threat intelligence feed, which withdraws what it reported
+  from them. It is kept in `iocs.json` beside `-seed-file`. The tarpit still serves and logs
+  whitelisted addresses as before. `GET /api/status` with `Authorization: Bearer` gives the page's
+  data as JSON, and `POST /api/whitelist` with `{"entry": "198.51.100.7", "on": true}` edits the
+  whitelist. It is plain HTTP: keep it on loopback or a management address. La Brea refuses an admin
   IP that a tarpit listener is bound to. It only warns when the listeners or the admin page listen on
   every address.
 
@@ -433,7 +444,8 @@ One client network (a /24, or an IPv6 /48) can add only so many entries of each 
 flooding the tarpit with made-up user agents or programs does not push out the rest.
 
 Never reported: private, loopback, link-local, multicast, documentation, shared, benchmarking and
-other reserved ranges; the world's own addresses and names; anything in `-feed-ignore`, the
+other reserved ranges; the world's own addresses and names; anything in `-feed-ignore` or on the
+status page's whitelist, the
 `-public-ip` and `-dns-dc-addr` addresses and those the tarpit's listeners are bound to; anything
 only those sources sent; passwords, password hashes, issued fake credentials, world or persona data,
 and tracker IDs. Behind NAT (an EC2 Elastic IP) the tarpit does not know its public address: add it

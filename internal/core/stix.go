@@ -108,6 +108,53 @@ func (c *IOCs) SetIgnore(s string) error {
 	return nil
 }
 
+// Whitelist is the operator's whitelist, as the admin page edits it.
+func (c *IOCs) Whitelist() []netip.Prefix {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return slices.Clone(c.allow)
+}
+
+// Whitelisted says whether the operator whitelisted any of ips, on the admin page or with -feed-ignore.
+func (c *IOCs) Whitelisted(ips []string) bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return slices.ContainsFunc(ips, func(ip string) bool {
+		a, err := netip.ParseAddr(ip)
+		return err == nil && (inAny(a.Unmap(), c.Ignore) || inAny(a.Unmap(), c.allow))
+	})
+}
+
+// SetWhitelisted puts an address or CIDR on the whitelist, or takes it off. The feed reports nothing
+// seen only from a whitelisted address, and withdraws what it reported (as for -feed-ignore).
+func (c *IOCs) SetWhitelisted(entry string, on bool) error {
+	nets, names, err := hostList([]string{entry})
+	if err != nil || len(names) > 0 || len(nets) != 1 {
+		return fmt.Errorf("%q: give an IP address or a CIDR", entry)
+	}
+	p := nets[0]
+	if p.Bits() < 8 || p.Addr().Is6() && p.Bits() < 16 {
+		return fmt.Errorf("%s is too broad: it would withdraw most of the feed", p)
+	}
+	c.buildMu.Lock() // the feed's build reads the list outside c.mu
+	defer c.buildMu.Unlock()
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	switch i := slices.Index(c.allow, p); {
+	case on && i < 0 && len(c.allow) >= 4096:
+		return fmt.Errorf("the whitelist holds 4096 entries: use CIDRs")
+	case on && i < 0:
+		c.allow = append(c.allow, p)
+	case !on && i >= 0:
+		c.allow = slices.Delete(c.allow, i, i+1)
+	default:
+		return nil
+	}
+	c.feed = nil // the next request rebuilds, even within c.Fresh
+	c.dirty()
+	return nil
+}
+
 // hostList reads addresses, CIDRs and domain suffixes ("" and # comments aside).
 func hostList(l []string) (nets []netip.Prefix, names []string, err error) {
 	for _, f := range l {
@@ -153,7 +200,7 @@ func inAny(a netip.Addr, ps []netip.Prefix) bool {
 // reportableIP: a public address, none of the world's own, none the operator ignores.
 func (c *IOCs) reportableIP(a netip.Addr) bool {
 	a = a.Unmap()
-	return a.IsGlobalUnicast() && !a.IsPrivate() && !inAny(a, specialNets) && !inAny(a, c.ownNets) && !inAny(a, c.Ignore)
+	return a.IsGlobalUnicast() && !a.IsPrivate() && !inAny(a, specialNets) && !inAny(a, c.ownNets) && !inAny(a, c.Ignore) && !inAny(a, c.allow)
 }
 
 // reportableHost says whether a host a program names is reported: an address as reportableIP says,

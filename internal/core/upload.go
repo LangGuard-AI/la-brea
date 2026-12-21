@@ -246,7 +246,7 @@ func (s *Server) webshell(m *Module, a *Adversary, r *http.Request, out outFn) *
 	s.ov(a).PutFiles(w.Web.Host, res.Changes)
 	s.payloads(a, w.Web.Host, "windows", res.Changes, res.Runs)
 	s.winResults(a, &res.Out)
-	s.Tel.Log("webshell", map[string]any{"adversary": a.ID, "path": canon, "role": res.Handler.Role, "params": res.Handler.Params,
+	s.Tel.Log("webshell", map[string]any{"adversary": a.ID, "host": strings.ToLower(w.Web.Host), "path": canon, "role": res.Handler.Role, "params": res.Handler.Params,
 		"arg": truncate(res.Arg, 4096), "status": res.Status, "error": res.Error, "targets": res.Targets, "uncovered": res.Uncovered,
 		"class": res.Class, "files_written": slices.Sorted(maps.Keys(res.Changes)), "sleep": res.Sleep})
 	for _, e := range res.Events {

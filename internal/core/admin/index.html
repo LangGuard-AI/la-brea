@@ -31,12 +31,53 @@
     </section>
     <section>
       <h2>Adversaries</h2>
-      <p class="note">Stage 0 is first contact; 5 is the deepest. Active means seen in the last 15 minutes.</p>
+      <p class="note">Stage is how far along an attack an adversary got, not a place: 0 recon, 1 attack attempts, 2 code execution, 3 credentials and discovery, 4 lateral movement, 5 domain and crown jewels. It never goes down. Where is the host or service it last touched, and Last command what it last ran. Active means seen in the last 15 minutes. One address can be several adversaries: each client it uses (User-Agent, TLS, protocol) starts as its own until they share a cookie or a secret.</p>
+      <div class="filters">
+        <label><input type="checkbox" id="f-group"> Group by address</label>
+        <label><input type="checkbox" id="f-wl"> Hide whitelisted</label>
+        <label><input type="checkbox" id="f-scan"> Hide scanners</label>
+      </div>
       <div class="scroll"><table>
-        <thead><tr><th>ID</th><th>Status</th><th class="num">Stage</th><th class="num">Steps</th><th>First contact</th><th>Since</th><th>Last seen</th><th class="num">Held</th><th class="num">Issued secrets</th><th class="num">Model calls</th></tr></thead>
+        <thead><tr><th>ID</th><th>Address</th><th>Status</th><th>Stage</th><th>Where</th><th>Last command</th><th>Last seen</th><th class="num">Steps</th><th class="num">Issued secrets</th><th class="num">Model calls</th><th><span class="sr">Whitelist</span></th></tr></thead>
         <tbody id="adv"></tbody>
       </table></div>
     </section>
+    <section id="detail" hidden>
+      <div class="dhead">
+        <h2 id="d-title"></h2>
+        <label for="d-ip">Address</label> <select id="d-ip"></select>
+        <button id="d-close" type="button">Close</button>
+      </div>
+      <div role="tablist" id="tabs" aria-labelledby="d-title">
+        <button role="tab" type="button" data-tab="overview">Overview</button>
+        <button role="tab" type="button" data-tab="whois">WHOIS</button>
+        <button role="tab" type="button" data-tab="shodan">Shodan InternetDB</button>
+        <button role="tab" type="button" data-tab="otx">AlienVault OTX</button>
+        <button role="tab" type="button" data-tab="vt">VirusTotal</button>
+      </div>
+      <div role="tabpanel" id="panel" tabindex="0"></div>
+    </section>
+    <div class="cols">
+      <section>
+        <h2>Whitelist</h2>
+        <p class="note">The threat intelligence feed never reports a whitelisted address, and withdraws what it reported from one. The tarpit still serves it as before, and its events are still logged.</p>
+        <form id="wl-form" class="inline">
+          <label for="wl-entry">IP address or CIDR</label>
+          <input id="wl-entry" required autocomplete="off" spellcheck="false">
+          <button>Whitelist</button>
+          <span id="wl-err" class="status critical" role="alert"></span>
+        </form>
+        <table><tbody id="wl"></tbody></table>
+      </section>
+      <section>
+        <h2>Lookup keys</h2>
+        <p class="note">Optional. The lookups in an adversary's tabs run in this browser, straight to each service; La Brea never makes them. Keys stay in this browser and go only to their own service. Reverse DNS goes to Cloudflare's resolver and WHOIS to the address's registry over RDAP.</p>
+        <form id="keys" class="keys">
+          <label for="k-otx">AlienVault OTX key</label><input id="k-otx" type="password" autocomplete="off" spellcheck="false">
+          <label for="k-vt">VirusTotal key</label><input id="k-vt" type="password" autocomplete="off" spellcheck="false">
+        </form>
+      </section>
+    </div>
     <div class="cols">
       <section>
         <h2>Listeners</h2>
