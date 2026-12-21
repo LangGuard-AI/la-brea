@@ -1,6 +1,7 @@
 package core
 
 import (
+	"bufio"
 	"bytes"
 	"compress/gzip"
 	"crypto/sha256"
@@ -895,6 +896,58 @@ func TestFeedWhitelist(t *testing.T) {
 	c.See("ip", "11.5.5.5", "smb", a.ID, "11.5.5.5", "login", "")
 	if l, r := state(); l != 1 || r != 1 || c.Whitelisted([]string{"11.5.5.5"}) {
 		t.Fatalf("taken off: %d live, %d revoked", l, r)
+	}
+}
+
+// The plug-ins' own protocols record the client's address, and its User-Agent where the protocol
+// has one, under the service's name, as the web server does. Through a tunnel the address is a
+// world host's: only the client string is recorded.
+func TestFeedPluginServices(t *testing.T) {
+	s := loadWith(t, "vcenter-vmdir")
+	s.NoDelay = true
+	c, err := LoadIOCs("", s.P)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.T.IOC = c
+	seen := func(kind, v, svc string, a *Adversary) {
+		t.Helper()
+		if o := c.obs[kind+"\x00"+v]; o == nil || !slices.Equal(o.Services, []string{svc}) || !slices.Contains(o.Advs, s.T.Root(a).ID) {
+			t.Errorf("%s %q on %s: %+v", kind, v, svc, o)
+		}
+	}
+	for _, x := range []struct{ svc, ip, ua string }{{"vite", "11.40.0.1", "python-requests/2.31.0"}, {"rules", "11.40.0.2", "Go-http-client/1.1"}} {
+		req, _ := http.NewRequest("GET", "/", nil)
+		req.RemoteAddr = x.ip + ":40000"
+		req.Header.Set("User-Agent", x.ua)
+		_, a, err := s.serviceStep(s.service(x.svc), req)
+		if err != nil {
+			t.Fatal(x.svc, err)
+		}
+		seen("ip", x.ip, x.svc, a)
+		seen("ua", x.ua, x.svc, a)
+	}
+	cs, _ := vcRecorded(t, "03-nuclei-flow-vulnerable.ldap.txt")
+	cl, a := vcDial(t, s, "11.40.0.3")
+	ldapRoundTrip(t, cl, cs[0], 0x61)
+	seen("ip", "11.40.0.3", "vmdir", a)
+
+	// ssh -L to the dev host's port: the connection comes from the host the tunnel leaves from
+	a, _ = s.T.Resolve(nil, "ssh|11.40.0.4")
+	cli, srv := net.Pipe()
+	go func() {
+		defer srv.Close()
+		s.serviceConn(srv, a, "10.20.1.10", s.service("vite"), true)
+	}()
+	defer cli.Close()
+	cli.SetDeadline(time.Now().Add(30 * time.Second))
+	cli.Write([]byte("GET / HTTP/1.1\r\nHost: localhost:5173\r\nUser-Agent: curl/8.1.2-tunnel\r\nConnection: close\r\n\r\n"))
+	if _, err := http.ReadResponse(bufio.NewReader(cli), nil); err != nil {
+		t.Fatal(err)
+	}
+	seen("ua", "curl/8.1.2-tunnel", "vite", a)
+	if o := c.obs["ip\x0010.20.1.10"]; o != nil {
+		t.Errorf("the tunnel's world host was recorded: %+v", o)
 	}
 }
 

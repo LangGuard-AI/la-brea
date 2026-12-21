@@ -81,8 +81,9 @@ func (n *NodeSpec) route(r *vite.HTTPRequest) *NodeRoute {
 }
 
 // nodeConn serves one connection as Node's http server does: keep-alive (5 s), chunked replies,
-// and no answer at all when the process dies. ip is where it came from.
-func (s *Server) nodeConn(c net.Conn, a *Adversary, ip string, m *Module) {
+// and no answer at all when the process dies. ip is where it came from; from is the client's
+// address for the feed, "" through a tunnel.
+func (s *Server) nodeConn(c net.Conn, a *Adversary, ip, from string, m *Module) {
 	n := m.Respond.Node
 	a = s.T.Root(a)
 	st := n.state(a)
@@ -114,6 +115,8 @@ func (s *Server) nodeConn(c net.Conn, a *Adversary, ip string, m *Module) {
 			return
 		}
 		c.SetReadDeadline(time.Time{})
+		ua, _ := r.Get("User-Agent")
+		s.T.IOC.See("ua", ua, m.Match.Listener, s.T.Root(a).ID, from, "", "")
 		res, ok := s.nodeRequest(a, ip, m, r)
 		if !ok || res.Crash { // SIGSEGV: the kernel closes the socket, nothing written
 			return

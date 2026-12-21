@@ -234,7 +234,7 @@ func (s *Server) serveFwd(nc ssh.NewChannel, a *Adversary, from, host string, wi
 		if h := s.P.world.Host(from); h != nil {
 			src = h.Addr
 		}
-		serve = func(c *fwdConn) { s.serviceConn(wrap(c), a, src, sv) }
+		serve = func(c *fwdConn) { s.serviceConn(wrap(c), a, src, sv, true) }
 	case win && (port == 80 || port == 443) && s.top != nil && strings.EqualFold(host, s.P.world.Web.Host): // a far side's own site
 		wrap := func(c *fwdConn) net.Conn { return c }
 		if port == 443 {
@@ -250,6 +250,9 @@ func (s *Server) serveFwd(nc ssh.NewChannel, a *Adversary, from, host string, wi
 		if _, site := s.P.world.MazeSite(host); site {
 			serve = func(c *fwdConn) {
 				s.serveOne(c, http.HandlerFunc(func(rw http.ResponseWriter, r *http.Request) {
+					ip, _, _ := net.SplitHostPort(r.RemoteAddr) // the ssh client's, as the web server records it
+					s.T.IOC.See("ip", ip, "maze-web", s.T.Root(a).ID, ip, "", "")
+					s.T.IOC.See("ua", r.UserAgent(), "maze-web", s.T.Root(a).ID, ip, "", "")
 					resp := s.mazeWeb(a, strings.ToLower(host), r)
 					for k, v := range resp.Header {
 						rw.Header()[k] = v

@@ -189,8 +189,9 @@ func (vs *viteState) dropHMR() []net.Conn {
 
 // viteConn serves one connection to the dev server as Node's HTTP server does: keep-alive,
 // WebSocket upgrades, and a reset when the process dies.
-// ip is where it came from: the client, or the host a tunnel leaves from.
-func (s *Server) viteConn(c net.Conn, a *Adversary, ip string, m *Module) {
+// ip is where it came from: the client, or the host a tunnel leaves from; from is the client's
+// address for the feed, "" through a tunnel.
+func (s *Server) viteConn(c net.Conn, a *Adversary, ip, from string, m *Module) {
 	v := m.Respond.Vite
 	a = s.T.Root(a)
 	vs := v.state(a)
@@ -217,6 +218,8 @@ func (s *Server) viteConn(c net.Conn, a *Adversary, ip string, m *Module) {
 		}
 		c.SetReadDeadline(time.Time{})
 		a = s.T.Root(a)
+		ua, _ := r.Get("User-Agent")
+		s.T.IOC.See("ua", ua, m.Match.Listener, a.ID, from, "", "")
 		var out vite.ShellResult
 		failed := false
 		vs.Lock()
