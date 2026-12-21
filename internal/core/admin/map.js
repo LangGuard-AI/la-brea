@@ -35,7 +35,8 @@ function tidyWorld(j) {
   const nodes = (x) => {
     const seen = new Set();
     return list(x).map((n) => ({ id: lc(n.id), label: String(n.label || n.id || ""), zone: n.zone === "edge" ? "edge" : "net",
-      group: String(n.group || ""), addr: n.addr ? String(n.addr) : "" })).filter((n) => n.id && !seen.has(n.id) && seen.add(n.id));
+      group: String(n.group || ""), addr: n.addr ? String(n.addr) : "", exposed: n.exposed === true }))
+      .filter((n) => n.id && !seen.has(n.id) && seen.add(n.id));
   };
   const roles = new Set();
   return {
@@ -113,7 +114,7 @@ function placeLabel(at, w) {
 function zoneText(at, w) {
   if (!at) return "";
   const n = lc(at.node);
-  if (at.zone === "edge") return "public service";
+  if (at.zone === "edge") return (netNode(n, lc(w)) || { exposed: true }).exposed ? "public service" : "service reached only from inside";
   if (at.zone === "maze") return "maze tier " + (at.tier || "?") + (at.role ? ", " + at.role : "");
   if (at.zone === "world") return "another company";
   if (n.startsWith("pod:")) return "pod in the cluster";
@@ -213,7 +214,9 @@ function columns(vw) {
     cols.push({ title: "Way in", items: [nodeItem("wayin", from, from + (me.story ? " (" + me.story + " gateway)" : ""))] });
   }
 
-  const edge = vw.edge.map((n) => nodeItem(n.id, n.label, n.label + (n.addr ? " on " + n.addr : "")));
+  // a service a tarpit listener serves is open to the internet: coloured, and its title says so
+  const edge = vw.edge.map((n) => nodeItem(n.id, n.label, n.label + (n.addr ? " on " + n.addr : "") +
+    (n.exposed ? ": open to the internet" : ": reached only from inside"), n.exposed ? "pub" : undefined));
   if (vw.otherEdge.size) {
     edge.push({ frame: "Other services", items: [...vw.otherEdge].sort().map(([id, l]) => nodeItem(id, l, l + ": a service the map does not list")) });
   }
@@ -277,7 +280,7 @@ function drawNode(n, x, y, o) {
   const c = cnt ? compact(cnt) : "";
   const b = o.badge ? String(o.badge.get(n.id) || "") : "";
   const now = o.ring === n.id;
-  let cls = "node";
+  let cls = n.kind === "pub" ? "node pub" : "node"; // pub: open to the internet
   if (o.path) cls += o.seen.has(n.id) ? " seen" : o.live.has(n.id) ? "" : " dim";
   const g = svg("g", {}, cls);
   g.append(svg("title", {}, undefined, n.title + (now ? ". The open adversary is here now." : "")));

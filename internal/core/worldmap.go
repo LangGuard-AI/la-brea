@@ -20,7 +20,7 @@ type Place struct {
 	Tier int    `json:"tier,omitempty"` // maze only, 1-4
 }
 
-// mapNode is one place the map lists: a public service (edge) or one of the company's own (net).
+// mapNode is one place the map lists: a service (edge) or one of the company's own servers (net).
 type mapNode struct {
 	ID    string `json:"id"`
 	Label string `json:"label"`
@@ -28,6 +28,9 @@ type mapNode struct {
 	Group string `json:"group"` // services; a /24; cluster, pods or cloud
 	Addr  string `json:"addr,omitempty"`
 	OS    string `json:"os,omitempty"` // windows or linux
+	// Exposed: a service a tarpit listener serves, so open to the internet. A service without one is
+	// reached only from inside (ssh -L, shells).
+	Exposed bool `json:"exposed"`
 }
 
 // mapWorld is another company inside the maze, as its descriptor gives it before it loads.
@@ -83,8 +86,30 @@ func hostNode(name, addr, os string) mapNode {
 	return mapNode{ID: hopNode("host", name), Label: name, Zone: "net", Group: g, Addr: addr, OS: os}
 }
 
-// worldMap is the map's places: the listeners ls, this world's own servers, its maze roles and the
-// worlds inside the maze described so far. It is built on each request; it is a few dozen places.
+// insideServices are the company's services La Brea answers inside its world (ssh -L, shells), by
+// their map names: the core's (the site, SSH, Postgres on the database host, and the domain's and
+// the cluster's while their plug-in serves), then the serving plug-ins' own.
+func (s *Server) insideServices() []string {
+	w := s.P.world
+	out := []string{"web"}
+	if len(w.Hosts) > 0 {
+		out = append(out, "ssh")
+	}
+	if w.DB.Host != "" {
+		out = append(out, "postgres")
+	}
+	if s.adPlugin() != nil {
+		out = append(out, "smb", "kerberos", "ldap", "gc", "dns", "rdp", "winrm")
+	}
+	if w.Cluster != nil && slices.Contains(s.Enabled(), "kubernetes") {
+		out = append(out, "k8s-api", "kubelet")
+	}
+	return append(out, s.Services()...)
+}
+
+// worldMap is the map's places: the listeners ls (open to the internet), the company's other services
+// (reached only from inside), this world's own servers, its maze roles and the worlds inside the maze
+// described so far. It is built on each request; it is a few dozen places.
 func (s *Server) worldMap(ls []Listening) mapData {
 	w := s.P.world
 	m := mapData{Domain: w.Domain, Nodes: []mapNode{}, Roles: w.MazeRoles(), Worlds: []mapWorld{}}
@@ -101,8 +126,22 @@ func (s *Server) worldMap(ls []Listening) mapData {
 			m.Nodes = append(m.Nodes, n)
 		}
 	}
+	web := false
 	for _, l := range ls {
-		add(mapNode{ID: "svc:" + svcName(l.Name), Label: l.Name, Zone: "edge", Group: "services", Addr: l.Addr})
+		add(mapNode{ID: "svc:" + svcName(l.Name), Label: l.Name, Zone: "edge", Group: "services", Addr: l.Addr, Exposed: true})
+		web = web || svcName(l.Name) == "web"
+	}
+	if web { // the web listener serves a plug-in's vhosts by their names
+		for _, pl := range s.enabled {
+			for _, sv := range pl.Services {
+				if len(sv.VHosts) > 0 {
+					add(mapNode{ID: "svc:" + svcName(sv.Name), Label: sv.Name, Zone: "edge", Group: "services", Exposed: true})
+				}
+			}
+		}
+	}
+	for _, name := range s.insideServices() { // the rest: no listener, reached only from inside
+		add(mapNode{ID: "svc:" + svcName(name), Label: name, Zone: "edge", Group: "services"})
 	}
 	pods := map[string]bool{} // a pod's shell is a host of the world, but the map shows the pod
 	if cl := w.Cluster; cl != nil {

@@ -1,7 +1,9 @@
 :root { --bg:#ffffff; --fg:#191919; --muted:#666666; --line:#e2e2e2; --tile:#f6f6f6;
-  --good:#0aac23; --warning:#fbb315; --serious:#f18a59; --critical:#dc3c3d; --accent:#257de0; color-scheme: light dark; }
+  --good:#0aac23; --warning:#fbb315; --serious:#f18a59; --critical:#dc3c3d; --accent:#257de0;
+  --pub:#fce3d3; --pub-line:#e0773f; color-scheme: light dark; }
 @media (prefers-color-scheme: dark) {
-  :root { --bg:#191919; --fg:#efefef; --muted:#9c9c9c; --line:#333333; --tile:#222222; --accent:#338ced; }
+  :root { --bg:#191919; --fg:#efefef; --muted:#9c9c9c; --line:#333333; --tile:#222222; --accent:#338ced;
+    --pub:#4d2a16; --pub-line:#f18a59; }
 }
 * { box-sizing: border-box; }
 body { margin:0; background:var(--bg); color:var(--fg); font:14px/1.45 system-ui, -apple-system, "Segoe UI", sans-serif; }
@@ -77,6 +79,7 @@ ul.acts pre.cmd { margin-top:2px; }
 .map .frame { fill:none; stroke:var(--line); stroke-dasharray:3 3; }
 .map .frameh, .map .more { fill:var(--muted); font-size:11px; }
 .map .node > .box { fill:var(--tile); stroke:var(--line); }
+.map .pub > .box { fill:var(--pub); stroke:var(--pub-line); } /* a service open to the internet; before .seen, whose outline wins */
 .map .seen > .box { stroke:var(--accent); stroke-width:2; }
 .map .dim > .box { stroke-dasharray:4 3; }
 .map .dim > .lbl { fill:var(--muted); }

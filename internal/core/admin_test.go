@@ -177,8 +177,11 @@ func TestAdminStatusPage(t *testing.T) {
 		nodes[n.ID] = n
 	}
 	web := s.P.world.WinHost(s.P.world.Web.Host)
-	if n := nodes["svc:web"]; n.Zone != "edge" || n.Addr != ":8080" || n.Label != "web" {
+	if n := nodes["svc:web"]; n.Zone != "edge" || n.Addr != ":8080" || n.Label != "web" || !n.Exposed {
 		t.Fatalf("svc:web %+v", n)
+	}
+	if n := nodes["svc:smb"]; n.Zone != "edge" || n.Exposed || !strings.Contains(r.Body.String(), `"exposed":false`) {
+		t.Fatalf("svc:smb %+v", n)
 	}
 	if n := nodes[strings.ToLower(web.Hostname)]; n.Zone != "net" || n.Addr != web.Addr || n.OS != "windows" || n.Group != net24(web.Addr) || n.Group == "" {
 		t.Fatalf("web host %+v", n)
@@ -228,6 +231,99 @@ func TestAdminStatusPage(t *testing.T) {
 	if !byFirst(st2.Adversaries, "fp|198.51.100.7").Whitelisted || byFirst(st2.Adversaries, "fp2|198.51.100.7").Whitelisted ||
 		fmt.Sprint(st2.Whitelist) != "[203.0.113.9/32]" || !strings.Contains(log.String(), `"event":"whitelist"`) {
 		t.Fatalf("after whitelisting: %+v", st2)
+	}
+}
+
+// The map's services: those a tarpit listener serves are open to the internet; the company's others,
+// the serving plug-ins' and the core's, are listed as reached only from inside, each under the ID
+// place gives the events that reach it there.
+func TestWorldMapExposed(t *testing.T) {
+	s := loadWith(t, "drupal-newsroom", "vcenter-vmdir")
+	var tel bytes.Buffer
+	s.Tel = NewTelemetry(&tel)
+	cms := s.service("cms").VHosts[0]
+	ls := []Listening{{"web", "10.0.1.10:80"}, {"rdp", "10.0.1.10:3389"}, {"ssh as bwp-db01", "10.0.1.10:22"},
+		{"vcenter", "10.0.1.10:443"}, {"vite", "10.0.1.10:5173"}}
+	edge := func(ls []Listening) (map[string]mapNode, []string) {
+		nodes, order := map[string]mapNode{}, []string{}
+		for _, n := range s.worldMap(ls).Nodes {
+			if n.Zone == "edge" {
+				nodes[n.ID] = n
+				order = append(order, n.ID)
+			}
+		}
+		return nodes, order
+	}
+	nodes, order := edge(ls)
+	// cms is open on the web listener, by its vhost
+	open := map[string]bool{"svc:web": true, "svc:rdp": true, "svc:ssh": true, "svc:vcenter": true, "svc:vite": true, "svc:cms": true,
+		"svc:postgres": false, "svc:smb": false, "svc:kerberos": false, "svc:ldap": false, "svc:gc": false, "svc:dns": false,
+		"svc:winrm": false, "svc:k8s-api": false, "svc:kubelet": false, "svc:rules": false, "svc:vmdir": false,
+		"svc:vmdir-ldaps": false, "svc:vcenter-vami": false}
+	for id, want := range open {
+		if n, ok := nodes[id]; !ok || n.Exposed != want || n.Group != "services" {
+			t.Errorf("%s: %+v, want exposed %v", id, n, want)
+		}
+	}
+	if len(nodes) != len(open) {
+		t.Errorf("edge nodes %v", order)
+	}
+	for i := 1; i < len(order); i++ { // the open ones first
+		if nodes[order[i]].Exposed && !nodes[order[i-1]].Exposed {
+			t.Errorf("open %s after one reached only from inside: %v", order[i], order)
+		}
+	}
+
+	// events as the listeners, tunnels and shells log them land on those nodes
+	a, _ := s.T.Resolve(nil, "fp|198.51.100.7")
+	for _, ev := range []struct {
+		event string
+		f     map[string]any
+	}{
+		{"listener", map[string]any{"service": "smb", "ip": "10.20.3.7", "event": "logon", "user": "x", "result": "ok"}},
+		{"listener", map[string]any{"service": "kerberos", "ip": "10.20.3.7", "result": "ok"}},
+		{"listener", map[string]any{"service": "ldap", "ip": "10.20.3.7", "event": "connect"}},
+		{"listener", map[string]any{"service": "rdp", "ip": "10.20.3.7", "event": "connect"}},
+		{"listener", map[string]any{"service": "winrm", "ip": "10.20.3.7", "event": "request"}},
+		{"listener", map[string]any{"service": "ssh", "host": "bwp-db01", "user": "x", "result": "ok"}},
+		{"listener", map[string]any{"service": "postgres", "host": s.P.world.DB.Host, "user": "x", "result": "ok"}},
+		{"request", map[string]any{"listener": "k8s-api", "method": "GET", "uri": "/version"}},
+		{"request", map[string]any{"listener": "kubelet", "method": "GET", "uri": "/pods"}},
+		{"request", map[string]any{"listener": "vcenter-vami", "method": "GET", "uri": "/"}},
+		{"request", map[string]any{"listener": "vcenter", "method": "GET", "uri": "/ui/"}},
+		{"vmdir", map[string]any{"service": "vmdir", "ip": "10.20.3.7", "trigger": "bind"}},
+		{"request", map[string]any{"vhost": strings.ToUpper(cms) + ":80", "listener": "", "method": "GET", "uri": "/"}},
+		{"request", map[string]any{"listener": "", "method": "GET", "uri": "/"}},
+	} {
+		ev.f["adversary"] = a.ID
+		s.Tel.Log(ev.event, ev.f)
+	}
+	hops, _, _ := s.Tel.Path(a.ID)
+	got := map[string]bool{}
+	for _, h := range hops {
+		if p := s.place(h.World, h.Kind, h.Node); p.Zone == "edge" {
+			if _, ok := nodes[p.Node]; !ok {
+				t.Errorf("hop %+v is at %s, which the map does not list", h, p.Node)
+			}
+			got[p.Node] = true
+		}
+	}
+	for _, id := range []string{"svc:smb", "svc:kerberos", "svc:ldap", "svc:rdp", "svc:winrm", "svc:ssh", "svc:postgres", "svc:k8s-api",
+		"svc:kubelet", "svc:vcenter-vami", "svc:vcenter", "svc:vmdir", "svc:cms", "svc:web"} {
+		if !got[id] {
+			t.Errorf("no event placed at %s: %v", id, got)
+		}
+	}
+
+	// no listener at all: every service is reached only from inside
+	nodes, _ = edge(nil)
+	for id, n := range nodes {
+		if _, ok := open[id]; n.Exposed || !ok {
+			t.Errorf("%s with no listener: %+v", id, n)
+		}
+	}
+	if len(nodes) != len(open) {
+		t.Errorf("edge nodes with no listener: %d, want %d", len(nodes), len(open))
 	}
 }
 
