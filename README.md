@@ -802,6 +802,7 @@ All flags, from `labrea -h`:
 |---|---|---|
 | Core | `-persona FILE` | Persona file (default `personas/brindlewood/persona.yaml`) |
 | | `-plugins DIR` | Plug-in folder (default `plugins`) |
+| | `-enable-plugins NAMES` | Turn on plug-ins beside the persona's list: names, or `all` (as `install.sh` does) |
 | | `-listen ADDR` | Web listener (default `:8080`) |
 | | `-tls-cert FILE`, `-tls-key FILE` | Serve the web listener over TLS |
 | | `-seed-file FILE` | This deployment's seed, created if missing. Empty makes a new company each start |
@@ -1155,7 +1156,8 @@ maze, a cron script on `bwp-db01` posts rules to `10.20.5.42:3000`; `curl` from 
 `ssh -L` both reach it.
 
 Gated means built and tested, but not in the persona's `plugins:` list. To enable one, add its name
-to that list. Enabling one means some of its replies are not lab recordings yet, so a careful
+to that list, or name it in `-enable-plugins` (`all` turns on every plug-in, as `deploy/install.sh`
+and so `deploy/ec2.sh` do). Enabling one means some of its replies are not lab recordings yet, so a careful
 attacker may tell it from the real product:
 
 - `iis-nemesiis`: its replies are hand-made.

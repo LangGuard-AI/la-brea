@@ -15,6 +15,8 @@
 #                     public, the DNS listener stays off (a private address would break the delegation)
 #   LABREA_DNS_ZONE   the AD zone you delegate to it, as labels under the company's domain (-dns-zone,
 #                     e.g. ad for ad.<domain>; default corp)
+# Every plug-in is on (-enable-plugins=all, the gated and the off ones too) with its services on the
+# tarpit address; to run fewer, edit -enable-plugins and -plugin-listen in /etc/labrea/labrea.conf.
 set -eu
 cd "$(dirname "$0")"
 [ "$(id -u)" = 0 ] || { echo "run as root" >&2; exit 1; }
@@ -52,7 +54,10 @@ chmod -R a+rX,go-w /opt/labrea
 
 if [ ! -f "$conf" ]; then
 	f="-listen=$pub:80 -smb-listen=$pub:445 -kerberos-listen=$pub:88 -ldap-listen=$pub:389 -rdp-listen=$pub:3389"
-	f="$f -winrm-listen=$pub:5985 -k8s-api-listen=$pub:6443 -kubelet-listen=$pub:10250"
+	f="$f -winrm-listen=$pub:5985 -k8s-api-listen=$pub:6443 -kubelet-listen=$pub:10250 -gc-listen=$pub:3268"
+	# every plug-in, each service on a port of its own: vCenter's directory on vmdir's legacy ports,
+	# as 389 is the DC's; the Drupal newsroom answers on port 80 by its name (-dns-records publishes it)
+	f="$f -enable-plugins=all -plugin-listen=rules=$pub:3000,vite=$pub:5173,vcenter=$pub:443,vcenter-vami=$pub:5480,vmdir=$pub:11711,vmdir-ldaps=$pub:11712"
 	[ "$ssh" = 1 ] && f="$f -ssh-listen=$pub:22"
 	dns=${LABREA_DNS_ADDR:-$pub}
 	case $dns in # RFC 1918 and CGNAT: resolvers on the internet cannot reach the DC there

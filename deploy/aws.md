@@ -14,7 +14,7 @@ layers keep the two apart, and each works without the others:
 | Subnet | public, route to an internet gateway | private, no internet gateway route |
 | Address | Elastic IP, mapped to private IP `10.0.1.10` | private IP `10.0.2.10` only |
 | Security group | `labrea-tarpit` | `labrea-admin` |
-| Inbound | the tarpit ports (80, 445, 88 tcp+udp, 389, 3389, 5985, 6443, 10250, 53 tcp+udp, and 22 if served) from `0.0.0.0/0` and `::/0` | tcp 9090 (and 22 for the operator's SSH) from the VPN or bastion only, ideally as a reference to its security group |
+| Inbound | the tarpit ports (80, 445, 88 tcp+udp, 389, 3268, 3389, 5985, 6443, 10250, 53 tcp+udp, and 22 if served; for the plug-ins' services, which install.sh turns on, 443, 3000, 5173, 5480, 11711 and 11712) from `0.0.0.0/0` and `::/0` | tcp 9090 (and 22 for the operator's SSH) from the VPN or bastion only, ideally as a reference to its security group |
 | Outbound | none: delete the default allow-all rule (security groups are stateful, so replies still leave) | none, as for the tarpit ENI |
 
 Example addresses: `10.0.1.10` and `10.0.2.10`. Use your own.

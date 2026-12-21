@@ -94,12 +94,24 @@ On the Elastic IP (`<NAME>-tarpit`), from anywhere:
 | TCP 445 | Server Message Block, SMB (`-smb-listen`) |
 | TCP and UDP 88 | Kerberos (`-kerberos-listen`) |
 | TCP 389 | Lightweight Directory Access Protocol, LDAP (`-ldap-listen`) |
+| TCP 3268 | AD global catalog (`-gc-listen`) |
 | TCP 3389 | Remote Desktop Protocol, RDP (`-rdp-listen`) |
 | TCP 5985 | Windows Remote Management, WinRM (`-winrm-listen`) |
 | TCP 6443 | Kubernetes API (`-k8s-api-listen`) |
 | TCP 10250 | kubelet (`-kubelet-listen`) |
 | TCP and UDP 53 | DNS for the AD zone (`-dns-listen`) |
 | TCP 22 | SSH (`-ssh-listen`), only with `LABREA_SSH=1` |
+| TCP 443 | vCenter web client, TLS (`-plugin-listen vcenter=`, vcenter-vmdir) |
+| TCP 5480 | vCenter appliance management (VAMI), TLS (`vcenter-vami=`) |
+| TCP 11711, 11712 | vCenter's directory, vmdir, LDAP and LDAPS on its legacy ports (`vmdir=`, `vmdir-ldaps=`): 389 is the DC's |
+| TCP 3000 | the payout rules API, Node.js (`rules=`, node-rules-runner) |
+| TCP 5173 | the Vite dev server (`vite=`, vite-dev-server) |
+
+Every plug-in is on (`-enable-plugins=all` in `/etc/labrea/labrea.conf`), the gated and the off ones
+too (README, gated plug-ins). The Drupal newsroom answers on port 80 by its own name, which
+`-dns-records` lists with the site's. To run fewer, edit `-enable-plugins` and `-plugin-listen` there
+and restart; the security group can keep its rules. An instance installed before this keeps its
+flags: add the two to its `labrea.conf` and the ports to its security group.
 
 On the management address `10.0.2.10` (`<NAME>-admin`): TCP 22 from the endpoint only. The status page
 listens on `10.0.2.10:9090`. You reach it through an SSH tunnel, so no security group rule opens 9090.

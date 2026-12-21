@@ -336,6 +336,10 @@ func expand(s string, vars map[string]string) (string, error) {
 	return out, nil
 }
 
+// EnablePlugins are plug-ins the operator turns on beside the persona's own list (-enable-plugins):
+// names, or "all" for every plug-in in the plug-in folder.
+var EnablePlugins []string
+
 // LoadPersona reads a persona, its world and its plug-ins (from pluginDir/<name>/plugin.yaml), as
 // the operator's flags make it.
 func LoadPersona(path, pluginDir string) (*Persona, error) {
@@ -382,6 +386,21 @@ func LoadPersonaWith(path, pluginDir string, o world.Opts) (*Persona, error) {
 	}
 	if o.ID == "" && o.ChildTLD == "" {
 		o.ChildTLD = childTLD(p)
+	}
+	for _, n := range EnablePlugins {
+		more := []string{n}
+		if n == "all" {
+			all, _ := filepath.Glob(filepath.Join(pluginDir, "*", "plugin.yaml")) // sorted
+			more = more[:0]
+			for _, f := range all {
+				more = append(more, filepath.Base(filepath.Dir(f)))
+			}
+		}
+		for _, m := range more {
+			if !slices.Contains(p.Plugins, m) {
+				p.Plugins = append(p.Plugins, m)
+			}
+		}
 	}
 	// Plug-ins are read before the world: their maze roles are kinds of host the world builds.
 	add := world.Plugged{Crumbs: map[string]map[string]string{}, Opts: o}
