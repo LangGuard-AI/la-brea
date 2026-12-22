@@ -1629,7 +1629,7 @@ dns:
 
 # The maze: kinds of generated host, built from the servers above with each role's fields laid
 # over them. Tier is importance: a host leads to kinds at most one tier above its own, so the
-# crown jewels (tier 3) sit deeper. Names get a two-digit number from 02, e.g. PAY-SQL-PRD07.
+# most valuable hosts (tier 3) sit deeper. Names get a two-digit number from 02, e.g. PAY-SQL-PRD07.
 # The company's own hosts lead first to the roles that name them in near, under the role's first
 # name (the company's own way of naming, bwp-db01 -> bwp-db04) and numbered 02-09; never to a role
 # their notes rule out (bwp-db01's offsite copy is not run from there, so not the backup server).
@@ -1706,7 +1706,7 @@ maze:
   - {role: db, template: bwp-db01, tier: 2, postgres: true, data: [customers],
      names: [{% pick "maze_n_db1" "bwp-pg" "bwp-psql" "bwp-pgsql" %}{% pick "maze_lsep" "" "-" %}, {% pick "maze_n_db2" "ledger-db" "acct-db" "recon-db" "core-pg" "txn-db" "ledger-pg" %}{% pick "maze_lsep" "" "-" %}, {% pick "maze_n_db3" "kyc-pg" "kyc-db" "onboard-db" "aml-pg" "risk-db" "kyc-psql" %}{% pick "maze_lsep" "" "-" %}],
      databases: [ledger, recon, reporting, etl, payouts, settlement, kyc, onboarding, risk, fx, billing, audit, analytics, merchants, fees, refunds]}
-  - {role: crown-db, template: bwp-db01, tier: 3, postgres: true, data: [customers, cards],
+  - {role: prod-db, template: bwp-db01, tier: 3, postgres: true, data: [customers, cards],
      names: [{% pick "maze_n_cdb1" "pay-pg-prd" "pay-db-prd" "payments-pg" "pay-pgsql" %}{% pick "maze_lsep" "" "-" %}, {% pick "maze_n_cdb2" "cardvault-db" "card-pg" "cards-db" "vault-pg" "pan-db" %}{% pick "maze_lsep" "" "-" %}, {% pick "maze_n_cdb3" "cust-db-prd" "customer-pg" "cust-pg" "crm-db" "custdata-db" %}{% pick "maze_lsep" "" "-" %}],
      databases: [payments, cardvault, cards, customers, wallet, accounts, cardholders, tokens, transactions, issuing]}
   - role: git

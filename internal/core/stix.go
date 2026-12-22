@@ -273,7 +273,7 @@ func stixTime(t time.Time) string {
 	return t.UTC().Truncate(time.Millisecond).Format("2006-01-02T15:04:05.000Z")
 }
 
-var stageNames = []string{"recon", "attack attempts", "code execution", "credentials and discovery", "lateral movement", "domain and crown jewels"}
+var stageNames = []string{"recon", "attack attempts", "code execution", "credentials and discovery", "lateral movement", "domain and critical data"}
 
 // indicatorTTL is how long an address indicator stays valid after it was last seen; durableTTL is
 // that of a file hash or a client string, which outlive an address. shortcut: fixed decays; score
