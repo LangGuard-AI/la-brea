@@ -189,9 +189,9 @@ var outcomes = map[string][]string{
 	// target_id path; fail and login are the login form; editor a page a logged-in editor sees.
 	"drupal": {"probe", "enum", "oracle", "smuggle", "fail", "login", "editor"},
 	// vmdir: vCenter's directory over LDAP (vcenter.go). exploit is an operation on a token a failed
-	// SASL bind left on the connection; command a write or a secret read; discover a dump or an
-	// enumeration of groups and tenants.
-	"vmdir": {"probe", "exploit", "command", "discover"},
+	// SASL bind left on the connection; create an entry added, command another write, secrets a
+	// search that returned secrets; discover a dump or an enumeration of groups and tenants.
+	"vmdir": {"probe", "exploit", "create", "command", "secrets", "discover"},
 	// vcenter: the vSphere Client's and the REST API's logons and inventory. fail is a refused
 	// logon, login one that worked, discover an inventory read with its session.
 	"vcenter": {"probe", "fail", "login", "discover"},

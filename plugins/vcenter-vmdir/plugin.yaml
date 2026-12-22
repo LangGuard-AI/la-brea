@@ -39,7 +39,9 @@ delay:
 stage_map:
   vmdir.probe: 0
   vmdir.exploit: 1
+  vmdir.create: 2
   vmdir.command: 2
+  vmdir.secrets: 2
   vmdir.discover: 3
   vcenter.page: 0
   vcenter.probe: 0
@@ -49,7 +51,9 @@ stage_map:
 # MITRE ATT&CK techniques each trigger shows (attack.go); a trigger left out shows none.
 attack:
   vmdir.exploit: [T1190]
-  vmdir.command: [T1098, T1552] # a password set or an admin added; secrets read (on the bug's token, vmdir.exploit's too)
+  vmdir.create: [T1136.002] # an account added (on the bug's token, vmdir.exploit's too)
+  vmdir.command: [T1098] # a password set, an admin added to a group
+  vmdir.secrets: [T1552] # keys and password hashes read
   vmdir.discover: [T1087.002, T1078] # a dump, or a bind with a password taken elsewhere
   vcenter.fail: [T1110.001]
   vcenter.discover: [T1673] # the inventory: VMs, hosts, clusters

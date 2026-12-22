@@ -118,7 +118,14 @@ func TestDomainSession(t *testing.T) {
 	run(`C:\Temp\r.exe asktgt /user:adm /rc4:`+h.Dom.Users[1].NTLM+` /ptt`, "Ticket successfully imported")
 	run(`dir \\bwp-dc01\c$\Windows\NTDS`, "ntds.dit") // no mapped connection to the DC: the ticket is used
 	h.Sess.Uses = map[string]string{"bwp-fs01": "svc"}
-	run(`C:\Temp\m.exe "lsadump::dcsync /user:krbtgt"`, "Hash NTLM: "+h.Dom.Users[2].NTLM)
+	if o := run(`C:\Temp\m.exe "lsadump::dcsync /user:krbtgt"`, "Hash NTLM: "+h.Dom.Users[2].NTLM); !adClassed(o, "dcsync") || o.Class != "lateral" {
+		t.Fatalf("dcsync: %+v, class %q", o.Cloud, o.Class)
+	}
+}
+
+// adClassed says whether o recorded a domain action of class.
+func adClassed(o Out, class string) bool {
+	return slices.ContainsFunc(o.Cloud, func(c shell.Cloud) bool { return c.Service == "ad" && c.Class == class })
 }
 
 // TestTickets forges and requests tickets: each opens shares only when built with the session's keys.
@@ -138,7 +145,9 @@ func TestTickets(t *testing.T) {
 
 	run(golden+`00112233445566778899aabbccddeeff /ptt"`, "successfully submitted")
 	run(dc, "Access is denied.") // the wrong key: built, imported, refused
-	run(golden+krbtgt+` /ptt"`, "successfully submitted")
+	if o := run(golden+krbtgt+` /ptt"`, "successfully submitted"); !adClassed(o, "golden") {
+		t.Fatalf("golden: %+v", o.Cloud)
+	}
 	run(dc, "ntds.dit")
 	run(`C:\Temp\m.exe kerberos::purge`, "purge for current session is OK")
 	run(dc, "Access is denied.")
@@ -151,7 +160,9 @@ func TestTickets(t *testing.T) {
 	run(dc, "Access is denied.") // no such account: the KDC checks the PAC's user
 
 	run(`C:\Temp\r.exe s4u /user:sqlsvc /rc4:`+sql+` /impersonateuser:adm /msdsspn:cifs/bwp-dc01.corp.brindlewoodpay.com /ptt`, "KDC_ERR_BADOPTION")
-	run(`C:\Temp\r.exe s4u /user:sqlsvc /rc4:`+sql+` /impersonateuser:svc /msdsspn:cifs/bwp-fs01.corp.brindlewoodpay.com /ptt`, "S4U2proxy success!")
+	if o := run(`C:\Temp\r.exe s4u /user:sqlsvc /rc4:`+sql+` /impersonateuser:svc /msdsspn:cifs/bwp-fs01.corp.brindlewoodpay.com /ptt`, "S4U2proxy success!"); !adClassed(o, "s4u") {
+		t.Fatalf("s4u: %+v", o.Cloud)
+	}
 	run(fs, "System32")
 	run(dc, "Access is denied.")
 	run(`C:\Temp\r.exe purge`, "purged")
@@ -197,6 +208,9 @@ func TestASRepRoastHashCracks(t *testing.T) {
 	c, _ := hex.DecodeString(m[1] + m[2])
 	if p, ok := proto.Decrypt(proto.ETypeRC4, proto.Key(proto.ETypeRC4, "pw-scan", ""), 3, c); !ok || p[0] != 0x79 {
 		t.Fatal("the hash does not crack to the account's password")
+	}
+	if !adClassed(o, "asrep") || o.Class != "lateral" {
+		t.Fatalf("records %+v, class %q", o.Cloud, o.Class)
 	}
 }
 

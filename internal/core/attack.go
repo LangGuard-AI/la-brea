@@ -16,9 +16,14 @@ type technique struct {
 var techniqueRE = regexp.MustCompile(`^T\d{4}(\.\d{3})?$`)
 
 // techniques are the ATT&CK techniques plug-ins may name. A plug-in that names another is refused:
-// add it here, with its name and tactics from attack.mitre.org.
+// add it here, with its name and tactics from attack.mitre.org (ATT&CK v19, which split Defense
+// Evasion into Stealth and Defense Impairment). The feed sends an attack-pattern once: a change to
+// a name or tactics of one already sent needs a new feedFormat.
 var techniques = map[string]technique{
 	"T1003":     {"OS Credential Dumping", []string{"credential-access"}},
+	"T1003.002": {"OS Credential Dumping: Security Account Manager", []string{"credential-access"}},
+	"T1003.003": {"OS Credential Dumping: NTDS", []string{"credential-access"}},
+	"T1003.006": {"OS Credential Dumping: DCSync", []string{"credential-access"}},
 	"T1016":     {"System Network Configuration Discovery", []string{"discovery"}},
 	"T1018":     {"Remote System Discovery", []string{"discovery"}},
 	"T1021":     {"Remote Services", []string{"lateral-movement"}},
@@ -31,9 +36,9 @@ var techniques = map[string]technique{
 	"T1059.007": {"Command and Scripting Interpreter: JavaScript", []string{"execution"}},
 	"T1069":     {"Permission Groups Discovery", []string{"discovery"}},
 	"T1069.002": {"Permission Groups Discovery: Domain Groups", []string{"discovery"}},
-	"T1078":     {"Valid Accounts", []string{"defense-evasion", "persistence", "privilege-escalation", "initial-access"}},
-	"T1078.002": {"Valid Accounts: Domain Accounts", []string{"defense-evasion", "persistence", "privilege-escalation", "initial-access"}},
-	"T1078.004": {"Valid Accounts: Cloud Accounts", []string{"defense-evasion", "persistence", "privilege-escalation", "initial-access"}},
+	"T1078":     {"Valid Accounts", []string{"stealth", "persistence", "privilege-escalation", "initial-access"}},
+	"T1078.002": {"Valid Accounts: Domain Accounts", []string{"stealth", "persistence", "privilege-escalation", "initial-access"}},
+	"T1078.004": {"Valid Accounts: Cloud Accounts", []string{"stealth", "persistence", "privilege-escalation", "initial-access"}},
 	"T1082":     {"System Information Discovery", []string{"discovery"}},
 	"T1087":     {"Account Discovery", []string{"discovery"}},
 	"T1087.002": {"Account Discovery: Domain Account", []string{"discovery"}},
@@ -43,6 +48,7 @@ var techniques = map[string]technique{
 	"T1110.001": {"Brute Force: Password Guessing", []string{"credential-access"}},
 	"T1110.002": {"Brute Force: Password Cracking", []string{"credential-access"}},
 	"T1114":     {"Email Collection", []string{"collection"}},
+	"T1136.002": {"Create Account: Domain Account", []string{"persistence"}},
 	"T1114.002": {"Email Collection: Remote Email Collection", []string{"collection"}},
 	"T1190":     {"Exploit Public-Facing Application", []string{"initial-access"}},
 	"T1199":     {"Trusted Relationship", []string{"initial-access"}},
@@ -55,10 +61,13 @@ var techniques = map[string]technique{
 	"T1552.007": {"Unsecured Credentials: Container API", []string{"credential-access"}},
 	"T1555.004": {"Credentials from Password Stores: Windows Credential Manager", []string{"credential-access"}},
 	"T1558":     {"Steal or Forge Kerberos Tickets", []string{"credential-access"}},
+	"T1558.001": {"Steal or Forge Kerberos Tickets: Golden Ticket", []string{"credential-access"}},
 	"T1558.003": {"Steal or Forge Kerberos Tickets: Kerberoasting", []string{"credential-access"}},
+	"T1558.004": {"Steal or Forge Kerberos Tickets: AS-REP Roasting", []string{"credential-access"}},
 	"T1580":     {"Cloud Infrastructure Discovery", []string{"discovery"}},
 	"T1609":     {"Container Administration Command", []string{"execution"}},
 	"T1613":     {"Container and Resource Discovery", []string{"discovery"}},
+	"T1649":     {"Steal or Forge Authentication Certificates", []string{"credential-access"}},
 	"T1651":     {"Cloud Administration Command", []string{"execution"}},
 	"T1673":     {"Virtual Machine Discovery", []string{"discovery"}},
 }

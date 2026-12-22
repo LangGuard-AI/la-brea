@@ -162,9 +162,22 @@ func TestPluginAttackIDs(t *testing.T) {
 	}
 	// a request fires its highest trigger only, so a higher one lists what the lower ones show
 	for trig, want := range map[string]string{"vite.command": "T1190", "vite.lateral": "T1059.004", "node.discover": "T1190",
-		"nemesiis.command": "T1190", "webshell.discover": "T1505.003", "ad.dump": "T1003", "ad.vault": "T1555.004", "ad.roast": "T1558.003"} {
+		"nemesiis.command": "T1190", "webshell.discover": "T1505.003", "ad.dump": "T1003", "ad.vault": "T1555.004", "ad.roast": "T1558.003",
+		"ad.kerberoast": "T1558.003", "ad.asrep": "T1558.004", "ad.golden": "T1558.001", "ad.ntds": "T1003.003", "ad.dcsync": "T1003.006",
+		"ad.hives": "T1003.002", "ad.cert": "T1649", "vmdir.create": "T1136.002", "vmdir.command": "T1098", "vmdir.secrets": "T1552",
+		"vite.discover": "T1046", "node.lateral": "T1078"} {
 		if !slices.Contains(attack[trig], want) {
 			t.Errorf("%s: %v lacks %s", trig, attack[trig], want)
+		}
+	}
+	// and none that only some of a trigger's actions show
+	for trig, not := range map[string][]string{"ad.deep": {"T1003", "T1558"}, "vmdir.create": {"T1098", "T1552"}, "vmdir.secrets": {"T1098"},
+		"vite.discover": {"T1105"}, "node.discover": {"T1105"}, "vite.lateral": {"T1021.004"}, "node.lateral": {"T1021.004"},
+		"webshell.discover": {"T1082", "T1016"}, "nemesiis.discover": {"T1082", "T1016"}} {
+		for _, id := range not {
+			if slices.Contains(attack[trig], id) {
+				t.Errorf("%s: %v has %s", trig, attack[trig], id)
+			}
 		}
 	}
 	for attack, want := range map[string]string{
@@ -188,9 +201,17 @@ func TestPluginAttackIDs(t *testing.T) {
 	if attackURL("T1059.004") != "https://attack.mitre.org/techniques/T1059/004/" || attackURL("T1190") != "https://attack.mitre.org/techniques/T1190/" {
 		t.Error(attackURL("T1059.004"))
 	}
+	// ATT&CK v19's tactics (Defense Evasion is now Stealth and Defense Impairment)
+	tactics := strings.Fields(`reconnaissance resource-development initial-access execution persistence privilege-escalation
+		stealth credential-access discovery lateral-movement collection command-and-control exfiltration impact`)
 	for id, x := range techniques {
 		if !techniqueRE.MatchString(id) || x.Name == "" || len(x.Tactics) == 0 {
 			t.Errorf("%s: %+v", id, x)
+		}
+		for _, tac := range x.Tactics {
+			if !slices.Contains(tactics, tac) {
+				t.Errorf("%s: tactic %q", id, tac)
+			}
 		}
 	}
 }

@@ -21,7 +21,7 @@ stage_map:
 attack:
   nemesiis.inject: [T1190]
   nemesiis.command: [T1190, T1059.003]
-  nemesiis.discover: [T1190, T1082, T1016]
+  nemesiis.discover: [T1190] # recon, config reads, credential dumps: the active-directory plug-in names the domain ones
   nemesiis.lateral: [T1190, T1021, T1078] # net use, winrs, runas, tickets passed
 modules:
   - name: nemesiis

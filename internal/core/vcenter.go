@@ -263,7 +263,7 @@ func (s *Server) vmdirConn(c net.Conn, a *Adversary, ip string, sv *Service, m *
 		}
 		trigger := "vmdir." + res.Class
 		var tech []string
-		if _, planted := conn.Who(); planted && (res.Class == "command" || res.Class == "discover") {
+		if _, planted := conn.Who(); planted && res.Class != "probe" && res.Class != "exploit" {
 			_, tech = s.trigger(a, m.plugin, "vmdir.exploit", sv.Name) // a write or a dump on the bug's token: the exploit's techniques too
 		}
 		stage, more := s.trigger(a, m.plugin, trigger, sv.Name)

@@ -967,7 +967,7 @@ func TestFeedPluginServices(t *testing.T) {
 	ldapRoundTrip(t, cl, cs[1], 0x61)
 	ldapRoundTrip(t, cl, proto.LDAPAddReq(4, "cn=Svc Mon,cn=Users,dc=vsphere,dc=local", []proto.LDAPAttr{{Name: "objectClass", Vals: [][]byte{[]byte("user")}},
 		{Name: "sAMAccountName", Vals: [][]byte{[]byte("svcmon")}}}), 0x69)
-	if x := c.adv[s.T.Root(a).ID]; x == nil || !slices.Equal(slices.Sorted(maps.Keys(x.Attack)), []string{"T1098", "T1190", "T1552"}) {
+	if x := c.adv[s.T.Root(a).ID]; x == nil || !slices.Equal(slices.Sorted(maps.Keys(x.Attack)), []string{"T1136.002", "T1190"}) {
 		t.Errorf("planted token's techniques %+v", x)
 	}
 }

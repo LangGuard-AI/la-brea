@@ -355,12 +355,12 @@ func TestActivityADAttacks(t *testing.T) {
 		{"cloud", map[string]any{"service": "ad", "class": "lateral", "call": "smb"}},
 		{"listener", map[string]any{"service": "smb", "host": "bwp-fs01", "path": `\\BWP-FS01\c$`, "user": "it"}}, // a tree connect
 		{"cloud", map[string]any{"service": "ad", "class": "lateral", "call": `smb \\bwp-fs01\c$`}},
-		{"cloud", map[string]any{"service": "ad", "class": "deep", "call": "golden ticket"}}, // tgs logs it before its logon
+		{"cloud", map[string]any{"service": "ad", "class": "golden", "call": "golden ticket"}}, // tgs logs it before its logon
 		{"listener", map[string]any{"service": "kerberos", "user": "administrator", "result": "ok"}},
 		{"cloud", map[string]any{"service": "ad", "class": "lateral", "call": "kerberos"}},
 		{"listener", map[string]any{"service": "kerberos", "user": "it", "result": "ok"}},
 		{"cloud", map[string]any{"service": "ad", "class": "lateral", "call": "kerberos"}},
-		{"cloud", map[string]any{"service": "ad", "class": "deep", "call": "kerberoast http/bwp-web01"}},
+		{"cloud", map[string]any{"service": "ad", "class": "kerberoast", "call": "kerberoast http/bwp-web01"}},
 	} {
 		e.f["adversary"] = "a"
 		tel.Log(e.ev, e.f)
