@@ -317,7 +317,7 @@ func serve(ln net.Listener, handle func(net.Conn)) error {
 			return err
 		}
 		if !take() {
-			c.Close() // full: a flooded service refuses, as a real one would
+			closeNow(c) // full: a flooded service refuses, as a real one would
 			continue
 		}
 		go func() {
@@ -492,7 +492,7 @@ func (s *Server) ServeKerberos(ln net.Listener, pc net.PacketConn) error {
 				if !lim.allow(ip, time.Now()) || !take() {
 					continue
 				}
-				msg := append([]byte(nil), buf[:n]...)
+				msg, t0 := append([]byte(nil), buf[:n]...), time.Now()
 				go func() {
 					defer give()
 					defer func() { recover() }()
@@ -501,7 +501,7 @@ func (s *Server) ServeKerberos(ln net.Listener, pc net.PacketConn) error {
 						out = proto.KRBError(52, s.P.world.AD.DNS, []string{"krbtgt", strings.ToUpper(s.P.world.AD.DNS)}, time.Now(), nil, "")
 					}
 					if out != nil {
-						pc.WriteTo(out, addr)
+						s.sendLater(pc, out, addr, ip, t0)
 					}
 				}()
 			}

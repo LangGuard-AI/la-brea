@@ -90,7 +90,7 @@ func (s *Server) nodeConn(c net.Conn, a *Adversary, ip string, m *Module) {
 	down := !st.down.IsZero() && time.Now().Before(st.down)
 	st.Unlock()
 	if down { // connection refused, as near as an accepted socket gets
-		if tc, ok := c.(*net.TCPConn); ok {
+		if tc, ok := c.(linger); ok {
 			tc.SetLinger(0)
 		}
 		return

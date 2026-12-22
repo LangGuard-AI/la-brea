@@ -44,12 +44,12 @@ func (s *Server) ServeDNS(ln net.Listener, pc net.PacketConn, dcAddr string) err
 				if !lim.allow(ip, time.Now()) || !take() {
 					continue
 				}
-				msg := append([]byte(nil), buf[:n]...)
+				msg, t0 := append([]byte(nil), buf[:n]...), time.Now()
 				go func() {
 					defer give()
 					defer func() { recover() }()
 					if out := s.dnsAnswer(ip, msg, local(pc.LocalAddr()), true); out != nil && len(out) <= 512 {
-						pc.WriteTo(out, addr)
+						s.sendLater(pc, out, addr, ip, t0) // like any reply: resolvers that time out sooner ask again
 					}
 				}()
 			}

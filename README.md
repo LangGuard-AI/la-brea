@@ -39,7 +39,8 @@ Safety guarantees:
 - Fake credentials are issued per session. Guessed passwords never work.
 - Telemetry hashes the credentials attackers bring. It never logs an attacker's password in
   plaintext.
-- Only the core delay scheduler sets delays, and no reply waits more than Dmax, 23 s.
+- Only the core delay scheduler sets delays. No reply or hang-up comes back sooner than Dmin, 0.5 s
+  (a full listener's refusal aside), and no reply waits more than Dmax, 23 s.
 - The tarpit gives no root. `sudo` never succeeds and privilege-escalation exploits fail.
 - Parsers run sandboxed, in seccomp-confined child processes, and they are fuzzed.
 - Plug-ins are data only. They hold YAML, recordings and files, never code.
@@ -185,6 +186,15 @@ d = min(Dmax, L · w · (b + k · ln(1 + n))) · (1 − 0.25 · u)
 - `L`: shared load, so the whole server looks busy.
 - `u`: jitter, so even capped replies vary.
 - Dmax is 23 s, under the 24 s at which a real bot run first gave up on a slow request.
+- Dmin is 0.5 s, the floor. A delay under it becomes Dmin · (1 + 0.25 · u), so floored replies vary too.
+
+The floor also holds the replies the scheduler does not time: protocol greetings and errors,
+banners, hang-ups, net/http's own 400s, and SSH's and TLS's own messages. On every listener a reply
+or a close leaves at the earliest Dmin, with the same jitter, after the request's last bytes came in.
+A UDP answer (DNS, Kerberos) waits the floor from the datagram's arrival; past 2048 answers waiting,
+a new one is dropped. Not held: a listener's refusal when it is full (512 raw connections, 1024 HTTP
+ones), so a flood holds no more sockets than that, and the reset a down vite or node service gives
+for a refused connection. The admin listener has no floor.
 
 A reply also weighs 1 + its size in MB (an SSH command's output, an SMB read of 256 KB or more),
 still capped at Dmax. Each adversary gets at most 2 requests served at once. Past 64 held requests or
@@ -295,7 +305,8 @@ answered from a recording, as non-authoritative answers.
   a domain you hold.
 - **The AD zone.** `corp.<domain>` by default. `-dns-zone ad` makes it `ad.<domain>`. You delegate it
   to the DNS listener (`-dns-listen`). From outside, the listener gives the DC names and the public
-  names the public address (`-dns-dc-addr`); other hosts get their world address.
+  names the public address (`-dns-dc-addr`); other hosts get their world address. Like every reply,
+  an answer takes at least 0.5 s. A resolver that gives up sooner asks again.
 - **The records to publish.** `-dns-records -public-ip ADDR` prints a BIND zone file for your DNS
   provider: the site's names, MX (fill in your mail host), SPF, DMARC, and the AD zone's delegation
   with its glue.
@@ -629,6 +640,7 @@ A request, end to end:
 4. The scheduler computes the delay. Telemetry logs `request` with it.
 5. The adversary waits for one of its 2 slots.
 6. The reply holds most of the delay before the first byte, then drip-feeds the body over the rest.
+   A delay under 0.83 s is held whole before the first byte, so no reply starts before Dmin.
 
 | Path | What |
 |---|---|
