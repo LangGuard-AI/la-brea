@@ -934,3 +934,7 @@ func (h *Host) Stat(p string) (isDir bool, size int64, mtime time.Time, readable
 
 // Realpath is p with its symbolic links resolved.
 func (h *Host) Realpath(p string) string { return h.resolve(path.Clean(p), true) }
+
+// Reachable reports whether h.User can search every directory above p (links followed), as
+// stat and test -e need.
+func (h *Host) Reachable(p string) bool { return h.reachable(h.resolve(path.Clean(p), true)) }

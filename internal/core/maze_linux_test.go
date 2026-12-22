@@ -23,7 +23,7 @@ func TestMazeLinux(t *testing.T) {
 		root := s.T.Root(a).ID
 		run := func(cmd string) string {
 			o := shell.Run(s.hostView(a, db), cmd, "")
-			s.linuxResults(a, o.Remote, o.Reached)
+			s.linuxResults(a, db, o.Remote, o.Reached)
 			return o.Stdout + o.Stderr
 		}
 		via, cur, hops := "", db, 0

@@ -201,11 +201,7 @@ func (s *Server) serviceSites(from string) map[string]string {
 
 // vhost is the serving http service that claims a request's Host, nil for the IIS site's.
 func (s *Server) vhost(r *http.Request) *Service {
-	h := strings.ToLower(r.Host)
-	if hp, _, err := net.SplitHostPort(h); err == nil {
-		h = hp
-	}
-	h = strings.TrimSuffix(h, ".")
+	h := bareHost(r.Host)
 	if h == "" || net.ParseIP(h) != nil {
 		return nil
 	}
@@ -217,6 +213,15 @@ func (s *Server) vhost(r *http.Request) *Service {
 		}
 	}
 	return nil
+}
+
+// bareHost is a Host header as a vhost matches it: in lower case, without a port or a trailing dot.
+func bareHost(h string) string {
+	h = strings.ToLower(h)
+	if hp, _, err := net.SplitHostPort(h); err == nil {
+		h = hp
+	}
+	return strings.TrimSuffix(h, ".")
 }
 
 // module is the service's module of kind, nil if none.
@@ -243,21 +248,28 @@ func (s *Server) ServePlugin(name string, ln net.Listener) error {
 	return serve(ln, func(c net.Conn) {
 		ip := remoteIP(c)
 		a, _ := s.T.Resolve(nil, sv.plugin.Name+"|"+ip) // one host: a client of its LDAP is the one on its LDAPS
-		s.serviceConn(c, a, ip, sv)
+		s.serviceConn(c, a, ip, sv, false)
 	})
 }
 
 // serviceConn serves one connection to a raw-protocol service. ip is where it came from: the
-// client, or the host a tunnel leaves from.
-func (s *Server) serviceConn(c net.Conn, a *Adversary, ip string, sv *Service) {
+// client, or, through a tunnel, the host the tunnel leaves from. The feed records the client's
+// address, as the web server does; a tunnel's is a world host's, which it never records (the ssh
+// session it came over recorded the client's).
+func (s *Server) serviceConn(c net.Conn, a *Adversary, ip string, sv *Service, tunnel bool) {
+	from := "" // the client's address for the feed
+	if !tunnel {
+		from = ip
+		s.T.See("ip", ip, sv.Name, s.T.Root(a).ID, ip, "", "")
+	}
 	switch sv.Engine {
 	case "vite":
 		if m := sv.module("vite"); m != nil {
-			s.viteConn(c, a, ip, m)
+			s.viteConn(c, a, ip, from, m)
 		}
 	case "node":
 		if m := sv.module("node"); m != nil {
-			s.nodeConn(c, a, ip, m)
+			s.nodeConn(c, a, ip, from, m)
 		}
 	case "vmdir": // LDAP and LDAPS share the plug-in's one directory, and a client's session on it
 		if m := sv.plugin.vmdir(); m != nil {
@@ -279,7 +291,7 @@ func (s *Server) serviceStep(sv *Service, req *http.Request) (*http.Response, *A
 	cli, srv := net.Pipe()
 	go func() {
 		defer srv.Close()
-		s.serviceConn(srv, a, ip, sv)
+		s.serviceConn(srv, a, ip, sv, false)
 	}()
 	go req.Write(cli)
 	res, err := http.ReadResponse(bufio.NewReader(cli), req)

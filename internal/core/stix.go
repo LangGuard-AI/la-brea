@@ -28,7 +28,9 @@ import (
 
 // The threat intelligence feed as STIX 2.1: an identity for this sensor, the TLP marking, and per
 // reported observable an indicator and its sighting (plus the address and its autonomous system as
-// SCOs), and a grouping per adversary. Which observables are reported, and why, is in reportable.
+// SCOs), and a grouping per adversary, with an attack-pattern per ATT&CK technique it showed and a
+// relationship from each of its indicators to each. Which observables are reported, and why, is in
+// reportable.
 
 // stixSCONS is the namespace STIX 2.1 (2.9) gives SCOs' deterministic IDs; labreaNS is La Brea's own,
 // under which each deployment's seed makes the namespace of its indicators, sightings and groupings,
@@ -273,7 +275,7 @@ func stixTime(t time.Time) string {
 	return t.UTC().Truncate(time.Millisecond).Format("2006-01-02T15:04:05.000Z")
 }
 
-var stageNames = []string{"recon", "attack attempts", "code execution", "credentials and discovery", "lateral movement", "domain and crown jewels"}
+var stageNames = []string{"recon", "attack attempts", "code execution", "credentials and discovery", "lateral movement", "domain and high-value data"}
 
 // indicatorTTL is how long an address indicator stays valid after it was last seen; durableTTL is
 // that of a file hash or a client string, which outlive an address. shortcut: fixed decays; score
@@ -412,6 +414,10 @@ func (c *IOCs) reportable(o *Observable, stage int, why []string, onlyHostile bo
 		}
 		desc := "Network indicator found in the strings of a program an attacker dropped on a La Brea sensor (SHA-256 " + o.Note + "). " +
 			"It is attacker-controlled and unverified: the program never ran, and it may be a decoy or someone else's address. Low confidence."
+		if !slices.Contains(svc, "payload") { // payloadIntel: a command an exploit ran, and its decoded layers
+			desc = "Network indicator found in a command an attacker ran through an exploit of a La Brea sensor (SHA-256 of its text " + o.Note + "). " +
+				"It is attacker-controlled and unverified: the sensor never connects to it, and it may be a decoy or someone else's address. Low confidence."
+		}
 		return indicator{"Address in an attacker's program " + strconv.Quote(short), desc, pattern, []string{"unknown"}, 15, indicatorTTL}, true
 	}
 	return indicator{}, false
@@ -454,23 +460,26 @@ func (f feedObj) version() string {
 	return stixTime(f.added)
 }
 
-// pubRec is an indicator (with its sighting) or a grouping the feed has sent: enough to send it again,
-// revoked, once it leaves the feed (an address now ignored, an observable trimmed, an adversary merged
-// into another). STIX allows no version after a revoked one, so an observable reported again gets a
-// new ID.
+// pubRec is an indicator (with its sighting), a grouping or a relationship the feed has sent: enough
+// to send it again, revoked, once it leaves the feed (an address now ignored, an observable trimmed,
+// an adversary merged into another). STIX allows no version after a revoked one, so an observable
+// reported again gets a new ID. An attack-pattern is kept too, for when it was first sent; it
+// describes a technique, not an attacker, so this build never revokes it.
 type pubRec struct {
 	Type    string    `json:"t"`
 	Name    string    `json:"n"` // what its ID is made from
 	Pattern string    `json:"p,omitempty"`
-	Refs    string    `json:"s,omitempty"` // a grouping's object_refs, hashed: a member that leaves makes a new version
+	Refs    string    `json:"s,omitempty"`   // a grouping's object_refs, hashed: a member that leaves makes a new version
+	Source  string    `json:"src,omitempty"` // a relationship's source_ref
+	Target  string    `json:"dst,omitempty"` // and target_ref
 	Created time.Time `json:"c"`
-	Changed time.Time `json:"m,omitzero"`
+	Changed time.Time `json:"m,omitzero"` // a grouping's last change of members; when the feed first sent a relationship or an attack-pattern
 	Revoked time.Time `json:"r,omitzero"`
 }
 
 // feedFormat changes with what the feed says of an observable, so that each object is sent again as a
 // new version.
-const feedFormat = "2"
+const feedFormat = "3"
 
 // settingsKey is what the export settings make every object say: its marking, its producer, its AS.
 func (c *IOCs) settingsKey() string {
@@ -578,8 +587,13 @@ func (c *IOCs) build(s iocFile, now time.Time) (out []feedObj, changed bool) {
 	}
 
 	slices.SortFunc(s.Observables, func(a, b *Observable) int { return cmp.Or(cmp.Compare(a.Kind, b.Kind), cmp.Compare(a.Value, b.Value)) })
-	sent := map[string]bool{}       // IDs of the indicators and groupings in this build
+	type indRef struct {
+		id, name   string    // its ID and what it is made from
+		first, mod time.Time // its created and its date_added
+	}
+	sent := map[string]bool{}       // IDs of the objects pub records that are in this build
 	groups := map[string][]string{} // adversary -> its objects
+	inds := map[string][]indRef{}   // adversary -> its indicators
 	gtime := map[string][2]time.Time{}
 	asAdded := map[string]int{} // autonomous-system ID -> its index in out
 	for _, o := range s.Observables {
@@ -638,6 +652,7 @@ func (c *IOCs) build(s iocFile, now time.Time) (out []feedObj, changed bool) {
 		for _, x := range o.Advs {
 			if hostile(x) {
 				groups[x] = append(groups[x], refs...)
+				inds[x] = append(inds[x], indRef{iid, name, o.First, mod})
 				t := gtime[x]
 				if t[0].IsZero() || o.First.Before(t[0]) {
 					t[0] = o.First
@@ -646,6 +661,94 @@ func (c *IOCs) build(s iocFile, now time.Time) (out []feedObj, changed bool) {
 			}
 		}
 	}
+
+	// The ATT&CK techniques a hostile adversary showed (attack.go): an attack-pattern each, which each
+	// of the adversary's indicators indicates. An adversary with no indicator reported has nothing to
+	// link them to, so its techniques are left out. Their created times come from the store, so that
+	// every build of it (the server's, -feed-export's) gives them the same: a relationship's is when
+	// its indicator and its adversary's technique were both first seen, an attack-pattern's the
+	// earliest of an adversary that showed it. These may be older than a TAXII client's last poll
+	// (a merge or room under relMax makes new ones from old records), so their date_added is never
+	// older than the build that first sent them (pubRec.Changed); a relationship also goes out again
+	// with its indicator, as an autonomous system does with its addresses. An attack-pattern's
+	// date_added stays, so it comes before every relationship to it. Past relMax relationships, the
+	// adversaries first seen last get none (their groupings still list the attack-patterns).
+	type relRec struct {
+		src, dst, name string
+		at, added      time.Time
+	}
+	type apRec struct {
+		name string
+		at   time.Time
+	}
+	rels, aps := map[string]*relRec{}, map[string]*apRec{}
+	advs := slices.Collect(maps.Keys(inds))
+	slices.SortFunc(advs, func(a, b string) int { return cmp.Or(gtime[a][0].Compare(gtime[b][0]), cmp.Compare(a, b)) })
+	for _, x := range advs {
+		att := s.Adversaries[x].Attack
+		for _, t := range slices.Sorted(maps.Keys(att)) {
+			if _, ok := techniques[t]; !ok {
+				continue // a store from a build that knew more
+			}
+			apid, apName := live("attack-pattern", t)
+			when := maxTime(gtime[x][0], att[t])
+			if p := aps[apid]; p == nil {
+				aps[apid] = &apRec{apName, when}
+			} else {
+				p.at = minTime(p.at, when)
+			}
+			groups[x] = append(groups[x], apid)
+			for _, in := range inds[x] {
+				rid, name := live("relationship", in.name+"\x00"+apName)
+				when := maxTime(in.first, att[t])
+				switch r := rels[rid]; {
+				case r == nil && len(rels) >= relMax:
+					continue
+				case r == nil:
+					rels[rid] = &relRec{in.id, apid, name, when, in.mod}
+				default: // an indicator two adversaries share
+					r.at = minTime(r.at, when)
+				}
+				groups[x] = append(groups[x], rid)
+			}
+		}
+	}
+	for rid, x := range rels {
+		sent[rid] = true
+		r := pub[rid]
+		if r == nil {
+			r = &pubRec{Type: "relationship", Name: x.name, Source: x.src, Target: x.dst, Created: x.at, Changed: now}
+			pub[rid], changed = r, true
+		}
+		add(map[string]any{"type": "relationship", "spec_version": "2.1", "id": rid, "created": stixTime(r.Created), "modified": stixTime(at(r.Created)),
+			"created_by_ref": ident, "relationship_type": "indicates", "source_ref": r.Source, "target_ref": r.Target, "object_marking_refs": marks}, maxTime(at(r.Created), maxTime(x.added, r.Changed)))
+	}
+	for apid, x := range aps {
+		if pub[apid] == nil {
+			pub[apid], changed = &pubRec{Type: "attack-pattern", Name: x.name, Created: x.at, Changed: now}, true
+		}
+	}
+	for x, r := range pub { // once sent, an attack-pattern stays: consumers may hold relationships to it
+		if r.Type != "attack-pattern" || !r.Revoked.IsZero() {
+			continue // one an older build revoked goes out revoked below; live gave its technique a new ID
+		}
+		sent[x] = true
+		tid, _, _ := strings.Cut(r.Name, "\x00")
+		t := techniques[tid]
+		name := cmp.Or(t.Name, tid)
+		var phases []map[string]any
+		for _, p := range t.Tactics {
+			phases = append(phases, map[string]any{"kill_chain_name": "mitre-attack", "phase_name": p})
+		}
+		m := map[string]any{"type": "attack-pattern", "spec_version": "2.1", "id": x, "created": stixTime(r.Created), "modified": stixTime(at(r.Created)),
+			"created_by_ref": ident, "name": name, "description": "MITRE ATT&CK technique " + tid + ": " + name + ".",
+			"external_references": []map[string]any{{"source_name": "mitre-attack", "external_id": tid, "url": attackURL(tid)}}, "object_marking_refs": marks}
+		if len(phases) > 0 {
+			m["kill_chain_phases"] = phases
+		}
+		add(m, at(maxTime(r.Created, r.Changed)))
+	}
+
 	for x, refs := range groups {
 		gid, name := live("grouping", x)
 		sent[gid] = true
@@ -680,22 +783,37 @@ func (c *IOCs) build(s iocFile, now time.Time) (out []feedObj, changed bool) {
 			gone = append(gone, x)
 		}
 	}
-	sort.Slice(gone, func(i, j int) bool { return pub[gone[i]].Revoked.Before(pub[gone[j]].Revoked) })
-	for len(pub) > pubMax && len(gone) > 0 {
+	sort.Slice(gone, func(i, j int) bool { // oldest first; a relationship before the indicator it names
+		a, b := pub[gone[i]], pub[gone[j]]
+		if !a.Revoked.Equal(b.Revoked) {
+			return a.Revoked.Before(b.Revoked)
+		}
+		return a.Type == "relationship" && b.Type != "relationship"
+	})
+	for len(pub) > pubMax && len(gone) > 0 && pub[gone[0]].Revoked.Before(now) { // never one this build revoked: its withdrawal goes out first
 		delete(pub, gone[0])
 		gone, changed = gone[1:], true
 	}
 	for _, x := range gone {
 		r := pub[x]
+		if r.Type == "relationship" && (r.Source == "" || r.Target == "") {
+			continue // an older build kept no refs: it sent it revoked already
+		}
 		m := map[string]any{"type": r.Type, "spec_version": "2.1", "id": x, "created": stixTime(r.Created), "modified": stixTime(r.Revoked),
 			"created_by_ref": ident, "revoked": true, "object_marking_refs": marks}
-		if r.Type == "indicator" {
+		switch r.Type {
+		case "indicator":
 			sm := maps.Clone(m)
 			sm["type"], sm["id"], sm["sighting_of_ref"] = "sighting", id("sighting", r.Name), x
 			m["pattern"], m["pattern_type"], m["pattern_version"], m["valid_from"] = r.Pattern, "stix", "2.1", stixTime(r.Created)
 			m["name"], m["description"] = "Withdrawn indicator", "This La Brea sensor no longer reports this: the operator ignores it now, or it aged out of the sensor's store."
 			add(sm, r.Revoked)
-		} else {
+		case "relationship":
+			m["relationship_type"], m["source_ref"], m["target_ref"] = "indicates", r.Source, r.Target
+		case "attack-pattern": // only one a build from before attack-patterns revoked, taking it for a grouping
+			tid, _, _ := strings.Cut(r.Name, "\x00")
+			m["name"] = cmp.Or(techniques[tid].Name, tid)
+		default:
 			m["context"], m["object_refs"] = "suspicious-activity", []string{ident}
 		}
 		add(m, r.Revoked)

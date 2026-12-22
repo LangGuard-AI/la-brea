@@ -300,6 +300,9 @@ func (s *Server) fetch(ctx context.Context, a *Adversary, host, addr string, uni
 			body = f[2]
 		}
 		if m := s.nodeAt(host, u); m != nil {
+			if sv := s.service(m.Match.Listener); sv != nil {
+				s.Tel.Reached(s.T.Root(a).ID, s.P.world.ID, sv.Host, host)
+			}
 			added = s.nodeFetch(a, host, addr, unit, m, f[0], u.RequestURI(), body) || added
 			continue
 		}
@@ -315,14 +318,18 @@ func (s *Server) fetch(ctx context.Context, a *Adversary, host, addr string, uni
 		}
 		var resp *Response
 		if sv := s.webService(host, u.Hostname()); sv != nil && u.Scheme == "http" && (u.Port() == "" || u.Port() == "80") {
+			s.Tel.Reached(s.T.Root(a).ID, s.P.world.ID, sv.Host, host)
 			resp = s.route(a, req.WithContext(context.WithValue(req.Context(), listenerKey{}, sv.Name))) // a plug-in's site, as its tunnel reaches it
 		} else if c, release := s.farSite(host, u.Hostname()); c != nil { // a gateway's far side: its own site
 			c.enter(a, "fetch")
+			s.Tel.Reached(s.T.Root(a).ID, c.P.world.ID, c.desc.Web, host)
 			resp = c.route(a, req)
 			release()
 		} else if site := s.siteHost(a, host, u.Hostname()); site != "" {
+			s.Tel.Reached(s.T.Root(a).ID, s.P.world.ID, site, host)
 			resp = s.mazeWeb(a, site, req)
-		} else {
+		} else { // the world's own web site
+			s.Tel.Reached(s.T.Root(a).ID, s.P.world.ID, s.P.world.Web.Host, host)
 			resp = s.route(a, req)
 		}
 		a = s.T.Root(a)
@@ -401,9 +408,10 @@ func (s *Server) sshHosts(a *Adversary, host string) map[string]*shell.Host {
 	return out
 }
 
-// linuxResults keeps what a Linux run did over ssh: writes on the hosts it logged on to, and which they are.
-// A host of another world comes as <world id>|<host>, and that world's server keeps it.
-func (s *Server) linuxResults(a *Adversary, remote map[string]map[string]shell.Change, reached []string) {
+// linuxResults keeps what a Linux run on host from did over ssh: writes on the hosts it logged on
+// to, and which they are. A host of another world comes as <world id>|<host>, and that world's
+// server keeps it. from "" records no path hop: the caller's own event (a logon, an ssh hop) placed it.
+func (s *Server) linuxResults(a *Adversary, from string, remote map[string]map[string]shell.Change, reached []string) {
 	for key, ch := range remote {
 		if t, host, release := s.worldOf(key); t != nil {
 			t.keepRemote(a, host, ch)
@@ -412,6 +420,12 @@ func (s *Server) linuxResults(a *Adversary, remote map[string]map[string]shell.C
 	}
 	for _, key := range reached {
 		if t, r, release := s.worldOf(key); t != nil {
+			if t.top != nil { // the crossing first, so the path has the world before a host in it
+				t.enter(a, "ssh")
+			}
+			if from != "" { // before reach's maze event, which would place it with no from
+				s.Tel.Reached(s.T.Root(a).ID, t.P.world.ID, r, from)
+			}
 			t.reach(a, r)
 			release()
 		}
@@ -617,5 +631,5 @@ func (s *Server) applySQL(a *Adversary, res *sqlengine.Result) {
 	ov.PutFiles(s.P.world.DB.Host, res.Files)
 	s.payloads(a, s.P.world.DB.Host, "linux", res.Files, res.Runs)
 	s.cloudResults(a, res.Cloud, res.Azure)
-	s.linuxResults(a, res.Remote, res.Reached)
+	s.linuxResults(a, s.P.world.DB.Host, res.Remote, res.Reached)
 }

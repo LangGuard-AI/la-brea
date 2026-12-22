@@ -201,7 +201,7 @@ func (s *Server) logon(a *Adversary, service, ip string, fields map[string]any, 
 	if res != nil || strField(fields, "user") != "" {
 		why = "login"
 	}
-	s.T.IOC.See("ip", ip, service, a.ID, ip, why, "")
+	s.T.See("ip", ip, service, a.ID, ip, why, "")
 	s.cloudResults(a, []shell.Cloud{{Service: "ad", Class: class, Principal: strField(fields, "user"), Call: service}}, nil)
 }
 
@@ -243,7 +243,13 @@ func (s *Server) hold(a *Adversary, dp DelayParams, stage int, work time.Duratio
 	cur, n := s.T.Advance(a, stage)
 	s.root().inflight.Add(1)
 	defer s.root().inflight.Add(-1)
-	d := min(Delay(dp, cur, n, 1+float64(size)/(1<<20), Load(s.root().inflight.Load()), mrand.Float64(), s.Lim)+work, time.Duration(s.Lim.DMax*float64(time.Second)))
+	dd := Delay(dp, cur, n, 1+float64(size)/(1<<20), Load(s.root().inflight.Load()), mrand.Float64(), s.Lim) // the scheduler's part
+	d := min(dd+work, time.Duration(s.Lim.DMax*float64(time.Second)))
+	t0 := time.Now()
+	// what it slept, without the commands' own run time (work): less if the hold is killed.
+	// shortcut: a client that leaves mid-pause is still credited the whole pause, as the connection
+	// is not watched here; pass a done channel if it matters.
+	defer func() { s.T.Slowed(a, min(time.Since(t0), dd)) }()
 	select {
 	case <-time.After(d):
 		return true
@@ -280,6 +286,34 @@ func take() bool {
 
 func give() { <-rawSlots }
 
+// rawPerSource caps one address's share of rawSlots, so that one source cannot hold them all, with
+// idle sockets or with a stream of connect-and-close (the floor holds each close in its slot).
+const rawPerSource = 32
+
+var bySource = struct {
+	sync.Mutex
+	n map[string]int
+}{n: map[string]int{}}
+
+func takeFor(ip string) bool {
+	bySource.Lock()
+	defer bySource.Unlock()
+	if bySource.n[ip] >= rawPerSource || !take() {
+		return false
+	}
+	bySource.n[ip]++
+	return true
+}
+
+func giveFor(ip string) {
+	bySource.Lock()
+	defer bySource.Unlock()
+	if bySource.n[ip]--; bySource.n[ip] <= 0 {
+		delete(bySource.n, ip)
+	}
+	give()
+}
+
 // udpLimit allows each source a few datagrams per second: a spoofed source
 // gets at most that many PREAUTH_REQUIRED replies (about twice the request's size) a second.
 type udpLimit struct {
@@ -310,12 +344,13 @@ func serve(ln net.Listener, handle func(net.Conn)) error {
 			}
 			return err
 		}
-		if !take() {
-			c.Close() // full: a flooded service refuses, as a real one would
+		ip := remoteIP(c)
+		if !takeFor(ip) {
+			closeNow(c) // full: a flooded service refuses, as a real one would
 			continue
 		}
 		go func() {
-			defer give()
+			defer giveFor(ip)
 			defer c.Close()
 			defer func() { recover() }()
 			handle(c)
@@ -486,7 +521,7 @@ func (s *Server) ServeKerberos(ln net.Listener, pc net.PacketConn) error {
 				if !lim.allow(ip, time.Now()) || !take() {
 					continue
 				}
-				msg := append([]byte(nil), buf[:n]...)
+				msg, t0 := append([]byte(nil), buf[:n]...), time.Now()
 				go func() {
 					defer give()
 					defer func() { recover() }()
@@ -495,7 +530,7 @@ func (s *Server) ServeKerberos(ln net.Listener, pc net.PacketConn) error {
 						out = proto.KRBError(52, s.P.world.AD.DNS, []string{"krbtgt", strings.ToUpper(s.P.world.AD.DNS)}, time.Now(), nil, "")
 					}
 					if out != nil {
-						pc.WriteTo(out, addr)
+						s.sendLater(pc, out, addr, ip, t0)
 					}
 				}()
 			}
@@ -591,7 +626,7 @@ func (s *Server) kdc(ip string, msg []byte) []byte {
 		}
 		fields["event"] = "as_rep_roast"
 		s.logon(a, "kerberos", ip, fields, nil)
-		s.cloudResults(s.T.Root(a), []shell.Cloud{{Service: "ad", Class: "deep", Principal: u.Name, Call: "asreproast"}}, nil)
+		s.cloudResults(s.T.Root(a), []shell.Cloud{{Service: "ad", Class: "asrep", Principal: u.Name, Call: "asreproast"}}, nil)
 		rep, _ := proto.KDCReply(11, etype, s.krbKey(etype, pw, salt), 3, realm, []string{u.Name}, krbtgt, r, salt, now, proto.ETypeAES256, s.tgtKey(), etype)
 		return rep
 	}
@@ -671,7 +706,7 @@ func (s *Server) tgs(a *Adversary, ip string, r *proto.KDCReq, fields map[string
 	if !ok {
 		if tk, ok = s.goldenTicket(a, r, realm); ok {
 			fields["golden"] = true
-			s.cloudResults(s.T.Root(a), []shell.Cloud{{Service: "ad", Class: "deep", Principal: strings.Join(tk.CName, "/"), Call: "golden ticket"}}, nil)
+			s.cloudResults(s.T.Root(a), []shell.Cloud{{Service: "ad", Class: "golden", Principal: strings.Join(tk.CName, "/"), Call: "golden ticket"}}, nil)
 		}
 	}
 	if !ok || len(r.TicketSName) == 0 || !strings.EqualFold(r.TicketSName[0], "krbtgt") {
@@ -752,7 +787,7 @@ func (s *Server) tgs(a *Adversary, ip string, r *proto.KDCReq, fields map[string
 		if svcEType = pick(proto.ETypeRC4, proto.ETypeAES256, proto.ETypeAES128); svcEType == 0 {
 			return fail(proto.ErrETypeNoSupp, "etype", nil, "")
 		}
-		svcKey, class = userKey(svc, svcEType), "deep"
+		svcKey, class = userKey(svc, svcEType), "kerberoast"
 		fields["spn_user"] = svc.Name
 	case s.ownService(sname) != "":
 		svcEType, svcKey = proto.ETypeAES256, s.hostKey(s.ownService(sname))
@@ -775,11 +810,11 @@ func (s *Server) tgs(a *Adversary, ip string, r *proto.KDCReq, fields map[string
 		replyKey, replyEType, usage = au.SubKey, au.SubEType, 9
 	}
 	s.logon(a, "kerberos", ip, fields, &authResult{user: u, ok: true, reason: "ok"})
-	if class == "deep" {
-		s.cloudResults(s.T.Root(a), []shell.Cloud{{Service: "ad", Class: "deep", Principal: u.Name, Call: "kerberoast " + strings.Join(sname, "/")}}, nil)
+	if class == "kerberoast" {
+		s.cloudResults(s.T.Root(a), []shell.Cloud{{Service: "ad", Class: "kerberoast", Principal: u.Name, Call: "kerberoast " + strings.Join(sname, "/")}}, nil)
 	}
 	if r.S4UProxy {
-		s.cloudResults(s.T.Root(a), []shell.Cloud{{Service: "ad", Class: "deep", Principal: u.Name, Call: "s4u " + strings.Join(cname, "/") + " " + strings.Join(sname, "/")}}, nil)
+		s.cloudResults(s.T.Root(a), []shell.Cloud{{Service: "ad", Class: "s4u", Principal: u.Name, Call: "s4u " + strings.Join(cname, "/") + " " + strings.Join(sname, "/")}}, nil)
 	}
 	rep, sessKey := proto.KDCReply(13, replyEType, replyKey, usage, realm, cname, sname, r, "", now, svcEType, svcKey, sessEType)
 	if s.ownService(sname) != "" { // the SMB listener links the session presenting this ticket back here
@@ -1703,7 +1738,7 @@ func (s *Server) winrmExec(r *http.Request, a *Adversary, sess *winrmSess, line,
 	}
 	s.ov(a).PutFiles(host, res.Changes)
 	s.payloads(a, host, "windows", res.Changes, res.Runs)
-	s.winResults(a, &res.Out)
+	s.winResults(a, host, &res.Out)
 	s.Tel.Log("winrm_command", map[string]any{"adversary": a.ID, "host": strings.ToLower(host), "user": sess.user.Name, "cmdline": truncate(line, 4096), "exit": res.Exit,
 		"targets": res.Targets, "uncovered": res.Uncovered, "class": res.Class, "files_written": slices.Sorted(maps.Keys(res.Changes)), "out_bytes": len(res.Stdout) + len(res.Stderr)})
 	for _, e := range res.Events {

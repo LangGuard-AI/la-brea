@@ -767,7 +767,7 @@ func (s *Server) sysExec(a *Adversary, host, line, cwd, parent string) winshell.
 	}
 	s.ov(a).PutFiles(host, res.Changes)
 	s.payloads(a, host, "windows", res.Changes, res.Runs)
-	s.winResults(a, &res.Out)
+	s.winResults(a, host, &res.Out)
 	for _, e := range res.Events {
 		s.Tel.Log("edr", map[string]any{"adversary": a.ID, "host": host, "kind": e.Kind, "image": e.Image, "parent": e.Parent,
 			"cmdline": truncate(e.Cmdline, 4096), "threat": e.Threat, "path": e.Path})

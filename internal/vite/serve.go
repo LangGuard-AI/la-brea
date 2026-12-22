@@ -1,6 +1,7 @@
 package vite
 
 import (
+	"fmt"
 	"html"
 	"path"
 	"regexp"
@@ -75,6 +76,7 @@ type run struct {
 	added []string
 	sink  bool   // a payload reached an evaluating sink
 	exit  string // the payload ended the process: evaluator.exit
+	out   bool   // a file outside the root was loaded for a transform
 }
 
 // watched are the files whose change restarts the dev server: the config and the mode's .env files.
@@ -92,13 +94,22 @@ func (c *run) watchedFiles() []string {
 	return out
 }
 
+// maxAllowBytes bounds the allow list: an /@fs/ import adds any path, and the list goes to the
+// sandbox with every request.
+const maxAllowBytes = 256 << 10
+
 func (c *run) allow(p string) {
+	if len(p) >= 4096 { // PATH_MAX: Node cannot open it anyway
+		return
+	}
+	n := len(p)
 	for _, a := range c.st.Allow {
 		if a == p {
 			return
 		}
+		n += len(a)
 	}
-	if len(c.st.Allow) < 4096 {
+	if len(c.st.Allow) < 4096 && n <= maxAllowBytes {
 		c.st.Allow = append(c.st.Allow, p)
 		c.added = append(c.added, p)
 	}
@@ -136,7 +147,7 @@ func Serve(h Host, r Request) Response {
 	res.State, res.Calls, res.Allowed = st, c.calls, c.added
 	if res.Class == "" {
 		res.Class = "probe"
-		if c.sink || len(c.added) > 0 {
+		if c.sink || len(c.added) > 0 || c.out {
 			res.Class = "exploit"
 		}
 		for _, k := range c.calls {
@@ -249,6 +260,17 @@ func cleanURL(u string) string {
 		return u[:i]
 	}
 	return u
+}
+
+// jsCleanURL is Vite's cleanUrl to the letter: /[?#].*$/ cannot cross a line break, so a postfix
+// with one stays on the path.
+func jsCleanURL(u string) string {
+	start := 0
+	if i := strings.LastIndexAny(u, "\n\r\u2028\u2029"); i >= 0 {
+		_, n := utf8.DecodeRuneInString(u[i:])
+		start = i + n
+	}
+	return u[:start] + cleanURL(u[start:])
 }
 
 func splitPostfix(u string) (string, string) {
@@ -378,6 +400,9 @@ func (c *run) transformMW(raw string) (Response, bool) {
 // none, else the comment to append.
 func (c *run) transformRequest(u, raw string) (code, mapping string, res Response, ok bool) {
 	if cached, hit := c.st.Cache[u]; hit {
+		if id, virtual := c.resolveID(u); !virtual {
+			c.out = c.outside(id)
+		}
 		i := strings.LastIndexByte(cached, 0)
 		return cached[:i], cached[i+1:], Response{}, true
 	}
@@ -417,15 +442,25 @@ func (c *run) transformRequest(u, raw string) (code, mapping string, res Respons
 		if !c.loadAllowed(file) {
 			return "", "", Response{}, false
 		}
+		if strings.Contains(file, "\x00") { // readFile checks the path before it opens anything
+			received := inspectStr(file)
+			if u := u16(received); len(u) > 128 { // ERR_INVALID_ARG_VALUE cuts it
+				received = str16(u[:128]) + "..."
+			}
+			msg := "The argument 'path' must be a string, Uint8Array, or URL without null bytes. Received " + received
+			return "", "", c.errorPage(&viteErr{Message: msg, Stack: frames(c.root, "open (node:internal/fs/promises:636:10)",
+				"Object.readFile (node:internal/fs/promises:1242:20)", "loadAndTransform ({vite}:22877:22)")}), false
+		}
 		data, err := c.h.Read(file)
 		if err == ErrAccess {
 			msg := "EACCES: permission denied, open '" + file + "'"
 			return "", "", c.errorPage(&viteErr{Message: msg, Stack: frames(c.root, "async open (node:internal/fs/promises:639:25)",
-				"async Object.readFile (node:internal/fs/promises:1242:14)", "async loadAndTransform ({vite}:22867:13)")}), false
+				"async Object.readFile (node:internal/fs/promises:1242:14)", "async loadAndTransform ({vite}:22877:12)")}), false
 		}
 		if err != nil || data == "" {
 			return "", "", Response{}, false
 		}
+		c.out = c.outside(file)
 		src = toValid(data)
 		if code, mapping, done, verr := c.loadAs(src, id); done {
 			if verr != nil {
@@ -462,6 +497,12 @@ func (c *run) transformRequest(u, raw string) (code, mapping string, res Respons
 	}
 	c.cache(u, code, mapping)
 	return code, mapping, Response{}, true
+}
+
+// outside is a module id for a file outside the root: reading one is an exploit, as sirvSend counts it.
+func (c *run) outside(id string) bool {
+	f := cleanURL(id)
+	return strings.HasPrefix(f, "/") && !strings.HasPrefix(f, c.root+"/")
 }
 
 func (c *run) cache(u, code, mapping string) {
@@ -630,6 +671,44 @@ func (c *run) restricted(id string) Response {
 	body := "\n    <body>\n      <h1>403 Restricted</h1>\n      <p>" + strings.ReplaceAll(escapeHTML(msg), "\n", "<br/>") +
 		"</p>\n      <style>\n        body {\n          padding: 1em 2em;\n        }\n      </style>\n    </body>\n  "
 	return Response{Status: 403, Head: []string{Date, Conn, "Transfer-Encoding: chunked"}, Body: body, Class: "exploit"}
+}
+
+// inspectStr is util.inspect of a string: single quotes unless it holds one, control characters,
+// the quote and backslash escaped.
+func inspectStr(s string) string {
+	q := byte('\'')
+	if strings.Contains(s, "'") {
+		if !strings.Contains(s, `"`) {
+			q = '"'
+		} else if !strings.Contains(s, "`") && !strings.Contains(s, "${") {
+			q = '`'
+		}
+	}
+	var b strings.Builder
+	b.WriteByte(q)
+	for _, r := range s {
+		switch {
+		case r == rune(q) || r == '\\':
+			b.WriteByte('\\')
+			b.WriteRune(r)
+		case r == '\b':
+			b.WriteString(`\b`)
+		case r == '\t':
+			b.WriteString(`\t`)
+		case r == '\n':
+			b.WriteString(`\n`)
+		case r == '\f':
+			b.WriteString(`\f`)
+		case r == '\r':
+			b.WriteString(`\r`)
+		case r < 0x20 || r >= 0x7f && r <= 0x9f:
+			fmt.Fprintf(&b, `\x%02X`, r)
+		default:
+			b.WriteRune(r)
+		}
+	}
+	b.WriteByte(q)
+	return b.String()
 }
 
 // escapeHTML is the escape-html package: & < > " '.

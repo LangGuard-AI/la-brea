@@ -82,7 +82,7 @@ func (s *Server) winreg(st *smbState, f *smbFile, r *proto.RPC) []byte {
 		}
 		s.Tel.Log("listener", map[string]any{"adversary": a.ID, "service": "smb", "ip": st.ip, "event": "hive_save", "user": st.user.Name,
 			"key": k.name, "path": truncate(p, 512)})
-		s.cloudResults(a, []shell.Cloud{{Service: "ad", Class: "deep", Principal: st.user.Name, Call: "winreg save " + k.name}}, nil)
+		s.cloudResults(a, []shell.Cloud{{Service: "ad", Class: "hives", Principal: st.user.Name, Call: "winreg save " + k.name}}, nil)
 		return werr(nil, 0)
 	}
 	return proto.RPCFault(r)

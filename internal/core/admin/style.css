@@ -1,7 +1,9 @@
 :root { --bg:#ffffff; --fg:#191919; --muted:#666666; --line:#e2e2e2; --tile:#f6f6f6;
-  --good:#0aac23; --warning:#fbb315; --serious:#f18a59; --critical:#dc3c3d; --accent:#257de0; color-scheme: light dark; }
+  --good:#0aac23; --warning:#fbb315; --serious:#f18a59; --critical:#dc3c3d; --accent:#257de0;
+  --pub:#fce3d3; --pub-line:#e0773f; color-scheme: light dark; }
 @media (prefers-color-scheme: dark) {
-  :root { --bg:#191919; --fg:#efefef; --muted:#9c9c9c; --line:#333333; --tile:#222222; --accent:#338ced; }
+  :root { --bg:#191919; --fg:#efefef; --muted:#9c9c9c; --line:#333333; --tile:#222222; --accent:#338ced;
+    --pub:#4d2a16; --pub-line:#f18a59; }
 }
 * { box-sizing: border-box; }
 body { margin:0; background:var(--bg); color:var(--fg); font:14px/1.45 system-ui, -apple-system, "Segoe UI", sans-serif; }
@@ -51,6 +53,7 @@ td.group { color:var(--muted); font-weight:600; padding-top:12px; }
 .chip.scan { border-color:var(--accent); }
 .chip.claim { border-style:dashed; color:var(--muted); }
 .chip.wl { background:var(--tile); }
+.chip.anon { border-color:var(--critical); font-weight:600; }
 #detail { margin-top:16px; padding:12px 16px 16px; border:1px solid var(--line); border-radius:8px; }
 .dhead { display:flex; flex-wrap:wrap; align-items:center; gap:8px; }
 .dhead h2 { margin:0 auto 0 0; }
@@ -66,4 +69,31 @@ dl.kv dd { margin:0; word-break:break-word; }
 pre.cmd { margin:0; white-space:pre-wrap; word-break:break-all; font:12.5px/1.4 ui-monospace, "SFMono-Regular", Menlo, monospace; background:var(--tile); padding:6px 8px; border-radius:6px; }
 #panel ul { margin:0; padding-left:18px; }
 form.inline { display:flex; flex-wrap:wrap; gap:8px; align-items:center; margin-bottom:8px; }
+#panel ul.acts { list-style:none; margin:0; padding:0; }
+ul.acts li + li { margin-top:6px; }
+ul.acts pre.cmd { margin-top:2px; }
+/* the map (map.js): drawn 1:1 in pixels and scrolled sideways when the window is narrow */
+.mhead { display:flex; flex-wrap:wrap; align-items:baseline; gap:8px 16px; }
+.map { display:block; }
+.map text { fill:var(--fg); font:12px system-ui, -apple-system, "Segoe UI", sans-serif; }
+.map .colh { fill:var(--muted); font-weight:600; }
+.map .frame { fill:none; stroke:var(--line); stroke-dasharray:3 3; }
+.map .frameh, .map .more { fill:var(--muted); font-size:11px; }
+.map .node > .box { fill:var(--tile); stroke:var(--line); }
+.map .pub > .box { fill:var(--pub); stroke:var(--pub-line); } /* a service open to the internet; before .seen, whose outline wins */
+.map .seen > .box { stroke:var(--accent); stroke-width:2; }
+.map .dim > .box { stroke-dasharray:4 3; }
+.map .dim > .lbl { fill:var(--muted); }
+.map .now { fill:none; stroke:var(--fg); stroke-width:2.5; }
+.map .nowt { font-weight:700; }
+.map .count rect, .map .badge rect { fill:var(--bg); stroke:var(--accent); }
+.map .count text, .map .badge text { font-size:11px; font-weight:600; font-variant-numeric:tabular-nums; }
+.map .edge { fill:none; stroke:var(--accent); stroke-width:1.5; }
+.map .edge.seq { stroke:var(--muted); stroke-dasharray:5 4; }
+.map .arr { fill:var(--accent); }
+.map .arr.seq { fill:var(--muted); }
+.crumbs { display:flex; flex-wrap:wrap; align-items:center; gap:6px; margin:0 0 8px; }
+.crumbs button[aria-pressed=true] { border-color:var(--accent); font-weight:600; }
+ol.hops { margin:8px 0 0; padding-left:32px; }
+ol.hops li { margin:2px 0; }
 .keys { display:grid; grid-template-columns:max-content minmax(0, 320px); gap:8px 12px; align-items:center; }

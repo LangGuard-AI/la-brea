@@ -28,10 +28,18 @@ type Host interface {
 
 // Info is what stat says about a path.
 type Info struct {
-	Dir      bool
-	Size     int64
-	Mtime    int64 // milliseconds
-	Readable bool  // by the dev user
+	Dir         bool
+	Size        int64
+	Mtime       int64 // milliseconds
+	Readable    bool  // by the dev user
+	Unreachable bool  // the dev user cannot search a directory above it: its own stat fails (EACCES)
+}
+
+// exists is fs.existsSync for the dev user: false under a directory it cannot search, and for a
+// file named with a trailing slash (ENOTDIR).
+func exists(h Host, p string) bool {
+	info, ok := h.Stat(p)
+	return ok && !info.Unreachable && (info.Dir || !strings.HasSuffix(p, "/"))
 }
 
 // Exec is a command's result.

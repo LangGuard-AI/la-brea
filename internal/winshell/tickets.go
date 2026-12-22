@@ -185,7 +185,7 @@ func (r *run) rubeusS4U(c *call, args []string) int {
 	if ptt {
 		c.printf("[+] Ticket successfully imported!\n")
 	}
-	r.adClass("deep", "rubeus s4u "+imp.Name+" "+final)
+	r.adClass("s4u", "rubeus s4u "+imp.Name+" "+final)
 	return 0
 }
 
@@ -298,7 +298,7 @@ func (r *run) forge(c *call, args []string, silver, mimi bool) int {
 	}
 	class := "lateral"
 	if !silver {
-		class = "deep"
+		class = "golden"
 	}
 	r.adClass(class, fmt.Sprintf("forged ticket %s %s valid=%t", name, spn, valid))
 	return 0

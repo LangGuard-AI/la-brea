@@ -535,7 +535,7 @@ func (s *Server) pgMaze(a *Adversary, host string, pg *shell.PGServer) pgTarget 
 			pg.Tables = slices.DeleteFunc(pg.Tables, func(t shell.PGTable) bool { return t.Name == d })
 		}
 		s.cloudResults(a, res.Cloud, res.Azure)
-		s.linuxResults(a, res.Remote, res.Reached)
+		s.linuxResults(a, host, res.Remote, res.Reached)
 		return res
 	}}
 }
