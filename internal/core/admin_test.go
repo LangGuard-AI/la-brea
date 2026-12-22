@@ -384,6 +384,9 @@ func TestScannerOf(t *testing.T) {
 		"85.217.149.33":             "Modat",
 		"205.210.31.4":              "Palo Alto Cortex Xpanse",
 		"87.236.176.9":              "Driftnet",
+		"5.226.140.0":               "InfraWatch",
+		"5.226.140.127":             "InfraWatch",
+		"5.226.140.128":             "", // past its /25
 		"198.51.100.7":              "",
 		"not-an-ip":                 "",
 	} {
