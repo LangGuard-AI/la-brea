@@ -3,7 +3,10 @@ package vite
 import (
 	"encoding/base64"
 	"encoding/hex"
+	"errors"
 	"math"
+	"math/big"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -12,10 +15,11 @@ import (
 )
 
 // A reader for the JavaScript that Vite's evalValue runs: glob and Worker options. It does not
-// run JavaScript. It understands literals, objects, arrays, + and the Node calls exploits make
-// with literal arguments (child_process, fs, os, through process.getBuiltinModule and Function
-// tagged templates), and emulates their effects on the dev host. Anything else (computed
-// names, String.fromCharCode, atob, eval, loops) is "unsupported": Vite answers it as an
+// run JavaScript. It understands literals, objects (computed keys too, and their own toString and
+// valueOf where JavaScript calls them), arrays, + and the Node calls exploits make with literal
+// arguments (child_process, fs, os, through process.getBuiltinModule and Function tagged
+// templates), and emulates their effects on the dev host. Anything else (computed member names,
+// String.fromCharCode, atob, eval, loops, method bodies) is "unsupported": Vite answers it as an
 // options value that threw, which is what the plug-in's policy wants for obfuscated payloads.
 
 type vkind int
@@ -44,22 +48,48 @@ type value struct {
 }
 
 type object struct {
-	keys []string
-	m    map[string]value
+	keys  []string
+	m     map[string]value
+	proto *object // set by a __proto__: property
+	tag   string  // String(o) when it is not "[object Object]"
+}
+
+// get is o[k], up the prototype chain.
+func (o *object) get(k string) (value, bool) {
+	for ; o != nil; o = o.proto {
+		if v, ok := o.m[k]; ok {
+			return v, true
+		}
+	}
+	return undef, false
 }
 
 func newObj() *object { return &object{m: map[string]value{}} }
 
+// set adds or changes a property. keys stay in JavaScript's own-key order: array indexes first,
+// ascending, then the other names as they were added.
 func (o *object) set(k string, v value) {
 	if _, ok := o.m[k]; !ok {
-		o.keys = append(o.keys, k)
+		if n, ok := arrayIndex(k); ok {
+			i := sort.Search(len(o.keys), func(i int) bool { m, ok := arrayIndex(o.keys[i]); return !ok || m > n })
+			o.keys = slices.Insert(o.keys, i, k)
+		} else {
+			o.keys = append(o.keys, k)
+		}
 	}
 	o.m[k] = v
+}
+
+// arrayIndex is k as an array index: the canonical decimal form of an integer below 2^32-1.
+func arrayIndex(k string) (uint64, bool) {
+	n, err := strconv.ParseUint(k, 10, 32)
+	return n, err == nil && n < math.MaxUint32 && strconv.FormatUint(n, 10) == k
 }
 
 type fn struct {
 	name   string
 	body   []token // a Function's body
+	src    string  // and its text
 	native func(this value, args []value) (value, error)
 }
 
@@ -124,7 +154,17 @@ func (v value) toStr() string {
 	case vBuf:
 		return toValid(string(v.buf))
 	case vFn:
+		if v.f.native == nil { // V8 keeps a Function's source
+			return "function anonymous(\n) {\n" + v.f.src + "\n}"
+		}
 		return "function " + v.f.name + "() { [native code] }"
+	case vObj:
+		if v.o.m["\x00regex"].b {
+			return "/" + v.o.m["source"].s + "/" + v.o.m["flags"].s
+		}
+		if v.o.tag != "" {
+			return v.o.tag
+		}
 	}
 	return "[object Object]"
 }
@@ -283,6 +323,14 @@ func (p *parser) additive() (value, error) {
 		r, err := p.multiplicative()
 		if err != nil {
 			return r, err
+		}
+		if op == "+" && (v.k >= vObj || r.k >= vObj) { // ToPrimitive: valueOf, then toString
+			if v, err = p.ev.toPrimitive(v, "default"); err != nil {
+				return undef, err
+			}
+			if r, err = p.ev.toPrimitive(r, "default"); err != nil {
+				return undef, err
+			}
 		}
 		if op == "+" && (v.k == vStr || r.k == vStr || v.k >= vObj || r.k >= vObj) {
 			v = str(v.toStr() + r.toStr())
@@ -456,19 +504,11 @@ func (p *parser) primary() (value, error) {
 	p.i++
 	switch t.kind {
 	case tNum:
-		s := strings.ReplaceAll(t.text, "_", "")
-		if strings.HasPrefix(s, "0x") || strings.HasPrefix(s, "0X") {
-			n, err := strconv.ParseInt(s[2:], 16, 64)
-			if err != nil {
-				return undef, throwf("SyntaxError")
-			}
-			return num(float64(n)), nil
-		}
-		f, err := strconv.ParseFloat(s, 64)
-		if err != nil {
+		n, ok := numLit(t.text)
+		if !ok {
 			return undef, throwf("SyntaxError")
 		}
-		return num(f), nil
+		return num(n), nil
 	case tStr:
 		if !t.ok {
 			return undef, throwf("SyntaxError: Invalid or unexpected token")
@@ -487,7 +527,11 @@ func (p *parser) primary() (value, error) {
 				if err != nil {
 					return undef, err
 				}
-				b.WriteString(v.toStr())
+				s, err := p.ev.toString(v)
+				if err != nil {
+					return undef, err
+				}
+				b.WriteString(s)
 			}
 		}
 		return str(b.String()), nil
@@ -542,24 +586,60 @@ func (p *parser) object() (value, error) {
 			case tStr:
 				key = kt.val
 			case tNum:
-				key = numStr(must(strconv.ParseFloat(kt.text, 64)))
+				n, ok := numLit(kt.text)
+				if !ok {
+					return undef, throwf("SyntaxError")
+				}
+				key = numStr(n)
 			default:
-				return undef, unsupported("computed key")
+				if kt.kind != tPunct || kt.text != "[" {
+					return undef, unsupported("key")
+				}
+				// a computed key: evaluated like any value, then made a string as ToPropertyKey does
+				k, err := p.expr()
+				if err != nil {
+					return undef, err
+				}
+				if !p.eat("]") {
+					return undef, throwf("SyntaxError")
+				}
+				if key, err = p.ev.toString(k); err != nil {
+					return undef, err
+				}
 			}
 			if p.eat(":") {
 				v, err := p.expr()
 				if err != nil {
 					return undef, err
 				}
-				o.set(key, v)
+				if key == "__proto__" && (kt.kind == tIdent || kt.kind == tStr) { // sets the prototype, no own key
+					switch v.k {
+					case vObj:
+						o.proto = v.o
+					case vArr: // for...in also yields its indexes
+						a := newObj()
+						for i, e := range v.a {
+							a.set(strconv.Itoa(i), e)
+						}
+						o.proto = a
+					}
+				} else {
+					o.set(key, v)
+				}
 			} else if kt.kind == tIdent && (p.is(",") || p.is("}")) {
 				v, err := p.ev.ident(key)
 				if err != nil {
 					return undef, err
 				}
 				o.set(key, v)
+			} else if p.is("(") {
+				// a method: a function, its body runs only when it is called
+				if !p.skip("(", ")") || !p.skip("{", "}") {
+					return undef, throwf("SyntaxError")
+				}
+				o.set(key, native(key, func(value, []value) (value, error) { return undef, unsupported("method call") }))
 			} else {
-				return undef, unsupported("method")
+				return undef, unsupported("method") // get, set, async, *
 			}
 		}
 		if len(o.keys) > 64 {
@@ -572,7 +652,104 @@ func (p *parser) object() (value, error) {
 	return objv(o), nil
 }
 
-func must(f float64, _ error) float64 { return f }
+// skip passes a balanced open ... close group: false when it does not close.
+func (p *parser) skip(open, close string) bool {
+	if !p.eat(open) {
+		return false
+	}
+	for depth := 1; depth > 0; p.i++ {
+		switch t := p.peek(); {
+		case t.kind == tEOF:
+			return false
+		case t.kind == tPunct && t.text == open:
+			depth++
+		case t.kind == tPunct && t.text == close:
+			depth--
+		}
+	}
+	return true
+}
+
+// numLit is a numeric literal's value: decimal, 0x, 0o, 0b and legacy octal (017), with separators.
+func numLit(text string) (float64, bool) {
+	s := strings.ReplaceAll(text, "_", "")
+	if len(s) > 1 && s[0] == '0' {
+		base, digits := 0, s[2:]
+		switch s[1] {
+		case 'x', 'X':
+			base = 16
+		case 'o', 'O':
+			base = 8
+		case 'b', 'B':
+			base = 2
+		default:
+			if !strings.ContainsAny(s, "89.eE") { // 08 and 0.5 are decimal
+				base, digits = 8, s[1:]
+			}
+		}
+		if base != 0 {
+			n, ok := new(big.Int).SetString(digits, base)
+			if !ok {
+				return 0, false
+			}
+			f, _ := new(big.Float).SetInt(n).Float64()
+			return f, true
+		}
+	}
+	f, err := strconv.ParseFloat(s, 64)
+	return f, err == nil || errors.Is(err, strconv.ErrRange) // 1e400 is Infinity
+}
+
+// toPrimitive is ToPrimitive: an object's own or inherited toString and valueOf run, valueOf
+// first unless the hint is "string"; an array is its elements joined.
+func (ev *evaluator) toPrimitive(v value, hint string) (value, error) {
+	switch v.k {
+	case vArr:
+		parts := make([]string, len(v.a))
+		for i, e := range v.a {
+			if e.k != vUndef && e.k != vNull {
+				s, err := ev.toString(e)
+				if err != nil {
+					return undef, err
+				}
+				parts[i] = s
+			}
+		}
+		return str(strings.Join(parts, ",")), nil
+	case vObj:
+		order := []string{"valueOf", "toString"}
+		if hint == "string" {
+			order = []string{"toString", "valueOf"}
+		}
+		for _, name := range order {
+			f, ok := v.o.get(name)
+			if !ok { // Object.prototype's: valueOf answers the object itself
+				if name == "toString" {
+					return str(v.toStr()), nil
+				}
+				continue
+			}
+			if f.k != vFn {
+				continue
+			}
+			r, err := ev.call(f, v, nil)
+			if err != nil {
+				return undef, err
+			}
+			if r.k < vObj {
+				return r, nil
+			}
+		}
+		return undef, throwf("TypeError: Cannot convert object to primitive value")
+	}
+	return v, nil
+}
+
+// toString is String(v) where v's own toString may run.
+func (ev *evaluator) toString(v value) (string, error) {
+	p, err := ev.toPrimitive(v, "string")
+	return p.toStr(), err
+}
 
 // ident resolves a name: evalValue shadows process, require and the CommonJS names; a Function's
 // body sees the real globals, but require is not one of them in an ES module process.
@@ -610,6 +787,7 @@ func (ev *evaluator) ident(n string) (value, error) {
 		return native("Function", func(_ value, args []value) (value, error) { return ev.makeFn(args) }), nil
 	case "Object":
 		o := newObj()
+		o.tag = "function Object() { [native code] }"
 		o.set("fromEntries", native("fromEntries", func(_ value, args []value) (value, error) {
 			if len(args) == 0 || args[0].k != vArr {
 				return undef, throwf("TypeError: undefined is not iterable")
@@ -619,7 +797,11 @@ func (ev *evaluator) ident(n string) (value, error) {
 				if e.k != vArr || len(e.a) < 2 {
 					return undef, throwf("TypeError: Iterator value is not an entry object")
 				}
-				r.set(e.a[0].toStr(), e.a[1])
+				k, err := ev.toString(e.a[0])
+				if err != nil {
+					return undef, err
+				}
+				r.set(k, e.a[1])
 			}
 			return objv(r), nil
 		}))
@@ -635,6 +817,7 @@ func (ev *evaluator) ident(n string) (value, error) {
 		return objv(o), nil
 	case "JSON":
 		o := newObj()
+		o.tag = "[object JSON]"
 		o.set("stringify", native("stringify", func(_ value, args []value) (value, error) {
 			if len(args) == 0 {
 				return undef, nil
@@ -675,6 +858,7 @@ func jsonValue(v value) string {
 
 func (ev *evaluator) globalThis() value {
 	o := newObj()
+	o.tag = "[object global]"
 	o.set("process", ev.process())
 	return objv(o)
 }
@@ -697,7 +881,7 @@ func (ev *evaluator) makeFn(args []value) (value, error) {
 			return undef, throwf("SyntaxError: Invalid or unexpected token")
 		}
 	}
-	return value{k: vFn, f: &fn{name: "anonymous", body: toks}}, nil
+	return value{k: vFn, f: &fn{name: "anonymous", body: toks, src: body.s}}, nil
 }
 
 func (ev *evaluator) call(f, this value, args []value) (value, error) {
@@ -766,22 +950,30 @@ func (ev *evaluator) member(v value, name string) (value, error) {
 			return native("join", func(_ value, args []value) (value, error) {
 				sep := ","
 				if len(args) > 0 && args[0].k != vUndef {
-					sep = args[0].toStr()
+					s, err := ev.toString(args[0])
+					if err != nil {
+						return undef, err
+					}
+					sep = s
 				}
 				parts := make([]string, len(v.a))
 				for i, e := range v.a {
 					if e.k != vUndef && e.k != vNull {
-						parts[i] = e.toStr()
+						s, err := ev.toString(e)
+						if err != nil {
+							return undef, err
+						}
+						parts[i] = s
 					}
 				}
 				return str(strings.Join(parts, sep)), nil
 			}), nil
 		case "toString":
-			return native("toString", func(value, []value) (value, error) { return str(v.toStr()), nil }), nil
+			return native("toString", func(value, []value) (value, error) { return ev.toPrimitive(v, "string") }), nil
 		}
 		return undef, nil
 	case vObj:
-		if e, ok := v.o.m[name]; ok {
+		if e, ok := v.o.get(name); ok {
 			return e, nil
 		}
 		if name == "toString" {
@@ -981,6 +1173,7 @@ func (ev *evaluator) bufMember(b []byte, name string) value {
 // process is the dev server's process object, as far as payloads read it.
 func (ev *evaluator) process() value {
 	o := newObj()
+	o.tag = "[object process]"
 	o.set("version", str(ev.h.NodeVersion()))
 	o.set("platform", str("linux"))
 	o.set("arch", str("x64"))
@@ -1281,8 +1474,7 @@ func (ev *evaluator) fs() value {
 		if len(args) == 0 || args[0].k != vStr {
 			return boolean(false), nil
 		}
-		_, ok := ev.h.Stat(abs(args[0].s))
-		return boolean(ok), nil
+		return boolean(exists(ev.h, abs(args[0].s))), nil
 	}))
 	write := func(api string, appendTo bool) func(value, []value) (value, error) {
 		return func(_ value, args []value) (value, error) {
