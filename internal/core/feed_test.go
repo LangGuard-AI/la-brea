@@ -1293,6 +1293,133 @@ func TestFeedAttackPolls(t *testing.T) {
 	}
 }
 
+// A merge links one adversary's indicators to the other's techniques: the relationships, and an
+// attack-pattern first sent then, are added after a client's last poll, though made from older
+// records. An attack-pattern comes before every relationship to it. A relationship an older build
+// revoked, and saved without its refs, is not sent again.
+func TestFeedAttackLate(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "iocs.json")
+	c, err := LoadIOCs(path, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	clock := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
+	c.now, c.created = func() time.Time { return clock }, clock
+	c.See("ip", "11.5.5.5", "vite", "a", "11.5.5.5", "", "")
+	c.stage("a", 1)
+	c.See("ip", "11.6.6.6", "vite", "b", "11.6.6.6", "", "")
+	c.stage("b", 1)
+	c.attack("b", []string{"T1190"})
+	c.attack("d", []string{"T1110.001"}) // a failed logon: d is not hostile, its technique not sent
+	clock = clock.Add(time.Hour)
+	var last time.Time
+	first := map[string]bool{}
+	for _, f := range c.Feed() {
+		last, first[f.id()] = maxTime(last, f.added), true
+	}
+	clock = clock.Add(time.Hour)
+	c.merge("b", "a")
+	c.merge("d", "a")
+	c.See("ua", "python-requests/2.31.0", "vite", "a", "11.5.5.5", "", "") // newer than the attack-patterns' first build
+	got, rels := map[string]bool{}, 0
+	for _, f := range c.Feed() {
+		if f.added.After(last) {
+			got[f.id()] = true
+		}
+	}
+	for _, f := range c.Feed() {
+		var o struct {
+			Refs    []string `json:"object_refs"`
+			Revoked bool
+		}
+		json.Unmarshal(f.raw, &o)
+		if f.typ() != "grouping" || o.Revoked {
+			continue
+		}
+		for _, r := range o.Refs {
+			if !first[r] && !got[r] {
+				t.Errorf("the grouping lists %s, which a client polling since %s never gets", r, stixTime(last))
+			}
+			if strings.HasPrefix(r, "relationship--") {
+				rels++
+			}
+		}
+	}
+	if rels != 6 { // the two addresses' and the User-Agent's indicators to T1190 and T1110.001
+		t.Errorf("%d relationships", rels)
+	}
+
+	idx := map[string]int{}
+	feed := c.Feed()
+	for i, f := range feed {
+		idx[f.id()] = i
+	}
+	for i, f := range feed {
+		var r struct {
+			Target string `json:"target_ref"`
+		}
+		json.Unmarshal(f.raw, &r)
+		if f.typ() == "relationship" && idx[r.Target] > i {
+			t.Errorf("%s (added %s) comes before its target %s (added %s)", f.id(), stixTime(f.added), r.Target, stixTime(feed[idx[r.Target]].added))
+		}
+	}
+
+	// an older build kept no relationship refs, and revoked the relationships and attack-patterns
+	if err := c.Save(); err != nil {
+		t.Fatal(err)
+	}
+	var st map[string]any
+	json.Unmarshal(must(os.ReadFile(path)), &st)
+	for _, r := range st["published"].(map[string]any) {
+		m := r.(map[string]any)
+		delete(m, "src")
+		delete(m, "dst")
+		if m["t"] == "relationship" || m["t"] == "attack-pattern" {
+			m["r"] = stixTime(clock)
+		}
+	}
+	os.WriteFile(path, must(json.Marshal(st)), 0o600)
+	c2, err := LoadIOCs(path, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c2.now = func() time.Time { return clock.Add(time.Hour) }
+	live := 0
+	for _, o := range checkBundle(t, must(c2.Bundle())) {
+		if o["type"] != "relationship" {
+			continue
+		}
+		if o["revoked"] == true {
+			t.Errorf("sent again revoked: %v", o)
+		} else if o["source_ref"] != "" && o["target_ref"] != "" {
+			live++
+		}
+	}
+	if live != 6 {
+		t.Errorf("%d relationships under new IDs", live)
+	}
+}
+
+// Past advMax, the records of adversaries that are not hostile go first: a scanner's failed logon
+// pushes out no attacker.
+func TestFeedTrimAdv(t *testing.T) {
+	c, err := LoadIOCs("", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	clock := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
+	c.now = func() time.Time { return clock }
+	for i := range advMax - 1 {
+		c.adv[fmt.Sprint("h", i)] = &advIOC{Stage: 1, Last: clock}
+	}
+	clock = clock.Add(time.Hour)
+	c.attack("scanner", []string{"T1110.001"})
+	c.stage("new", 1)
+	if c.adv["scanner"] != nil || c.adv["new"] == nil || len(c.adv) != advMax-advMax/10+1 {
+		t.Errorf("scanner %+v, new %+v, %d kept", c.adv["scanner"], c.adv["new"], len(c.adv))
+	}
+}
+
 func ids2(l []map[string]any) (s []string) {
 	for _, o := range l {
 		s = append(s, o["id"].(string))

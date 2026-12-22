@@ -87,8 +87,8 @@ type advIOC struct {
 var iocCaps = map[string][2]int{"ip": {30000, 256}, "ua": {2000, 32}, "ssh": {1000, 16}, "file": {4000, 256},
 	"url": {4000, 256}, "domain": {4000, 256}, "addr": {4000, 256}}
 
-// shortcut: past advMax the adversaries no observable names go first, then the oldest; an
-// observable keeps the first iocAdvMax adversaries only.
+// shortcut: past advMax the adversaries not hostile go first, then those no observable names, then
+// the oldest; an observable keeps the first iocAdvMax adversaries only.
 const (
 	advMax     = 20000
 	iocAdvMax  = 32
@@ -445,8 +445,9 @@ func (c *IOCs) trim(kind string) {
 	}
 }
 
-// trimAdv drops a tenth of the adversaries: first those no observable names (a flood of one-request
-// clients), then the oldest. Caller holds c.mu.
+// trimAdv drops a tenth of the adversaries: first those not hostile (only the techniques of a recon
+// trigger, such as a failed logon), then those no observable names (a flood of one-request clients),
+// then the oldest. Caller holds c.mu.
 func (c *IOCs) trimAdv() {
 	named := map[string]bool{}
 	for _, o := range c.obs {
@@ -454,12 +455,17 @@ func (c *IOCs) trimAdv() {
 			named[x] = true
 		}
 	}
+	hostile := func(a *advIOC) bool { return a.Stage >= 1 || len(a.Why) > 0 }
 	ids := slices.Collect(maps.Keys(c.adv))
 	sort.Slice(ids, func(i, j int) bool {
+		a, b := c.adv[ids[i]], c.adv[ids[j]]
+		if hostile(a) != hostile(b) {
+			return !hostile(a)
+		}
 		if named[ids[i]] != named[ids[j]] {
 			return !named[ids[i]]
 		}
-		return c.adv[ids[i]].Last.Before(c.adv[ids[j]].Last)
+		return a.Last.Before(b.Last)
 	})
 	for _, k := range ids[:advMax/10] {
 		delete(c.adv, k)

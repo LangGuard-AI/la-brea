@@ -469,7 +469,7 @@ type pubRec struct {
 	Source  string    `json:"src,omitempty"` // a relationship's source_ref
 	Target  string    `json:"dst,omitempty"` // and target_ref
 	Created time.Time `json:"c"`
-	Changed time.Time `json:"m,omitzero"`
+	Changed time.Time `json:"m,omitzero"` // a grouping's last change of members; when the feed first sent a relationship or an attack-pattern
 	Revoked time.Time `json:"r,omitzero"`
 }
 
@@ -660,20 +660,22 @@ func (c *IOCs) build(s iocFile, now time.Time) (out []feedObj, changed bool) {
 
 	// The ATT&CK techniques a hostile adversary showed (attack.go): an attack-pattern each, which each
 	// of the adversary's indicators indicates. An adversary with no indicator reported has nothing to
-	// link them to, so its techniques are left out. Their times come from the store, so that every
-	// build of it (the server's, -feed-export's) gives them the same created: a relationship's is
-	// when its indicator and its adversary's technique were both first seen, an attack-pattern's the
-	// earliest of an adversary that showed it. These times may be older than a TAXII client's last
-	// poll, so each goes out (date_added) again with its indicator, an attack-pattern with its
-	// groupings, as an autonomous system does with its addresses. Past relMax relationships, the
+	// link them to, so its techniques are left out. Their created times come from the store, so that
+	// every build of it (the server's, -feed-export's) gives them the same: a relationship's is when
+	// its indicator and its adversary's technique were both first seen, an attack-pattern's the
+	// earliest of an adversary that showed it. These may be older than a TAXII client's last poll
+	// (a merge or room under relMax makes new ones from old records), so their date_added is never
+	// older than the build that first sent them (pubRec.Changed); a relationship also goes out again
+	// with its indicator, as an autonomous system does with its addresses. An attack-pattern's
+	// date_added stays, so it comes before every relationship to it. Past relMax relationships, the
 	// adversaries first seen last get none (their groupings still list the attack-patterns).
 	type relRec struct {
 		src, dst, name string
 		at, added      time.Time
 	}
 	type apRec struct {
-		name      string
-		at, added time.Time
+		name string
+		at   time.Time
 	}
 	rels, aps := map[string]*relRec{}, map[string]*apRec{}
 	advs := slices.Collect(maps.Keys(inds))
@@ -687,9 +689,9 @@ func (c *IOCs) build(s iocFile, now time.Time) (out []feedObj, changed bool) {
 			apid, apName := live("attack-pattern", t)
 			when := maxTime(gtime[x][0], att[t])
 			if p := aps[apid]; p == nil {
-				aps[apid] = &apRec{apName, when, gtime[x][1]}
+				aps[apid] = &apRec{apName, when}
 			} else {
-				p.at, p.added = minTime(p.at, when), maxTime(p.added, gtime[x][1])
+				p.at = minTime(p.at, when)
 			}
 			groups[x] = append(groups[x], apid)
 			for _, in := range inds[x] {
@@ -711,15 +713,15 @@ func (c *IOCs) build(s iocFile, now time.Time) (out []feedObj, changed bool) {
 		sent[rid] = true
 		r := pub[rid]
 		if r == nil {
-			r = &pubRec{Type: "relationship", Name: x.name, Source: x.src, Target: x.dst, Created: x.at}
+			r = &pubRec{Type: "relationship", Name: x.name, Source: x.src, Target: x.dst, Created: x.at, Changed: now}
 			pub[rid], changed = r, true
 		}
 		add(map[string]any{"type": "relationship", "spec_version": "2.1", "id": rid, "created": stixTime(r.Created), "modified": stixTime(at(r.Created)),
-			"created_by_ref": ident, "relationship_type": "indicates", "source_ref": r.Source, "target_ref": r.Target, "object_marking_refs": marks}, maxTime(at(r.Created), x.added))
+			"created_by_ref": ident, "relationship_type": "indicates", "source_ref": r.Source, "target_ref": r.Target, "object_marking_refs": marks}, maxTime(at(r.Created), maxTime(x.added, r.Changed)))
 	}
 	for apid, x := range aps {
 		if pub[apid] == nil {
-			pub[apid], changed = &pubRec{Type: "attack-pattern", Name: x.name, Created: x.at}, true
+			pub[apid], changed = &pubRec{Type: "attack-pattern", Name: x.name, Created: x.at, Changed: now}, true
 		}
 	}
 	for x, r := range pub { // once sent, an attack-pattern stays: consumers may hold relationships to it
@@ -740,11 +742,7 @@ func (c *IOCs) build(s iocFile, now time.Time) (out []feedObj, changed bool) {
 		if len(phases) > 0 {
 			m["kill_chain_phases"] = phases
 		}
-		added := at(r.Created)
-		if p := aps[x]; p != nil {
-			added = maxTime(added, p.added)
-		}
-		add(m, added)
+		add(m, at(maxTime(r.Created, r.Changed)))
 	}
 
 	for x, refs := range groups {
@@ -794,6 +792,9 @@ func (c *IOCs) build(s iocFile, now time.Time) (out []feedObj, changed bool) {
 	}
 	for _, x := range gone {
 		r := pub[x]
+		if r.Type == "relationship" && (r.Source == "" || r.Target == "") {
+			continue // an older build kept no refs: it sent it revoked already
+		}
 		m := map[string]any{"type": r.Type, "spec_version": "2.1", "id": x, "created": stixTime(r.Created), "modified": stixTime(r.Revoked),
 			"created_by_ref": ident, "revoked": true, "object_marking_refs": marks}
 		switch r.Type {
