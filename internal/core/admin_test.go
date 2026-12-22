@@ -255,11 +255,11 @@ func TestWorldMapExposed(t *testing.T) {
 		return nodes, order
 	}
 	nodes, order := edge(ls)
-	// cms is open on the web listener's address, by its vhost. The global catalog, DNS and the
-	// cluster's API and kubelet are left out: no event inside places anyone there.
+	// cms is open on the web listener's address, by its vhost
 	open := map[string]bool{"svc:web": true, "svc:rdp": true, "svc:ssh": true, "svc:vcenter": true, "svc:vite": true, "svc:cms": true,
-		"svc:postgres": false, "svc:smb": false, "svc:kerberos": false, "svc:ldap": false,
-		"svc:winrm": false, "svc:rules": false, "svc:vmdir": false, "svc:vmdir-ldaps": false, "svc:vcenter-vami": false}
+		"svc:postgres": false, "svc:smb": false, "svc:kerberos": false, "svc:ldap": false, "svc:gc": false, "svc:dns": false,
+		"svc:winrm": false, "svc:k8s-api": false, "svc:kubelet": false, "svc:rules": false, "svc:vmdir": false,
+		"svc:vmdir-ldaps": false, "svc:vcenter-vami": false}
 	for id, want := range open {
 		if n, ok := nodes[id]; !ok || n.Exposed != want || n.Group != "services" {
 			t.Errorf("%s: %+v, want exposed %v", id, n, want)
@@ -271,14 +271,20 @@ func TestWorldMapExposed(t *testing.T) {
 	if n := nodes["svc:cms"]; n.Addr != "10.0.1.10:80" {
 		t.Errorf("svc:cms %+v, want the web listener's address", n)
 	}
-	// those left out are listed, open, when their listener is given
+	// given their listener, they are open; the global catalog's events are ldap's, so ldap is open too
 	with := append(ls[:len(ls):len(ls)], Listening{"gc", "10.0.1.10:3268"}, Listening{"dns", "10.0.1.10:53"},
 		Listening{"k8s-api", "10.0.1.10:6443"}, Listening{"kubelet", "10.0.1.10:10250"})
 	all, _ := edge(with)
-	for _, id := range []string{"svc:gc", "svc:dns", "svc:k8s-api", "svc:kubelet"} {
+	for _, id := range []string{"svc:gc", "svc:dns", "svc:k8s-api", "svc:kubelet", "svc:ldap"} {
 		if n := all[id]; !n.Exposed {
 			t.Errorf("%s with its listener: %+v", id, n)
 		}
+	}
+	if n := all["svc:ldap"]; n.Addr != "10.0.1.10:3268" {
+		t.Errorf("svc:ldap %+v, want the gc listener's address", n)
+	}
+	if len(all) != len(open) {
+		t.Errorf("edge nodes with the listeners: %d, want %d", len(all), len(open))
 	}
 	for i := 1; i < len(order); i++ { // the open ones first
 		if nodes[order[i]].Exposed && !nodes[order[i-1]].Exposed {
@@ -299,6 +305,8 @@ func TestWorldMapExposed(t *testing.T) {
 		{"listener", map[string]any{"service": "winrm", "ip": "10.20.3.7", "event": "request"}},
 		{"listener", map[string]any{"service": "ssh", "host": "bwp-db01", "user": "x", "result": "ok"}},
 		{"listener", map[string]any{"service": "postgres", "host": s.P.world.DB.Host, "user": "x", "result": "ok"}},
+		{"request", map[string]any{"listener": "k8s-api", "method": "GET", "uri": "/version"}},
+		{"request", map[string]any{"listener": "kubelet", "method": "GET", "uri": "/pods"}},
 		{"request", map[string]any{"listener": "vcenter-vami", "method": "GET", "uri": "/"}},
 		{"request", map[string]any{"listener": "vcenter", "method": "GET", "uri": "/ui/"}},
 		{"vmdir", map[string]any{"service": "vmdir", "ip": "10.20.3.7", "trigger": "bind"}},
@@ -318,8 +326,8 @@ func TestWorldMapExposed(t *testing.T) {
 			got[p.Node] = true
 		}
 	}
-	for _, id := range []string{"svc:smb", "svc:kerberos", "svc:ldap", "svc:rdp", "svc:winrm", "svc:ssh", "svc:postgres",
-		"svc:vcenter-vami", "svc:vcenter", "svc:vmdir", "svc:cms", "svc:web"} {
+	for _, id := range []string{"svc:smb", "svc:kerberos", "svc:ldap", "svc:rdp", "svc:winrm", "svc:ssh", "svc:postgres", "svc:k8s-api",
+		"svc:kubelet", "svc:vcenter-vami", "svc:vcenter", "svc:vmdir", "svc:cms", "svc:web"} {
 		if !got[id] {
 			t.Errorf("no event placed at %s: %v", id, got)
 		}

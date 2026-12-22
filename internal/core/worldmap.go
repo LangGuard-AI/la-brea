@@ -29,7 +29,7 @@ type mapNode struct {
 	Addr  string `json:"addr,omitempty"`
 	OS    string `json:"os,omitempty"` // windows or linux
 	// Exposed: a service a tarpit listener serves, so open to the internet. A service without one is
-	// reached only from inside (the SSH listener's tunnels, a shell's curl).
+	// reached only from inside (the SSH listener's tunnels, the shells' tools).
 	Exposed bool `json:"exposed"`
 }
 
@@ -86,11 +86,10 @@ func hostNode(name, addr, os string) mapNode {
 	return mapNode{ID: hopNode("host", name), Label: name, Zone: "net", Group: g, Addr: addr, OS: os}
 }
 
-// insideServices are the company's services an adversary lands on inside its world (the SSH
-// listener's tunnels, a shell's curl), by their map names: the core's (the site, SSH, Postgres on the
-// database host, and the domain's while its plug-in serves), then the serving plug-ins' own. Left
-// out, as no event inside places anyone there: the global catalog (no tunnel serves 3268), DNS, and
-// the cluster's API and kubelet (a shell's dig, kubectl or curl is no place). Their listener lists them.
+// insideServices are the company's services La Brea answers inside its world (the SSH listener's
+// tunnels, the shells' tools), by their map names: the core's (the site, SSH, Postgres on the
+// database host, and the domain's and the cluster's while their plug-in serves), then the serving
+// plug-ins' own.
 func (s *Server) insideServices() []string {
 	w := s.P.world
 	out := []string{"web"}
@@ -101,7 +100,10 @@ func (s *Server) insideServices() []string {
 		out = append(out, "postgres")
 	}
 	if s.adPlugin() != nil {
-		out = append(out, "smb", "kerberos", "ldap", "rdp", "winrm")
+		out = append(out, "smb", "kerberos", "ldap", "gc", "dns", "rdp", "winrm")
+	}
+	if w.Cluster != nil && slices.Contains(s.Enabled(), "kubernetes") {
+		out = append(out, "k8s-api", "kubelet")
 	}
 	return append(out, s.Services()...)
 }
@@ -130,6 +132,11 @@ func (s *Server) worldMap(ls []Listening) mapData {
 		add(mapNode{ID: "svc:" + svcName(l.Name), Label: l.Name, Zone: "edge", Group: "services", Addr: l.Addr, Exposed: true})
 		if web == nil && svcName(l.Name) == "web" {
 			web = &ls[i]
+		}
+	}
+	for _, l := range ls { // the global catalog is LDAP: its listener's events are ldap's
+		if svcName(l.Name) == "gc" {
+			add(mapNode{ID: "svc:ldap", Label: "ldap", Zone: "edge", Group: "services", Addr: l.Addr, Exposed: true})
 		}
 	}
 	if web != nil { // the web listener serves a plug-in's vhosts by their names, on its address
