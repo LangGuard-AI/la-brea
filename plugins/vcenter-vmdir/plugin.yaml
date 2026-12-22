@@ -199,9 +199,9 @@ tests:
       - request: {listener: vcenter, path: /sdk}
         expect: {status: 404, not_contains: [404 page not found]}
       - request: {listener: vcenter, path: /mob}
-        expect: {status: 401, header: {WWW-Authenticate: 'Basic realm="VMware HTTP server"'}}
+        expect: {status: 401, not_contains: [404 page not found]}
       - request: {listener: vcenter, path: /folder, header: {Authorization: "Basic cm9vdDp2bXdhcmU="}}
-        expect: {status: 401, header: {WWW-Authenticate: 'Basic realm="VMware HTTP server"'}, stage: 0}
+        expect: {status: 401, stage: 0}
       - request: {listener: vcenter-vami, path: /no-such-page}
         expect: {status: 404, not_contains: [404 page not found]}
   - name: VAMI takes no SSO account

@@ -693,7 +693,8 @@ func (s *Server) vcenter(m *Module, a *Adversary, r *http.Request) *Response {
 		tok = c.Value
 	}
 	who, _ := s.T.AuthUser(tok)
-	logon := func(via, user, pw string) string {
+	// verify logs a logon and returns who it logged on, "" for a refused one
+	verify := func(via, user, pw string) string {
 		ok := ""
 		if w.Mode == "client" { // VAMI takes root's password only, which no session is shown
 			ok = s.vcLogon(a, v, clientIP(r), user, pw)
@@ -708,6 +709,14 @@ func (s *Server) vcenter(m *Module, a *Adversary, r *http.Request) *Response {
 			return ""
 		}
 		outcome = "login"
+		return ok
+	}
+	// logon is a logon that opens a session: its token, "" for a refused one
+	logon := func(via, user, pw string) string {
+		ok := verify(via, user, pw)
+		if ok == "" {
+			return ""
+		}
 		t := randHex(16)
 		s.T.BindAuth(a, t, ok)
 		return t
@@ -736,7 +745,7 @@ func (s *Server) vcenter(m *Module, a *Adversary, r *http.Request) *Response {
 		switch r.Method {
 		case http.MethodPost:
 			user, pw, ok := r.BasicAuth()
-			if !ok {
+			if !ok || user == "" { // no name is no logon: nothing to guess
 				return unauth()
 			}
 			via := "rest"
@@ -774,10 +783,12 @@ func (s *Server) vcenter(m *Module, a *Adversary, r *http.Request) *Response {
 	case w.Mode == "client" && (vcUnder(p, "/mob") || vcUnder(p, "/folder")):
 		// the managed object browser and the datastore browser: vpxd's own Basic logon before any
 		// page. The logons that open the API open it; what is behind it is not emulated.
-		if user, pw, ok := r.BasicAuth(); ok && logon(strings.SplitN(p, "/", 3)[1], user, pw) != "" {
-			return resp(503, http.Header{"Content-Type": {"text/plain"}}, nil)
+		// A logon that works meets envoy's reply for a backend that is down. The header is spelled as
+		// VMware's servers spell it: write() keeps the key as given, and Go's "Www-" is a Go tell.
+		if user, pw, ok := r.BasicAuth(); ok && user != "" && verify(strings.SplitN(p, "/", 3)[1], user, pw) != "" {
+			return resp(503, http.Header{"Content-Type": {"text/plain"}}, []byte("no healthy upstream"))
 		}
-		return resp(401, http.Header{"Content-Type": {"text/plain"}, "Www-Authenticate": {`Basic realm="VMware HTTP server"`}}, nil)
+		return resp(401, http.Header{"Content-Type": {"text/plain"}, "WWW-Authenticate": {`Basic realm="VMware HTTP server"`}}, nil)
 	case p == "/ui" || p == "/ui/":
 		if who == "" {
 			return resp(302, http.Header{"Location": {"/ui/login"}}, nil)
@@ -806,9 +817,10 @@ func (s *Server) vcenter(m *Module, a *Adversary, r *http.Request) *Response {
 	return notFound()
 }
 
-// vcHost is the host the client reached the appliance at (its Host header), which the vSphere
-// Client's redirect to SSO and its AuthnRequest name, so a browser that came by address goes on by
-// address: an IP or a DNS name, with its port unless 443. Anything else is the appliance's FQDN.
+// vcHost is the host the vSphere Client's redirect to SSO and its AuthnRequest name: the client's
+// Host header when it is an IP address, so a browser that came by address goes on by address, or
+// the appliance's own name, with its port unless 443. Any other name gets the FQDN, as a real
+// appliance sends every browser to its PNID: it does not echo a Host it does not know.
 func vcHost(r *http.Request, fqdn string) string {
 	h, port := r.Host, ""
 	if hh, pp, err := net.SplitHostPort(h); err == nil {
@@ -826,35 +838,17 @@ func vcHost(r *http.Request, fqdn string) string {
 			port = ":" + strconv.Itoa(n)
 		}
 	}
-	if ip := net.ParseIP(h); ip != nil {
-		if ip.To4() == nil {
-			return "[" + ip.String() + "]" + port
-		}
-		return ip.String() + port
+	bracket := strings.HasPrefix(r.Host, "[")
+	short, _, _ := strings.Cut(fqdn, ".")
+	switch ip := net.ParseIP(h); {
+	case ip != nil && (bracket || ip.To4() == nil): // as the client wrote it: ParseIP let only hex, ':' and '.' through
+		return "[" + h + "]" + port
+	case ip != nil:
+		return h + port
+	case !bracket && (strings.EqualFold(h, fqdn) || strings.EqualFold(h, short)):
+		return h + port
 	}
-	if strings.HasPrefix(r.Host, "[") || !vcDNSName(h) { // brackets hold an IPv6 address only
-		return fqdn
-	}
-	return h + port
-}
-
-// vcDNSName reports whether h is a DNS name: labels of letters, digits and hyphens, none empty,
-// longer than 63 or starting or ending with a hyphen.
-func vcDNSName(h string) bool {
-	if h == "" || len(h) > 253 {
-		return false
-	}
-	for _, l := range strings.Split(h, ".") {
-		if l == "" || len(l) > 63 || l[0] == '-' || l[len(l)-1] == '-' {
-			return false
-		}
-		for _, c := range l {
-			if !(c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '-') {
-				return false
-			}
-		}
-	}
-	return true
+	return fqdn
 }
 
 // vcPath reports whether p is under one of the appliance's own front ends, so a request for it
