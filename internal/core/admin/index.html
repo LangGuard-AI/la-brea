@@ -62,10 +62,13 @@
         <button role="tab" type="button" data-tab="overview">Overview</button>
         <button role="tab" type="button" data-tab="path">Path</button>
         <button role="tab" type="button" data-tab="whois">WHOIS</button>
+        <button role="tab" type="button" data-tab="ipinfo">IPinfo</button>
         <button role="tab" type="button" data-tab="shodan">Shodan InternetDB</button>
         <button role="tab" type="button" data-tab="isc">SANS ISC</button>
         <button role="tab" type="button" data-tab="otx">AlienVault OTX</button>
         <button role="tab" type="button" data-tab="vt">VirusTotal</button>
+        <button role="tab" type="button" data-tab="greynoise">GreyNoise</button>
+        <button role="tab" type="button" data-tab="abuseipdb">AbuseIPDB</button>
       </div>
       <div role="tabpanel" id="panel" tabindex="0"></div>
     </section>
@@ -83,8 +86,9 @@
       </section>
       <section>
         <h2>Lookup keys</h2>
-        <p class="note">Optional. The lookups in an adversary's tabs run in this browser, straight to each service; La Brea never makes them. Keys stay in this browser and go only to their own service. Reverse DNS goes to Cloudflare's resolver and WHOIS to the address's registry over RDAP.</p>
+        <p class="note">Optional. The lookups in an adversary's tabs run in this browser, straight to each service; La Brea never makes them. Keys stay in this browser and go only to their own service. Reverse DNS goes to Cloudflare's resolver and WHOIS to the address's registry over RDAP. GreyNoise and AbuseIPDB do not answer lookups from other web pages, so their tabs only link to them.</p>
         <form id="keys" class="keys">
+          <label for="k-ipinfo">IPinfo token</label><input id="k-ipinfo" type="password" autocomplete="off" spellcheck="false">
           <label for="k-otx">AlienVault OTX key</label><input id="k-otx" type="password" autocomplete="off" spellcheck="false">
           <label for="k-vt">VirusTotal key</label><input id="k-vt" type="password" autocomplete="off" spellcheck="false">
         </form>

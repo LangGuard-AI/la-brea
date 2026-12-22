@@ -203,10 +203,11 @@ func (s *Server) Admin(token, feedToken string, listeners *[]Listening) http.Han
 
 // lookupHosts are the services the admin page's browser asks about an adversary's address (app.js):
 // reverse DNS over HTTPS, RDAP (rdap.org sends it on to the registry that holds the address), and the
-// threat intelligence lookups. La Brea itself never contacts them.
+// threat intelligence lookups. La Brea itself never contacts them. GreyNoise and AbuseIPDB are not
+// here: their APIs turn away requests from other web pages, so their tabs only link to them.
 const lookupHosts = "https://cloudflare-dns.com https://rdap.org https://rdap.arin.net https://rdap.db.ripe.net https://rdap.apnic.net " +
 	"https://rdap.lacnic.net https://rdap.registro.br https://rdap.afrinic.net https://internetdb.shodan.io https://otx.alienvault.com " +
-	"https://www.virustotal.com https://isc.sans.edu"
+	"https://www.virustotal.com https://isc.sans.edu https://ipinfo.io https://api.ipinfo.io"
 
 func sinkStats(t *Telemetry, hook bool) map[string]any {
 	if t == nil {

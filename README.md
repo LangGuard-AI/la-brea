@@ -411,9 +411,14 @@ fuzz targets (`go test -fuzz`).
   each one's last 16 stretches); holds is how many requests and messages were held. Its Path tab
   draws where it has been: up to 32 places in the order it reached them (the first and the 31
   latest), the moves between them where La Brea knows them, how deep into the maze, and in which
-  company. The other tabs look up each address: reverse DNS, WHOIS over RDAP, Shodan InternetDB,
-  SANS ISC, AlienVault OTX and VirusTotal. Your browser makes those lookups, straight to each
-  service; La Brea never does. The OTX and VirusTotal keys you enter stay in the browser. Paths,
+  company. The other tabs look up each address: reverse DNS, WHOIS over RDAP, IPinfo,
+  Shodan InternetDB, SANS ISC, AlienVault OTX and VirusTotal. Your browser makes those lookups,
+  straight to each service; La Brea never does. IPinfo labels a VPN, proxy, Tor, relay, hosting or
+  residential proxy address (with the service's name) only with a token from a paid plan (Core says
+  only whether it is anonymous, Plus adds the kind and name, Max residential proxies); without a
+  token, or with a free one, it gives the AS and country. GreyNoise and AbuseIPDB turn away lookups
+  from other web pages, so their tabs only link to their own page for the address. The IPinfo, OTX
+  and VirusTotal keys you enter stay in the browser and go only to their own service. Paths,
   last actions and the time totals are kept in memory only, like the rest of the page: they reset
   when the service restarts, and the page and the API stop showing an adversary's when the idle
   sweep drops it (the memory its path and last actions use is freed later, once La Brea keeps
