@@ -103,7 +103,7 @@ maze:
     template: linux
     tier: 2
     names: [sftp-relay, settle-xfer, mft]
-    gateway: {story: reseller, from: [app, db, prod-db], rate: 8, ad: either, account: "ssh:{parent}_xfer", needs_domain: true}
+    gateway: {story: reseller, from: [app, db, crown-db], rate: 8, ad: either, account: "ssh:{parent}_xfer", needs_domain: true}
     host: # the box that pushes daily settlement and monthly residual reports to a reseller's SFTP relay
       dirs: [/etc/ssh/ssh_config.d, /etc/settlement, /var/spool/settlement, /var/spool/settlement/out, /var/spool/settlement/sent]
       meta:

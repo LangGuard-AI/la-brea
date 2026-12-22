@@ -86,7 +86,7 @@ type MazeVocab struct {
 type MazeRole struct {
 	Role     string    `yaml:"role"`
 	Template string    `yaml:"template"`  // a Windows member server or Linux server of the persona, or a class: linux, windows (mazeClass)
-	Tier     int       `yaml:"tier"`      // 1 ordinary ... 3 most valuable
+	Tier     int       `yaml:"tier"`      // 1 ordinary ... 3 crown jewels
 	Names    []string  `yaml:"names"`     // name prefixes; a number follows, e.g. PAY-SQL-PRD → PAY-SQL-PRD07
 	Postgres bool      `yaml:"postgres"`  // a copy of the persona database's PostgreSQL runs on it
 	Data     []string  `yaml:"data"`      // generated content: customers, cards (tables, or exports and dumps), source (repositories)

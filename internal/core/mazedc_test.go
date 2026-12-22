@@ -9,7 +9,7 @@ import (
 	"labrea/internal/winshell"
 )
 
-// TestMazeDC reaches a generated domain controller from a tier 3 SQL server: the DC runs its
+// TestMazeDC reaches a generated domain controller from a crown-jewel SQL server: the DC runs its
 // own child domain, the maze account that administers it is one of its Domain Admins, and DCSync
 // there gives the child's krbtgt, not the forest root's.
 func TestMazeDC(t *testing.T) {

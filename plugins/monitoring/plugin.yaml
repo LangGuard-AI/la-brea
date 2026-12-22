@@ -13,7 +13,7 @@ category: hosts
 maze:
   - role: monitoring
     template: linux
-    tier: 2 # it watches everything, so it leads up to the most valuable hosts
+    tier: 2 # it watches everything, so it leads up to the crown jewels
     # the persona's separator before the number, if it picks one (maze_lsep)
     names: [{% pick "mon_n1" "mon" "monitor" "prom" "metrics" %}{% pick "maze_lsep" "" "-" %}, {% pick "mon_n2" "grafana" "obs" "mon-prd" "prom-prd" %}{% pick "maze_lsep" "" "-" %}]
     host: # the template's database and its files stay behind; its admin login stays
