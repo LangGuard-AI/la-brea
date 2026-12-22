@@ -807,6 +807,27 @@ func (t *Tracker) Slowed(a *Adversary, d time.Duration) {
 	a.LastSeen = t.now()
 }
 
+// SlowedIP is Slowed for a wait no request is accounted to (the floor on a connection's replies):
+// it goes to the adversary last seen from ip, if there is one.
+// shortcut: with several adversaries busy on one address, it may go to another of them.
+func (t *Tracker) SlowedIP(ip string, d time.Duration) {
+	if d <= 0 {
+		return
+	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	var last *Adversary
+	for _, x := range t.perIP[ip] {
+		if x = root(x); last == nil || x.LastSeen.After(last.LastSeen) {
+			last = x
+		}
+	}
+	if last != nil {
+		last.slowed += d
+		last.LastSeen = t.now()
+	}
+}
+
 // AdversaryView is what the admin page shows of one adversary.
 type AdversaryView struct {
 	ID          string    `json:"id"`

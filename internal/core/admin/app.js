@@ -7,7 +7,7 @@
 const $ = (id) => document.getElementById(id);
 const ACTIVE_MS = 15 * 60 * 1000;
 const TAGS = new Set(["ts", "event", "adversary", "persona", "sensor"]);
-const STAGES = ["Recon", "Attack attempts", "Code execution", "Credentials and discovery", "Lateral movement", "Domain and crown jewels"];
+const STAGES = ["Recon", "Attack attempts", "Code execution", "Credentials and discovery", "Lateral movement", "Domain and high-value data"];
 
 // Internet scanning services: the reverse DNS suffixes their scanners resolve to, and the User-Agent
 // substrings they send (lowercase). A name counts only when it resolves back to the address

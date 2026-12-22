@@ -103,7 +103,7 @@ func TestRawPauseCreditsTimeSlept(t *testing.T) {
 	if !s.pauseFor(a, DelayParams{Base: map[int]float64{0: 0.1}}) {
 		t.Fatal("pause refused")
 	}
-	ms := slowedMS(t, s, 90)
+	ms := slowedMS(t, s, 490) // held to the 0.5 s floor
 	if ms > 1000 {
 		t.Fatalf("a 0.1 s pause credited %d ms", ms)
 	}
@@ -111,8 +111,8 @@ func TestRawPauseCreditsTimeSlept(t *testing.T) {
 	if !s.pauseExtra(a, DelayParams{Base: map[int]float64{0: 0.1}}, 0.3, 0) {
 		t.Fatal("pause refused")
 	}
-	if d := s.T.Snapshot()[0].SlowedMS - ms; d < 90 || d >= 300 {
-		t.Fatalf("a 0.1 s pause with 0.3 s of work credited %d ms", d)
+	if d := s.T.Snapshot()[0].SlowedMS - ms; d < 490 || d >= 800 {
+		t.Fatalf("a floored pause with 0.3 s of work credited %d ms", d)
 	}
 	s.T.budget.Held = 1
 	got := make(chan bool)

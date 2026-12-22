@@ -306,7 +306,11 @@ func (s *Server) write(w http.ResponseWriter, r *http.Request, h *held, resp *Re
 	if !resp.chunked {
 		hd.Set("Content-Length", strconv.Itoa(len(resp.Body)))
 	}
-	if !wait(d * 6 / 10) {
+	first := d * 6 / 10
+	if first < time.Duration(s.Lim.DMin*float64(time.Second)) { // a short delay is held whole: no reply comes sooner than the floor
+		first = d
+	}
+	if !wait(first) {
 		return
 	}
 	w.WriteHeader(resp.Status)
@@ -324,7 +328,7 @@ func (s *Server) write(w http.ResponseWriter, r *http.Request, h *held, resp *Re
 		}
 		rc.Flush()
 		body = body[c:]
-		if len(body) > 0 && !wait(d*4/10/time.Duration(parts)) {
+		if len(body) > 0 && !wait((d-first)/time.Duration(parts)) {
 			return
 		}
 	}
@@ -467,7 +471,7 @@ func (s *Server) ConnState(c net.Conn, st http.ConnState) {
 	switch st {
 	case http.StateNew:
 		if s.httpN.Add(1) > MaxHTTPConns {
-			c.Close()
+			closeNow(c) // in the accept loop: at once
 		}
 	case http.StateClosed, http.StateHijacked:
 		s.httpN.Add(-1)

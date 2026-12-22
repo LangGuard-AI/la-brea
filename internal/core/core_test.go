@@ -110,6 +110,11 @@ func TestDelay(t *testing.T) {
 	if a > 23*time.Second || a == b {
 		t.Fatalf("cap/jitter: %v %v", a, b)
 	}
+	// The floor: a stage-0 first step computes about 20 ms and waits 0.5 s, with the jitter above it.
+	lo, hi := Delay(DelayParams{}, 0, 1, 1, 1, 0, DefaultLimits), Delay(DelayParams{}, 0, 1, 1, 1, 0.99, DefaultLimits)
+	if lo != 500*time.Millisecond || hi <= lo || hi >= 625*time.Millisecond {
+		t.Fatalf("floor: %v %v", lo, hi)
+	}
 }
 
 func TestTrackerGroupsWorkersAndLinksByCredential(t *testing.T) {
@@ -393,6 +398,98 @@ func TestDelayCreditsOnlyTimeWaited(t *testing.T) {
 	}
 	if ms >= ev.Delay*6/10 { // gone during the wait before the headers, 60% of the delay
 		t.Fatalf("slowed %d ms of a %d ms delay the client left", ms, ev.Delay)
+	}
+}
+
+// With delays on, no reply comes sooner than the floor: a stage-0 page, and a reply the scheduler
+// does not hold on a floored listener. Both waits are credited.
+func TestReplyFloor(t *testing.T) {
+	s := load(t)
+	srv := httptest.NewServer(s)
+	defer srv.Close()
+	start := time.Now()
+	res, err := (&http.Client{Transport: &http.Transport{}}).Get(srv.URL + "/")
+	if err != nil {
+		t.Fatal(err)
+	}
+	io.Copy(io.Discard, res.Body)
+	if el := time.Since(start); res.StatusCode != 200 || el < 500*time.Millisecond {
+		t.Fatalf("stage-0 reply %d in %v", res.StatusCode, el)
+	}
+	slowedMS(t, s, 500)
+
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	go func() {
+		c, err := s.Floor(ln).Accept()
+		if err != nil {
+			return
+		}
+		defer c.Close()
+		b := make([]byte, 1)
+		c.Read(b)
+		c.Write(b) // at once, as a greeting or a protocol error is
+	}()
+	c, err := net.Dial("tcp", ln.Addr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	start = time.Now()
+	c.Write([]byte{1})
+	if _, err := c.Read(make([]byte, 1)); err != nil || time.Since(start) < 500*time.Millisecond {
+		t.Fatalf("raw reply in %v: %v", time.Since(start), err)
+	}
+	slowedMS(t, s, 1000) // to the adversary last seen from the address
+
+	go func() { // a hang-up, as a protocol error ends a connection
+		c, err := s.Floor(ln).Accept()
+		if err != nil {
+			return
+		}
+		c.Read(make([]byte, 1))
+		c.Close()
+	}()
+	c2, err := net.Dial("tcp", ln.Addr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c2.Close()
+	start = time.Now()
+	c2.Write([]byte{1})
+	if _, err := c2.Read(make([]byte, 1)); err == nil || time.Since(start) < 500*time.Millisecond {
+		t.Fatalf("hang-up in %v: %v", time.Since(start), err)
+	}
+}
+
+// A UDP answer waits the floor without a raw slot: those are the TCP listeners'.
+func TestDelayFloorUDP(t *testing.T) {
+	s := load(t)
+	pc, err := net.ListenPacket("udp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pc.Close()
+	go s.ServeDNS(nopListener{}, pc, "192.0.2.53")
+	c, _ := net.Dial("udp", pc.LocalAddr().String())
+	defer c.Close()
+	q := []byte{0x12, 0x34, 1, 0, 0, 1, 0, 0, 0, 0, 0, 0}
+	for _, l := range strings.Split("bwp-dc01."+strings.ToLower(s.P.world.AD.DNS), ".") {
+		q = append(append(q, byte(len(l))), l...)
+	}
+	q = append(q, 0, 0, 1, 0, 1)
+	before, start := len(rawSlots), time.Now()
+	c.Write(q)
+	time.Sleep(200 * time.Millisecond)
+	if n := len(rawSlots); n > before {
+		t.Fatalf("%d raw slots held while the answer waits", n-before)
+	}
+	c.SetReadDeadline(time.Now().Add(5 * time.Second))
+	if _, err := c.Read(make([]byte, 512)); err != nil || time.Since(start) < 500*time.Millisecond {
+		t.Fatalf("answer in %v: %v", time.Since(start), err)
 	}
 }
 

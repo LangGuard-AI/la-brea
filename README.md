@@ -39,7 +39,8 @@ Safety guarantees:
 - Fake credentials are issued per session. Guessed passwords never work.
 - Telemetry hashes the credentials attackers bring. It never logs an attacker's password in
   plaintext.
-- Only the core delay scheduler sets delays, and no reply waits more than Dmax, 23 s.
+- Only the core delay scheduler sets delays. No reply or hang-up comes back sooner than Dmin, 0.5 s
+  (a full listener's refusal aside), and no reply waits more than Dmax, 23 s.
 - The tarpit gives no root. `sudo` never succeeds and privilege-escalation exploits fail.
 - Parsers run sandboxed, in seccomp-confined child processes, and they are fuzzed.
 - Plug-ins are data only. They hold YAML, recordings and files, never code.
@@ -164,7 +165,7 @@ adversary when its address changes. Each adversary climbs stages, and a stage ne
 | 2 | Code execution | a command through SQL injection or an injected payload |
 | 3 | Credentials and discovery | a backup dump, a working admin login, a web shell |
 | 4 | Lateral movement | SMB, Kerberos, WinRM or RDP logons with stolen credentials, hops |
-| 5 | Domain and crown jewels | Domain Admin hashes, forged tickets, the DC's NTDS |
+| 5 | Domain and high-value data | Domain Admin hashes, forged tickets, the DC's NTDS |
 
 The first move past recon logs `adversary_detected`. Every secret an adversary sees is issued to it
 alone. When another session uses that secret, the tracker links the two (a `link` event) and merges
@@ -185,6 +186,15 @@ d = min(Dmax, L · w · (b + k · ln(1 + n))) · (1 − 0.25 · u)
 - `L`: shared load, so the whole server looks busy.
 - `u`: jitter, so even capped replies vary.
 - Dmax is 23 s, under the 24 s at which a real bot run first gave up on a slow request.
+- Dmin is 0.5 s, the floor. A delay under it becomes Dmin · (1 + 0.25 · u), so floored replies vary too.
+
+The floor also holds the replies the scheduler does not time: protocol greetings and errors,
+banners, hang-ups, net/http's own 400s, and SSH's and TLS's own messages. On every listener a reply
+or a close leaves at the earliest Dmin, with the same jitter, after the request's last bytes came in.
+A UDP answer (DNS, Kerberos) waits the floor from the datagram's arrival; past 2048 answers waiting,
+a new one is dropped. Not held: a listener's refusal when it is full (512 raw connections, 1024 HTTP
+ones), so a flood holds no more sockets than that, and the reset a down vite or node service gives
+for a refused connection. The admin listener has no floor.
 
 A reply also weighs 1 + its size in MB (an SSH command's output, an SMB read of 256 KB or more),
 still capped at Dmax. Each adversary gets at most 2 requests served at once. Past 64 held requests or
@@ -221,7 +231,7 @@ agents, PostgreSQL servers, git servers, monitoring servers and child-domain DCs
 kinds are generated per session, on demand, from the persona's own hosts. Crumbs (shell histories,
 scripts, notes, `/etc/hosts`, `.pgpass`, inventories) lead on: a persona host's to one or two
 generated hosts, each generated host's to two more. Tiers put the
-crown jewels a few hops in: tier 1 is ordinary, tier 3 holds fake customer and card data, tier 4
+high-value data a few hops in: tier 1 is ordinary, tier 3 holds fake customer and card data, tier 4
 the child-domain DCs. A host leads to kinds at most one tier above its own. The hosts are reached
 with winrs, `net use`, PsExec, tickets, `ssh` (also through the SSH listener's `-J`/`-L`/`-D`) and
 `psql`. Every login is issued per session.
@@ -295,7 +305,8 @@ answered from a recording, as non-authoritative answers.
   a domain you hold.
 - **The AD zone.** `corp.<domain>` by default. `-dns-zone ad` makes it `ad.<domain>`. You delegate it
   to the DNS listener (`-dns-listen`). From outside, the listener gives the DC names and the public
-  names the public address (`-dns-dc-addr`); other hosts get their world address.
+  names the public address (`-dns-dc-addr`); other hosts get their world address. Like every reply,
+  an answer takes at least 0.5 s. A resolver that gives up sooner asks again.
 - **The records to publish.** `-dns-records -public-ip ADDR` prints a BIND zone file for your DNS
   provider: the site's names, MX (fill in your mail host), SPF, DMARC, and the AD zone's delegation
   with its glue.
@@ -570,7 +581,7 @@ flowchart TB
         git[gitea29<br/>git server]
         ci[CI-AGENT04<br/>build agent]
       end
-      subgraph t3 [Tier 3: crown jewels]
+      subgraph t3 [Tier 3: high-value data]
         csql[CARD-SQL07<br/>SQL Server]
         vault[cardvault-db31<br/>fake card data]
       end
@@ -629,6 +640,7 @@ A request, end to end:
 4. The scheduler computes the delay. Telemetry logs `request` with it.
 5. The adversary waits for one of its 2 slots.
 6. The reply holds most of the delay before the first byte, then drip-feeds the body over the rest.
+   A delay under 0.83 s is held whole before the first byte, so no reply starts before Dmin.
 
 | Path | What |
 |---|---|
@@ -956,7 +968,7 @@ and their config names the hosts they lead to.
    maze:
      - role: rsnapshot
        template: linux     # a copy of the persona's first Linux server with a login account
-       tier: 1             # 1 ordinary .. 3 crown jewels (4 child-domain DCs)
+       tier: 1             # 1 ordinary .. 3 high-value data (4 child-domain DCs)
        near: [bwp-db01]    # db01's crumbs lead to this kind or another kind near it
        names: [{% pick "rsnap_n" "rsnap" "snapshot" %}{% pick "maze_lsep" "" "-" %}]
        host:
@@ -1059,7 +1071,7 @@ The maze role fields:
 - `template`: a persona host name, or a class: `linux` (the first Linux server with a login account;
   the copy keeps its image and admin login) or `windows` (the first member server other than the web
   host). There is no class for DCs.
-- `tier`: 1 ordinary up to 3 crown jewels, 4 for child-domain DCs. A host leads to kinds at most one
+- `tier`: 1 ordinary up to 3 high-value data, 4 for child-domain DCs. A host leads to kinds at most one
   tier above its own.
 - `names`: name prefixes. The maze numbers them from 02. Linux names are lower case, Windows names
   upper case. A name another role uses is refused. With a seed some hosts go by a themed name from

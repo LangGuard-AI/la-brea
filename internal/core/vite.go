@@ -272,7 +272,7 @@ func (s *Server) viteConn(c net.Conn, a *Adversary, ip string, m *Module) {
 		}
 		if rep.Crash { // the process died mid-request: its sockets are reset
 			for _, x := range append(drop, c) {
-				if tc, ok := x.(*net.TCPConn); ok {
+				if tc, ok := x.(linger); ok {
 					tc.SetLinger(0)
 				}
 			}
@@ -316,7 +316,7 @@ func (v *ViteSpec) isDown(c net.Conn, vs *viteState) bool {
 		v.start(vs)
 		return false
 	}
-	if tc, ok := c.(*net.TCPConn); ok {
+	if tc, ok := c.(linger); ok {
 		tc.SetLinger(0)
 	}
 	return true
