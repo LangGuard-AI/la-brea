@@ -7,6 +7,9 @@ delay:
 stage_map:
   backup.download: 3
   config.denied: 0
+# MITRE ATT&CK techniques each trigger shows (attack.go); a trigger left out shows none.
+attack:
+  backup.download: [T1552.001]
 modules:
   # shortcut: always served, though stock IIS 10 may refuse .sql without a mimeMap (404.3); record IIS 10 to decide whether the persona's web.config needs one.
   - name: backup-sql

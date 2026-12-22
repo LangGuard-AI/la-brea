@@ -52,7 +52,7 @@ func walkMaze(t *testing.T, s *Server, a *Adversary, pth *bool) string {
 		h := s.winRunView(a, "BWP-WEB01")
 		o := winshell.Run(h, cmd, s.tools())
 		a.Overlay.PutFiles("BWP-WEB01", h.Changes)
-		s.winResults(a, &o)
+		s.winResults(a, "BWP-WEB01", &o)
 		return o.Stdout + o.Stderr
 	}
 	a.Overlay.PutFiles("BWP-WEB01", map[string]shell.Change{`C:\Temp\r.exe`: {Size: 446976, Tool: "rubeus"}})

@@ -39,7 +39,8 @@ Safety guarantees:
 - Fake credentials are issued per session. Guessed passwords never work.
 - Telemetry hashes the credentials attackers bring. It never logs an attacker's password in
   plaintext.
-- Only the core delay scheduler sets delays, and no reply waits more than Dmax, 23 s.
+- Only the core delay scheduler sets delays. No reply or hang-up comes back sooner than Dmin, 0.5 s
+  (a full listener's refusal aside), and no reply waits more than Dmax, 23 s.
 - The tarpit gives no root. `sudo` never succeeds and privilege-escalation exploits fail.
 - Parsers run sandboxed, in seccomp-confined child processes, and they are fuzzed.
 - Plug-ins are data only. They hold YAML, recordings and files, never code.
@@ -164,7 +165,7 @@ adversary when its address changes. Each adversary climbs stages, and a stage ne
 | 2 | Code execution | a command through SQL injection or an injected payload |
 | 3 | Credentials and discovery | a backup dump, a working admin login, a web shell |
 | 4 | Lateral movement | SMB, Kerberos, WinRM or RDP logons with stolen credentials, hops |
-| 5 | Domain and crown jewels | Domain Admin hashes, forged tickets, the DC's NTDS |
+| 5 | Domain and high-value data | Domain Admin hashes, forged tickets, the DC's NTDS |
 
 The first move past recon logs `adversary_detected`. Every secret an adversary sees is issued to it
 alone. When another session uses that secret, the tracker links the two (a `link` event) and merges
@@ -185,6 +186,15 @@ d = min(Dmax, L · w · (b + k · ln(1 + n))) · (1 − 0.25 · u)
 - `L`: shared load, so the whole server looks busy.
 - `u`: jitter, so even capped replies vary.
 - Dmax is 23 s, under the 24 s at which a real bot run first gave up on a slow request.
+- Dmin is 0.5 s, the floor. A delay under it becomes Dmin · (1 + 0.25 · u), so floored replies vary too.
+
+The floor also holds the replies the scheduler does not time: protocol greetings and errors,
+banners, hang-ups, net/http's own 400s, and SSH's and TLS's own messages. On every listener a reply
+or a close leaves at the earliest Dmin, with the same jitter, after the request's last bytes came in.
+A UDP answer (DNS, Kerberos) waits the floor from the datagram's arrival; past 2048 answers waiting,
+a new one is dropped. Not held: a listener's refusal when it is full (512 raw connections, 1024 HTTP
+ones), so a flood holds no more sockets than that, and the reset a down vite or node service gives
+for a refused connection. The admin listener has no floor.
 
 A reply also weighs 1 + its size in MB (an SSH command's output, an SMB read of 256 KB or more),
 still capped at Dmax. Each adversary gets at most 2 requests served at once. Past 64 held requests or
@@ -221,7 +231,7 @@ agents, PostgreSQL servers, git servers, monitoring servers and child-domain DCs
 kinds are generated per session, on demand, from the persona's own hosts. Crumbs (shell histories,
 scripts, notes, `/etc/hosts`, `.pgpass`, inventories) lead on: a persona host's to one or two
 generated hosts, each generated host's to two more. Tiers put the
-crown jewels a few hops in: tier 1 is ordinary, tier 3 holds fake customer and card data, tier 4
+high-value data a few hops in: tier 1 is ordinary, tier 3 holds fake customer and card data, tier 4
 the child-domain DCs. A host leads to kinds at most one tier above its own. The hosts are reached
 with winrs, `net use`, PsExec, tickets, `ssh` (also through the SSH listener's `-J`/`-L`/`-D`) and
 `psql`. Every login is issued per session.
@@ -295,7 +305,8 @@ answered from a recording, as non-authoritative answers.
   a domain you hold.
 - **The AD zone.** `corp.<domain>` by default. `-dns-zone ad` makes it `ad.<domain>`. You delegate it
   to the DNS listener (`-dns-listen`). From outside, the listener gives the DC names and the public
-  names the public address (`-dns-dc-addr`); other hosts get their world address.
+  names the public address (`-dns-dc-addr`); other hosts get their world address. Like every reply,
+  an answer takes at least 0.5 s. A resolver that gives up sooner asks again.
 - **The records to publish.** `-dns-records -public-ip ADDR` prints a BIND zone file for your DNS
   provider: the site's names, MX (fill in your mail host), SPF, DMARC, and the AD zone's delegation
   with its glue.
@@ -378,6 +389,19 @@ fuzz targets (`go test -fuzz`).
   carries the client's User-Agent (`ua`, cut at 512 bytes). Credentials an attacker tries are logged
   as `user_sha256` and `secret_sha256`. The fake secrets La Brea issued are logged as issued, so you
   can follow them.
+- **Feed records.** What the threat intelligence feed records is logged too. `ioc` is logged the
+  first time an observable is recorded for an adversary: `adversary`, `kind` (`ip`, `ua`, `ssh`,
+  `file`, `url`, `domain`, `addr`), `value` (cut at 512 bytes), `service`, and `feed`, whether the
+  feed reports it once the adversary is past recon. `attack` is logged the first time an adversary
+  shows an ATT&CK technique (its first 32): `adversary`, `technique`, `name`, `tactics`, `trigger`,
+  `plugin` and `service`. Both are logged once per adversary and value or technique, so a busy
+  scanner does not flood the log, and both carry `world` inside the maze. The store's bounds apply to
+  `ioc` too: a value is recorded, and logged, for its first 32 adversaries only, and a client network
+  (a /24, an IPv6 /48) adds at most 256 new addresses, 32 User-Agents and 16 SSH client strings;
+  past these, nothing more is logged for them. The events of a trigger
+  that shows techniques (`request`, `vite`, `node`, `vmdir`, `drupal`, `cloud`, `world_enter`) carry
+  their IDs in `attack`; the other plug-in events (`webshell`, `k8s`, `sql`...) are side records of
+  a `request`, which carries them. Add `ioc` or `attack` to `-webhook-events` to have them posted.
 - **Export.** `-export-url` sends every event to a collector as batched NDJSON, with the bearer token
   in `LABREA_EXPORT_TOKEN`.
 - **Webhook.** `-webhook-url` posts selected events (`-webhook-events`, default `adversary_detected`)
@@ -387,24 +411,51 @@ fuzz targets (`go test -fuzz`).
 - **Spool.** `-telemetry-spool DIR` keeps batches the receiver refused and resends them every 30 s.
   Queues never hold up a reply.
 - **Status page.** `-admin-listen ADDR` with `LABREA_ADMIN_TOKEN` (16 characters or more) serves the
-  operator's page: listeners, plug-ins, queues, event counts and the last 200 events (and, with the
-  worlds plug-in, the worlds loaded). Each adversary shows its addresses, stage, where it is (the
-  host or service it last touched, and the world inside the maze) and the last command it ran, with
-  filters and grouping by address. Internet scanning services such as Shodan and Censys are
+  operator's page: listeners, plug-ins, queues, event counts and the last 200 events, and a map of
+  the company as an attacker meets it, from the internet inward: the company's services (coloured
+  where a tarpit listener opens them to the internet, plain where they are reached only from inside),
+  its own servers by subnet (with the cluster and the Azure tenant), the maze's generated hosts by role
+  and tier (1 ordinary to 4 child domain controllers) and, with the worlds plug-in, the other
+  companies inside the maze (a selector shows each one and whether it is loaded). It is La Brea's
+  own world, not geography. Each place shows how many adversaries are there now; the table's
+  filters apply. Each adversary shows its addresses, stage, where it is (the host or service it
+  last touched, and the company inside the maze), the last command it ran and how long La Brea
+  slowed it down. Hide whitelisted, Hide scanners and Group by address are on by default; switch
+  them off to see every adversary. Internet scanning services such as Shodan and Censys are
   labelled: by the ranges Censys, Modat, Driftnet and Palo Alto Xpanse publish (`scanners.txt`), by
   reverse DNS that is the service's and resolves back to the address (Shodan, Shadowserver,
   BinaryEdge, ONYPHE, LeakIX and more), or, once an adversary is opened, by SANS ISC's lists. A
-  scanner's User-Agent alone shows only as a claim. Opening one gives tabs on each address: reverse
-  DNS, WHOIS over RDAP, Shodan InternetDB, SANS ISC, AlienVault OTX and VirusTotal. Your
-  browser makes those lookups, straight to each service; La Brea never does. The OTX and VirusTotal
-  keys you enter stay in the browser. The **whitelist** (a button on each adversary, or any address
-  or CIDR) takes addresses out of the threat intelligence feed, which withdraws what it reported
-  from them. It is kept in `iocs.json` beside `-seed-file`. The tarpit still serves and logs
-  whitelisted addresses as before. `GET /api/status` with `Authorization: Bearer` gives the page's
-  data as JSON, and `POST /api/whitelist` with `{"entry": "198.51.100.7", "on": true}` edits the
-  whitelist. It is plain HTTP: keep it on loopback or a management address. La Brea refuses an admin
-  IP that a tarpit listener is bound to. It only warns when the listeners or the admin page listen on
-  every address.
+  scanner's User-Agent alone shows only as a claim. Opening one rings where it is now on the map.
+  Its Overview lists its last 5 actions (newest first) and its time: engaged is first to last
+  contact, idle time included; slowed down is the time La Brea's delays actually made it wait, not
+  the run time of its own commands such as a `sleep` (a web client that hangs up early is credited
+  less, but a pause on ssh, SMB, LDAP, Kerberos and the other raw protocols is credited in full even
+  if the client leaves during it; waits on parallel requests add up, so it can be more than the
+  engaged time); held open is the wall-clock time it had at least one request or connection held
+  (when two adversaries turn out to be one, time both held at once counts once, as far back as
+  each one's last 16 stretches); holds is how many requests and messages were held. Its Path tab
+  draws where it has been: up to 32 places in the order it reached them (the first and the 31
+  latest), the moves between them where La Brea knows them, how deep into the maze, and in which
+  company. The other tabs look up each address: reverse DNS, WHOIS over RDAP, IPinfo,
+  Shodan InternetDB, SANS ISC, AlienVault OTX and VirusTotal. Your browser makes those lookups,
+  straight to each service; La Brea never does. IPinfo labels a VPN, proxy, Tor, relay, hosting or
+  residential proxy address (with the service's name) only with a token from a paid plan (Core says
+  only whether it is anonymous, Plus adds the kind and name, Max residential proxies); without a
+  token, or with a free one, it gives the AS and country. GreyNoise and AbuseIPDB turn away lookups
+  from other web pages, so their tabs only link to their own page for the address. The IPinfo, OTX
+  and VirusTotal keys you enter stay in the browser and go only to their own service. Paths,
+  last actions and the time totals are kept in memory only, like the rest of the page: they reset
+  when the service restarts, and the page and the API stop showing an adversary's when the idle
+  sweep drops it (the memory its path and last actions use is freed later, once La Brea keeps
+  32768 adversaries' paths). The **whitelist** (a button on each adversary, or any address or
+  CIDR) takes addresses out of the threat intelligence feed, which withdraws what it reported from
+  them. It is kept in `iocs.json` beside `-seed-file`. The tarpit still serves and logs
+  whitelisted addresses as before. `GET /api/status` with
+  `Authorization: Bearer` gives the page's data as JSON (`?adv=ID` adds that adversary's path),
+  `GET /api/world` the map's places, and `POST /api/whitelist` with
+  `{"entry": "198.51.100.7", "on": true}` edits the whitelist. It is plain HTTP: keep it on loopback
+  or a management address. La Brea refuses an admin IP that a tarpit listener is bound to. It only
+  warns when the listeners or the admin page listen on every address.
 
 ### Threat intelligence feed (STIX 2.1 / TAXII 2.1)
 
@@ -436,7 +487,14 @@ listener, used a lure or dropped a payload):
 
 Each is an indicator with a sighting (first seen, last seen, count, this sensor). Indicators expire:
 addresses 30 days after they were last seen, hashes and client strings a year. Each adversary
-gets a grouping of what it used (context `suspicious-activity`). Object IDs are stable for the
+gets a grouping of what it used (context `suspicious-activity`). Each MITRE ATT&CK technique a
+reported adversary showed (the plug-ins map their triggers to techniques, see Plug-in anatomy) is
+an `attack-pattern` with its ATT&CK ID, link and tactics (`kill_chain_phases`), and each of the
+adversary's indicators `indicates` it (a `relationship`); both are in its grouping. An adversary
+with no indicator reported shows none of its techniques: there is nothing to link them to. An
+attack-pattern, once sent, stays; a relationship is revoked with its indicator. The feed holds at
+most 30,000 relationships: past that, the adversaries first seen last get none, though their
+groupings still list the attack-patterns. Object IDs are stable for the
 deployment, so a re-export updates objects instead of duplicating them. Address and AS objects use
 STIX's own deterministic IDs. What leaves the feed (an address you then ignore, an adversary merged
 into another, an old entry dropped from the store) is sent again with `revoked: true`. Changing
@@ -549,7 +607,7 @@ flowchart TB
         git[gitea29<br/>git server]
         ci[CI-AGENT04<br/>build agent]
       end
-      subgraph t3 [Tier 3: crown jewels]
+      subgraph t3 [Tier 3: high-value data]
         csql[CARD-SQL07<br/>SQL Server]
         vault[cardvault-db31<br/>fake card data]
       end
@@ -608,6 +666,7 @@ A request, end to end:
 4. The scheduler computes the delay. Telemetry logs `request` with it.
 5. The adversary waits for one of its 2 slots.
 6. The reply holds most of the delay before the first byte, then drip-feeds the body over the rest.
+   A delay under 0.83 s is held whole before the first byte, so no reply starts before Dmin.
 
 | Path | What |
 |---|---|
@@ -650,13 +709,15 @@ docker run --rm labrea -replay testdata/replay/full-attack.yaml -telemetry /dev/
 
 What `compose.yaml` sets up:
 
-- **Listeners and ports.** Web (host 80 to container 8080), SMB 445, Kerberos 88 TCP and UDP, LDAP
-  389, RDP 3389, WinRM 5985, Kubernetes API 6443 and kubelet 10250. All are published on
-  `LABREA_PUBLIC_IP` (default every address). SSH 22, DNS 53 and the status page 9090 are off. To
-  turn one on, uncomment its flag in `command:` and its port lines in `ports:`. The status page is
-  published on `LABREA_ADMIN_IP` (default host loopback). DNS also needs `-dns-dc-addr=<public IP>`.
-  Kerberos is published on 88 UDP as well as TCP. UDP can be used for reflection, up to the shared
-  cap of 512; drop the `88:88/udp` line if that matters.
+- **Listeners and ports.** Web (host 80 to container 8080) and RDP 3389, published on
+  `LABREA_PUBLIC_IP` (default every address). SSH 22, DNS 53, the plug-ins' Node.js API 3000 and
+  Vite dev server 5173 (`-plugin-listen`) and the status page 9090 are off. To turn one on, uncomment
+  its flag in `command:` and its port lines in `ports:`. The status page is published on
+  `LABREA_ADMIN_IP` (default host loopback). DNS also needs `-dns-dc-addr=<public IP>`.
+  Only ports a company commonly leaves open to the internet are published: the DC's SMB, Kerberos,
+  LDAP and WinRM, and the Kubernetes API and kubelet, get no listener. One address that shows them
+  all reads as a honeypot. From inside, `ssh -L` (with `-ssh-listen`) reaches the DC's, and the
+  shells' `kubectl` and `curl` the cluster's.
 - **The `state` volume** at `/var/lib/labrea` holds the deployment seed (`deploy_seed`), the SSH host
   key seed (`ssh_host_seed`), the DNS registry (`dns-hosts`), the threat intelligence feed's store
   (`iocs.json`), the telemetry spool (`spool/`) and crash inputs (`crashes/`). Keep it: it is what makes this deployment the same company after a
@@ -683,22 +744,23 @@ and installs La Brea; runbook in [deploy/ec2.md](deploy/ec2.md). In short:
 - **Two network interfaces.** The tarpit's interface is in a public subnet with an Elastic IP. The
   management interface is in a private subnet and carries only the status page and your SSH. Each has
   its own security group.
-- **Security group ports.** Inbound on the tarpit interface: 80, 445, 88 TCP and UDP, 389, 3268,
-  3389, 5985, 6443, 10250, 53 TCP and UDP, and 22 if you serve SSH; for the plug-ins' services, 443
-  and 5480 (vCenter), 11711 and 11712 (vCenter's directory), 3000 (the rules API) and 5173 (the Vite
-  dev server). No outbound rules. Leave out 88 UDP if reflection matters (see
-  [Limits and status](#limits-and-status)).
+- **Security group ports.** Inbound on the tarpit interface: 80, 3389, 53 TCP and UDP, 22 if you
+  serve SSH, and for the plug-ins' services 443 (vCenter's web client), 3000 (a Node.js API) and 5173
+  (a Vite dev server). Nothing else: the company's other services are reached from inside
+  ([deploy/ec2.md](deploy/ec2.md), Ports). No outbound rules.
 - **Package.** `deploy/package.sh` builds `dist/labrea-<version>-linux-<arch>.tar.gz` for amd64 and
   arm64 from the last commit. It holds the binary, personas, plug-ins, `install.sh`, the systemd unit,
   the firewall and `aws.md`. The instance downloads nothing.
 - **Install.** `sudo ./install.sh` in the unpacked package. It adds a `labrea` user, installs to
   `/opt/labrea`, writes the flags to `/etc/labrea/labrea.conf` and new `LABREA_ADMIN_TOKEN` and
   `LABREA_LURE_KEY` values to `/etc/labrea/secrets.env` (root only). It turns on every plug-in, the
-  gated and the off ones too (`-enable-plugins=all`), each plug-in's service on the tarpit address;
-  to run fewer, edit `-enable-plugins` and `-plugin-listen` in `labrea.conf`
-  ([Shipped plug-ins](#shipped-plug-ins)). It loads the no-egress firewall, then starts
-  `labrea.service`. State is in `/var/lib/labrea`. Running a newer package's `install.sh`
-  upgrades the program and keeps the configuration, the seed and the firewall as you left them.
+  gated and the off ones too (`-enable-plugins=all`), and serves the rules API, the Vite dev server
+  and vCenter's web client on the tarpit address (`-plugin-listen`); to run fewer, edit
+  `-enable-plugins` and `-plugin-listen` in `labrea.conf` ([Shipped plug-ins](#shipped-plug-ins)).
+  It loads the no-egress firewall, then starts `labrea.service`. State is in `/var/lib/labrea`.
+  Running a newer package's `install.sh` upgrades the program and keeps the configuration, the seed
+  and the firewall as you left them. An older install's listener flags stay on until you remove them
+  ([deploy/ec2.md](deploy/ec2.md), Ports); `install.sh` warns about them.
 - **Install variables.** `LABREA_PUBLIC_IP` and `LABREA_ADMIN_IP` name the two interfaces' addresses.
   `LABREA_SSH=1` serves SSH on the tarpit address and moves the host's sshd to the management address.
   `LABREA_DNS_ADDR` is the public address DNS gives the DC: set it to the Elastic IP, or the DNS
@@ -913,6 +975,12 @@ only. The persona enables it by listing its name in `plugins:`. The top-level ke
   `winrm`, `vite`, `drupal`, `vmdir`, `vcenter` or `node`, with its settings), a `trigger`, and optionally
   `cost` or `cost_per_mb`.
 - `stage_map`: trigger and outcome to stage, e.g. `backup.download: 3`.
+- `attack`: trigger to the MITRE ATT&CK techniques it shows, e.g. `vite.exploit: [T1190]`. A
+  trigger left out shows none. A request fires only its highest trigger, so list there the
+  techniques of the lower ones it implies (`vite.command: [T1190, T1059.007, T1059.004]`). Each ID
+  must be in the core's table (`internal/core/attack.go`, with its name and tactics as ATT&CK v19
+  gives them); a plug-in that
+  names another, or a trigger not in `stage_map`, is refused.
 - `delay`: per-stage `base` and `growth`, which the core clamps.
 - `tests`: steps (`request`, `expect`) run at every start. A plug-in with modules and no tests is
   refused. A plug-in with only hosts or tool profiles needs no tests.
@@ -940,7 +1008,7 @@ and their config names the hosts they lead to.
    maze:
      - role: rsnapshot
        template: linux     # a copy of the persona's first Linux server with a login account
-       tier: 1             # 1 ordinary .. 3 crown jewels (4 child-domain DCs)
+       tier: 1             # 1 ordinary .. 3 high-value data (4 child-domain DCs)
        near: [bwp-db01]    # db01's crumbs lead to this kind or another kind near it
        names: [{% pick "rsnap_n" "rsnap" "snapshot" %}{% pick "maze_lsep" "" "-" %}]
        host:
@@ -1043,7 +1111,7 @@ The maze role fields:
 - `template`: a persona host name, or a class: `linux` (the first Linux server with a login account;
   the copy keeps its image and admin login) or `windows` (the first member server other than the web
   host). There is no class for DCs.
-- `tier`: 1 ordinary up to 3 crown jewels, 4 for child-domain DCs. A host leads to kinds at most one
+- `tier`: 1 ordinary up to 3 high-value data, 4 for child-domain DCs. A host leads to kinds at most one
   tier above its own.
 - `names`: name prefixes. The maze numbers them from 02. Linux names are lower case, Windows names
   upper case. A name another role uses is refused. With a seed some hosts go by a themed name from
@@ -1210,8 +1278,8 @@ don't have or kept on purpose, with the reason. The main ones:
 - RDP stops after the logon: no desktop is drawn.
 - The SSH listener serves no SFTP subsystem.
 - `-kerberos-listen` always serves TCP and UDP. UDP can be used for reflection, up to the shared cap
-  of 512 connections and datagrams. On an internet-facing deployment where that matters, leave 88 UDP
-  unpublished: drop the `88:88/udp` line in `compose.yaml`, or the 88 UDP rule in the security group.
+  of 512 connections and datagrams. `compose.yaml` and `deploy/install.sh` do not serve Kerberos on
+  the internet; if you do, leave 88 UDP unpublished.
 
 Decisions taken while building:
 

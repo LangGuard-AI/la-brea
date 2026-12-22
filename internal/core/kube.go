@@ -200,7 +200,7 @@ func (s *Server) kubeCall(ctx context.Context, a *Adversary, kr shell.KubeReques
 	if len(res.Writes) > 0 {
 		var w map[string]map[string]shell.Change
 		if json.Unmarshal(res.Writes, &w) == nil {
-			s.linuxResults(a, w, nil)
+			s.linuxResults(a, "", w, nil)
 		}
 	}
 	return res

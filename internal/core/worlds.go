@@ -466,6 +466,31 @@ func (w *Worlds) Loaded() map[string]int {
 	return out
 }
 
+// Known lists the worlds inside the maze described so far (those whose gateways a session's view or
+// a DNS name has needed), shallowest first, for the status page's map. Nothing is loaded.
+func (w *Worlds) Known() []*worldDesc {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	out := make([]*worldDesc, 0, len(w.descs))
+	for _, d := range w.descs {
+		out = append(out, d)
+	}
+	slices.SortFunc(out, func(a, b *worldDesc) int {
+		if a.Depth != b.Depth {
+			return a.Depth - b.Depth
+		}
+		return strings.Compare(a.ID, b.ID)
+	})
+	return out
+}
+
+// Desc is world id's descriptor if it is described; nil otherwise.
+func (w *Worlds) Desc(id string) *worldDesc {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.descs[id]
+}
+
 // pin pins the loaded world id; nil if it is not loaded.
 func (w *Worlds) pin(id string) (*Server, func()) {
 	w.mu.Lock()
@@ -518,12 +543,23 @@ func (s *Server) enter(a *Adversary, via string) {
 		return
 	}
 	a = s.T.Root(a)
-	s.Tel.Log("world_enter", map[string]any{"adversary": a.ID, "parent": d.Parent, "story": d.Story, "depth": d.Depth, "via": via})
-	for _, pl := range s.root().enabled {
-		if st, ok := pl.StageMap["world.enter"]; ok {
-			s.T.Advance(a, st)
-			break
+	var pl *Plugin
+	for _, x := range s.root().enabled {
+		if _, ok := x.StageMap["world.enter"]; ok && pl == nil {
+			pl = x
 		}
+	}
+	ev := map[string]any{"adversary": a.ID, "parent": d.Parent, "story": d.Story, "depth": d.Depth, "via": via}
+	st, tech := 0, []string(nil)
+	if pl != nil {
+		st, tech = s.trigger(a, pl, "world.enter", via)
+	}
+	if len(tech) > 0 {
+		ev["attack"] = tech
+	}
+	s.Tel.Log("world_enter", ev)
+	if pl != nil {
+		s.T.Advance(a, st)
 	}
 }
 

@@ -3,10 +3,11 @@
 // commands) and everything a lookup service returns goes in through textContent, never innerHTML.
 // The lookups (reverse DNS, RDAP, the threat intelligence tabs) run here, in the operator's browser:
 // La Brea itself never contacts those services. admin.go's CSP lists their hosts.
+// map.js (loaded first) draws the map section and the Path tab from /api/world and /api/status?adv=.
 const $ = (id) => document.getElementById(id);
 const ACTIVE_MS = 15 * 60 * 1000;
 const TAGS = new Set(["ts", "event", "adversary", "persona", "sensor"]);
-const STAGES = ["Recon", "Attack attempts", "Code execution", "Credentials and discovery", "Lateral movement", "Domain and crown jewels"];
+const STAGES = ["Recon", "Attack attempts", "Code execution", "Credentials and discovery", "Lateral movement", "Domain and high-value data"];
 
 // Internet scanning services: the reverse DNS suffixes their scanners resolve to, and the User-Agent
 // substrings they send (lowercase). A name counts only when it resolves back to the address
@@ -57,6 +58,23 @@ function span(ms) {
   const m = Math.floor(ms / 60000);
   return m < 60 ? m + " min" : m < 1440 ? Math.floor(m / 60) + " h " + (m % 60) + " min" : Math.floor(m / 1440) + " d " + Math.floor((m % 1440) / 60) + " h";
 }
+// dur is span down to seconds and milliseconds: a delay is often shorter than a minute. Each band is
+// picked after rounding, so 59.95 s is "1 min 0 s", never "60 s".
+function dur(ms) {
+  ms = Math.max(0, Math.round(Number(ms) || 0));
+  if (ms < 1000) return ms + " ms";
+  if (Math.round(ms / 100) < 100) return (Math.round(ms / 100) / 10).toFixed(1) + " s";
+  const s = Math.round(ms / 1000);
+  if (s < 60) return s + " s";
+  if (s < 3600) return Math.floor(s / 60) + " min " + (s % 60) + " s";
+  return span(s * 1000);
+}
+// when is a time of day for today, and a date and time for an older one.
+function when(t) {
+  if (!t) return "";
+  const d = new Date(t);
+  return d.toDateString() === new Date().toDateString() ? d.toLocaleTimeString() : d.toLocaleString();
+}
 function status(level, icon, label) {
   const p = el("span", "", "status " + level);
   const i = el("span", icon);
@@ -91,8 +109,55 @@ function kv(pairs) {
   return dl;
 }
 function stageText(n) { return n + " · " + (STAGES[n] || ""); }
-function whereText(l) { return l && l.where ? l.where + (l.world ? " (world " + l.world + ")" : "") : ""; }
+// whereText is the host or service it last touched, and the company inside the maze by its brand once
+// /api/world knows it (map.js), else by its ID.
+function whereText(l) {
+  if (!l || !l.where) return "";
+  const b = l.world ? brandOf(l.world) : "";
+  return l.where + (l.world ? (b ? " in " + b : " (world " + l.world + ")") : "");
+}
+// actions lists its last few actions, newest first. All of it came from the adversary, so it goes in as text.
+function actions(recent) {
+  const rs = Array.isArray(recent) ? recent.filter((r) => r && typeof r === "object").slice(-5).reverse() : [];
+  if (!rs.length) return "";
+  const ul = el("ul", undefined, "acts");
+  for (const r of rs) {
+    const li = el("li");
+    const t = el("span", when(r.at), "muted");
+    if (r.at) t.title = new Date(r.at).toLocaleString();
+    li.append(t, " ", el("code", String(r.event || "")));
+    const w = whereText({ where: r.where, world: r.world });
+    if (w) li.append(el("span", " at " + w, "muted"));
+    if (r.what) li.append(el("pre", String(r.what), "cmd"));
+    ul.append(li);
+  }
+  return ul;
+}
+function heldText(a) { return dur(a.held_ms) + " with at least one request or connection held"; }
+// slowedText is the time La Brea's delays made it wait, and that as a share of its engaged time.
+// Waits on parallel requests add up, so the share can pass 100%.
+function slowedText(a, engaged) {
+  if (a.slowed_ms == null) return "";
+  const s = Number(a.slowed_ms) || 0;
+  if (engaged <= 0) return dur(s);
+  const pct = (100 * s) / engaged;
+  return dur(s) + ", " + (s > 0 && pct < 1 ? "under 1%" : Math.round(pct) + "%") + " of its engaged time" + (s > engaged ? " (waits on parallel requests add up)" : "");
+}
 const isIP = (ip) => typeof ip === "string" && /^[0-9a-f.:]+$/i.test(ip);
+// isPublic says whether an address is worth asking an outside service about: not private, loopback,
+// link-local, shared (CGNAT), documentation, benchmarking, multicast or reserved.
+function isPublic(ip) {
+  const v4 = /^(?:::ffff:)?(\d+)\.(\d+)\.(\d+)\.\d+$/i.exec(ip);
+  if (v4) {
+    const [a, b, c] = v4.slice(1).map(Number);
+    return !(a === 0 || a === 10 || a === 127 || a >= 224 || (a === 100 && b >= 64 && b < 128) || (a === 169 && b === 254) ||
+      (a === 172 && b >= 16 && b < 32) || (a === 192 && b === 168) || (a === 192 && b === 0 && (c === 0 || c === 2)) ||
+      (a === 198 && (b === 18 || b === 19 || (b === 51 && c === 100))) || (a === 203 && b === 0 && c === 113));
+  }
+  const g = ip.split(":").map((x) => parseInt(x || "0", 16));
+  return (g[0] & 0xe000) === 0x2000 && !(g[0] === 0x2001 && g[1] === 0xdb8); // global unicast, not documentation
+}
+const NOT_PUBLIC = "A private or reserved address: there is nothing to look up.";
 
 // ---- lookups, cached per address for this page's life ----
 const cache = new Map(); // kind + " " + ip -> {state: "loading" | "ok" | "error", data, error}
@@ -121,7 +186,9 @@ function redraw() {
   if (redrawSoon) return;
   redrawSoon = setTimeout(() => { redrawSoon = 0; if (state.s) render(state.s); }, 200);
 }
-class LookupError extends Error {}
+class LookupError extends Error {
+  constructor(message, status) { super(message); this.status = status; }
+}
 async function getJSON(url, headers) {
   let r;
   try {
@@ -130,7 +197,7 @@ async function getJSON(url, headers) {
     throw new LookupError(e.name === "TimeoutError" ? "The service did not answer in time; reopen the tab after a reload to try again." :
       "The browser could not reach the service, or it refused a request from a web page.");
   }
-  if (r.status === 401 || r.status === 403) throw new LookupError("The service refused the request: check the key under Lookup keys.");
+  if (r.status === 401 || r.status === 403) throw new LookupError("The service refused the request: check the key under Lookup keys.", r.status);
   if (r.status === 429) throw new LookupError("The service's rate limit was reached; try again later.");
   if (r.status === 404) return null;
   if (!r.ok) throw new LookupError("The service answered " + r.status + ".");
@@ -198,6 +265,26 @@ const isc = (ip) => {
   return getJSON(url).catch(() => new Promise((r) => setTimeout(r, 2000)).then(() => getJSON(url)));
 };
 
+// ipinfo asks IPinfo about an address. With a token it tries the lookup API first, which paid plans
+// answer with privacy flags (Core: anonymous or not; Plus: VPN, proxy, Tor or relay and the service's
+// name; Max: residential proxies too), then the Lite API any token gets (AS and country). Without a
+// token it asks the legacy API, which answers a limited number of requests without one. The token
+// goes in a header, never in the URL.
+function ipinfo(ip) {
+  const key = localStorage.getItem("labrea.key.ipinfo");
+  const x = encodeURIComponent(ip);
+  if (!key) return getJSON("https://ipinfo.io/" + x + "/json");
+  const h = { authorization: "Bearer " + key };
+  return getJSON("https://api.ipinfo.io/lookup/" + x, h)
+    .catch((e) => { if (e.status === 401 || e.status === 403) return null; throw e; }) // a plan without the lookup API
+    .then((j) => j || getJSON("https://api.ipinfo.io/lite/" + x, h));
+}
+// linkOnly is the tab of a service that turns away requests from other web pages (it sends no CORS
+// header for this page): a link to its own page for the address, and why there is nothing more.
+const linkOnly = (name, url) => (a, ip) => isPublic(ip)
+  ? [el("p", name + " does not answer lookups from other web pages, so this tab only links to its page for the address.", "muted"), link(url + encodeURIComponent(ip), "Open in " + name)]
+  : el("p", NOT_PUBLIC, "muted");
+
 // ---- whitelist ----
 async function setWhitelisted(entry, on) {
   const r = await fetch("/api/whitelist", { method: "POST", credentials: "same-origin", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ entry, on }) });
@@ -224,13 +311,17 @@ function wlButton(a) {
 }
 
 // ---- detail panel ----
-const state = { s: null, sel: null, ip: null, tab: "overview" };
+// path is the open adversary's path from /api/status?adv=, pathWorld the company its Path tab shows
+// (null: the one it is in now), mapWorld the company the map section shows ("" the root).
+const state = { s: null, sel: null, ip: null, tab: "overview", path: null, pathWorld: null, mapWorld: "" };
 function openDetail(id) {
+  if (state.sel !== id) { state.path = null; state.pathWorld = null; }
   state.sel = id;
   state.ip = null;
   render(state.s);
   $("detail").hidden = false;
   $("detail").scrollIntoView({ block: "nearest" });
+  refresh().catch(() => {}); // its path now, not at the next poll
 }
 const TABS = {
   overview: (a, ip) => {
@@ -240,11 +331,13 @@ const TABS = {
     const l = a.last || {};
     const cmd = l.cmd ? el("pre", l.cmd, "cmd") : "None yet";
     const sc = scannerOf(a);
+    const engaged = Math.max(0, new Date(a.last_seen) - new Date(a.created)) || 0;
     return kv([
       ["Stage", stageText(a.stage) + " (the furthest it got; it never goes down)"],
-      ["Where", whereText(l) || "Not seen past first contact"],
+      ["Where", whereText(l) ? whereText(l) + (a.at && a.at.node ? " · " + zoneText(a.at, l.world) : "") : "Not seen past first contact"],
       ["Last command", cmd],
       ["Ran", l.cmd ? l.cmd_via + (l.cmd_on ? " on " + l.cmd_on : "") + ", " + new Date(l.cmd_at).toLocaleString() : ""],
+      ["Last 5 actions", actions(l.recent)],
       ["Reverse DNS", names],
       ["Scanner", sc && scannerChip(sc)],
       ["Whitelisted", a.whitelisted ? "Yes" : ""],
@@ -252,13 +345,18 @@ const TABS = {
       ["First contact", a.lures ? a.first + " via lure " + a.lures.join(", ") : a.first],
       ["First seen", new Date(a.created).toLocaleString()],
       ["Last seen", new Date(a.last_seen).toLocaleString()],
+      ["Engaged", dur(engaged) + " from first to last contact, idle time included"],
+      ["Slowed down", slowedText(a, engaged)],
+      ["Held open", a.held_ms != null ? el("span", heldText(a), "held-open") : ""],
+      ["Holds", a.holds != null ? a.holds + (a.holds === 1 ? " request or message held" : " requests and messages held") : ""],
       ["Steps in this stage", a.steps],
-      ["Requests held", a.held],
+      ["Requests held now", a.held],
       ["Issued secrets", a.issued],
       ["Model calls", a.model_calls ? a.model_calls + " (" + compact(a.model_tokens) + " tokens)" : ""],
       ["Deepest world", a.depth || ""],
     ]);
   },
+  path: (a) => pathTab(a), // map.js; the adversary's, whichever address is picked
   whois: (a, ip) => show(lookup("rdap", ip, (x) => getJSON("https://rdap.org/ip/" + encodeURIComponent(x))), (j) => {
     if (!j) return el("p", "The registry has no record of this address.", "muted");
     const all = [];
@@ -290,6 +388,38 @@ const TABS = {
       ["Remarks", cut(((j.remarks || [])[0] || {}).description?.join(" ") || "", 400)],
     ]), el("p", "From the registry over RDAP (rdap.org).", "muted")];
   }),
+  ipinfo: (a, ip) => {
+    if (!isPublic(ip)) return el("p", NOT_PUBLIC, "muted");
+    return [show(lookup("ipinfo", ip, ipinfo), (j) => {
+      if (!j || typeof j !== "object") return el("p", "IPinfo has no data on this address.", "muted");
+      const an = (j.anonymous && typeof j.anonymous === "object") ? j.anonymous : {}, as = j.as || {}, geo = j.geo || {};
+      const kinds = [["is_res_proxy", "Residential proxy"], ["is_vpn", "VPN"], ["is_tor", "Tor"], ["is_proxy", "Proxy"], ["is_relay", "Relay"]]
+        .filter(([f]) => an[f]).map(([, t]) => t);
+      if (j.is_anonymous && !kinds.length) kinds.push("Anonymizer"); // Core says only that it is one
+      const svc = an.name ? cut(String(an.name), 80) : "";
+      const top = el("p");
+      kinds.forEach((t, i) => top.append(el("span", t + (i === 0 && svc ? ": " + svc : ""), "chip anon")));
+      if (j.is_hosting) top.append(el("span", "Hosting", "chip"));
+      const asText = (n, name, dom) => (n ? n + " " + (name || "") + (dom ? " (" + dom + ")" : "") : "");
+      const flags = "is_anonymous" in j; // only paid plans answer with them
+      const res = "is_res_proxy" in an; // only Max checks residential proxies
+      return [top.childNodes.length ? top : null, kv([
+        ["Privacy", flags ? kinds.join(", ") || (res ? "Not known as a VPN, proxy, Tor, relay or residential proxy" : "Not known as a VPN, proxy, Tor or relay (residential proxies not checked)") : ""],
+        ["Service", svc],
+        ["Seen as a proxy", an.last_seen ? an.last_seen + ", on " + (an.percent_days_seen ?? "?") + "% of the last 7 days" : ""],
+        ["Hosting", "is_hosting" in j ? (j.is_hosting ? "Yes" : "No") : ""],
+        ["Host name", j.hostname],
+        ["AS", asText(as.asn, as.name, as.domain) || asText(j.asn, j.as_name, j.as_domain) || j.org],
+        ["AS type", as.type],
+        ["Country", geo.country ? geo.country + " (" + geo.country_code + ")" : j.country_code ? j.country + " (" + j.country_code + ")" : j.country],
+        ["City", [geo.city || j.city, geo.region || j.region].filter(Boolean).join(", ")],
+        ["Anycast", j.is_anycast || j.anycast ? "Yes" : ""],
+        ["Mobile", j.is_mobile ? "Yes" : ""],
+      ]), flags ? (res ? null : el("p", "Residential proxy detection needs an IPinfo Max token" + (j.anonymous ? "." : "; the kind and service name need Plus."), "muted"))
+        : el("p", (localStorage.getItem("labrea.key.ipinfo") ? "" : "No IPinfo token under Lookup keys, so this is IPinfo's limited answer. ") +
+        "VPN, proxy, Tor, relay, hosting and residential proxy flags need a token from a paid IPinfo plan.", "muted")];
+    }), link("https://ipinfo.io/" + encodeURIComponent(ip), "Open in IPinfo")].flat(); // the link even when the lookup fails
+  },
   shodan: (a, ip) => show(lookup("shodan", ip, (x) => getJSON("https://internetdb.shodan.io/" + encodeURIComponent(x))), (j) => [
     j ? kv([["Open ports", (j.ports || []).join(", ") || "None seen"], ["Host names", j.hostnames], ["Tags", j.tags], ["Vulnerabilities", (j.vulns || []).slice(0, 40)], ["Software (CPE)", (j.cpes || []).slice(0, 20)]])
       : el("p", "Shodan has no data on this address.", "muted"),
@@ -351,6 +481,8 @@ const TABS = {
       ]), gui];
     });
   },
+  greynoise: linkOnly("GreyNoise", "https://viz.greynoise.io/ip/"), // its API answers only its own pages' origins
+  abuseipdb: linkOnly("AbuseIPDB", "https://www.abuseipdb.com/check/"), // its API sends no CORS header at all
 };
 // show renders a lookup: its result through fn once it is in.
 function show(c, fn) {
@@ -360,7 +492,7 @@ function show(c, fn) {
 }
 function renderDetail(advs) {
   const a = advs.find((x) => x.id === state.sel);
-  if (!a) { $("detail").hidden = true; state.sel = null; return; }
+  if (!a) { $("detail").hidden = true; state.sel = null; state.path = null; return; }
   $("d-title").textContent = "Adversary " + a.id;
   const sel = $("d-ip");
   if (!a.ips.includes(state.ip)) state.ip = a.ips[0];
@@ -369,18 +501,35 @@ function renderDetail(advs) {
     sel.dataset.for = a.id + a.ips.join();
   }
   sel.value = state.ip;
+  sel.disabled = state.tab === "path"; // the path is the adversary's, not one address's
   for (const b of $("tabs").children) {
     const on = b.dataset.tab === state.tab;
     b.setAttribute("aria-selected", String(on));
     b.tabIndex = on ? 0 : -1;
   }
-  // redraw only on a change, so that the 5 s poll does not undo a selection or a scroll in the panel
-  const sig = JSON.stringify([state.tab, state.ip, a, ["rdns", "rdap", "shodan", "otx", "vt", "isc"].map((k) => (cache.get(k + " " + state.ip) || {}).state),
-    !!localStorage.getItem("labrea.key.vt")]);
-  if (sig === renderDetail.sig) return;
+  // redraw only on a change, so that the 5 s poll does not undo a selection or a scroll in the panel.
+  // The lookup tabs show the address's lookups only, the Path tab only what pathTab reads. held_ms
+  // grows on every poll while a hold is open, so the Overview's figure is updated in place rather
+  // than by a redraw.
+  const own = state.tab === "overview" ? { ...a, held_ms: null } : state.tab === "path" ? [a.id, a.at, a.last && a.last.world, a.depth, rootName()] : a.id;
+  const sig = JSON.stringify([state.tab, state.ip, own, ["rdns", "rdap", "ipinfo", "shodan", "otx", "vt", "isc"].map((k) => (cache.get(k + " " + state.ip) || {}).state),
+    ["vt", "ipinfo"].map((k) => !!localStorage.getItem("labrea.key." + k)), MAP.v, state.tab === "path" && [state.path, pathWorld(a), state.s.worlds]]);
+  if (sig === renderDetail.sig) {
+    const ho = $("panel").querySelector(".held-open");
+    if (ho && a.held_ms != null && ho.textContent !== heldText(a)) ho.textContent = heldText(a);
+    return;
+  }
   renderDetail.sig = sig;
-  const out = isIP(state.ip) ? TABS[state.tab](a, state.ip) : el("p", "No address", "muted");
-  $("panel").replaceChildren(...[out].flat().filter(Boolean));
+  // an active adversary's path changes on most polls: keep the drawing's scroll and the breadcrumb's focus
+  const panel = $("panel");
+  const old = panel.querySelector(".scroll");
+  const sx = old ? old.scrollLeft : 0;
+  const f = panel.contains(document.activeElement) ? document.activeElement.dataset.world : undefined;
+  const out = state.tab === "path" ? TABS.path(a) : isIP(state.ip) ? TABS[state.tab](a, state.ip) : el("p", "No address", "muted");
+  panel.replaceChildren(...[out].flat().filter(Boolean));
+  const box = panel.querySelector(".scroll");
+  if (box && sx) box.scrollLeft = sx;
+  if (f !== undefined) for (const b of panel.querySelectorAll("[data-world]")) if (b.dataset.world === f) b.focus({ preventScroll: true });
 }
 
 // ---- the page ----
@@ -402,6 +551,7 @@ function render(s) {
   shown = shown.filter((a) => !($("f-scan").checked && (scannerOf(a) || {}).confirmed));
   const group = $("f-group").checked;
   if (group) shown = shown.slice().sort((x, y) => x.ips[0].localeCompare(y.ips[0], undefined, { numeric: true }) || new Date(y.last_seen) - new Date(x.last_seen));
+  $("t-slowed").textContent = dur(shown.reduce((n, a) => n + (Number(a.slowed_ms) || 0), 0));
   const adv = $("adv");
   adv.replaceChildren();
   let last = null;
@@ -409,7 +559,7 @@ function render(s) {
     if (group && a.ips[0] !== last) {
       last = a.ips[0];
       const n = shown.filter((x) => x.ips[0] === last).length;
-      row(adv, [Object.assign(td(last + " · " + n + (n === 1 ? " adversary" : " adversaries"), "group mono"), { colSpan: 11 })]);
+      row(adv, [Object.assign(td(last + " · " + n + (n === 1 ? " adversary" : " adversaries"), "group mono"), { colSpan: 12 })]);
     }
     const on = active.includes(a);
     const id = el("button", a.id, "linkish mono");
@@ -434,10 +584,13 @@ function render(s) {
     if (l.cmd) cmd.title = l.cmd_via + (l.cmd_on ? " on " + l.cmd_on : "");
     const wl = td("");
     wl.append(wlButton(a));
-    const tr = row(adv, [idc, addr, st, stage, td(whereText(l), "mono"), cmd, td(ago(a.last_seen, now), "time"), td(a.steps, "num"), td(a.issued, "num"), td(a.model_calls, "num"), wl]);
+    const slow = td(a.slowed_ms != null ? dur(a.slowed_ms) : "", "num time");
+    if (a.held_ms != null) slow.title = "Held open " + dur(a.held_ms) + " over " + (a.holds || 0) + " holds";
+    const tr = row(adv, [idc, addr, st, stage, td(whereText(l), "mono"), cmd, td(ago(a.last_seen, now), "time"), slow, td(a.steps, "num"), td(a.issued, "num"), td(a.model_calls, "num"), wl]);
     if (a.id === state.sel) tr.className = "sel";
   }
-  if (!shown.length) row(adv, [Object.assign(td(advs.length ? "None match the filters" : "No adversaries yet", "muted"), { colSpan: 11 })]);
+  if (!shown.length) row(adv, [Object.assign(td(advs.length ? "None match the filters" : "No adversaries yet", "muted"), { colSpan: 12 })]);
+  renderMap(shown, advs);
   if (state.sel) renderDetail(advs);
 
   const wl = $("wl");
@@ -488,7 +641,8 @@ function render(s) {
 }
 
 async function refresh() {
-  const r = await fetch("/api/status", { credentials: "same-origin" });
+  const adv = state.sel; // with an adversary open, ask for its path too
+  const r = await fetch("/api/status" + (adv ? "?adv=" + encodeURIComponent(adv) : ""), { credentials: "same-origin" });
   if (r.status === 401) {
     $("status").hidden = true;
     $("logout").hidden = true;
@@ -498,10 +652,14 @@ async function refresh() {
     return;
   }
   if (!r.ok) throw new Error(r.status);
-  render(await r.json());
+  const s = await r.json();
+  // an answer for an adversary closed or changed meanwhile keeps the path already shown
+  if (adv && adv === state.sel) state.path = s.path && s.path.id === adv ? s.path : { id: adv, hops: [], dropped: 0 };
+  render(s);
   $("login").hidden = true;
   $("status").hidden = false;
   $("logout").hidden = false;
+  checkWorld(s);
 }
 async function poll() {
   try {
@@ -513,7 +671,8 @@ async function poll() {
 }
 
 for (const f of ["f-group", "f-wl", "f-scan"]) $(f).onchange = () => state.s && render(state.s);
-$("d-close").onclick = () => { state.sel = null; $("detail").hidden = true; render(state.s); };
+$("map-world").onchange = (e) => { state.mapWorld = e.target.value; if (state.s) render(state.s); };
+$("d-close").onclick = () => { state.sel = null; state.path = null; $("detail").hidden = true; render(state.s); };
 $("d-ip").onchange = (e) => { state.ip = e.target.value; render(state.s); };
 $("tabs").onclick = (e) => {
   const t = e.target.closest("[data-tab]");
@@ -536,7 +695,7 @@ $("wl-form").onsubmit = async (e) => {
     $("wl-entry").value = "";
   } catch (err) { $("wl-err").textContent = " " + err.message; }
 };
-for (const [id, k] of [["k-otx", "otx"], ["k-vt", "vt"]]) {
+for (const [id, k] of [["k-ipinfo", "ipinfo"], ["k-otx", "otx"], ["k-vt", "vt"]]) {
   $(id).value = localStorage.getItem("labrea.key." + k) || "";
   $(id).onchange = () => {
     const v = $(id).value.trim();

@@ -44,7 +44,8 @@ func FuzzLex(f *testing.F) {
 func FuzzEvalOptions(f *testing.F) {
 	for _, s := range []string{"{query: Function`return process.getBuiltinModule(\"child_process\").execSync(\"id\").toString()```}",
 		"{eager: true, import: 'default'}", "{query: {a: 1 + '2', ...{b: [1, 2]}}}", "{query: Buffer.from('aWQ=', 'base64').toString()}",
-		"{query: (0, eval)('1')}", "{query: process['env']}", "{query: Object.fromEntries([['a', JSON.stringify({x: 1})]])}"} {
+		"{query: (0, eval)('1')}", "{query: process['env']}", "{query: Object.fromEntries([['a', JSON.stringify({x: 1})]])}",
+		"{[Function`return 'k'```]: 1, [2]: [3], 1: {}}"} {
 		f.Add(s)
 	}
 	h := newLab(f)
