@@ -399,8 +399,9 @@ fuzz targets (`go test -fuzz`).
   Queues never hold up a reply.
 - **Status page.** `-admin-listen ADDR` with `LABREA_ADMIN_TOKEN` (16 characters or more) serves the
   operator's page: listeners, plug-ins, queues, event counts and the last 200 events, and a map of
-  the company as an attacker meets it, from the internet inward: the public services, the company's
-  own servers by subnet (with the cluster and the Azure tenant), the maze's generated hosts by role
+  the company as an attacker meets it, from the internet inward: the company's services (coloured
+  where a tarpit listener opens them to the internet, plain where they are reached only from inside),
+  its own servers by subnet (with the cluster and the Azure tenant), the maze's generated hosts by role
   and tier (1 ordinary to 4 child domain controllers) and, with the worlds plug-in, the other
   companies inside the maze (a selector shows each one and whether it is loaded). It is La Brea's
   own world, not geography. Each place shows how many adversaries are there now; the table's
@@ -683,13 +684,15 @@ docker run --rm labrea -replay testdata/replay/full-attack.yaml -telemetry /dev/
 
 What `compose.yaml` sets up:
 
-- **Listeners and ports.** Web (host 80 to container 8080), SMB 445, Kerberos 88 TCP and UDP, LDAP
-  389, RDP 3389, WinRM 5985, Kubernetes API 6443 and kubelet 10250. All are published on
-  `LABREA_PUBLIC_IP` (default every address). SSH 22, DNS 53 and the status page 9090 are off. To
-  turn one on, uncomment its flag in `command:` and its port lines in `ports:`. The status page is
-  published on `LABREA_ADMIN_IP` (default host loopback). DNS also needs `-dns-dc-addr=<public IP>`.
-  Kerberos is published on 88 UDP as well as TCP. UDP can be used for reflection, up to the shared
-  cap of 512; drop the `88:88/udp` line if that matters.
+- **Listeners and ports.** Web (host 80 to container 8080) and RDP 3389, published on
+  `LABREA_PUBLIC_IP` (default every address). SSH 22, DNS 53, the plug-ins' Node.js API 3000 and
+  Vite dev server 5173 (`-plugin-listen`) and the status page 9090 are off. To turn one on, uncomment
+  its flag in `command:` and its port lines in `ports:`. The status page is published on
+  `LABREA_ADMIN_IP` (default host loopback). DNS also needs `-dns-dc-addr=<public IP>`.
+  Only ports a company commonly leaves open to the internet are published: the DC's SMB, Kerberos,
+  LDAP and WinRM, and the Kubernetes API and kubelet, get no listener. One address that shows them
+  all reads as a honeypot. From inside, `ssh -L` (with `-ssh-listen`) reaches the DC's, and the
+  shells' `kubectl` and `curl` the cluster's.
 - **The `state` volume** at `/var/lib/labrea` holds the deployment seed (`deploy_seed`), the SSH host
   key seed (`ssh_host_seed`), the DNS registry (`dns-hosts`), the threat intelligence feed's store
   (`iocs.json`), the telemetry spool (`spool/`) and crash inputs (`crashes/`). Keep it: it is what makes this deployment the same company after a
@@ -716,9 +719,10 @@ and installs La Brea; runbook in [deploy/ec2.md](deploy/ec2.md). In short:
 - **Two network interfaces.** The tarpit's interface is in a public subnet with an Elastic IP. The
   management interface is in a private subnet and carries only the status page and your SSH. Each has
   its own security group.
-- **Security group ports.** Inbound on the tarpit interface: 80, 445, 88 TCP and UDP, 389, 3389,
-  5985, 6443, 10250, 53 TCP and UDP, and 22 if you serve SSH. No outbound rules. Leave out 88 UDP
-  if reflection matters (see [Limits and status](#limits-and-status)).
+- **Security group ports.** Inbound on the tarpit interface: 80, 3389, 53 TCP and UDP, 22 if you
+  serve SSH, and for the plug-ins' services 443 (vCenter's web client), 3000 (a Node.js API) and 5173
+  (a Vite dev server). Nothing else: the company's other services are reached from inside
+  ([deploy/ec2.md](deploy/ec2.md), Ports). No outbound rules.
 - **Package.** `deploy/package.sh` builds `dist/labrea-<version>-linux-<arch>.tar.gz` for amd64 and
   arm64 from the last commit. It holds the binary, personas, plug-ins, `install.sh`, the systemd unit,
   the firewall and `aws.md`. The instance downloads nothing.
@@ -726,7 +730,9 @@ and installs La Brea; runbook in [deploy/ec2.md](deploy/ec2.md). In short:
   `/opt/labrea`, writes the flags to `/etc/labrea/labrea.conf` and new `LABREA_ADMIN_TOKEN` and
   `LABREA_LURE_KEY` values to `/etc/labrea/secrets.env` (root only). It loads the no-egress firewall,
   then starts `labrea.service`. State is in `/var/lib/labrea`. Running a newer package's `install.sh`
-  upgrades the program and keeps the configuration, the seed and the firewall as you left them.
+  upgrades the program and keeps the configuration, the seed and the firewall as you left them. An
+  older install's listener flags stay on until you remove them ([deploy/ec2.md](deploy/ec2.md), Ports);
+  `install.sh` warns about them.
 - **Install variables.** `LABREA_PUBLIC_IP` and `LABREA_ADMIN_IP` name the two interfaces' addresses.
   `LABREA_SSH=1` serves SSH on the tarpit address and moves the host's sshd to the management address.
   `LABREA_DNS_ADDR` is the public address DNS gives the DC: set it to the Elastic IP, or the DNS
@@ -1238,8 +1244,8 @@ don't have or kept on purpose, with the reason. The main ones:
 - RDP stops after the logon: no desktop is drawn.
 - The SSH listener serves no SFTP subsystem.
 - `-kerberos-listen` always serves TCP and UDP. UDP can be used for reflection, up to the shared cap
-  of 512 connections and datagrams. On an internet-facing deployment where that matters, leave 88 UDP
-  unpublished: drop the `88:88/udp` line in `compose.yaml`, or the 88 UDP rule in the security group.
+  of 512 connections and datagrams. `compose.yaml` and `deploy/install.sh` do not serve Kerberos on
+  the internet; if you do, leave 88 UDP unpublished.
 
 Decisions taken while building:
 
