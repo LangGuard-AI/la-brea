@@ -753,11 +753,14 @@ and installs La Brea; runbook in [deploy/ec2.md](deploy/ec2.md). In short:
   the firewall and `aws.md`. The instance downloads nothing.
 - **Install.** `sudo ./install.sh` in the unpacked package. It adds a `labrea` user, installs to
   `/opt/labrea`, writes the flags to `/etc/labrea/labrea.conf` and new `LABREA_ADMIN_TOKEN` and
-  `LABREA_LURE_KEY` values to `/etc/labrea/secrets.env` (root only). It loads the no-egress firewall,
-  then starts `labrea.service`. State is in `/var/lib/labrea`. Running a newer package's `install.sh`
-  upgrades the program and keeps the configuration, the seed and the firewall as you left them. An
-  older install's listener flags stay on until you remove them ([deploy/ec2.md](deploy/ec2.md), Ports);
-  `install.sh` warns about them.
+  `LABREA_LURE_KEY` values to `/etc/labrea/secrets.env` (root only). It turns on every plug-in, the
+  gated and the off ones too (`-enable-plugins=all`), and serves the rules API, the Vite dev server
+  and vCenter's web client on the tarpit address (`-plugin-listen`); to run fewer, edit
+  `-enable-plugins` and `-plugin-listen` in `labrea.conf` ([Shipped plug-ins](#shipped-plug-ins)).
+  It loads the no-egress firewall, then starts `labrea.service`. State is in `/var/lib/labrea`.
+  Running a newer package's `install.sh` upgrades the program and keeps the configuration, the seed
+  and the firewall as you left them. An older install's listener flags stay on until you remove them
+  ([deploy/ec2.md](deploy/ec2.md), Ports); `install.sh` warns about them.
 - **Install variables.** `LABREA_PUBLIC_IP` and `LABREA_ADMIN_IP` name the two interfaces' addresses.
   `LABREA_SSH=1` serves SSH on the tarpit address and moves the host's sshd to the management address.
   `LABREA_DNS_ADDR` is the public address DNS gives the DC: set it to the Elastic IP, or the DNS
@@ -1212,7 +1215,7 @@ attacker can find.
 
 ## Shipped plug-ins
 
-| Plug-in | Category | What it emulates | State |
+| Plug-in | Category | What it emulates | State in the shipped persona |
 |---|---|---|---|
 | `exposed-backups` | attack-type | A database dump left in the site's backup folder; `web.config` refused | enabled |
 | `node-rules-runner` | web-service | A Node 26.15.0 rules API that crashes on CVE-2026-143945's `JSON.parse` bug | enabled |
