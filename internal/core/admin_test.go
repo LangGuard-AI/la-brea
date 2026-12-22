@@ -49,9 +49,12 @@ func TestAdminStatusPage(t *testing.T) {
 	s.T.Advance(a, 1)
 	s.T.Resolve(nil, "fp2|198.51.100.7")
 	b, _ := s.T.Resolve(nil, "fp|203.0.113.9")
+	s.Tel.Log("request", map[string]any{"adversary": b.ID, "listener": "k8s-api", "method": "GET", "uri": "/version"})
 	s.T.merge(a, b) // linked: one adversary, two addresses
 	s.Tel.Log("ssh_cmd", map[string]any{"adversary": a.ID, "host": "hmp-db01", "cmd": "cat /etc/shadow"})
 	s.Tel.Log("edr", map[string]any{"adversary": a.ID, "host": "hmp-db01", "cmdline": "/usr/bin/cat /etc/shadow"})
+	maze := s.P.world.MazeNext(a.ID, "BWP-WEB01")[0]
+	s.Tel.Reached(a.ID, "", maze, "BWP-WEB01")
 	s.Tel.With("world", "w1").Log("request", map[string]any{"adversary": a.ID, "listener": ""})
 
 	if r := do("GET", "/api/status", "", nil); r.Code != 401 {
@@ -104,8 +107,102 @@ func TestAdminStatusPage(t *testing.T) {
 		x.Last.Cmd != "cat /etc/shadow" || x.Last.CmdVia != "ssh_cmd" || x.Last.CmdOn != "hmp-db01" || x.Last.Where != "web site" || x.Last.World != "w1" {
 		t.Fatalf("adversary %+v %+v", x, x.Last)
 	}
-	if csp := do("GET", "/", "", nil).Header().Get("Content-Security-Policy"); !strings.Contains(csp, "connect-src 'self' https://cloudflare-dns.com https://rdap.org") {
+	page := do("GET", "/", "", nil)
+	if csp := page.Header().Get("Content-Security-Policy"); !strings.Contains(csp, "connect-src 'self' https://cloudflare-dns.com https://rdap.org") ||
+		!strings.Contains(csp, " https://ipinfo.io https://api.ipinfo.io;") ||
+		strings.Contains(csp, "greynoise") || strings.Contains(csp, "abuseipdb") { // they turn browsers away: their tabs only link
 		t.Fatalf("CSP %s", csp)
+	}
+	for _, tab := range []string{"whois", "ipinfo", "shodan", "isc", "otx", "vt", "greynoise", "abuseipdb"} {
+		if !strings.Contains(page.Body.String(), `data-tab="`+tab+`"`) {
+			t.Fatalf("no %s tab", tab)
+		}
+	}
+
+	// Where it is now, what it did last, what it cost it; the path only on request.
+	if x.At == nil || *x.At != (Place{Node: "svc:web", Zone: "edge"}) { // a world's site La Brea has not described: the root's
+		t.Fatalf("at %+v", x.At)
+	}
+	var evs []string
+	for _, r := range x.Last.Recent {
+		evs = append(evs, strings.TrimSpace(r.Event+" "+r.What))
+	}
+	if strings.Join(evs, "|") != "request GET /version|ssh_cmd cat /etc/shadow|request" {
+		t.Fatalf("recent %q", evs)
+	}
+	for _, k := range []string{`"slowed_ms":`, `"held_ms":`, `"holds":`} {
+		if !strings.Contains(body, k) {
+			t.Fatalf("no %s in %s", k, body)
+		}
+	}
+	if strings.Contains(body, `"hops"`) {
+		t.Fatal("a path without ?adv")
+	}
+	bearer := map[string]string{"Authorization": "Bearer " + tok}
+	var sp struct {
+		Path struct {
+			ID      string
+			Dropped int
+			Hops    []pathHop
+		}
+	}
+	if err := json.Unmarshal(do("GET", "/api/status?adv="+a.ID, "", bearer).Body.Bytes(), &sp); err != nil {
+		t.Fatal(err)
+	}
+	role, tier, _ := s.P.world.MazePlace(maze)
+	var got []string
+	for i, h := range sp.Path.Hops {
+		got = append(got, fmt.Sprintf("%s/%s/%s %s/%s/%s/%d", h.World, h.Node, h.From, h.At.Node, h.At.Zone, h.At.Role, h.At.Tier))
+		if i > 0 && h.First.Before(sp.Path.Hops[i-1].First) {
+			t.Fatalf("hop %d out of order", i)
+		}
+	}
+	want := []string{"/k8s-api/ svc:k8s-api/edge//0", "/hmp-db01/ hmp-db01/net//0", "/bwp-web01/ bwp-web01/net//0",
+		fmt.Sprintf("/%s/bwp-web01 %[1]s/maze/%s/%d", strings.ToLower(maze), role, tier), "w1/web site/ svc:web/edge//0"}
+	if sp.Path.ID != a.ID || sp.Path.Dropped != 0 || tier < 1 || strings.Join(got, "\n") != strings.Join(want, "\n") {
+		t.Fatalf("path %s:\n%s\nwant\n%s", sp.Path.ID, strings.Join(got, "\n"), strings.Join(want, "\n"))
+	}
+	s.Tel.Log("request", map[string]any{"adversary": "swept", "method": "GET", "uri": "/"}) // its path outlives its row
+	for _, id := range []string{"nobody", "swept"} {
+		var top map[string]json.RawMessage
+		json.Unmarshal(do("GET", "/api/status?adv="+id, "", bearer).Body.Bytes(), &top)
+		if _, ok := top["path"]; ok || top["adversaries"] == nil {
+			t.Fatalf("a path for %s, an adversary the table does not list", id)
+		}
+	}
+
+	// The map's places.
+	if r := do("GET", "/api/world", "", nil); r.Code != 401 {
+		t.Fatalf("map without a token: %d", r.Code)
+	}
+	r = do("GET", "/api/world", "", bearer)
+	var m mapData
+	if err := json.Unmarshal(r.Body.Bytes(), &m); err != nil || r.Code != 200 || !strings.Contains(r.Body.String(), `"worlds":[]`) {
+		t.Fatalf("map %d %v: %.300s", r.Code, err, r.Body.String())
+	}
+	nodes := map[string]mapNode{}
+	for _, n := range m.Nodes {
+		nodes[n.ID] = n
+	}
+	web := s.P.world.WinHost(s.P.world.Web.Host)
+	if n := nodes["svc:web"]; n.Zone != "edge" || n.Addr != ":8080" || n.Label != "web" || !n.Exposed {
+		t.Fatalf("svc:web %+v", n)
+	}
+	if n := nodes["svc:smb"]; n.Zone != "edge" || n.Exposed || !strings.Contains(r.Body.String(), `"exposed":false`) {
+		t.Fatalf("svc:smb %+v", n)
+	}
+	if n := nodes[strings.ToLower(web.Hostname)]; n.Zone != "net" || n.Addr != web.Addr || n.OS != "windows" || n.Group != net24(web.Addr) || n.Group == "" {
+		t.Fatalf("web host %+v", n)
+	}
+	tiers, roles := map[int]bool{}, map[string]bool{}
+	for _, r := range m.Roles {
+		if roles[r.Role] || r.Tier < 1 || r.Tier > 4 {
+			t.Fatalf("role %+v twice or out of tiers 1-4", r)
+		}
+		roles[r.Role], tiers[r.Tier] = true, true
+	}
+	if !tiers[1] || !tiers[2] || !tiers[3] || !tiers[4] || len(m.Worlds) != 0 || m.Domain == "" {
+		t.Fatalf("roles %v, worlds %v, domain %q", m.Roles, m.Worlds, m.Domain)
 	}
 
 	// The whitelist: JSON from a signed-in page only.
@@ -145,6 +242,117 @@ func TestAdminStatusPage(t *testing.T) {
 	}
 }
 
+// The map's services: those a tarpit listener serves are open to the internet; the company's others,
+// the serving plug-ins' and the core's, are listed as reached only from inside, each under the ID
+// place gives the events that reach it there.
+func TestWorldMapExposed(t *testing.T) {
+	s := loadWith(t, "drupal-newsroom", "vcenter-vmdir")
+	var tel bytes.Buffer
+	s.Tel = NewTelemetry(&tel)
+	cms := s.service("cms").VHosts[0]
+	ls := []Listening{{"web", "10.0.1.10:80"}, {"rdp", "10.0.1.10:3389"}, {"ssh as bwp-db01", "10.0.1.10:22"},
+		{"vcenter", "10.0.1.10:443"}, {"vite", "10.0.1.10:5173"}}
+	edge := func(ls []Listening) (map[string]mapNode, []string) {
+		nodes, order := map[string]mapNode{}, []string{}
+		for _, n := range s.worldMap(ls).Nodes {
+			if n.Zone == "edge" {
+				nodes[n.ID] = n
+				order = append(order, n.ID)
+			}
+		}
+		return nodes, order
+	}
+	nodes, order := edge(ls)
+	// cms is open on the web listener's address, by its vhost
+	open := map[string]bool{"svc:web": true, "svc:rdp": true, "svc:ssh": true, "svc:vcenter": true, "svc:vite": true, "svc:cms": true,
+		"svc:postgres": false, "svc:smb": false, "svc:kerberos": false, "svc:ldap": false, "svc:gc": false, "svc:dns": false,
+		"svc:winrm": false, "svc:k8s-api": false, "svc:kubelet": false, "svc:rules": false, "svc:vmdir": false,
+		"svc:vmdir-ldaps": false, "svc:vcenter-vami": false}
+	for id, want := range open {
+		if n, ok := nodes[id]; !ok || n.Exposed != want || n.Group != "services" {
+			t.Errorf("%s: %+v, want exposed %v", id, n, want)
+		}
+	}
+	if len(nodes) != len(open) {
+		t.Errorf("edge nodes %v", order)
+	}
+	if n := nodes["svc:cms"]; n.Addr != "10.0.1.10:80" {
+		t.Errorf("svc:cms %+v, want the web listener's address", n)
+	}
+	// given their listener, they are open; the global catalog's events are ldap's, so ldap is open too
+	with := append(ls[:len(ls):len(ls)], Listening{"gc", "10.0.1.10:3268"}, Listening{"dns", "10.0.1.10:53"},
+		Listening{"k8s-api", "10.0.1.10:6443"}, Listening{"kubelet", "10.0.1.10:10250"})
+	all, _ := edge(with)
+	for _, id := range []string{"svc:gc", "svc:dns", "svc:k8s-api", "svc:kubelet", "svc:ldap"} {
+		if n := all[id]; !n.Exposed {
+			t.Errorf("%s with its listener: %+v", id, n)
+		}
+	}
+	if n := all["svc:ldap"]; n.Addr != "10.0.1.10:3268" {
+		t.Errorf("svc:ldap %+v, want the gc listener's address", n)
+	}
+	if len(all) != len(open) {
+		t.Errorf("edge nodes with the listeners: %d, want %d", len(all), len(open))
+	}
+	for i := 1; i < len(order); i++ { // the open ones first
+		if nodes[order[i]].Exposed && !nodes[order[i-1]].Exposed {
+			t.Errorf("open %s after one reached only from inside: %v", order[i], order)
+		}
+	}
+
+	// events as the listeners, tunnels and shells log them land on those nodes
+	a, _ := s.T.Resolve(nil, "fp|198.51.100.7")
+	for _, ev := range []struct {
+		event string
+		f     map[string]any
+	}{
+		{"listener", map[string]any{"service": "smb", "ip": "10.20.3.7", "event": "logon", "user": "x", "result": "ok"}},
+		{"listener", map[string]any{"service": "kerberos", "ip": "10.20.3.7", "result": "ok"}},
+		{"listener", map[string]any{"service": "ldap", "ip": "10.20.3.7", "event": "connect"}},
+		{"listener", map[string]any{"service": "rdp", "ip": "10.20.3.7", "event": "connect"}},
+		{"listener", map[string]any{"service": "winrm", "ip": "10.20.3.7", "event": "request"}},
+		{"listener", map[string]any{"service": "ssh", "host": "bwp-db01", "user": "x", "result": "ok"}},
+		{"listener", map[string]any{"service": "postgres", "host": s.P.world.DB.Host, "user": "x", "result": "ok"}},
+		{"request", map[string]any{"listener": "k8s-api", "method": "GET", "uri": "/version"}},
+		{"request", map[string]any{"listener": "kubelet", "method": "GET", "uri": "/pods"}},
+		{"request", map[string]any{"listener": "vcenter-vami", "method": "GET", "uri": "/"}},
+		{"request", map[string]any{"listener": "vcenter", "method": "GET", "uri": "/ui/"}},
+		{"vmdir", map[string]any{"service": "vmdir", "ip": "10.20.3.7", "trigger": "bind"}},
+		{"request", map[string]any{"vhost": strings.ToUpper(cms) + ":80", "listener": "", "method": "GET", "uri": "/"}},
+		{"request", map[string]any{"listener": "", "method": "GET", "uri": "/"}},
+	} {
+		ev.f["adversary"] = a.ID
+		s.Tel.Log(ev.event, ev.f)
+	}
+	hops, _, _ := s.Tel.Path(a.ID)
+	got := map[string]bool{}
+	for _, h := range hops {
+		if p := s.place(h.World, h.Kind, h.Node); p.Zone == "edge" {
+			if _, ok := nodes[p.Node]; !ok {
+				t.Errorf("hop %+v is at %s, which the map does not list", h, p.Node)
+			}
+			got[p.Node] = true
+		}
+	}
+	for _, id := range []string{"svc:smb", "svc:kerberos", "svc:ldap", "svc:rdp", "svc:winrm", "svc:ssh", "svc:postgres", "svc:k8s-api",
+		"svc:kubelet", "svc:vcenter-vami", "svc:vcenter", "svc:vmdir", "svc:cms", "svc:web"} {
+		if !got[id] {
+			t.Errorf("no event placed at %s: %v", id, got)
+		}
+	}
+
+	// no listener at all: every service is reached only from inside
+	nodes, _ = edge(nil)
+	for id, n := range nodes {
+		if _, ok := open[id]; n.Exposed || !ok {
+			t.Errorf("%s with no listener: %+v", id, n)
+		}
+	}
+	if len(nodes) != len(open) {
+		t.Errorf("edge nodes with no listener: %d, want %d", len(nodes), len(open))
+	}
+}
+
 func TestCheckAdminAddr(t *testing.T) {
 	tarpit := []Listening{{"web", "10.0.1.10:8080"}, {"smb", "10.0.1.10:445"}}
 	for _, c := range []struct {
@@ -176,6 +384,9 @@ func TestScannerOf(t *testing.T) {
 		"85.217.149.33":             "Modat",
 		"205.210.31.4":              "Palo Alto Cortex Xpanse",
 		"87.236.176.9":              "Driftnet",
+		"5.226.140.0":               "InfraWatch",
+		"5.226.140.127":             "InfraWatch",
+		"5.226.140.128":             "", // past its /25
 		"198.51.100.7":              "",
 		"not-an-ip":                 "",
 	} {

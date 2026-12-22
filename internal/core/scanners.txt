@@ -6,6 +6,8 @@
 #   Modat: https://scanner.modat.io/ipv4.txt
 #   Driftnet: https://internet-measurement.com/
 #   Palo Alto Cortex Xpanse: https://cortex-docs.paloaltonetworks.com/cortex-xpanse/reference/scanning-activity
+#   InfraWatch (https://infrawatch.com/): publishes no list; its RIPE network INFRAWATCH,
+#   5.226.140.0 - 5.226.140.127, added at the operator's request on 2026-12-21.
 162.142.125.0/24 Censys
 167.248.133.0/24 Censys
 167.94.138.0/24 Censys
@@ -145,3 +147,4 @@
 2604:a940:300:5b6::/64 Palo Alto Cortex Xpanse
 2604:a940:301:225::/64 Palo Alto Cortex Xpanse
 2604:a940:302:118::/64 Palo Alto Cortex Xpanse
+5.226.140.0/25 InfraWatch

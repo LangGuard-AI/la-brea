@@ -129,16 +129,12 @@ func (s *sh) script(src, stdin string) (stdout, stderr string, code int) {
 	if len(src) > maxInput || s.depth > maxDepth {
 		return "", "", 2
 	}
-	toks, err := lex(src)
-	if err != nil {
-		return "", s.prefix() + "Syntax error: " + err.Error() + "\n", 2
-	}
-	items, err := parse(src, toks, s.name == "bash")
+	items, err := lexParse(src, s.name == "bash")
 	if _, ok := err.(errUnc); ok {
 		return s.uncovered(strings.TrimSpace(src), stdin)
 	}
 	if err != nil {
-		return "", s.prefix() + "Syntax error: " + err.Error() + "\n", 2
+		return s.syntaxError(src, stdin, err)
 	}
 	var o, e strings.Builder
 	skip, skipLine := false, false
@@ -413,6 +409,17 @@ func clipEsc(s string, budget int) (string, int) {
 	return s, n
 }
 
+// prefixLine is prefix naming line n of the script.
+func (s *sh) prefixLine(n int) string {
+	switch {
+	case s.login:
+		return s.prefix()
+	case s.name == "bash":
+		return "bash: line " + strconv.Itoa(n) + ": "
+	}
+	return "sh: " + strconv.Itoa(n) + ": "
+}
+
 func (s *sh) prefix() string {
 	if s.login {
 		return "-bash: "
@@ -674,10 +681,159 @@ func skipBacktick(src string, i int) (int, error) {
 	return 0, fmt.Errorf("Unterminated quoted string")
 }
 
+// errParen is a ( where dash allows none: in the middle of a command inside $( ).
+type errParen struct{}
+
+func (errParen) Error() string { return `"(" unexpected (expecting ")")` }
+
+// skipCmdSubst returns the index after the ) that ends the $( at i. It reads the inside as
+// commands, as dash does, so the ) that ends a case pattern does not end it.
+func skipCmdSubst(src string, i int) (int, error) {
+	depth := 1
+	var cases []byte // open case statements: 'w' before in, 'p' at a pattern, 'b' in an arm's body
+	start := true    // a command may start here
+	fnName := false  // the last word was a lone name at a command's start: name() may follow
+	for j := i + 2; j < len(src); {
+		c := src[j]
+		switch {
+		case c == ' ' || c == '\t' || c == '\r':
+			j++
+			continue
+		case c == '\\' && j+1 < len(src) && src[j+1] == '\n':
+			j += 2
+			continue
+		case c == '#':
+			for j < len(src) && src[j] != '\n' {
+				j++
+			}
+			continue
+		}
+		top := byte(0)
+		if len(cases) > 0 {
+			top = cases[len(cases)-1]
+		}
+		if op := opAt(src, j); op != "" {
+			j += len(op)
+			switch op {
+			case "(":
+				switch {
+				case top == 'p': // case word in (pattern)
+				case start:
+					depth++
+				case fnName && strings.HasPrefix(strings.TrimLeft(src[j:], " \t"), ")"):
+					j = len(src) - len(strings.TrimLeft(src[j:], " \t")) + 1
+				default:
+					return 0, errParen{}
+				}
+			case ")":
+				if top == 'p' {
+					cases[len(cases)-1] = 'b'
+				} else if depth--; depth == 0 {
+					return j, nil
+				}
+			case ";;":
+				if top == 'b' {
+					cases[len(cases)-1] = 'p'
+				}
+			}
+			start, fnName = op[0] != '<' && op[0] != '>' && !strings.HasPrefix(op, "&>"), false
+			continue
+		}
+		k, err := scanWord(src, j)
+		if err != nil {
+			return 0, err
+		}
+		w := src[j:k]
+		j = k
+		switch {
+		case top == 'w' && w == "in":
+			cases[len(cases)-1] = 'p'
+		case w == "esac" && (top == 'p' || top == 'b' && start):
+			cases = cases[:len(cases)-1]
+		case start && w == "case":
+			cases = append(cases, 'w')
+		}
+		fnName = start && validName(w)
+		switch w {
+		case "then", "do", "else", "elif", "if", "while", "until", "!", "{":
+		default:
+			start = false
+		}
+	}
+	return 0, fmt.Errorf("end of file unexpected (expecting \")\")")
+}
+
+// lexParse reads src. A ( in the middle of a command is bash's there (an array, a process
+// substitution) and goes to the model; under dash it is a syntax error.
+func lexParse(src string, bash bool) ([]item, error) {
+	toks, err := lex(src)
+	if err == nil {
+		return parse(src, toks, bash)
+	}
+	if _, ok := err.(errParen); ok && bash {
+		return nil, errUnc{}
+	}
+	return nil, err
+}
+
+// syntaxError answers a script with a syntax error. dash and bash read and run a script one
+// complete command at a time, so the lines before the bad one run, then the shell names the
+// bad line and stops with status 2. A loop's or a function's body was read whole before any of
+// it ran, so a body only reports the error.
+func (s *sh) syntaxError(src, stdin string, err error) (string, string, int) {
+	msg := err.Error()
+	if s.scripts > 0 {
+		return "", s.prefix() + "Syntax error: " + msg + "\n", 2
+	}
+	bash := s.name == "bash"
+	ran := 0 // bytes of whole lines that read as complete commands
+	if strings.Count(src, "\n") <= 400 {
+		for n := strings.IndexByte(src, '\n') + 1; n > 0; {
+			if toks, e := lex(src[:n]); e == nil && len(toks) > 0 && toks[len(toks)-1].op == "\n" {
+				if _, e = parse(src[:n], toks, bash); e == nil {
+					ran = n
+				}
+			}
+			k := strings.IndexByte(src[n:], '\n')
+			if k < 0 {
+				break
+			}
+			n += k + 1
+		}
+	}
+	var o, e string
+	if ran > 0 {
+		var code int
+		o, e, code = s.script(src[:ran], stdin)
+		if s.exited {
+			return o, e, code
+		}
+	}
+	line := strings.Count(src, "\n") + 1 // dash names end of file by the line after the last newline
+	if !strings.HasPrefix(msg, "end of file unexpected") {
+		rest := src[ran:]
+		for n := strings.IndexByte(rest, '\n') + 1; n > 0; {
+			if _, e := lexParse(rest[:n], bash); e != nil && e.Error() == msg {
+				line = strings.Count(src[:ran], "\n") + strings.Count(rest[:n], "\n")
+				break
+			}
+			k := strings.IndexByte(rest[n:], '\n')
+			if k < 0 {
+				break
+			}
+			n += k + 1
+		}
+	}
+	return o, e + s.prefixLine(line) + "Syntax error: " + msg + "\n", 2
+}
+
 // skipDollar skips $name, ${...}, $(...) and $((...)) starting at the $.
 func skipDollar(src string, i int) (int, error) {
 	if i+1 >= len(src) {
 		return i + 1, nil
+	}
+	if src[i+1] == '(' && (i+2 >= len(src) || src[i+2] != '(') {
+		return skipCmdSubst(src, i)
 	}
 	open, close := byte(0), byte(0)
 	switch src[i+1] {
@@ -814,7 +970,10 @@ func parse(src string, toks []token, bash bool) ([]item, error) {
 				continue
 			}
 			if !cur.empty() {
-				return nil, errUnc{}
+				if bash { // an array, a process substitution: the model's
+					return nil, errUnc{}
+				}
+				return nil, fmt.Errorf("\"(\" unexpected")
 			}
 			d, end := 0, -1
 			for k := i; k < len(toks) && end < 0; k++ {

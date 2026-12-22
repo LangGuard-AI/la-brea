@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -24,6 +25,7 @@ func TestFeedPush(t *testing.T) {
 		a, _ := tr.Resolve(nil, "fp|"+ip)
 		c.See("ip", ip, "http", a.ID, ip, "login", "")
 		tr.Advance(a, 1)
+		tr.Attack(a, []string{"T1190"})
 	}
 	for i := 1; i <= 3; i++ {
 		see(i)
@@ -93,8 +95,10 @@ func TestFeedPush(t *testing.T) {
 	p := push(c)
 	before := vers(c)
 	for id := range before {
-		refuse = id
-		break
+		if strings.HasPrefix(id, "indicator--") {
+			refuse = id
+			break
+		}
 	}
 	too = 1
 	if err := p.push(ctx); err != nil {
@@ -138,15 +142,46 @@ func TestFeedPush(t *testing.T) {
 		t.Fatal(err)
 	}
 	n = posts
-	if err := push(c2).push(ctx); err != nil || posts != n+1 {
+	p2 := push(c2)
+	if err := p2.push(ctx); err != nil || posts != n+1 {
 		t.Fatalf("after a restart: %d posts (%v)", posts-n, err)
 	}
 	mu.Lock()
-	defer mu.Unlock()
 	for id := range after {
 		if id != refuse && got[id] > 2 {
 			t.Errorf("%s sent again after the restart", id)
 		}
+	}
+	mu.Unlock()
+
+	// the operator ignores the addresses: the relationships go again, revoked; the attack-pattern stays
+	c2.SetIgnore("11.9.9.0/24")
+	c2.mu.Lock()
+	c2.dirty()
+	c2.mu.Unlock()
+	if err := p2.push(ctx); err != nil {
+		t.Fatal(err)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	rels, aps := 0, 0
+	for id := range after {
+		switch {
+		case id == refuse:
+		case strings.HasPrefix(id, "relationship--"):
+			rels++
+			if got[id] != 2 {
+				t.Errorf("%s sent %d times", id, got[id])
+			}
+		case strings.HasPrefix(id, "attack-pattern--"):
+			aps++
+			if got[id] != 1 {
+				t.Errorf("%s sent %d times", id, got[id])
+			}
+		}
+	}
+	if rels < 3 || aps != 1 {
+		t.Errorf("%d relationships, %d attack-patterns", rels, aps)
 	}
 }
 

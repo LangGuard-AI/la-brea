@@ -201,6 +201,14 @@ func inspectPE(d []byte) *Exe {
 }
 
 // tlds are the top-level names (and dynamic-DNS suffixes) a C2 host name in a program's strings ends in.
+// ScanText collects the network addresses written in text (a script, decoded code): its URLs,
+// IPv4 addresses and DNS names, as Inspect does for a program's strings.
+func ScanText(data []byte) *Exe {
+	e := &Exe{Kind: "text"}
+	e.indicators(data[:min(len(data), scanMax)])
+	return e
+}
+
 var tlds = map[string]bool{}
 
 func init() {

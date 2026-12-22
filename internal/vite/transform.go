@@ -3,6 +3,7 @@ package vite
 import (
 	"path"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -24,6 +25,7 @@ type viteErr struct {
 	Loc                                           bool
 	Line, Col                                     int
 	sync                                          bool // thrown before any await: wins Promise.all
+	noPos                                         bool // not an err() with a pos: no loc or frame
 }
 
 func (e *viteErr) json() string {
@@ -695,9 +697,11 @@ func (c *run) parseGlob(gm *globMatch, cu []uint16, code, id string, index int) 
 		raw := str16(cu[at : gm.start+a2.end])
 		gm.opts, gm.err = c.globOptions(raw, at, index)
 		if gm.err != nil {
-			gm.err.Loc = true
-			gm.err.Line, gm.err.Col = pos(code, at)
-			gm.err.Frame = codeFrame(code, at)
+			if !gm.err.noPos {
+				gm.err.Loc = true
+				gm.err.Line, gm.err.Col = pos(code, at)
+				gm.err.Frame = codeFrame(code, at)
+			}
 			return
 		}
 	}
@@ -739,6 +743,12 @@ var knownOptions = map[string][]string{
 	"query": {"object", "string"}, "base": {"string"},
 }
 
+// protoNames are Object.prototype's: `key in knownOptions` is true for them, and the type check
+// then calls .includes on a function (or on Object.prototype).
+var protoNames = map[string]bool{"__proto__": true, "constructor": true, "hasOwnProperty": true, "isPrototypeOf": true,
+	"propertyIsEnumerable": true, "toLocaleString": true, "toString": true, "valueOf": true, "__defineGetter__": true,
+	"__defineSetter__": true, "__lookupGetter__": true, "__lookupSetter__": true}
+
 // globOptions is parseGlobOptions: the options object is evaluated (emulated) and checked.
 func (c *run) globOptions(raw string, at, index int) (globOpts, *viteErr) {
 	var o globOpts
@@ -748,6 +758,7 @@ func (c *run) globOptions(raw string, at, index int) (globOpts, *viteErr) {
 	ev := &evaluator{h: c.h, sink: "glob"}
 	v, err := ev.evalOptions(raw)
 	c.calls, c.exit = append(c.calls, ev.calls...), max(c.exit, ev.exit)
+	c.sink = true // the options ran, whatever they answer
 	if err != nil {
 		return o, fail("28298:9", "Vite is unable to parse the glob options as the value is not static")
 	}
@@ -757,6 +768,10 @@ func (c *run) globOptions(raw string, at, index int) (globOpts, *viteErr) {
 	keys, get := enumerate(v)
 	for _, k := range keys {
 		allowed, ok := knownOptions[k]
+		if !ok && protoNames[k] {
+			return o, &viteErr{Message: "allowedTypes.includes is not a function", noPos: true, Stack: frames(c.root,
+				append([]string{"parseGlobOptions ({vite}:28305:21)", "{vite}:28374:16", "async Promise.all (index " + strconv.Itoa(index) + ")"}, tail...)...)}
+		}
 		if !ok {
 			return o, fail("28302:37", `Unknown glob option "`+k+`"`)
 		}
@@ -790,13 +805,17 @@ func (c *run) globOptions(raw string, at, index int) (globOpts, *viteErr) {
 		query = q.s
 	} else if q.k != vUndef && q.k != vNull {
 		qk, qget := enumerate(q)
-		var parts []string
 		for _, k := range qk {
-			e := qget(k)
-			if e.k != vStr && e.k != vNum && e.k != vBool {
+			if e := qget(k); e.k != vStr && e.k != vNum && e.k != vBool {
 				return o, fail("28318:38", `Expected glob option "query.`+k+`" to be of type string, number, or boolean, but got `+e.typeOf())
 			}
-			parts = append(parts, encodeQueryItem(k, e))
+		}
+		if q.k == vObj {
+			qk = q.o.keys // stringifyQuery takes Object.keys: no inherited keys
+		}
+		var parts []string
+		for _, k := range qk {
+			parts = append(parts, encodeQueryItem(k, qget(k)))
 		}
 		query = strings.Join(parts, "&")
 	} else if q.k == vNull {
@@ -833,11 +852,23 @@ func contains(l []string, s string) bool {
 	return false
 }
 
-// enumerate is for...in over a value: own enumerable keys in order.
+// enumerate is for...in over a value: own enumerable keys in order (object.set keeps an object's
+// keys in that order), then the prototype's that are not shadowed.
 func enumerate(v value) ([]string, func(string) value) {
 	switch v.k {
 	case vObj:
-		return v.o.keys, func(k string) value { return v.o.m[k] }
+		keys := v.o.keys
+		if v.o.proto != nil {
+			keys = slices.Clone(keys)
+			for p := v.o.proto; p != nil; p = p.proto {
+				for _, k := range p.keys {
+					if !slices.Contains(keys, k) {
+						keys = append(keys, k)
+					}
+				}
+			}
+		}
+		return keys, func(k string) value { e, _ := v.o.get(k); return e }
 	case vArr:
 		var ks []string
 		for i := range v.a {
@@ -965,7 +996,7 @@ func (c *run) imports(code, id, url string) (string, *viteErr) {
 			continue
 		}
 		if resolved != "" {
-			c.allow(cleanURL(resolved))
+			c.allow(jsCleanURL(resolved))
 		}
 		if interop {
 			edits = append(edits, edit{d.expStart, d.expEnd, "import('" + u + "').then(m => " + interopHelper + "(m.default))"})
@@ -1085,10 +1116,15 @@ func isExternal(s string) bool {
 // the browser will request.
 func (c *run) normalizeURL(spec, importer string) (u, resolved string, interop, sync, ok bool) {
 	file, post := splitPostfix(spec)
-	if strings.ContainsAny(post, "\n\r\u2028\u2029") {
+	fsPrefix := strings.HasPrefix(file, "/@fs/")
+	if !fsPrefix && strings.ContainsAny(post, "\n\r\u2028\u2029") { // tryFsResolve's cleanUrl keeps it on the path
 		return "", "", false, true, false
 	}
 	switch {
+	case fsPrefix:
+		// the resolve plugin takes the path as it is, with no existence check; the query is
+		// normalized with it, so its dot segments move the path
+		resolved = fsPathFromID(spec)
 	case strings.HasPrefix(spec, "/") || strings.HasPrefix(spec, "./") || strings.HasPrefix(spec, "../") || spec == "." || spec == "..":
 		f, found := c.resolveFile(file, importer)
 		if !found { // a relative miss fails in tryFsResolve before any await; "/" goes on to the async resolvers
@@ -1106,11 +1142,15 @@ func (c *run) normalizeURL(spec, importer string) (u, resolved string, interop, 
 		}
 		return "", "", false, false, false
 	}
+	// normalizeResolvedIdToUrl: an absolute path that does not exist is its own URL, and any other
+	// path (C:/x on Linux) goes in /@id/
 	switch {
 	case strings.HasPrefix(resolved, strings.TrimSuffix(c.root, "/")+"/"):
 		u = resolved[len(c.root):]
+	case strings.HasPrefix(resolved, "/") && exists(c.h, jsCleanURL(resolved)):
+		u = cleanPath("/@fs/" + resolved) // path.posix.join(FS_PREFIX, resolved.id)
 	default:
-		u = path.Join("/@fs", cleanURL(resolved)) + post
+		u = wrapID(resolved)
 	}
 	if !isJSRequest(u) && !isCSSRequest(u) {
 		u = injectQuery(u, "import")
@@ -1118,12 +1158,24 @@ func (c *run) normalizeURL(spec, importer string) (u, resolved string, interop, 
 	return u, resolved, false, false, true
 }
 
+var volumeRE = regexp.MustCompile(`^[A-Za-z]:`)
+
+// fsPathFromID is Vite's fsPathFromId, then the plug-in container's normalization: /@fs/ off, a
+// volume path (C:/x) kept, any other made absolute.
+func fsPathFromID(id string) string {
+	p := cleanPath(strings.TrimPrefix(id, "/@fs/"))
+	if strings.HasPrefix(p, "/") || volumeRE.MatchString(p) {
+		return p
+	}
+	return cleanPath("/" + p)
+}
+
 // resolveFile is the resolver's file lookup: root-relative first, then the absolute path, for
 // files only; it answers the real path, as tryFsResolve does.
 func (c *run) resolveFile(file, importer string) (string, bool) {
 	try := func(p string) (string, bool) {
 		for _, ext := range []string{"", ".mjs", ".js", ".mts", ".ts", ".jsx", ".tsx", ".json"} { // resolve.extensions
-			if info, ok := c.h.Stat(p + ext); ok && !info.Dir {
+			if info, ok := c.h.Stat(p + ext); ok && !info.Dir && !info.Unreachable { // tryStatSync: EACCES is a miss
 				return c.h.Realpath(p + ext), true
 			}
 		}

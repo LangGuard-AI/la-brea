@@ -12,6 +12,11 @@ stage_map:
   login.success: 2
   admin: 3
   admin.denied: 0
+# MITRE ATT&CK techniques each trigger shows (attack.go); a trigger left out shows none.
+attack:
+  login.fail: [T1110.001]
+  login.success: [T1078]
+  admin: [T1213]
 modules:
   - name: admin-login
     match: {path_regex: '(?i)^/admin/(default\.aspx)?$'}  # IIS serves the folder's default document

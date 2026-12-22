@@ -40,11 +40,21 @@ type Adversary struct {
 
 	worlds map[string]bool // the worlds inside the maze it entered
 	Depth  int             // the deepest of them
+	techs  []string        // the ATT&CK techniques it showed, the first attackMax
 
 	modelCalls, modelTokens int
 	first                   string // fingerprint|ip at first contact
 	ip                      string // address at first contact, for the per-IP limits
 	created                 time.Time
+
+	// What it cost the adversary, for the status page. Credited to the root at the moment, so a
+	// merge loses none of it.
+	slowed   time.Duration // waits the delay actually made it serve (Slowed); parallel ones add up
+	busy     time.Duration // wall-clock time with at least one request or connection held, ended stretches
+	spans    []span        // the latest spansMax of those stretches, so a link counts time both held at once only once
+	busyFrom time.Time     // when the current stretch began, while open > 0
+	open     int           // holds open now, on it and on the adversaries merged into it (their held lists stay theirs)
+	holds    int           // requests and messages held (Admit), open ones included
 }
 
 type held struct {
@@ -258,6 +268,31 @@ func (t *Tracker) Advance(a *Adversary, stage int) (cur, n int) {
 	}
 	a.Steps++
 	return a.Stage, a.Steps
+}
+
+// Attack records ATT&CK techniques a showed (attack.go). It returns a's root ID and the techniques
+// that are new for it.
+func (t *Tracker) Attack(a *Adversary, ids []string) (string, []string) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	a = root(a)
+	var fresh []string
+	for _, id := range ids {
+		if !slices.Contains(a.techs, id) && len(a.techs) < attackMax {
+			a.techs = append(a.techs, id)
+			fresh = append(fresh, id)
+		}
+	}
+	t.IOC.attack(a.ID, fresh)
+	return a.ID, fresh
+}
+
+// See records an observable in the feed's store (IOCs.See) and logs its "ioc" event the first time
+// it is recorded for adv, tagged with this view's world.
+func (t *Tracker) See(kind, value, service, adv, from, why, note string) {
+	if ev := t.IOC.See(kind, value, service, adv, from, why, note); ev != nil {
+		t.tel.Log("ioc", ev)
+	}
 }
 
 // Issue returns the fake secret for realm/user in this adversary's world, creating it on first use.
@@ -580,6 +615,11 @@ func (t *Tracker) merge(a, b *Adversary) {
 		a.worlds[id] = true
 	}
 	a.Depth = max(a.Depth, b.Depth)
+	for _, id := range b.techs {
+		if !slices.Contains(a.techs, id) && len(a.techs) < attackMax {
+			a.techs = append(a.techs, id)
+		}
+	}
 	for k, s := range b.pending {
 		if _, ok := a.issued[k]; !ok && a.pending[k] == "" {
 			if a.pending == nil {
@@ -601,6 +641,42 @@ func (t *Tracker) merge(a, b *Adversary) {
 	b.Overlay.Release() // its contents now count in a's
 	a.modelCalls += b.modelCalls
 	a.modelTokens += b.modelTokens
+	a.slowed += b.slowed
+	// held time is wall-clock time: what both held at once counts once. Their latest stretches are
+	// compared, so only an overlap older than those still counts twice.
+	all := unionSpans(slices.Concat(a.spans, b.spans))
+	busy := a.busy + b.busy - (spansLen(a.spans) + spansLen(b.spans) - spansLen(all))
+	if b.open > 0 { // b's open holds are a's now: one stretch, from the earlier start
+		if a.open == 0 || b.busyFrom.Before(a.busyFrom) {
+			a.busyFrom = b.busyFrom
+		}
+		a.open += b.open
+		b.open = 0
+	}
+	if a.open > 0 { // an ended stretch that reaches into the open one is part of it: it counts when that ends
+		kept := all[:0]
+		for _, x := range all {
+			if !x.to.After(a.busyFrom) {
+				kept = append(kept, x)
+				continue
+			}
+			if x.from.Before(a.busyFrom) {
+				a.busyFrom = x.from
+			}
+			busy -= x.to.Sub(x.from)
+		}
+		all = kept
+	}
+	a.busy, a.spans, b.spans = busy, slices.Clone(all[max(0, len(all)-spansMax):]), nil
+	a.holds += b.holds
+	// one adversary since the first of them came: its first contact is b's. a.ip stays: the
+	// per-address model limits have charged it so far
+	if b.created.Before(a.created) {
+		a.created, a.first = b.created, b.first
+	}
+	if b.LastSeen.After(a.LastSeen) {
+		a.LastSeen = b.LastSeen
+	}
 	for _, k := range b.keys {
 		t.keys[k] = a
 	}
@@ -667,6 +743,12 @@ func (t *Tracker) Admit(a *Adversary, bytes int, done <-chan struct{}) (h *held,
 		close(h.kill)
 		return h, nil, false
 	}
+	r := root(a) // its counters are the root's: a later merge loses none of them
+	if r.open == 0 {
+		r.busyFrom = t.now() // a stretch with something held starts
+	}
+	r.open++
+	r.holds++
 	a.held = append(a.held, h)
 	a.heldB += bytes
 	t.heldB += bytes
@@ -697,8 +779,83 @@ func (t *Tracker) drop(a *Adversary, h *held) {
 			a.held = append(a.held[:i], a.held[i+1:]...)
 			a.heldB -= h.bytes
 			t.heldB -= h.bytes
+			if r := root(a); r.open > 0 {
+				r.open--
+				if r.open == 0 { // the stretch ends with the last open hold: overlapping holds count once
+					r.busy += t.now().Sub(r.busyFrom)
+					r.spans = append(r.spans, span{r.busyFrom, t.now()})
+					if n := len(r.spans) - spansMax; n > 0 {
+						r.spans = slices.Delete(r.spans, 0, n)
+					}
+				}
+			}
 			return
 		}
+	}
+}
+
+// span is a stretch of wall-clock time.
+type span struct{ from, to time.Time }
+
+// spansMax bounds the held stretches each adversary keeps for a link to compare. shortcut: time two
+// adversaries both held at once before their latest spansMax stretches counts twice when they link;
+// keep more if links of long-lived adversaries matter.
+const spansMax = 16
+
+// unionSpans sorts s and joins the stretches that overlap or touch. It reuses s.
+func unionSpans(s []span) []span {
+	slices.SortFunc(s, func(x, y span) int { return x.from.Compare(y.from) })
+	out := s[:0]
+	for _, x := range s {
+		if n := len(out); n > 0 && !x.from.After(out[n-1].to) {
+			if x.to.After(out[n-1].to) {
+				out[n-1].to = x.to
+			}
+			continue
+		}
+		out = append(out, x)
+	}
+	return out
+}
+
+func spansLen(s []span) (d time.Duration) {
+	for _, x := range s {
+		d += x.to.Sub(x.from)
+	}
+	return d
+}
+
+// Slowed credits d, a wait the delay actually made a serve, to a's root. It also marks a as seen:
+// a long ssh, SMB or RDP session resolves once but keeps being held.
+func (t *Tracker) Slowed(a *Adversary, d time.Duration) {
+	if d <= 0 {
+		return
+	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	a = root(a)
+	a.slowed += d
+	a.LastSeen = t.now()
+}
+
+// SlowedIP is Slowed for a wait no request is accounted to (the floor on a connection's replies):
+// it goes to the adversary last seen from ip, if there is one.
+// shortcut: with several adversaries busy on one address, it may go to another of them.
+func (t *Tracker) SlowedIP(ip string, d time.Duration) {
+	if d <= 0 {
+		return
+	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	var last *Adversary
+	for _, x := range t.perIP[ip] {
+		if x = root(x); last == nil || x.LastSeen.After(last.LastSeen) {
+			last = x
+		}
+	}
+	if last != nil {
+		last.slowed += d
+		last.LastSeen = t.now()
 	}
 }
 
@@ -716,9 +873,13 @@ type AdversaryView struct {
 	ModelTokens int       `json:"model_tokens"`
 	Lures       []string  `json:"lures,omitempty"` // lure kits whose credentials it used
 	Depth       int       `json:"depth,omitempty"` // the deepest world inside the maze it entered
-	IPs         []string  `json:"ips"`             // its addresses, first contact's first, at most ipsMax
+	IPs         []string  `json:"ips"`             // its addresses, at most ipsMax; first the one its per-address model limits count
 	NIPs        int       `json:"n_ips"`           // how many it used
-	Last        *Activity `json:"last,omitempty"`  // the admin page adds these three
+	SlowedMS    int64     `json:"slowed_ms"`       // waits the delay made it serve; parallel ones add up, so it can pass wall-clock time
+	HeldMS      int64     `json:"held_ms"`         // wall-clock time with at least one request or connection held, one still open included
+	Holds       int       `json:"holds"`           // requests and messages held, open ones included
+	Last        *Activity `json:"last,omitempty"`  // the admin page adds these four
+	At          *Place    `json:"at,omitempty"`    // where it is now on the status page's map
 	Whitelisted bool      `json:"whitelisted,omitempty"`
 	Scanner     string    `json:"scanner,omitempty"` // the scanning service whose published ranges hold an address
 }
@@ -745,8 +906,14 @@ func (t *Tracker) Snapshot() []AdversaryView {
 			}
 		}
 		n := len(ips)
+		busy := a.busy
+		if a.open > 0 {
+			busy += t.now().Sub(a.busyFrom)
+		}
+		busy = min(busy, t.now().Sub(a.created)) // a link's overlap older than its spans: never more than the time since first contact
 		v = append(v, AdversaryView{ID: a.ID, Stage: a.Stage, Steps: a.Steps, First: a.first, Created: a.created, LastSeen: a.LastSeen, Held: len(a.held),
-			Issued: len(a.issued), ModelCalls: a.modelCalls, ModelTokens: a.modelTokens, Lures: slices.Compact(lures), Depth: a.Depth, IPs: ips[:min(n, ipsMax)], NIPs: n})
+			Issued: len(a.issued), ModelCalls: a.modelCalls, ModelTokens: a.modelTokens, Lures: slices.Compact(lures), Depth: a.Depth, IPs: ips[:min(n, ipsMax)], NIPs: n,
+			SlowedMS: a.slowed.Milliseconds(), HeldMS: busy.Milliseconds(), Holds: a.holds})
 	}
 	slices.SortFunc(v, func(x, y AdversaryView) int { return y.LastSeen.Compare(x.LastSeen) })
 	return v

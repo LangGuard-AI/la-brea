@@ -32,6 +32,24 @@ func TestRawLimits(t *testing.T) {
 	if n != cap(rawSlots) {
 		t.Fatalf("took %d slots", n)
 	}
+
+	for i := 0; i < rawPerSource; i++ {
+		if !takeFor("192.0.2.1") {
+			t.Fatal("under the per-source cap refused")
+		}
+	}
+	if takeFor("192.0.2.1") || !takeFor("192.0.2.2") {
+		t.Fatal("per-source cap")
+	}
+	giveFor("192.0.2.2")
+	for i := 0; i < rawPerSource; i++ {
+		giveFor("192.0.2.1")
+	}
+	bySource.Lock()
+	defer bySource.Unlock()
+	if n := bySource.n["192.0.2.1"] + bySource.n["192.0.2.2"]; n != 0 {
+		t.Fatalf("%d left", n)
+	}
 }
 
 func TestTrackerSecretIndex(t *testing.T) {
@@ -92,6 +110,38 @@ func TestRawPauseCountsAgainstBudget(t *testing.T) {
 		}
 	case <-time.After(5 * time.Second):
 		t.Fatal("pause never dropped")
+	}
+}
+
+// A raw-listener pause is credited as the time it slept: all of it, or up to the moment it is cut.
+func TestRawPauseCreditsTimeSlept(t *testing.T) {
+	s := load(t)
+	s.Lim.Jitter = 0
+	a, _ := s.T.Resolve(nil, "fp|192.0.2.81")
+	if !s.pauseFor(a, DelayParams{Base: map[int]float64{0: 0.1}}) {
+		t.Fatal("pause refused")
+	}
+	ms := slowedMS(t, s, 490) // held to the 0.5 s floor
+	if ms > 1000 {
+		t.Fatalf("a 0.1 s pause credited %d ms", ms)
+	}
+	// the commands' own run time (a sleep's 0.3 s) is no delay of La Brea's
+	if !s.pauseExtra(a, DelayParams{Base: map[int]float64{0: 0.1}}, 0.3, 0) {
+		t.Fatal("pause refused")
+	}
+	if d := s.T.Snapshot()[0].SlowedMS - ms; d < 490 || d >= 800 {
+		t.Fatalf("a floored pause with 0.3 s of work credited %d ms", d)
+	}
+	s.T.budget.Held = 1
+	got := make(chan bool)
+	go func() { got <- s.pauseFor(a, DelayParams{Base: map[int]float64{0: 5}}) }()
+	time.Sleep(100 * time.Millisecond)
+	go s.T.Admit(a, 0, make(chan struct{})) // a newer request pushes the pause out
+	if <-got {
+		t.Fatal("pause over budget went ahead")
+	}
+	if ms := s.T.Snapshot()[0].SlowedMS; ms < 150 || ms > 2000 {
+		t.Fatalf("a pause cut after about 100 ms: %d ms in all", ms)
 	}
 }
 

@@ -48,7 +48,7 @@ func TestMazePluginHosts(t *testing.T) {
 		}
 		run := func(cmd string) string {
 			o := shell.Run(s.hostView(a, w.DB.Host), cmd, "")
-			s.linuxResults(a, o.Remote, o.Reached)
+			s.linuxResults(a, w.DB.Host, o.Remote, o.Reached)
 			return o.Stdout + o.Stderr
 		}
 		var ssh string
