@@ -3,7 +3,9 @@ package vite
 import (
 	"encoding/base64"
 	"encoding/hex"
+	"errors"
 	"math"
+	"math/big"
 	"slices"
 	"sort"
 	"strconv"
@@ -13,12 +15,12 @@ import (
 )
 
 // A reader for the JavaScript that Vite's evalValue runs: glob and Worker options. It does not
-// run JavaScript. It understands literals, objects (computed keys too), arrays, + and the Node
-// calls exploits make with literal arguments (child_process, fs, os, through
-// process.getBuiltinModule and Function tagged templates), and emulates their effects on the dev
-// host. Anything else (computed member names, String.fromCharCode, atob, eval, loops) is
-// "unsupported": Vite answers it as an options value that threw, which is what the plug-in's
-// policy wants for obfuscated payloads.
+// run JavaScript. It understands literals, objects (computed keys too, and their own toString and
+// valueOf where JavaScript calls them), arrays, + and the Node calls exploits make with literal
+// arguments (child_process, fs, os, through process.getBuiltinModule and Function tagged
+// templates), and emulates their effects on the dev host. Anything else (computed member names,
+// String.fromCharCode, atob, eval, loops, method bodies) is "unsupported": Vite answers it as an
+// options value that threw, which is what the plug-in's policy wants for obfuscated payloads.
 
 type vkind int
 
@@ -322,6 +324,14 @@ func (p *parser) additive() (value, error) {
 		if err != nil {
 			return r, err
 		}
+		if op == "+" && (v.k >= vObj || r.k >= vObj) { // ToPrimitive: valueOf, then toString
+			if v, err = p.ev.toPrimitive(v, "default"); err != nil {
+				return undef, err
+			}
+			if r, err = p.ev.toPrimitive(r, "default"); err != nil {
+				return undef, err
+			}
+		}
 		if op == "+" && (v.k == vStr || r.k == vStr || v.k >= vObj || r.k >= vObj) {
 			v = str(v.toStr() + r.toStr())
 		} else if op == "+" {
@@ -494,19 +504,11 @@ func (p *parser) primary() (value, error) {
 	p.i++
 	switch t.kind {
 	case tNum:
-		s := strings.ReplaceAll(t.text, "_", "")
-		if strings.HasPrefix(s, "0x") || strings.HasPrefix(s, "0X") {
-			n, err := strconv.ParseInt(s[2:], 16, 64)
-			if err != nil {
-				return undef, throwf("SyntaxError")
-			}
-			return num(float64(n)), nil
-		}
-		f, err := strconv.ParseFloat(s, 64)
-		if err != nil {
+		n, ok := numLit(t.text)
+		if !ok {
 			return undef, throwf("SyntaxError")
 		}
-		return num(f), nil
+		return num(n), nil
 	case tStr:
 		if !t.ok {
 			return undef, throwf("SyntaxError: Invalid or unexpected token")
@@ -525,7 +527,11 @@ func (p *parser) primary() (value, error) {
 				if err != nil {
 					return undef, err
 				}
-				b.WriteString(v.toStr())
+				s, err := p.ev.toString(v)
+				if err != nil {
+					return undef, err
+				}
+				b.WriteString(s)
 			}
 		}
 		return str(b.String()), nil
@@ -580,7 +586,11 @@ func (p *parser) object() (value, error) {
 			case tStr:
 				key = kt.val
 			case tNum:
-				key = numStr(must(strconv.ParseFloat(kt.text, 64)))
+				n, ok := numLit(kt.text)
+				if !ok {
+					return undef, throwf("SyntaxError")
+				}
+				key = numStr(n)
 			default:
 				if kt.kind != tPunct || kt.text != "[" {
 					return undef, unsupported("key")
@@ -593,7 +603,9 @@ func (p *parser) object() (value, error) {
 				if !p.eat("]") {
 					return undef, throwf("SyntaxError")
 				}
-				key = k.toStr()
+				if key, err = p.ev.toString(k); err != nil {
+					return undef, err
+				}
 			}
 			if p.eat(":") {
 				v, err := p.expr()
@@ -601,8 +613,15 @@ func (p *parser) object() (value, error) {
 					return undef, err
 				}
 				if key == "__proto__" && (kt.kind == tIdent || kt.kind == tStr) { // sets the prototype, no own key
-					if v.k == vObj {
+					switch v.k {
+					case vObj:
 						o.proto = v.o
+					case vArr: // for...in also yields its indexes
+						a := newObj()
+						for i, e := range v.a {
+							a.set(strconv.Itoa(i), e)
+						}
+						o.proto = a
 					}
 				} else {
 					o.set(key, v)
@@ -651,7 +670,86 @@ func (p *parser) skip(open, close string) bool {
 	return true
 }
 
-func must(f float64, _ error) float64 { return f }
+// numLit is a numeric literal's value: decimal, 0x, 0o, 0b and legacy octal (017), with separators.
+func numLit(text string) (float64, bool) {
+	s := strings.ReplaceAll(text, "_", "")
+	if len(s) > 1 && s[0] == '0' {
+		base, digits := 0, s[2:]
+		switch s[1] {
+		case 'x', 'X':
+			base = 16
+		case 'o', 'O':
+			base = 8
+		case 'b', 'B':
+			base = 2
+		default:
+			if !strings.ContainsAny(s, "89.eE") { // 08 and 0.5 are decimal
+				base, digits = 8, s[1:]
+			}
+		}
+		if base != 0 {
+			n, ok := new(big.Int).SetString(digits, base)
+			if !ok {
+				return 0, false
+			}
+			f, _ := new(big.Float).SetInt(n).Float64()
+			return f, true
+		}
+	}
+	f, err := strconv.ParseFloat(s, 64)
+	return f, err == nil || errors.Is(err, strconv.ErrRange) // 1e400 is Infinity
+}
+
+// toPrimitive is ToPrimitive: an object's own or inherited toString and valueOf run, valueOf
+// first unless the hint is "string"; an array is its elements joined.
+func (ev *evaluator) toPrimitive(v value, hint string) (value, error) {
+	switch v.k {
+	case vArr:
+		parts := make([]string, len(v.a))
+		for i, e := range v.a {
+			if e.k != vUndef && e.k != vNull {
+				s, err := ev.toString(e)
+				if err != nil {
+					return undef, err
+				}
+				parts[i] = s
+			}
+		}
+		return str(strings.Join(parts, ",")), nil
+	case vObj:
+		order := []string{"valueOf", "toString"}
+		if hint == "string" {
+			order = []string{"toString", "valueOf"}
+		}
+		for _, name := range order {
+			f, ok := v.o.get(name)
+			if !ok { // Object.prototype's: valueOf answers the object itself
+				if name == "toString" {
+					return str(v.toStr()), nil
+				}
+				continue
+			}
+			if f.k != vFn {
+				continue
+			}
+			r, err := ev.call(f, v, nil)
+			if err != nil {
+				return undef, err
+			}
+			if r.k < vObj {
+				return r, nil
+			}
+		}
+		return undef, throwf("TypeError: Cannot convert object to primitive value")
+	}
+	return v, nil
+}
+
+// toString is String(v) where v's own toString may run.
+func (ev *evaluator) toString(v value) (string, error) {
+	p, err := ev.toPrimitive(v, "string")
+	return p.toStr(), err
+}
 
 // ident resolves a name: evalValue shadows process, require and the CommonJS names; a Function's
 // body sees the real globals, but require is not one of them in an ES module process.
@@ -699,7 +797,11 @@ func (ev *evaluator) ident(n string) (value, error) {
 				if e.k != vArr || len(e.a) < 2 {
 					return undef, throwf("TypeError: Iterator value is not an entry object")
 				}
-				r.set(e.a[0].toStr(), e.a[1])
+				k, err := ev.toString(e.a[0])
+				if err != nil {
+					return undef, err
+				}
+				r.set(k, e.a[1])
 			}
 			return objv(r), nil
 		}))
@@ -848,18 +950,26 @@ func (ev *evaluator) member(v value, name string) (value, error) {
 			return native("join", func(_ value, args []value) (value, error) {
 				sep := ","
 				if len(args) > 0 && args[0].k != vUndef {
-					sep = args[0].toStr()
+					s, err := ev.toString(args[0])
+					if err != nil {
+						return undef, err
+					}
+					sep = s
 				}
 				parts := make([]string, len(v.a))
 				for i, e := range v.a {
 					if e.k != vUndef && e.k != vNull {
-						parts[i] = e.toStr()
+						s, err := ev.toString(e)
+						if err != nil {
+							return undef, err
+						}
+						parts[i] = s
 					}
 				}
 				return str(strings.Join(parts, sep)), nil
 			}), nil
 		case "toString":
-			return native("toString", func(value, []value) (value, error) { return str(v.toStr()), nil }), nil
+			return native("toString", func(value, []value) (value, error) { return ev.toPrimitive(v, "string") }), nil
 		}
 		return undef, nil
 	case vObj:

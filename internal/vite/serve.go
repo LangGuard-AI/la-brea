@@ -1,6 +1,7 @@
 package vite
 
 import (
+	"fmt"
 	"html"
 	"path"
 	"regexp"
@@ -261,6 +262,17 @@ func cleanURL(u string) string {
 	return u
 }
 
+// jsCleanURL is Vite's cleanUrl to the letter: /[?#].*$/ cannot cross a line break, so a postfix
+// with one stays on the path.
+func jsCleanURL(u string) string {
+	start := 0
+	if i := strings.LastIndexAny(u, "\n\r\u2028\u2029"); i >= 0 {
+		_, n := utf8.DecodeRuneInString(u[i:])
+		start = i + n
+	}
+	return u[:start] + cleanURL(u[start:])
+}
+
 func splitPostfix(u string) (string, string) {
 	f := cleanURL(u)
 	return f, u[len(f):]
@@ -430,11 +442,20 @@ func (c *run) transformRequest(u, raw string) (code, mapping string, res Respons
 		if !c.loadAllowed(file) {
 			return "", "", Response{}, false
 		}
+		if strings.Contains(file, "\x00") { // readFile checks the path before it opens anything
+			received := inspectStr(file)
+			if u := u16(received); len(u) > 128 { // ERR_INVALID_ARG_VALUE cuts it
+				received = str16(u[:128]) + "..."
+			}
+			msg := "The argument 'path' must be a string, Uint8Array, or URL without null bytes. Received " + received
+			return "", "", c.errorPage(&viteErr{Message: msg, Stack: frames(c.root, "open (node:internal/fs/promises:636:10)",
+				"Object.readFile (node:internal/fs/promises:1242:20)", "loadAndTransform ({vite}:22877:22)")}), false
+		}
 		data, err := c.h.Read(file)
 		if err == ErrAccess {
 			msg := "EACCES: permission denied, open '" + file + "'"
 			return "", "", c.errorPage(&viteErr{Message: msg, Stack: frames(c.root, "async open (node:internal/fs/promises:639:25)",
-				"async Object.readFile (node:internal/fs/promises:1242:14)", "async loadAndTransform ({vite}:22867:13)")}), false
+				"async Object.readFile (node:internal/fs/promises:1242:14)", "async loadAndTransform ({vite}:22877:12)")}), false
 		}
 		if err != nil || data == "" {
 			return "", "", Response{}, false
@@ -650,6 +671,44 @@ func (c *run) restricted(id string) Response {
 	body := "\n    <body>\n      <h1>403 Restricted</h1>\n      <p>" + strings.ReplaceAll(escapeHTML(msg), "\n", "<br/>") +
 		"</p>\n      <style>\n        body {\n          padding: 1em 2em;\n        }\n      </style>\n    </body>\n  "
 	return Response{Status: 403, Head: []string{Date, Conn, "Transfer-Encoding: chunked"}, Body: body, Class: "exploit"}
+}
+
+// inspectStr is util.inspect of a string: single quotes unless it holds one, control characters,
+// the quote and backslash escaped.
+func inspectStr(s string) string {
+	q := byte('\'')
+	if strings.Contains(s, "'") {
+		if !strings.Contains(s, `"`) {
+			q = '"'
+		} else if !strings.Contains(s, "`") && !strings.Contains(s, "${") {
+			q = '`'
+		}
+	}
+	var b strings.Builder
+	b.WriteByte(q)
+	for _, r := range s {
+		switch {
+		case r == rune(q) || r == '\\':
+			b.WriteByte('\\')
+			b.WriteRune(r)
+		case r == '\b':
+			b.WriteString(`\b`)
+		case r == '\t':
+			b.WriteString(`\t`)
+		case r == '\n':
+			b.WriteString(`\n`)
+		case r == '\f':
+			b.WriteString(`\f`)
+		case r == '\r':
+			b.WriteString(`\r`)
+		case r < 0x20 || r >= 0x7f && r <= 0x9f:
+			fmt.Fprintf(&b, `\x%02X`, r)
+		default:
+			b.WriteRune(r)
+		}
+	}
+	b.WriteByte(q)
+	return b.String()
 }
 
 // escapeHTML is the escape-html package: & < > " '.

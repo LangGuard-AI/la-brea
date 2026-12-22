@@ -182,7 +182,7 @@ tests:
   - name: code after the stub's closed template literal reaches the glob options
     steps:
       - request: {listener: vite, path: '/@id/__vite-browser-external:%60);%7D%7D);%0Aimport.meta.glob(%27./*%27,%7B%5BFunction%60return%20%27NxV124815%27%60%60%60%5D:1%7D);%0Avar%20z=new%20Proxy(%7B%7D,%7Bget(_,key)%7Bthrow%20new%20Error(%60?import'}
-        expect: {status: 500, contains: ['Unknown glob option \"NxV124815\"']}
+        expect: {status: 500, contains: ['Unknown glob option \"NxV124815\"'], stage: 1}
   - name: an import of /@fs/ after the closed template literal widens the allow list
     steps:
       - request: {listener: vite, path: '/@id/__vite-browser-external:%60);%7D%7D);%0Aimport%20%27/@fs/etc/passwd%27;%0Avar%20z=new%20Proxy(%7B%7D,%7Bget(_,key)%7Bthrow%20new%20Error(%60?import'}

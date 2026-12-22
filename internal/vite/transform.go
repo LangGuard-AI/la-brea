@@ -758,6 +758,7 @@ func (c *run) globOptions(raw string, at, index int) (globOpts, *viteErr) {
 	ev := &evaluator{h: c.h, sink: "glob"}
 	v, err := ev.evalOptions(raw)
 	c.calls, c.exit = append(c.calls, ev.calls...), max(c.exit, ev.exit)
+	c.sink = true // the options ran, whatever they answer
 	if err != nil {
 		return o, fail("28298:9", "Vite is unable to parse the glob options as the value is not static")
 	}
@@ -804,13 +805,17 @@ func (c *run) globOptions(raw string, at, index int) (globOpts, *viteErr) {
 		query = q.s
 	} else if q.k != vUndef && q.k != vNull {
 		qk, qget := enumerate(q)
-		var parts []string
 		for _, k := range qk {
-			e := qget(k)
-			if e.k != vStr && e.k != vNum && e.k != vBool {
+			if e := qget(k); e.k != vStr && e.k != vNum && e.k != vBool {
 				return o, fail("28318:38", `Expected glob option "query.`+k+`" to be of type string, number, or boolean, but got `+e.typeOf())
 			}
-			parts = append(parts, encodeQueryItem(k, e))
+		}
+		if q.k == vObj {
+			qk = q.o.keys // stringifyQuery takes Object.keys: no inherited keys
+		}
+		var parts []string
+		for _, k := range qk {
+			parts = append(parts, encodeQueryItem(k, qget(k)))
 		}
 		query = strings.Join(parts, "&")
 	} else if q.k == vNull {
@@ -991,7 +996,7 @@ func (c *run) imports(code, id, url string) (string, *viteErr) {
 			continue
 		}
 		if resolved != "" {
-			c.allow(cleanURL(resolved))
+			c.allow(jsCleanURL(resolved))
 		}
 		if interop {
 			edits = append(edits, edit{d.expStart, d.expEnd, "import('" + u + "').then(m => " + interopHelper + "(m.default))"})
@@ -1111,11 +1116,12 @@ func isExternal(s string) bool {
 // the browser will request.
 func (c *run) normalizeURL(spec, importer string) (u, resolved string, interop, sync, ok bool) {
 	file, post := splitPostfix(spec)
-	if strings.ContainsAny(post, "\n\r\u2028\u2029") {
+	fsPrefix := strings.HasPrefix(file, "/@fs/")
+	if !fsPrefix && strings.ContainsAny(post, "\n\r\u2028\u2029") { // tryFsResolve's cleanUrl keeps it on the path
 		return "", "", false, true, false
 	}
 	switch {
-	case strings.HasPrefix(file, "/@fs/"):
+	case fsPrefix:
 		// the resolve plugin takes the path as it is, with no existence check; the query is
 		// normalized with it, so its dot segments move the path
 		resolved = fsPathFromID(spec)
@@ -1141,7 +1147,7 @@ func (c *run) normalizeURL(spec, importer string) (u, resolved string, interop, 
 	switch {
 	case strings.HasPrefix(resolved, strings.TrimSuffix(c.root, "/")+"/"):
 		u = resolved[len(c.root):]
-	case strings.HasPrefix(resolved, "/") && exists(c.h, cleanURL(resolved)):
+	case strings.HasPrefix(resolved, "/") && exists(c.h, jsCleanURL(resolved)):
 		u = cleanPath("/@fs/" + resolved) // path.posix.join(FS_PREFIX, resolved.id)
 	default:
 		u = wrapID(resolved)
@@ -1169,7 +1175,7 @@ func fsPathFromID(id string) string {
 func (c *run) resolveFile(file, importer string) (string, bool) {
 	try := func(p string) (string, bool) {
 		for _, ext := range []string{"", ".mjs", ".js", ".mts", ".ts", ".jsx", ".tsx", ".json"} { // resolve.extensions
-			if info, ok := c.h.Stat(p + ext); ok && !info.Dir {
+			if info, ok := c.h.Stat(p + ext); ok && !info.Dir && !info.Unreachable { // tryStatSync: EACCES is a miss
 				return c.h.Realpath(p + ext), true
 			}
 		}

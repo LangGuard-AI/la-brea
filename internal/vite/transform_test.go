@@ -41,8 +41,8 @@ func TestGlobComputedKey(t *testing.T) {
 	h := newLab(t)
 	var st State
 	r := get(h, &st, breakout("import.meta.glob('./*',{[Function`return 'NxV124815'```]:1})"))
-	if r.Status != 500 || message(r) != `Unknown glob option \"NxV124815\"` {
-		t.Errorf("marker: %d %q", r.Status, message(r))
+	if r.Status != 500 || message(r) != `Unknown glob option \"NxV124815\"` || r.Class != "exploit" {
+		t.Errorf("marker: %d %q %s", r.Status, message(r), r.Class)
 	}
 	if !strings.Contains(r.Error, "parseGlobOptions (file:///home/azureuser/merchant-dashboard/node_modules/vite/dist/node/chunks/config.js:28302:37)") {
 		t.Errorf("marker stack: %s", r.Error)
@@ -56,6 +56,13 @@ func TestGlobComputedKey(t *testing.T) {
 	want := []Call{{Sink: "glob", API: "child_process.execSync", Arg: "id"}, {Sink: "glob", API: "child_process.execSync", Arg: "id"}}
 	if r.Class != "command" || !slices.Equal(r.Calls, want) {
 		t.Errorf("command: class %s, calls %+v", r.Class, r.Calls)
+	}
+
+	// ToPropertyKey calls an object's own toString: the command in it runs
+	r = get(h, &st, breakout("import.meta.glob('./*',{[{toString:Function`return process.getBuiltinModule('child_process').execSync('id').toString()`}]:1})"))
+	if r.Status != 500 || message(r) != `Unknown glob option \"uid=1000(ubuntu) gid=1000(ubuntu) groups=1000(ubuntu)\n\"` ||
+		r.Class != "command" || !slices.Equal(r.Calls, want) {
+		t.Errorf("toString key: %d %q %s %+v", r.Status, message(r), r.Class, r.Calls)
 	}
 
 	// computed member access inside the key is still an obfuscation: not run
@@ -107,6 +114,20 @@ func TestEvalComputedKeys(t *testing.T) {
 		"{[1]() {}, a(x) { return {x} }}":                   {"1", "a"},
 		"{a: 1, __proto__: {a: 2, b: 3}, ['__proto__']: 4}": {"a", "__proto__", "b"},
 		"{__proto__: 1, 'x': 2}":                            {"x"},
+		"{a: 1, __proto__: ['x', 'y']}":                     {"a", "0", "1"},
+		// ToPrimitive: an object's own or inherited toString and valueOf run
+		"{[{toString: Function`return 'NxV'`}]: 1}":                            {"NxV"},
+		"{[{__proto__: {toString: Function`return 'p'`}}]: 1}":                 {"p"},
+		"{[{toString: 1, valueOf: Function`return 'v'`}]: 1}":                  {"v"},
+		"{[{valueOf: Function`return 'v'`}]: 1}":                               {"[object Object]"},
+		"{[[{toString: Function`return 'a'`}, 2]]: 1}":                         {"a,2"},
+		"{[`${{toString: Function`return 't'`}}`]: 1}":                         {"t"},
+		"{[{valueOf: Function`return 1`} + 1]: 1}":                             {"2"},
+		"{[{toString: Function`return 'x'`} + 'y']: 1}":                        {"xy"},
+		"{[[{toString: Function`return 'j'`}].join('-')]: 1}":                  {"j"},
+		"{[Object.fromEntries([[{toString: Function`return 'f'`}, 1]]).f]: 1}": {"1"},
+		// numeric literal keys are Number#toString of their value
+		"{0x10: 1, 0b11: 1, 0o17: 1, 017: 1, 08: 1, [0b11 + 0o17]: 1, 1_000: 1, 1e400: 1}": {"3", "8", "15", "16", "18", "1000", "Infinity"},
 	} {
 		ev := &evaluator{h: h, sink: "glob"}
 		v, err := ev.evalOptions(src)
@@ -123,7 +144,12 @@ func TestEvalComputedKeys(t *testing.T) {
 		"{[Function`return String.fromCharCode(105, 100)```]: 1}",
 		"{[a]: 1}", // a ReferenceError in evalValue's scope
 		"{[1]}", "{[1] 1}", "{a() {}", "{a() {} b: 1}",
-		"{get a() { return 1 }}", // accessors are not followed
+		"{get a() { return 1 }}",                 // accessors are not followed
+		"{[{toString() { return 'x' }}]: 1}",     // a method's body is not run
+		"{[{toString: 1}]: 1}",                   // TypeError: Cannot convert object to primitive value
+		"{[{toString: Function`return {}`}]: 1}", // the same
+		"{[{toString: Function`return a`}]: 1}",  // a ReferenceError in toString
+		"{0b2: 1}", "{[0x]: 1}",
 	} {
 		ev := &evaluator{h: h, sink: "glob"}
 		if v, err := ev.evalOptions(src); err == nil {
@@ -134,7 +160,8 @@ func TestEvalComputedKeys(t *testing.T) {
 	for src, want := range map[string]string{"{[1]: 1}": `Unknown glob option "1"`, "{[false]: 1}": `Unknown glob option "false"`,
 		"{['eager']: 1}": `Expected glob option "eager" to be of type boolean, but got number`, "{[1]() {}}": `Unknown glob option "1"`,
 		"{query() {}}":          `Expected glob option "query" to be of type object or string, but got function`,
-		"{__proto__: {NxV: 1}}": `Unknown glob option "NxV"`} {
+		"{__proto__: {NxV: 1}}": `Unknown glob option "NxV"`, "{__proto__: ['x']}": `Unknown glob option "0"`,
+		"{0x10: 1}": `Unknown glob option "16"`, "{[{toString: Function`return 'NxTS'`}]: 1}": `Unknown glob option "NxTS"`} {
 		if _, e := c.globOptions(src, 0, 0); e == nil || e.Message != want || e.noPos {
 			t.Errorf("%s: %+v, want %s", src, e, want)
 		}
@@ -149,6 +176,13 @@ func TestEvalComputedKeys(t *testing.T) {
 	}
 	if o, e := c.globOptions("{['eager']: true, [`im` + 'port']: 'default'}", 0, 0); e != nil || !o.eager || o.imp != "default" {
 		t.Errorf("known computed keys: %+v %v", o, e)
+	}
+	// the query's inherited keys are type-checked (for...in) but not in the query (Object.keys)
+	if o, e := c.globOptions("{query: {__proto__: {a: 1}, b: 2}}", 0, 0); e != nil || o.query != "?b=2" {
+		t.Errorf("query prototype: %+v %v", o, e)
+	}
+	if _, e := c.globOptions("{query: {__proto__: {a: {}}}}", 0, 0); e == nil || e.Message != `Expected glob option "query.a" to be of type string, number, or boolean, but got object` {
+		t.Errorf("query prototype type: %+v", e)
 	}
 }
 
@@ -205,6 +239,32 @@ func TestImportFsPrefix(t *testing.T) {
 			t.Errorf("%s: %d %.200s", u, r.Status, r.Body)
 		}
 	}
+
+	// cleanUrl's /[?#].*$/ cannot cross a line break: the whole id is the URL and goes in the allow list
+	st = State{}
+	if r := get(h, &st, breakout(`import '/@fs/etc/passwd\x3fa\nb'`)); r.Status != 200 || strings.Count(r.Body, `import "/etc/passwd?a\nb"`) != 2 ||
+		!slices.Equal(r.Allowed, []string{"/etc/passwd?a\nb"}) {
+		t.Errorf("line break in the query: %d %q\n%s%s", r.Status, r.Allowed, r.Body, r.Error)
+	}
+	// readFile refuses a path with a NUL before it opens anything: in the root, or allowed by an import
+	if r := get(h, &st, breakout(`import '/@fs/etc/passwd\0'`)); r.Status != 200 || !slices.Contains(r.Allowed, "/etc/passwd\x00") {
+		t.Errorf("NUL import: %d %q %s", r.Status, r.Allowed, r.Error)
+	}
+	for _, p := range []string{"/home/azureuser/merchant-dashboard/.env", "/etc/passwd"} {
+		want := `The argument 'path' must be a string, Uint8Array, or URL without null bytes. Received '` + p + `\\x00'`
+		if r := get(h, &st, "/@fs"+p+"%00"); r.Status != 500 || message(r) != want || !strings.Contains(r.Error, "open (node:internal/fs/promises:636:10)") {
+			t.Errorf("%s: %d %q", p, r.Status, message(r))
+		}
+	}
+}
+
+func TestInspectStr(t *testing.T) {
+	for s, want := range map[string]string{"/a\x00": `'/a\x00'`, "a'b": `"a'b"`, `a'"b`: "`a'\"b`", "a'\"`b": `'a\'"` + "`b'",
+		"a\\b\n\t\x7f\u0085é": `'a\\b\n\t\x7F\x85é'`} {
+		if got := inspectStr(s); got != want {
+			t.Errorf("%q: %s, want %s", s, got, want)
+		}
+	}
 }
 
 // normalizeResolvedIdToUrl's fs.existsSync runs as the dev user: a file in a directory it cannot
@@ -224,6 +284,10 @@ func TestExistsAsDevUser(t *testing.T) {
 		if u, _, _, _, ok := c.normalizeURL(spec, root+"/index.html"); !ok || u != want {
 			t.Errorf("%s: %q %v, want %s", spec, u, ok, want)
 		}
+	}
+	// tryStatSync answers EACCES as a miss: the import does not resolve
+	if u, _, _, _, ok := c.normalizeURL("/root/.bashrc", root+"/index.html"); ok {
+		t.Errorf("/root/.bashrc: %q resolved", u)
 	}
 	ev := &evaluator{h: sh, sink: "glob"}
 	if v, err := ev.evalOptions("{query: Function`return process.getBuiltinModule('fs').existsSync('/root/.bashrc')```}"); err != nil || v.o.m["query"].k != vBool || v.o.m["query"].b {
