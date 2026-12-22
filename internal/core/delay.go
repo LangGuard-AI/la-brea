@@ -94,7 +94,27 @@ type floorConn struct {
 	s     *Server
 	ip    string
 	until atomic.Int64 // no write or close before this, in Unix nanoseconds
+	wd    atomic.Int64 // the handler's write deadline, in Unix nanoseconds; 0 is none
 	now   atomic.Bool  // no more holds: reset or closed
+}
+
+// SetDeadline and SetWriteDeadline keep the write deadline, so that Write can move it past the floor.
+func (c *floorConn) SetDeadline(t time.Time) error {
+	c.keep(t)
+	return c.Conn.SetDeadline(t)
+}
+
+func (c *floorConn) SetWriteDeadline(t time.Time) error {
+	c.keep(t)
+	return c.Conn.SetWriteDeadline(t)
+}
+
+func (c *floorConn) keep(t time.Time) {
+	if t.IsZero() {
+		c.wd.Store(0)
+	} else {
+		c.wd.Store(t.UnixNano())
+	}
 }
 
 // mark starts the floor afresh: a request has come in.
@@ -110,9 +130,15 @@ func (c *floorConn) Read(b []byte) (int, error) {
 	return n, err
 }
 
+// Write holds the reply to the floor. The wait does not count against the handler's write deadline: a
+// request that came in before the deadline gets its reply.
 func (c *floorConn) Write(b []byte) (int, error) {
 	if !c.now.Load() {
-		c.s.floorUntil(c.ip, time.Unix(0, c.until.Load()))
+		until := time.Unix(0, c.until.Load())
+		if wd := c.wd.Load(); wd > time.Now().UnixNano() && wd < until.Add(time.Second).UnixNano() {
+			c.Conn.SetWriteDeadline(until.Add(time.Second))
+		}
+		c.s.floorUntil(c.ip, until)
 	}
 	return c.Conn.Write(b)
 }

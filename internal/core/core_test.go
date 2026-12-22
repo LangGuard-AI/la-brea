@@ -465,6 +465,45 @@ func TestReplyFloor(t *testing.T) {
 	}
 }
 
+// A request that comes in just before a raw handler's deadline still gets its reply: the floor's
+// wait does not count against the write deadline.
+func TestReplyFloorDeadline(t *testing.T) {
+	s := load(t)
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	werr := make(chan error, 1)
+	go func() {
+		c, err := s.Floor(ln).Accept()
+		if err != nil {
+			werr <- err
+			return
+		}
+		defer c.Close()
+		c.SetDeadline(time.Now().Add(800 * time.Millisecond)) // as rawIdle
+		b := make([]byte, 1)
+		if _, err := c.Read(b); err != nil {
+			werr <- err
+			return
+		}
+		_, err = c.Write(b)
+		werr <- err
+	}()
+	c, err := net.Dial("tcp", ln.Addr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	time.Sleep(500 * time.Millisecond) // 0.3 s before the deadline, less than the floor
+	c.Write([]byte{1})
+	c.SetReadDeadline(time.Now().Add(3 * time.Second))
+	if n, err := c.Read(make([]byte, 1)); n != 1 {
+		t.Fatalf("no reply: %v; server: %v", err, <-werr)
+	}
+}
+
 // A UDP answer waits the floor without a raw slot: those are the TCP listeners'.
 func TestDelayFloorUDP(t *testing.T) {
 	s := load(t)
