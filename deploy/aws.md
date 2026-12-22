@@ -88,8 +88,10 @@ since the ENI's own address is private (see DNS, below).
 To upgrade, run a newer package's `install.sh`: it replaces the program and keeps `/etc/labrea` and
 `/var/lib/labrea`, so the deployment stays the same company with the same host keys. It keeps the
 listener flags in `labrea.conf` too: a listener a newer `install.sh` no longer writes stays on until you
-remove it there and its rule in `labrea-tarpit` (ec2.md, Ports). Telemetry goes to the journal:
-`journalctl -u labrea -o cat -f`.
+remove it there and its rule in `labrea-tarpit` (ec2.md, Ports). Before an upgrade, copy
+`/var/lib/labrea/iocs.json` (the feed store). To go back to an older build, stop the service and
+restore that copy first: an older build misreads the feed records a newer one wrote and sends
+invalid withdrawals. Telemetry goes to the journal: `journalctl -u labrea -o cat -f`.
 
 ## Running it with Docker instead
 
@@ -158,7 +160,9 @@ nobody answers for, is a tell. La Brea serves the AD zone itself; you publish th
    `labrea-tarpit`; `deploy/nftables.conf` already lets the replies out (it filters only new outbound
    traffic). Resolvers then get every persona host, and every generated host once the maze has given
    it away to anyone (kept in `/var/lib/labrea/dns-hosts`); other names are NXDOMAIN, and names
-   outside the zone REFUSED.
+   outside the zone REFUSED. The zone keeps the DC's SRV records (LDAP 389, Kerberos 88, global
+   catalog 3268, kpasswd 464) at the Elastic IP, where `labrea-tarpit` drops those ports, as a
+   firewall in front of a real DC does. This is intended: an AD zone without them is a tell.
 4. **Reverse DNS.** Set the Elastic IP's reverse DNS to the www name (EC2 > Elastic IPs > Update reverse
    DNS); AWS checks that the forward record points at the address first, so publish step 2 before.
 
