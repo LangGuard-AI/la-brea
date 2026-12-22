@@ -107,6 +107,9 @@ sudo deploy/docker-egress.sh
 - Docker publishes each port on the IP you give it.
   - The tarpit ports are published only on `10.0.1.10`.
   - Port 9090 is published only on `10.0.2.10`.
+- `compose.yaml` serves only 80 and 3389 until you uncomment more. Add a `labrea-tarpit` rule for 22,
+  53, 443, 3000 or 5173 only when you turn on its listener: an open rule with nothing behind it
+  answers as closed, not filtered, and shows the rule to a scan.
 - Inside the container the admin page listens on every address, so La Brea logs a warning about it. In
   this setup, the published IP is what keeps the page off the tarpit address.
 

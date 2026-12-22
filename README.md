@@ -718,7 +718,9 @@ and installs La Brea; runbook in [deploy/ec2.md](deploy/ec2.md). In short:
   `/opt/labrea`, writes the flags to `/etc/labrea/labrea.conf` and new `LABREA_ADMIN_TOKEN` and
   `LABREA_LURE_KEY` values to `/etc/labrea/secrets.env` (root only). It loads the no-egress firewall,
   then starts `labrea.service`. State is in `/var/lib/labrea`. Running a newer package's `install.sh`
-  upgrades the program and keeps the configuration, the seed and the firewall as you left them.
+  upgrades the program and keeps the configuration, the seed and the firewall as you left them. An
+  older install's listener flags stay on until you remove them ([deploy/ec2.md](deploy/ec2.md), Ports);
+  `install.sh` warns about them.
 - **Install variables.** `LABREA_PUBLIC_IP` and `LABREA_ADMIN_IP` name the two interfaces' addresses.
   `LABREA_SSH=1` serves SSH on the tarpit address and moves the host's sshd to the management address.
   `LABREA_DNS_ADDR` is the public address DNS gives the DC: set it to the Elastic IP, or the DNS

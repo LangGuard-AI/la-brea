@@ -148,6 +148,9 @@ systemctl daemon-reload
 systemctl enable nftables labrea >/dev/null 2>&1
 systemctl restart labrea
 printf '%s\n' "$identity" | grep -E '^(domain|warning)' || true
+# an upgrade keeps labrea.conf, with any listener an older install.sh opened to the internet
+old=$(printf '%s\n' "$LABREA_FLAGS" | grep -oE -e '-(smb|kerberos|ldap|gc|winrm|k8s-api|kubelet)-listen|(vcenter-vami|vmdir|vmdir-ldaps)=' | tr '\n' ' ')
+[ -z "$old" ] || echo "warning: $conf still opens these to the internet: ${old% }; remove them and their security group rules (ec2.md, Ports)"
 cat <<EOF
 La Brea installed: tarpit on $pub, status page on http://$adm:9090/
   DNS:       what to publish for the domain (aws.md, DNS):

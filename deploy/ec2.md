@@ -104,6 +104,8 @@ and vCenter's appliance management (VAMI) and directory (vmdir). One address tha
 as a honeypot. An attacker reaches most of them from inside. With `LABREA_SSH=1`, the SSH listener's
 tunnels (`ssh -L`) reach the DC's SMB, Kerberos, LDAP and WinRM, and VAMI and vmdir. The shells
 answer `kubectl` and `curl` for the Kubernetes API and kubelet. The global catalog has no inside path.
+Port 22 is one a company leaves open, but `ec2.sh` and `install.sh` open it only with `LABREA_SSH=1`,
+since that moves the host's own sshd; without it there are no tunnels.
 
 Every plug-in is on (`-enable-plugins=all` in `/etc/labrea/labrea.conf`), the gated and the off ones
 too (README, gated plug-ins). The Drupal newsroom answers on port 80 by its own name, which
@@ -111,7 +113,8 @@ too (README, gated plug-ins). The Drupal newsroom answers on port 80 by its own 
 and restart; the security group can keep its rules.
 
 An instance installed before this keeps its flags and its security group: `install.sh` writes
-`labrea.conf` only on the first install. To close the other ports on it, remove `-smb-listen`,
+`labrea.conf` only on the first install, and on an upgrade warns about the flags below. To close the
+other ports on it, remove `-smb-listen`,
 `-kerberos-listen`, `-ldap-listen`, `-gc-listen`, `-winrm-listen`, `-k8s-api-listen`, `-kubelet-listen`
 and the `vcenter-vami=`, `vmdir=` and `vmdir-ldaps=` entries of `-plugin-listen` from `LABREA_FLAGS`,
 run `sudo systemctl restart labrea`, then delete their rules (TCP 445, 88, 389, 3268, 5985, 6443,

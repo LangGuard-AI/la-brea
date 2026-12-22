@@ -15,6 +15,7 @@ services:
       # - -dns-listen=:53            # with -dns-dc-addr=<public IP> and the 53 port lines below: the AD zone (aws.md, DNS)
       - -rdp-listen=:3389
       # - -plugin-listen=rules=:3000,vite=:5173 # a node API and a Vite dev server left on their dev ports; and the 3000 and 5173 port lines below
+      # - -enable-plugins=vcenter-vmdir         # with vcenter=:443 added to -plugin-listen and the 443 port line below: vCenter's web client
       - -telemetry-spool=/var/lib/labrea/spool # used only with -export-url / -webhook-url
       - -crash-dir=/var/lib/labrea/crashes
       # - -ssh-listen=:22                       # and the 22 port line below
@@ -44,6 +45,7 @@ services:
       - "${LABREA_PUBLIC_IP:-0.0.0.0}:3389:3389"
       # - "${LABREA_PUBLIC_IP:-0.0.0.0}:3000:3000"  # with -plugin-listen
       # - "${LABREA_PUBLIC_IP:-0.0.0.0}:5173:5173"
+      # - "${LABREA_PUBLIC_IP:-0.0.0.0}:443:443"    # with vcenter=:443
       # - "${LABREA_PUBLIC_IP:-0.0.0.0}:22:22"      # with -ssh-listen
       # - "${LABREA_PUBLIC_IP:-0.0.0.0}:53:53/udp"  # with -dns-listen
       # - "${LABREA_PUBLIC_IP:-0.0.0.0}:53:53/tcp"
