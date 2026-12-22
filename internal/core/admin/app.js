@@ -144,6 +144,20 @@ function slowedText(a, engaged) {
   return dur(s) + ", " + (s > 0 && pct < 1 ? "under 1%" : Math.round(pct) + "%") + " of its engaged time" + (s > engaged ? " (waits on parallel requests add up)" : "");
 }
 const isIP = (ip) => typeof ip === "string" && /^[0-9a-f.:]+$/i.test(ip);
+// isPublic says whether an address is worth asking an outside service about: not private, loopback,
+// link-local, shared (CGNAT), documentation, benchmarking, multicast or reserved.
+function isPublic(ip) {
+  const v4 = /^(?:::ffff:)?(\d+)\.(\d+)\.(\d+)\.\d+$/i.exec(ip);
+  if (v4) {
+    const [a, b, c] = v4.slice(1).map(Number);
+    return !(a === 0 || a === 10 || a === 127 || a >= 224 || (a === 100 && b >= 64 && b < 128) || (a === 169 && b === 254) ||
+      (a === 172 && b >= 16 && b < 32) || (a === 192 && b === 168) || (a === 192 && b === 0 && (c === 0 || c === 2)) ||
+      (a === 198 && (b === 18 || b === 19 || (b === 51 && c === 100))) || (a === 203 && b === 0 && c === 113));
+  }
+  const g = ip.split(":").map((x) => parseInt(x || "0", 16));
+  return (g[0] & 0xe000) === 0x2000 && !(g[0] === 0x2001 && g[1] === 0xdb8); // global unicast, not documentation
+}
+const NOT_PUBLIC = "A private or reserved address: there is nothing to look up.";
 
 // ---- lookups, cached per address for this page's life ----
 const cache = new Map(); // kind + " " + ip -> {state: "loading" | "ok" | "error", data, error}
@@ -172,7 +186,9 @@ function redraw() {
   if (redrawSoon) return;
   redrawSoon = setTimeout(() => { redrawSoon = 0; if (state.s) render(state.s); }, 200);
 }
-class LookupError extends Error {}
+class LookupError extends Error {
+  constructor(message, status) { super(message); this.status = status; }
+}
 async function getJSON(url, headers) {
   let r;
   try {
@@ -181,7 +197,7 @@ async function getJSON(url, headers) {
     throw new LookupError(e.name === "TimeoutError" ? "The service did not answer in time; reopen the tab after a reload to try again." :
       "The browser could not reach the service, or it refused a request from a web page.");
   }
-  if (r.status === 401 || r.status === 403) throw new LookupError("The service refused the request: check the key under Lookup keys.");
+  if (r.status === 401 || r.status === 403) throw new LookupError("The service refused the request: check the key under Lookup keys.", r.status);
   if (r.status === 429) throw new LookupError("The service's rate limit was reached; try again later.");
   if (r.status === 404) return null;
   if (!r.ok) throw new LookupError("The service answered " + r.status + ".");
@@ -248,6 +264,26 @@ const isc = (ip) => {
   const url = "https://isc.sans.edu/api/ip/" + encodeURIComponent(ip) + "?json";
   return getJSON(url).catch(() => new Promise((r) => setTimeout(r, 2000)).then(() => getJSON(url)));
 };
+
+// ipinfo asks IPinfo about an address. With a token it tries the lookup API first, which paid plans
+// answer with privacy flags (Core: anonymous or not; Plus: VPN, proxy, Tor or relay and the service's
+// name; Max: residential proxies too), then the Lite API any token gets (AS and country). Without a
+// token it asks the legacy API, which answers a limited number of requests without one. The token
+// goes in a header, never in the URL.
+function ipinfo(ip) {
+  const key = localStorage.getItem("labrea.key.ipinfo");
+  const x = encodeURIComponent(ip);
+  if (!key) return getJSON("https://ipinfo.io/" + x + "/json");
+  const h = { authorization: "Bearer " + key };
+  return getJSON("https://api.ipinfo.io/lookup/" + x, h)
+    .catch((e) => { if (e.status === 401 || e.status === 403) return null; throw e; }) // a plan without the lookup API
+    .then((j) => j || getJSON("https://api.ipinfo.io/lite/" + x, h));
+}
+// linkOnly is the tab of a service that turns away requests from other web pages (it sends no CORS
+// header for this page): a link to its own page for the address, and why there is nothing more.
+const linkOnly = (name, url) => (a, ip) => isPublic(ip)
+  ? [el("p", name + " does not answer lookups from other web pages, so this tab only links to its page for the address.", "muted"), link(url + encodeURIComponent(ip), "Open in " + name)]
+  : el("p", NOT_PUBLIC, "muted");
 
 // ---- whitelist ----
 async function setWhitelisted(entry, on) {
@@ -352,6 +388,38 @@ const TABS = {
       ["Remarks", cut(((j.remarks || [])[0] || {}).description?.join(" ") || "", 400)],
     ]), el("p", "From the registry over RDAP (rdap.org).", "muted")];
   }),
+  ipinfo: (a, ip) => {
+    if (!isPublic(ip)) return el("p", NOT_PUBLIC, "muted");
+    return [show(lookup("ipinfo", ip, ipinfo), (j) => {
+      if (!j || typeof j !== "object") return el("p", "IPinfo has no data on this address.", "muted");
+      const an = (j.anonymous && typeof j.anonymous === "object") ? j.anonymous : {}, as = j.as || {}, geo = j.geo || {};
+      const kinds = [["is_res_proxy", "Residential proxy"], ["is_vpn", "VPN"], ["is_tor", "Tor"], ["is_proxy", "Proxy"], ["is_relay", "Relay"]]
+        .filter(([f]) => an[f]).map(([, t]) => t);
+      if (j.is_anonymous && !kinds.length) kinds.push("Anonymizer"); // Core says only that it is one
+      const svc = an.name ? cut(String(an.name), 80) : "";
+      const top = el("p");
+      kinds.forEach((t, i) => top.append(el("span", t + (i === 0 && svc ? ": " + svc : ""), "chip anon")));
+      if (j.is_hosting) top.append(el("span", "Hosting", "chip"));
+      const asText = (n, name, dom) => (n ? n + " " + (name || "") + (dom ? " (" + dom + ")" : "") : "");
+      const flags = "is_anonymous" in j; // only paid plans answer with them
+      const res = "is_res_proxy" in an; // only Max checks residential proxies
+      return [top.childNodes.length ? top : null, kv([
+        ["Privacy", flags ? kinds.join(", ") || (res ? "Not known as a VPN, proxy, Tor, relay or residential proxy" : "Not known as a VPN, proxy, Tor or relay (residential proxies not checked)") : ""],
+        ["Service", svc],
+        ["Seen as a proxy", an.last_seen ? an.last_seen + ", on " + (an.percent_days_seen ?? "?") + "% of the last 7 days" : ""],
+        ["Hosting", "is_hosting" in j ? (j.is_hosting ? "Yes" : "No") : ""],
+        ["Host name", j.hostname],
+        ["AS", asText(as.asn, as.name, as.domain) || asText(j.asn, j.as_name, j.as_domain) || j.org],
+        ["AS type", as.type],
+        ["Country", geo.country ? geo.country + " (" + geo.country_code + ")" : j.country_code ? j.country + " (" + j.country_code + ")" : j.country],
+        ["City", [geo.city || j.city, geo.region || j.region].filter(Boolean).join(", ")],
+        ["Anycast", j.is_anycast || j.anycast ? "Yes" : ""],
+        ["Mobile", j.is_mobile ? "Yes" : ""],
+      ]), flags ? (res ? null : el("p", "Residential proxy detection needs an IPinfo Max token" + (j.anonymous ? "." : "; the kind and service name need Plus."), "muted"))
+        : el("p", (localStorage.getItem("labrea.key.ipinfo") ? "" : "No IPinfo token under Lookup keys, so this is IPinfo's limited answer. ") +
+        "VPN, proxy, Tor, relay, hosting and residential proxy flags need a token from a paid IPinfo plan.", "muted")];
+    }), link("https://ipinfo.io/" + encodeURIComponent(ip), "Open in IPinfo")].flat(); // the link even when the lookup fails
+  },
   shodan: (a, ip) => show(lookup("shodan", ip, (x) => getJSON("https://internetdb.shodan.io/" + encodeURIComponent(x))), (j) => [
     j ? kv([["Open ports", (j.ports || []).join(", ") || "None seen"], ["Host names", j.hostnames], ["Tags", j.tags], ["Vulnerabilities", (j.vulns || []).slice(0, 40)], ["Software (CPE)", (j.cpes || []).slice(0, 20)]])
       : el("p", "Shodan has no data on this address.", "muted"),
@@ -413,6 +481,8 @@ const TABS = {
       ]), gui];
     });
   },
+  greynoise: linkOnly("GreyNoise", "https://viz.greynoise.io/ip/"), // its API answers only its own pages' origins
+  abuseipdb: linkOnly("AbuseIPDB", "https://www.abuseipdb.com/check/"), // its API sends no CORS header at all
 };
 // show renders a lookup: its result through fn once it is in.
 function show(c, fn) {
@@ -442,8 +512,8 @@ function renderDetail(advs) {
   // grows on every poll while a hold is open, so the Overview's figure is updated in place rather
   // than by a redraw.
   const own = state.tab === "overview" ? { ...a, held_ms: null } : state.tab === "path" ? [a.id, a.at, a.last && a.last.world, a.depth, rootName()] : a.id;
-  const sig = JSON.stringify([state.tab, state.ip, own, ["rdns", "rdap", "shodan", "otx", "vt", "isc"].map((k) => (cache.get(k + " " + state.ip) || {}).state),
-    !!localStorage.getItem("labrea.key.vt"), MAP.v, state.tab === "path" && [state.path, pathWorld(a), state.s.worlds]]);
+  const sig = JSON.stringify([state.tab, state.ip, own, ["rdns", "rdap", "ipinfo", "shodan", "otx", "vt", "isc"].map((k) => (cache.get(k + " " + state.ip) || {}).state),
+    ["vt", "ipinfo"].map((k) => !!localStorage.getItem("labrea.key." + k)), MAP.v, state.tab === "path" && [state.path, pathWorld(a), state.s.worlds]]);
   if (sig === renderDetail.sig) {
     const ho = $("panel").querySelector(".held-open");
     if (ho && a.held_ms != null && ho.textContent !== heldText(a)) ho.textContent = heldText(a);
@@ -625,7 +695,7 @@ $("wl-form").onsubmit = async (e) => {
     $("wl-entry").value = "";
   } catch (err) { $("wl-err").textContent = " " + err.message; }
 };
-for (const [id, k] of [["k-otx", "otx"], ["k-vt", "vt"]]) {
+for (const [id, k] of [["k-ipinfo", "ipinfo"], ["k-otx", "otx"], ["k-vt", "vt"]]) {
   $(id).value = localStorage.getItem("labrea.key." + k) || "";
   $(id).onchange = () => {
     const v = $(id).value.trim();

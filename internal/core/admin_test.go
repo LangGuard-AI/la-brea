@@ -107,8 +107,16 @@ func TestAdminStatusPage(t *testing.T) {
 		x.Last.Cmd != "cat /etc/shadow" || x.Last.CmdVia != "ssh_cmd" || x.Last.CmdOn != "hmp-db01" || x.Last.Where != "web site" || x.Last.World != "w1" {
 		t.Fatalf("adversary %+v %+v", x, x.Last)
 	}
-	if csp := do("GET", "/", "", nil).Header().Get("Content-Security-Policy"); !strings.Contains(csp, "connect-src 'self' https://cloudflare-dns.com https://rdap.org") {
+	page := do("GET", "/", "", nil)
+	if csp := page.Header().Get("Content-Security-Policy"); !strings.Contains(csp, "connect-src 'self' https://cloudflare-dns.com https://rdap.org") ||
+		!strings.Contains(csp, " https://ipinfo.io https://api.ipinfo.io;") ||
+		strings.Contains(csp, "greynoise") || strings.Contains(csp, "abuseipdb") { // they turn browsers away: their tabs only link
 		t.Fatalf("CSP %s", csp)
+	}
+	for _, tab := range []string{"whois", "ipinfo", "shodan", "isc", "otx", "vt", "greynoise", "abuseipdb"} {
+		if !strings.Contains(page.Body.String(), `data-tab="`+tab+`"`) {
+			t.Fatalf("no %s tab", tab)
+		}
 	}
 
 	// Where it is now, what it did last, what it cost it; the path only on request.
