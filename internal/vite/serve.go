@@ -75,6 +75,7 @@ type run struct {
 	added []string
 	sink  bool   // a payload reached an evaluating sink
 	exit  string // the payload ended the process: evaluator.exit
+	out   bool   // a file outside the root was loaded for a transform
 }
 
 // watched are the files whose change restarts the dev server: the config and the mode's .env files.
@@ -92,13 +93,22 @@ func (c *run) watchedFiles() []string {
 	return out
 }
 
+// maxAllowBytes bounds the allow list: an /@fs/ import adds any path, and the list goes to the
+// sandbox with every request.
+const maxAllowBytes = 256 << 10
+
 func (c *run) allow(p string) {
+	if len(p) >= 4096 { // PATH_MAX: Node cannot open it anyway
+		return
+	}
+	n := len(p)
 	for _, a := range c.st.Allow {
 		if a == p {
 			return
 		}
+		n += len(a)
 	}
-	if len(c.st.Allow) < 4096 {
+	if len(c.st.Allow) < 4096 && n <= maxAllowBytes {
 		c.st.Allow = append(c.st.Allow, p)
 		c.added = append(c.added, p)
 	}
@@ -136,7 +146,7 @@ func Serve(h Host, r Request) Response {
 	res.State, res.Calls, res.Allowed = st, c.calls, c.added
 	if res.Class == "" {
 		res.Class = "probe"
-		if c.sink || len(c.added) > 0 {
+		if c.sink || len(c.added) > 0 || c.out {
 			res.Class = "exploit"
 		}
 		for _, k := range c.calls {
@@ -378,6 +388,9 @@ func (c *run) transformMW(raw string) (Response, bool) {
 // none, else the comment to append.
 func (c *run) transformRequest(u, raw string) (code, mapping string, res Response, ok bool) {
 	if cached, hit := c.st.Cache[u]; hit {
+		if id, virtual := c.resolveID(u); !virtual {
+			c.out = c.outside(id)
+		}
 		i := strings.LastIndexByte(cached, 0)
 		return cached[:i], cached[i+1:], Response{}, true
 	}
@@ -426,6 +439,7 @@ func (c *run) transformRequest(u, raw string) (code, mapping string, res Respons
 		if err != nil || data == "" {
 			return "", "", Response{}, false
 		}
+		c.out = c.outside(file)
 		src = toValid(data)
 		if code, mapping, done, verr := c.loadAs(src, id); done {
 			if verr != nil {
@@ -462,6 +476,12 @@ func (c *run) transformRequest(u, raw string) (code, mapping string, res Respons
 	}
 	c.cache(u, code, mapping)
 	return code, mapping, Response{}, true
+}
+
+// outside is a module id for a file outside the root: reading one is an exploit, as sirvSend counts it.
+func (c *run) outside(id string) bool {
+	f := cleanURL(id)
+	return strings.HasPrefix(f, "/") && !strings.HasPrefix(f, c.root+"/")
 }
 
 func (c *run) cache(u, code, mapping string) {

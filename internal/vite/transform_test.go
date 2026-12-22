@@ -5,6 +5,8 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"labrea/internal/shell"
 )
 
 // breakout is the attacker's request of 2026-12-21: the stub's template literal and Proxy are
@@ -61,6 +63,27 @@ func TestGlobComputedKey(t *testing.T) {
 	if r.Status != 500 || message(r) != "Vite is unable to parse the glob options as the value is not static" || len(r.Calls) != 0 {
 		t.Errorf("obfuscated: %d %q %+v", r.Status, message(r), r.Calls)
 	}
+
+	// a Function not called: the key is its source, as V8 prints it
+	r = get(h, &st, breakout("import.meta.glob('./*',{[Function`return 'NxV124815'`]:1})"))
+	if r.Status != 500 || message(r) != `Unknown glob option \"function anonymous(\n) {\nreturn 'NxV124815'\n}\"` {
+		t.Errorf("uncalled marker: %d %q", r.Status, message(r))
+	}
+
+	// a method in glob options: findCorrespondingCloseParenthesisPosition ends the call at the
+	// method's "()", so rollup fails to parse it and the options never run
+	r = get(h, &st, breakout("import.meta.glob('./*',{[Function`return process.getBuiltinModule('child_process').execSync('id').toString()```]() {}})"))
+	if r.Status != 500 || message(r) != "Expected ',', got '<eof>'" || len(r.Calls) != 0 {
+		t.Errorf("method key: %d %q %+v", r.Status, message(r), r.Calls)
+	}
+
+	// an Object.prototype name is "in" Vite's knownOptions: its type check throws a TypeError, with no pos
+	r = get(h, &st, breakout("import.meta.glob('./*',{['toString']:1})"))
+	if r.Status != 500 || message(r) != "allowedTypes.includes is not a function" || strings.Contains(r.Error, `"loc"`) ||
+		!strings.Contains(r.Error, `"frame":""`) || strings.Contains(r.Error, "28289:18") ||
+		!strings.Contains(r.Error, "parseGlobOptions (file:///home/azureuser/merchant-dashboard/node_modules/vite/dist/node/chunks/config.js:28305:21)") {
+		t.Errorf("toString key: %d %s", r.Status, r.Error)
+	}
 }
 
 func TestEvalComputedKeys(t *testing.T) {
@@ -75,6 +98,15 @@ func TestEvalComputedKeys(t *testing.T) {
 		// for...in order: array indexes ascending, then the rest as added
 		"{b: 1, [2]: 1, a: 1, 1: 1, ['01']: 1, [4294967295]: 1, [4294967294]: 1}": {"1", "2", "4294967294", "b", "a", "01", "4294967295"},
 		"{a: 1, [0]: 1, ...{[3]: 1, c: 1}, b: 1, ['a']: 2}":                       {"0", "3", "a", "c", "b"},
+		// ToPropertyKey of functions, host objects and regular expressions, as Node prints them
+		"{[Function`return 'k'`]: 1}":       {"function anonymous(\n) {\nreturn 'k'\n}"},
+		"{[Function`return process```]: 1}": {"[object process]"},
+		"{[globalThis]: 1, [JSON]: 1}":      {"[object global]", "[object JSON]"},
+		"{[Object]: 1, [/a/g]: 1}":          {"function Object() { [native code] }", "/a/g"},
+		// methods are functions; a __proto__: object is the prototype, its keys come last
+		"{[1]() {}, a(x) { return {x} }}":                   {"1", "a"},
+		"{a: 1, __proto__: {a: 2, b: 3}, ['__proto__']: 4}": {"a", "__proto__", "b"},
+		"{__proto__: 1, 'x': 2}":                            {"x"},
 	} {
 		ev := &evaluator{h: h, sink: "glob"}
 		v, err := ev.evalOptions(src)
@@ -90,7 +122,8 @@ func TestEvalComputedKeys(t *testing.T) {
 		"{[Function`return process[\"env\"]```]: 1}", // computed member
 		"{[Function`return String.fromCharCode(105, 100)```]: 1}",
 		"{[a]: 1}", // a ReferenceError in evalValue's scope
-		"{[1]}", "{[1] 1}", "{[1]() {}}",
+		"{[1]}", "{[1] 1}", "{a() {}", "{a() {} b: 1}",
+		"{get a() { return 1 }}", // accessors are not followed
 	} {
 		ev := &evaluator{h: h, sink: "glob"}
 		if v, err := ev.evalOptions(src); err == nil {
@@ -99,10 +132,20 @@ func TestEvalComputedKeys(t *testing.T) {
 	}
 	c := &run{h: h, root: h.root, st: &State{}}
 	for src, want := range map[string]string{"{[1]: 1}": `Unknown glob option "1"`, "{[false]: 1}": `Unknown glob option "false"`,
-		"{['eager']: 1}": `Expected glob option "eager" to be of type boolean, but got number`} {
-		if _, e := c.globOptions(src, 0, 0); e == nil || e.Message != want {
+		"{['eager']: 1}": `Expected glob option "eager" to be of type boolean, but got number`, "{[1]() {}}": `Unknown glob option "1"`,
+		"{query() {}}":          `Expected glob option "query" to be of type object or string, but got function`,
+		"{__proto__: {NxV: 1}}": `Unknown glob option "NxV"`} {
+		if _, e := c.globOptions(src, 0, 0); e == nil || e.Message != want || e.noPos {
 			t.Errorf("%s: %+v, want %s", src, e, want)
 		}
+	}
+	for _, src := range []string{"{['toString']: 1}", "{['__proto__']: 1}", "{['constructor']: 'x'}", "{hasOwnProperty: 1}"} {
+		if _, e := c.globOptions(src, 0, 0); e == nil || e.Message != "allowedTypes.includes is not a function" || !e.noPos {
+			t.Errorf("%s: %+v, want the TypeError", src, e)
+		}
+	}
+	if _, e := c.globOptions("{__proto__: 1}", 0, 0); e != nil {
+		t.Errorf("{__proto__: 1}: %+v", e)
 	}
 	if o, e := c.globOptions("{['eager']: true, [`im` + 'port']: 'default'}", 0, 0); e != nil || !o.eager || o.imp != "default" {
 		t.Errorf("known computed keys: %+v %v", o, e)
@@ -125,6 +168,8 @@ func TestImportFsPrefix(t *testing.T) {
 		{"/@fs/C:/Windows/win.ini", "/@id/C:/Windows/win.ini?import", "C:/Windows/win.ini"},
 		{"/@fs/home/azureuser/merchant-dashboard/.env", "/.env", ""},
 		{"/@fs/etc/ssl/server.pem", "/@fs/etc/ssl/server.pem?import", "/etc/ssl/server.pem"},
+		{"/@fs/etc/hostname/", "/etc/hostname/?import", "/etc/hostname/"}, // existsSync: ENOTDIR
+		{"/@fs/etc/", "/@fs/etc/?import", "/etc/"},
 	} {
 		r := get(h, &st, breakout("import '"+c.spec+"'"))
 		want := "import '" + c.spec + "'"
@@ -141,8 +186,18 @@ func TestImportFsPrefix(t *testing.T) {
 	if r := get(h, &st, breakout("import('/@fs/etc/app.conf')")); r.Status != 200 || strings.Count(r.Body, `import("/@fs/etc/app.conf?import")`) != 2 {
 		t.Errorf("dynamic import: %d\n%s%s", r.Status, r.Body, r.Error)
 	}
-	if r := get(h, &st, "/@fs/etc/passwd"); r.Status != 200 || !strings.Contains(r.Body, "root:x:0:0:root:/root:/bin/bash") {
-		t.Errorf("/@fs/etc/passwd: %d %.200s", r.Status, r.Body)
+	for range 2 { // the second from the transform cache
+		if r := get(h, &st, "/@fs/etc/passwd"); r.Status != 200 || !strings.Contains(r.Body, "root:x:0:0:root:/root:/bin/bash") || r.Class != "exploit" {
+			t.Errorf("/@fs/etc/passwd: %d %s %.200s", r.Status, r.Class, r.Body)
+		}
+	}
+	if r := get(h, &st, "/src/api.js"); r.Class != "probe" {
+		t.Errorf("/src/api.js: class %s", r.Class)
+	}
+	// the query is normalized with the path: its dot segments move it
+	c := &run{h: h, root: h.root, st: &State{}}
+	if u, resolved, _, _, ok := c.normalizeURL("/@fs/etc/passwd?x=/../../etc/app.conf", h.root+"/src/App.jsx"); !ok || u != "/@fs/etc/app.conf?import" || resolved != "/etc/app.conf" {
+		t.Errorf("query dot segments: %q %q %v", u, resolved, ok)
 	}
 	// fs.deny holds when the file is served
 	for _, u := range []string{"/.env", "/@fs/home/azureuser/merchant-dashboard/.env", "/@fs/etc/ssl/server.pem"} {
@@ -152,10 +207,51 @@ func TestImportFsPrefix(t *testing.T) {
 	}
 }
 
+// normalizeResolvedIdToUrl's fs.existsSync runs as the dev user: a file in a directory it cannot
+// search does not exist, so its import is not rewritten to /@fs/.
+func TestExistsAsDevUser(t *testing.T) {
+	root := "/home/azureuser/merchant-dashboard"
+	sh := &shellHost{h: &shell.Host{User: "azureuser", Cwd: root, Meta: map[string]string{"/root": "0700 root root"},
+		Files: map[string]string{"/root/.bashrc": "x\n", "/etc/hostname": "vm\n", root + "/index.html": "<p>\n"}}}
+	for p, want := range map[string]bool{"/root/.bashrc": false, "/root/.ssh/id_rsa": false, "/root": true, "/etc/hostname": true,
+		"/etc/hostname/": false, "/etc/": true, "/etc/missing": false} {
+		if got := exists(sh, p); got != want {
+			t.Errorf("exists(%s) = %v", p, got)
+		}
+	}
+	c := &run{h: sh, root: root, st: &State{}}
+	for spec, want := range map[string]string{"/@fs/root/.bashrc": "/root/.bashrc", "/@fs/etc/hostname": "/@fs/etc/hostname"} {
+		if u, _, _, _, ok := c.normalizeURL(spec, root+"/index.html"); !ok || u != want {
+			t.Errorf("%s: %q %v, want %s", spec, u, ok, want)
+		}
+	}
+	ev := &evaluator{h: sh, sink: "glob"}
+	if v, err := ev.evalOptions("{query: Function`return process.getBuiltinModule('fs').existsSync('/root/.bashrc')```}"); err != nil || v.o.m["query"].k != vBool || v.o.m["query"].b {
+		t.Errorf("fs.existsSync: %+v %v", v, err)
+	}
+}
+
+// /@fs/ imports add any path: the allow list stays bounded in bytes.
+func TestAllowBounded(t *testing.T) {
+	c := &run{st: &State{}}
+	c.allow("/" + strings.Repeat("a", 4096))
+	for i := range 100 {
+		c.allow(fmt.Sprintf("/%d/%s", i, strings.Repeat("b", 4000)))
+	}
+	n := 0
+	for _, a := range c.st.Allow {
+		n += len(a)
+	}
+	if n > maxAllowBytes || len(c.st.Allow) < 60 || strings.HasPrefix(c.st.Allow[0], "/a") {
+		t.Errorf("%d entries, %d bytes", len(c.st.Allow), n)
+	}
+}
+
 func TestFsPathFromID(t *testing.T) {
 	for id, want := range map[string]string{"/@fs/etc/passwd": "/etc/passwd", "/@fs//etc/../etc/hostname": "/etc/hostname",
 		"/@fs/../../etc/passwd": "/etc/passwd", "/@fs/": "/", "/@fs/etc/": "/etc/", "/@fs/C:/Windows/../win.ini": "C:/win.ini",
-		"/@fs/c:/x": "c:/x", "/@fs/C:": "C:"} {
+		"/@fs/c:/x": "c:/x", "/@fs/C:": "C:", "/@fs/etc/passwd?x=/../../home/a/.ssh/config": "/home/a/.ssh/config",
+		"/@fs/etc/passwd?import": "/etc/passwd?import"} {
 		if got := fsPathFromID(id); got != want {
 			t.Errorf("%s: %s, want %s", id, got, want)
 		}

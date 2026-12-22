@@ -46,8 +46,20 @@ type value struct {
 }
 
 type object struct {
-	keys []string
-	m    map[string]value
+	keys  []string
+	m     map[string]value
+	proto *object // set by a __proto__: property
+	tag   string  // String(o) when it is not "[object Object]"
+}
+
+// get is o[k], up the prototype chain.
+func (o *object) get(k string) (value, bool) {
+	for ; o != nil; o = o.proto {
+		if v, ok := o.m[k]; ok {
+			return v, true
+		}
+	}
+	return undef, false
 }
 
 func newObj() *object { return &object{m: map[string]value{}} }
@@ -75,6 +87,7 @@ func arrayIndex(k string) (uint64, bool) {
 type fn struct {
 	name   string
 	body   []token // a Function's body
+	src    string  // and its text
 	native func(this value, args []value) (value, error)
 }
 
@@ -139,7 +152,17 @@ func (v value) toStr() string {
 	case vBuf:
 		return toValid(string(v.buf))
 	case vFn:
+		if v.f.native == nil { // V8 keeps a Function's source
+			return "function anonymous(\n) {\n" + v.f.src + "\n}"
+		}
 		return "function " + v.f.name + "() { [native code] }"
+	case vObj:
+		if v.o.m["\x00regex"].b {
+			return "/" + v.o.m["source"].s + "/" + v.o.m["flags"].s
+		}
+		if v.o.tag != "" {
+			return v.o.tag
+		}
 	}
 	return "[object Object]"
 }
@@ -577,15 +600,27 @@ func (p *parser) object() (value, error) {
 				if err != nil {
 					return undef, err
 				}
-				o.set(key, v)
+				if key == "__proto__" && (kt.kind == tIdent || kt.kind == tStr) { // sets the prototype, no own key
+					if v.k == vObj {
+						o.proto = v.o
+					}
+				} else {
+					o.set(key, v)
+				}
 			} else if kt.kind == tIdent && (p.is(",") || p.is("}")) {
 				v, err := p.ev.ident(key)
 				if err != nil {
 					return undef, err
 				}
 				o.set(key, v)
+			} else if p.is("(") {
+				// a method: a function, its body runs only when it is called
+				if !p.skip("(", ")") || !p.skip("{", "}") {
+					return undef, throwf("SyntaxError")
+				}
+				o.set(key, native(key, func(value, []value) (value, error) { return undef, unsupported("method call") }))
 			} else {
-				return undef, unsupported("method")
+				return undef, unsupported("method") // get, set, async, *
 			}
 		}
 		if len(o.keys) > 64 {
@@ -596,6 +631,24 @@ func (p *parser) object() (value, error) {
 		}
 	}
 	return objv(o), nil
+}
+
+// skip passes a balanced open ... close group: false when it does not close.
+func (p *parser) skip(open, close string) bool {
+	if !p.eat(open) {
+		return false
+	}
+	for depth := 1; depth > 0; p.i++ {
+		switch t := p.peek(); {
+		case t.kind == tEOF:
+			return false
+		case t.kind == tPunct && t.text == open:
+			depth++
+		case t.kind == tPunct && t.text == close:
+			depth--
+		}
+	}
+	return true
 }
 
 func must(f float64, _ error) float64 { return f }
@@ -636,6 +689,7 @@ func (ev *evaluator) ident(n string) (value, error) {
 		return native("Function", func(_ value, args []value) (value, error) { return ev.makeFn(args) }), nil
 	case "Object":
 		o := newObj()
+		o.tag = "function Object() { [native code] }"
 		o.set("fromEntries", native("fromEntries", func(_ value, args []value) (value, error) {
 			if len(args) == 0 || args[0].k != vArr {
 				return undef, throwf("TypeError: undefined is not iterable")
@@ -661,6 +715,7 @@ func (ev *evaluator) ident(n string) (value, error) {
 		return objv(o), nil
 	case "JSON":
 		o := newObj()
+		o.tag = "[object JSON]"
 		o.set("stringify", native("stringify", func(_ value, args []value) (value, error) {
 			if len(args) == 0 {
 				return undef, nil
@@ -701,6 +756,7 @@ func jsonValue(v value) string {
 
 func (ev *evaluator) globalThis() value {
 	o := newObj()
+	o.tag = "[object global]"
 	o.set("process", ev.process())
 	return objv(o)
 }
@@ -723,7 +779,7 @@ func (ev *evaluator) makeFn(args []value) (value, error) {
 			return undef, throwf("SyntaxError: Invalid or unexpected token")
 		}
 	}
-	return value{k: vFn, f: &fn{name: "anonymous", body: toks}}, nil
+	return value{k: vFn, f: &fn{name: "anonymous", body: toks, src: body.s}}, nil
 }
 
 func (ev *evaluator) call(f, this value, args []value) (value, error) {
@@ -807,7 +863,7 @@ func (ev *evaluator) member(v value, name string) (value, error) {
 		}
 		return undef, nil
 	case vObj:
-		if e, ok := v.o.m[name]; ok {
+		if e, ok := v.o.get(name); ok {
 			return e, nil
 		}
 		if name == "toString" {
@@ -1007,6 +1063,7 @@ func (ev *evaluator) bufMember(b []byte, name string) value {
 // process is the dev server's process object, as far as payloads read it.
 func (ev *evaluator) process() value {
 	o := newObj()
+	o.tag = "[object process]"
 	o.set("version", str(ev.h.NodeVersion()))
 	o.set("platform", str("linux"))
 	o.set("arch", str("x64"))
@@ -1307,8 +1364,7 @@ func (ev *evaluator) fs() value {
 		if len(args) == 0 || args[0].k != vStr {
 			return boolean(false), nil
 		}
-		_, ok := ev.h.Stat(abs(args[0].s))
-		return boolean(ok), nil
+		return boolean(exists(ev.h, abs(args[0].s))), nil
 	}))
 	write := func(api string, appendTo bool) func(value, []value) (value, error) {
 		return func(_ value, args []value) (value, error) {

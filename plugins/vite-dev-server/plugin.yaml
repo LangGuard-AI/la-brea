@@ -5,12 +5,13 @@
 # fs allow list and import.meta.glob options run as code in the dev server: commands run as the
 # developer in the project folder.
 #
-# The emulation evaluates nothing: it reads the options expression (computed keys too), takes
-# child_process and fs calls with literal arguments, and runs commands in the shell emulator on this
-# host (the parser sandbox). An import of /@fs/<path> resolves with no existence check and widens the
-# allow list, as an import of an absolute path does. An obfuscated payload gets the "not static"
-# error, the Worker sink is blind, and a reverse shell fails as the persona's egress says. Older Vite CVEs (2025-30208, -31125, -31486, -32395, -46565,
-# -58751, -62522) are answered as 7.3.7 answers them.
+# The emulation evaluates nothing: it reads the options expression (computed keys and methods too),
+# takes child_process and fs calls with literal arguments, and runs commands in the shell emulator on
+# this host (the parser sandbox). An import of /@fs/<path> resolves with no existence check and
+# widens the allow list, as an import of an absolute path does. An obfuscated payload gets the "not
+# static" error, the Worker sink is blind, and a reverse shell fails as the persona's egress says.
+# Older Vite CVEs (2025-30208, -31125, -31486, -32395, -46565, -58751, -62522) are answered as 7.3.7
+# answers them.
 #
 # Where the attacker meets it: the dev host's port 5173 through an ssh tunnel (bwpadmin on
 # bwp-db01, whose pg_hba.conf names this host), or on the tarpit's own address with -plugin-listen
