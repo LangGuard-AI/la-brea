@@ -174,7 +174,7 @@ func init() {
 		"getent": cmdGetent, "w": cmdW, "last": cmdLast, "nohup": cmdWrap, "setsid": cmdWrap, "nice": cmdWrap, "timeout": cmdWrap,
 		"stdbuf": cmdWrap, "pkill": cmdPkill, "killall": cmdPkill, "expr": cmdExpr, "mktemp": cmdMktemp, "tac": cmdTac, "yes": cmdYes,
 		"who": cmdWho, "users": cmdWho, "mount": cmdMount, "findmnt": cmdFindmnt,
-		"ld-linux-x86-64.so.2": cmdLdso, "pgrep": cmdPgrep,
+		"ld-linux-x86-64.so.2": cmdLdso, "pgrep": cmdPgrep, "node": cmdNode, "nodejs": cmdNode,
 	}
 }
 
@@ -1195,6 +1195,9 @@ func (c *call) walk(root string, fn func(p string, k kind) bool, denied func(p s
 	visit(root, 0)
 }
 
+// cmdFind is GNU find over the host's files. Its expression joins tests and actions with ( ),
+// ! or -not, -a or -and (or nothing) and -o or -or; -print is implied when it has no action other
+// than -prune. A test, action or option it does not know goes to the model.
 func cmdFind(c *call) int {
 	var roots []string
 	a := c.args[1:]
@@ -1204,110 +1207,18 @@ func cmdFind(c *call) int {
 	if len(roots) == 0 {
 		roots = []string{"."}
 	}
-	type pred func(p, abs string, k kind, depth int) bool
-	var preds []pred
-	maxDepth, minDepth := 1<<30, 0
-	for len(a) > 0 {
-		op := a[0]
-		need := func() (string, bool) {
-			if len(a) < 2 {
-				return "", false
-			}
-			v := a[1]
-			a = a[2:]
-			return v, true
+	fp := &findParser{c: c, a: a, maxDepth: 1 << 30}
+	expr := &findExpr{op: 't', test: func(*findEntry) bool { return true }}
+	if len(a) > 0 {
+		if expr = fp.or(); expr == nil || len(fp.a) > 0 {
+			return uncov
 		}
-		switch op {
-		case "-name", "-iname":
-			v, ok := need()
-			if !ok {
-				return uncov
-			}
-			fold := op == "-iname"
-			preds = append(preds, func(p, _ string, _ kind, _ int) bool {
-				n := path.Base(p)
-				if fold {
-					m, _ := path.Match(strings.ToLower(v), strings.ToLower(n))
-					return m
-				}
-				m, _ := path.Match(v, n)
-				return m
-			})
-		case "-type":
-			v, ok := need()
-			if !ok || len(v) != 1 || !strings.Contains("fdl", v) {
-				return uncov
-			}
-			want := map[string]kind{"f": file, "d": dir, "l": link}[v]
-			preds = append(preds, func(_, _ string, k kind, _ int) bool { return k == want })
-		case "-maxdepth", "-mindepth":
-			v, ok := need()
-			n, err := strconv.Atoi(v)
-			if !ok || err != nil {
-				return uncov
-			}
-			if op == "-maxdepth" {
-				maxDepth = n
-			} else {
-				minDepth = n
-			}
-		case "-perm":
-			v, ok := need()
-			if !ok {
-				return uncov
-			}
-			var bits uint32
-			mode := "exact"
-			switch {
-			case v == "-u=s":
-				bits, mode = 0o4000, "all"
-			case v == "-g=s":
-				bits, mode = 0o2000, "all"
-			case v == "-o+w", v == "-o=w":
-				bits, mode = 0o002, "all"
-			default:
-				if v[0] == '-' || v[0] == '/' {
-					mode = map[byte]string{'-': "all", '/': "any"}[v[0]]
-					v = v[1:]
-				}
-				n, err := strconv.ParseUint(v, 8, 32)
-				if err != nil {
-					return uncov
-				}
-				bits = uint32(n)
-			}
-			preds = append(preds, func(_, abs string, k kind, _ int) bool {
-				m, _, _ := c.h.meta(abs, k)
-				switch mode {
-				case "all":
-					return m&bits == bits
-				case "any":
-					return m&bits != 0 || bits == 0
-				}
-				return m&0o7777 == bits
-			})
-		case "-user", "-group":
-			v, ok := need()
-			if !ok {
-				return uncov
-			}
-			isUser := op == "-user"
-			preds = append(preds, func(_, abs string, k kind, _ int) bool {
-				_, o, g := c.h.meta(abs, k)
-				if isUser {
-					return o == v
-				}
-				return g == v
-			})
-		case "-writable", "-readable", "-executable":
-			bit := map[string]uint32{"-writable": 2, "-readable": 4, "-executable": 1}[op]
-			preds = append(preds, func(_, abs string, k kind, _ int) bool { return c.h.can(abs, k, bit) })
-			a = a[1:]
-		case "-print":
-			a = a[1:]
-		default:
-			return uncov // -exec, -o, !, -newer, -size...: the model's
-		}
+	}
+	if !fp.acts {
+		expr = &findExpr{op: 'a', l: expr, r: &findExpr{op: 't', test: func(e *findEntry) bool {
+			c.out.WriteString(e.p + "\n")
+			return true
+		}}}
 	}
 	code := 0
 	for _, root := range roots {
@@ -1319,14 +1230,17 @@ func cmdFind(c *call) int {
 		base := strings.Count(strings.TrimSuffix(root, "/"), "/")
 		c.walk(root, func(p string, k kind) bool {
 			depth := strings.Count(p, "/") - base
-			if depth > maxDepth {
+			if p == root {
+				depth = 0
+			}
+			if depth > fp.maxDepth {
 				return false
 			}
-			abs := c.h.resolve(c.path(p), depth == 0)
-			if depth >= minDepth && !slices.ContainsFunc(preds, func(f pred) bool { return !f(p, abs, k, depth) }) {
-				c.out.WriteString(p + "\n")
+			e := &findEntry{p: p, abs: c.h.resolve(c.path(p), depth == 0), k: k, depth: depth}
+			if depth >= fp.minDepth {
+				expr.eval(e)
 			}
-			return depth < maxDepth
+			return depth < fp.maxDepth && !e.prune
 		}, func(p string) {
 			fmt.Fprintf(&c.err, "find: ‘%s’: Permission denied\n", p)
 			code = 1
@@ -1336,6 +1250,218 @@ func cmdFind(c *call) int {
 		}
 	}
 	return code
+}
+
+// findEntry is the file find's expression is evaluated on.
+type findEntry struct {
+	p, abs string // as find prints it, and resolved on the host
+	k      kind
+	depth  int
+	prune  bool // -prune ran: do not descend
+}
+
+// findExpr is a node of find's expression: 't' a test or action, '!' not, 'a' and, 'o' or.
+type findExpr struct {
+	op   byte
+	l, r *findExpr
+	test func(*findEntry) bool
+}
+
+func (x *findExpr) eval(e *findEntry) bool {
+	switch x.op {
+	case '!':
+		return !x.l.eval(e)
+	case 'a':
+		return x.l.eval(e) && x.r.eval(e)
+	case 'o':
+		return x.l.eval(e) || x.r.eval(e)
+	}
+	return x.test(e)
+}
+
+// findParser reads find's expression with GNU find's precedence: -o, then -a, then ! and ( ).
+// Its methods return nil for an expression it does not cover.
+type findParser struct {
+	c                  *call
+	a                  []string
+	acts               bool // an action other than -prune: no -print implied
+	maxDepth, minDepth int
+}
+
+func (fp *findParser) or() *findExpr {
+	l := fp.and()
+	for l != nil && len(fp.a) > 0 && (fp.a[0] == "-o" || fp.a[0] == "-or") {
+		fp.a = fp.a[1:]
+		r := fp.and()
+		if r == nil {
+			return nil
+		}
+		l = &findExpr{op: 'o', l: l, r: r}
+	}
+	return l
+}
+
+func (fp *findParser) and() *findExpr {
+	l := fp.unary()
+	for l != nil && len(fp.a) > 0 && fp.a[0] != "-o" && fp.a[0] != "-or" && fp.a[0] != ")" {
+		if fp.a[0] == "-a" || fp.a[0] == "-and" {
+			fp.a = fp.a[1:]
+		}
+		r := fp.unary()
+		if r == nil {
+			return nil
+		}
+		l = &findExpr{op: 'a', l: l, r: r}
+	}
+	return l
+}
+
+func (fp *findParser) unary() *findExpr {
+	if len(fp.a) == 0 {
+		return nil
+	}
+	switch fp.a[0] {
+	case "!", "-not":
+		fp.a = fp.a[1:]
+		if x := fp.unary(); x != nil {
+			return &findExpr{op: '!', l: x}
+		}
+		return nil
+	case "(":
+		fp.a = fp.a[1:]
+		x := fp.or()
+		if x == nil || len(fp.a) == 0 || fp.a[0] != ")" {
+			return nil
+		}
+		fp.a = fp.a[1:]
+		return x
+	}
+	return fp.primary()
+}
+
+func (fp *findParser) primary() *findExpr {
+	c := fp.c
+	op := fp.a[0]
+	fp.a = fp.a[1:]
+	arg := func() (string, bool) {
+		if len(fp.a) == 0 {
+			return "", false
+		}
+		v := fp.a[0]
+		fp.a = fp.a[1:]
+		return v, true
+	}
+	t := func(f func(*findEntry) bool) *findExpr { return &findExpr{op: 't', test: f} }
+	switch op {
+	case "-name", "-iname", "-path", "-ipath", "-wholename", "-iwholename":
+		v, ok := arg()
+		if !ok {
+			return nil
+		}
+		fold, whole := op[1] == 'i', op != "-name" && op != "-iname"
+		return t(func(e *findEntry) bool {
+			s := e.p
+			if !whole {
+				s = path.Base(s)
+			}
+			return findMatch(v, s, fold)
+		})
+	case "-type":
+		v, ok := arg()
+		if !ok || len(v) != 1 || !strings.Contains("fdl", v) {
+			return nil
+		}
+		want := map[string]kind{"f": file, "d": dir, "l": link}[v]
+		return t(func(e *findEntry) bool { return e.k == want })
+	case "-maxdepth", "-mindepth":
+		v, ok := arg()
+		n, err := strconv.Atoi(v)
+		if !ok || err != nil || n < 0 {
+			return nil
+		}
+		if op == "-maxdepth" {
+			fp.maxDepth = n
+		} else {
+			fp.minDepth = n
+		}
+		return t(func(*findEntry) bool { return true })
+	case "-perm":
+		v, ok := arg()
+		if !ok {
+			return nil
+		}
+		var bits uint32
+		mode := "exact"
+		switch {
+		case v == "-u=s":
+			bits, mode = 0o4000, "all"
+		case v == "-g=s":
+			bits, mode = 0o2000, "all"
+		case v == "-o+w", v == "-o=w":
+			bits, mode = 0o002, "all"
+		default:
+			if v[0] == '-' || v[0] == '/' {
+				mode = map[byte]string{'-': "all", '/': "any"}[v[0]]
+				v = v[1:]
+			}
+			n, err := strconv.ParseUint(v, 8, 32)
+			if err != nil {
+				return nil
+			}
+			bits = uint32(n)
+		}
+		return t(func(e *findEntry) bool {
+			m, _, _ := c.h.meta(e.abs, e.k)
+			switch mode {
+			case "all":
+				return m&bits == bits
+			case "any":
+				return m&bits != 0 || bits == 0
+			}
+			return m&0o7777 == bits
+		})
+	case "-user", "-group":
+		v, ok := arg()
+		if !ok {
+			return nil
+		}
+		isUser := op == "-user"
+		return t(func(e *findEntry) bool {
+			_, o, g := c.h.meta(e.abs, e.k)
+			if isUser {
+				return o == v
+			}
+			return g == v
+		})
+	case "-writable", "-readable", "-executable":
+		bit := map[string]uint32{"-writable": 2, "-readable": 4, "-executable": 1}[op]
+		return t(func(e *findEntry) bool { return c.h.can(e.abs, e.k, bit) })
+	case "-print", "-print0":
+		fp.acts = true
+		end := map[string]string{"-print": "\n", "-print0": "\x00"}[op]
+		return t(func(e *findEntry) bool {
+			c.out.WriteString(e.p + end)
+			return true
+		})
+	case "-prune":
+		return t(func(e *findEntry) bool {
+			e.prune = true
+			return true
+		})
+	case "-true", "-false":
+		v := op == "-true"
+		return t(func(*findEntry) bool { return v })
+	}
+	return nil // -exec, -newer, -size, -delete...: the model's
+}
+
+// findMatch is fnmatch without FNM_PATHNAME, as find's tests use it: * and ? match a / too.
+func findMatch(pat, s string, fold bool) bool {
+	if fold {
+		pat, s = strings.ToLower(pat), strings.ToLower(s)
+	}
+	m, _ := path.Match(strings.ReplaceAll(pat, "/", "\x00"), strings.ReplaceAll(s, "/", "\x00"))
+	return m
 }
 
 // cmdEnv runs a command (or prints the environment) with -i, -u NAME and NAME=VALUE applied for it alone.
