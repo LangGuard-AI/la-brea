@@ -25,6 +25,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -718,10 +719,19 @@ func (s *Server) vcenter(m *Module, a *Adversary, r *http.Request) *Response {
 		}
 		return resp(vcJSON(401, map[string]any{"error_type": "UNAUTHENTICATED", "messages": vcAuthRequired}))
 	}
+	// notFound is the proxy's empty 404, as it answers a path no service behind it has; a path that
+	// is none of vCenter's is a scanner's guess and fires no trigger
+	notFound := func() *Response {
+		res := resp(404, http.Header{"Content-Type": {"text/plain"}}, nil)
+		if !vcPath(p) {
+			res.trigger = ""
+		}
+		return res
+	}
 	session := p == "/rest/com/vmware/cis/session" || p == "/api/session"
 	switch {
 	case w.Mode != "client" && !session: // VAMI's own API is not emulated: its pages are the plug-in's static modules
-		return resp(404, http.Header{"Content-Type": {"text/plain"}}, nil)
+		return notFound()
 	case session:
 		switch r.Method {
 		case http.MethodPost:
@@ -761,6 +771,13 @@ func (s *Server) vcenter(m *Module, a *Adversary, r *http.Request) *Response {
 			return resp(vcJSON(200, map[string]any{"value": list}))
 		}
 		return resp(vcJSON(200, list))
+	case w.Mode == "client" && (vcUnder(p, "/mob") || vcUnder(p, "/folder")):
+		// the managed object browser and the datastore browser: vpxd's own Basic logon before any
+		// page. The logons that open the API open it; what is behind it is not emulated.
+		if user, pw, ok := r.BasicAuth(); ok && logon(strings.SplitN(p, "/", 3)[1], user, pw) != "" {
+			return resp(503, http.Header{"Content-Type": {"text/plain"}}, nil)
+		}
+		return resp(401, http.Header{"Content-Type": {"text/plain"}, "Www-Authenticate": {`Basic realm="VMware HTTP server"`}}, nil)
 	case p == "/ui" || p == "/ui/":
 		if who == "" {
 			return resp(302, http.Header{"Location": {"/ui/login"}}, nil)
@@ -768,13 +785,14 @@ func (s *Server) vcenter(m *Module, a *Adversary, r *http.Request) *Response {
 		outcome = "discover"
 		return resp(200, http.Header{"Content-Type": {"text/html;charset=utf-8"}}, w.client)
 	case p == "/ui/login":
-		x := strings.NewReplacer("${id}", "_"+randHex(16), "${instant}", time.Now().UTC().Format("2006-01-02T15:04:05.000Z"), "${fqdn}", v.fqdn, "${domain}", v.domain).Replace(string(w.saml))
+		host := vcHost(r, v.fqdn)
+		x := strings.NewReplacer("${id}", "_"+randHex(16), "${instant}", time.Now().UTC().Format("2006-01-02T15:04:05.000Z"), "${fqdn}", host, "${domain}", v.domain).Replace(string(w.saml))
 		var z bytes.Buffer
 		fw, _ := flate.NewWriter(&z, flate.DefaultCompression)
 		fw.Write([]byte(x))
 		fw.Close()
 		req := base64.StdEncoding.EncodeToString(z.Bytes())
-		return resp(302, http.Header{"Location": {"https://" + v.fqdn + "/websso/SAML2/SSO/" + v.domain + "?SAMLRequest=" + url.QueryEscape(req)}}, nil)
+		return resp(302, http.Header{"Location": {"https://" + host + "/websso/SAML2/SSO/" + v.domain + "?SAMLRequest=" + url.QueryEscape(req)}}, nil)
 	case strings.EqualFold(p, "/websso/SAML2/SSO/"+v.domain):
 		if r.Method != http.MethodPost {
 			return resp(200, http.Header{"Content-Type": {"text/html;charset=utf-8"}}, w.login)
@@ -785,8 +803,73 @@ func (s *Server) vcenter(m *Module, a *Adversary, r *http.Request) *Response {
 		}
 		return resp(401, http.Header{"Content-Type": {"text/html;charset=utf-8"}}, w.login)
 	}
-	return resp(404, http.Header{"Content-Type": {"text/plain"}}, nil)
+	return notFound()
 }
+
+// vcHost is the host the client reached the appliance at (its Host header), which the vSphere
+// Client's redirect to SSO and its AuthnRequest name, so a browser that came by address goes on by
+// address: an IP or a DNS name, with its port unless 443. Anything else is the appliance's FQDN.
+func vcHost(r *http.Request, fqdn string) string {
+	h, port := r.Host, ""
+	if hh, pp, err := net.SplitHostPort(h); err == nil {
+		h, port = hh, pp
+	} else if len(h) > 2 && h[0] == '[' && h[len(h)-1] == ']' {
+		h = h[1 : len(h)-1]
+	}
+	if port != "" {
+		n, err := strconv.Atoi(port)
+		if err != nil || strings.Trim(port, "0123456789") != "" || n < 1 || n > 65535 {
+			return fqdn
+		}
+		port = ""
+		if n != 443 {
+			port = ":" + strconv.Itoa(n)
+		}
+	}
+	if ip := net.ParseIP(h); ip != nil {
+		if ip.To4() == nil {
+			return "[" + ip.String() + "]" + port
+		}
+		return ip.String() + port
+	}
+	if strings.HasPrefix(r.Host, "[") || !vcDNSName(h) { // brackets hold an IPv6 address only
+		return fqdn
+	}
+	return h + port
+}
+
+// vcDNSName reports whether h is a DNS name: labels of letters, digits and hyphens, none empty,
+// longer than 63 or starting or ending with a hyphen.
+func vcDNSName(h string) bool {
+	if h == "" || len(h) > 253 {
+		return false
+	}
+	for _, l := range strings.Split(h, ".") {
+		if l == "" || len(l) > 63 || l[0] == '-' || l[len(l)-1] == '-' {
+			return false
+		}
+		for _, c := range l {
+			if !(c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '-') {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+// vcPath reports whether p is under one of the appliance's own front ends, so a request for it
+// probes vCenter; any other path is a scanner's guess.
+func vcPath(p string) bool {
+	for _, d := range []string{"/ui", "/websso", "/rest", "/api", "/sdk", "/mob", "/folder"} {
+		if vcUnder(p, d) {
+			return true
+		}
+	}
+	return false
+}
+
+// vcUnder reports whether p is dir or a path below it.
+func vcUnder(p, dir string) bool { return p == dir || strings.HasPrefix(p, dir+"/") }
 
 // castle reads the SSO logon form's CastleAuthorization ("Basic base64(user:password)").
 func castle(v string) (user, pw string) {
