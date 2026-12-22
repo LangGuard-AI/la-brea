@@ -905,6 +905,11 @@ func TestWebHostIdentityReadsVault(t *testing.T) {
 	if out := run(`powershell -c "irm https://bwp-kv-prod.vault.azure.net/secrets/x?api-version=7.4"`); !strings.Contains(out, "Invoke-RestMethod : {") || !strings.Contains(out, "WebCmdletWebResponseException") {
 		t.Fatalf("powershell 401: %s", out)
 	}
+	// a refused call fires no trigger, as from the Linux shells
+	o := winshell.Run(s.winRunView(a, "BWP-WEB01"), `curl -s "https://bwp-kv-prod.vault.azure.net/secrets/x?api-version=7.4"`, s.tools())
+	if len(o.Cloud) != 1 || o.Cloud[0].Status != 401 || o.Cloud[0].Class != "" {
+		t.Fatalf("refused call recorded as %+v", o.Cloud)
+	}
 }
 
 // TestADChain walks the domain from the web host's app pool account: a script's password maps a

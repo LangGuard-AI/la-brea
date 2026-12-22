@@ -40,6 +40,7 @@ type Adversary struct {
 
 	worlds map[string]bool // the worlds inside the maze it entered
 	Depth  int             // the deepest of them
+	techs  []string        // the ATT&CK techniques it showed, the first attackMax
 
 	modelCalls, modelTokens int
 	first                   string // fingerprint|ip at first contact
@@ -267,6 +268,31 @@ func (t *Tracker) Advance(a *Adversary, stage int) (cur, n int) {
 	}
 	a.Steps++
 	return a.Stage, a.Steps
+}
+
+// Attack records ATT&CK techniques a showed (attack.go). It returns a's root ID and the techniques
+// that are new for it.
+func (t *Tracker) Attack(a *Adversary, ids []string) (string, []string) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	a = root(a)
+	var fresh []string
+	for _, id := range ids {
+		if !slices.Contains(a.techs, id) && len(a.techs) < attackMax {
+			a.techs = append(a.techs, id)
+			fresh = append(fresh, id)
+		}
+	}
+	t.IOC.attack(a.ID, fresh)
+	return a.ID, fresh
+}
+
+// See records an observable in the feed's store (IOCs.See) and logs its "ioc" event the first time
+// it is recorded for adv, tagged with this view's world.
+func (t *Tracker) See(kind, value, service, adv, from, why, note string) {
+	if ev := t.IOC.See(kind, value, service, adv, from, why, note); ev != nil {
+		t.tel.Log("ioc", ev)
+	}
 }
 
 // Issue returns the fake secret for realm/user in this adversary's world, creating it on first use.
@@ -589,6 +615,11 @@ func (t *Tracker) merge(a, b *Adversary) {
 		a.worlds[id] = true
 	}
 	a.Depth = max(a.Depth, b.Depth)
+	for _, id := range b.techs {
+		if !slices.Contains(a.techs, id) && len(a.techs) < attackMax {
+			a.techs = append(a.techs, id)
+		}
+	}
 	for k, s := range b.pending {
 		if _, ok := a.issued[k]; !ok && a.pending[k] == "" {
 			if a.pending == nil {

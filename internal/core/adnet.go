@@ -201,7 +201,7 @@ func (s *Server) logon(a *Adversary, service, ip string, fields map[string]any, 
 	if res != nil || strField(fields, "user") != "" {
 		why = "login"
 	}
-	s.T.IOC.See("ip", ip, service, a.ID, ip, why, "")
+	s.T.See("ip", ip, service, a.ID, ip, why, "")
 	s.cloudResults(a, []shell.Cloud{{Service: "ad", Class: class, Principal: strField(fields, "user"), Call: service}}, nil)
 }
 
@@ -597,7 +597,7 @@ func (s *Server) kdc(ip string, msg []byte) []byte {
 		}
 		fields["event"] = "as_rep_roast"
 		s.logon(a, "kerberos", ip, fields, nil)
-		s.cloudResults(s.T.Root(a), []shell.Cloud{{Service: "ad", Class: "deep", Principal: u.Name, Call: "asreproast"}}, nil)
+		s.cloudResults(s.T.Root(a), []shell.Cloud{{Service: "ad", Class: "asrep", Principal: u.Name, Call: "asreproast"}}, nil)
 		rep, _ := proto.KDCReply(11, etype, s.krbKey(etype, pw, salt), 3, realm, []string{u.Name}, krbtgt, r, salt, now, proto.ETypeAES256, s.tgtKey(), etype)
 		return rep
 	}
@@ -677,7 +677,7 @@ func (s *Server) tgs(a *Adversary, ip string, r *proto.KDCReq, fields map[string
 	if !ok {
 		if tk, ok = s.goldenTicket(a, r, realm); ok {
 			fields["golden"] = true
-			s.cloudResults(s.T.Root(a), []shell.Cloud{{Service: "ad", Class: "deep", Principal: strings.Join(tk.CName, "/"), Call: "golden ticket"}}, nil)
+			s.cloudResults(s.T.Root(a), []shell.Cloud{{Service: "ad", Class: "golden", Principal: strings.Join(tk.CName, "/"), Call: "golden ticket"}}, nil)
 		}
 	}
 	if !ok || len(r.TicketSName) == 0 || !strings.EqualFold(r.TicketSName[0], "krbtgt") {
@@ -758,7 +758,7 @@ func (s *Server) tgs(a *Adversary, ip string, r *proto.KDCReq, fields map[string
 		if svcEType = pick(proto.ETypeRC4, proto.ETypeAES256, proto.ETypeAES128); svcEType == 0 {
 			return fail(proto.ErrETypeNoSupp, "etype", nil, "")
 		}
-		svcKey, class = userKey(svc, svcEType), "deep"
+		svcKey, class = userKey(svc, svcEType), "kerberoast"
 		fields["spn_user"] = svc.Name
 	case s.ownService(sname) != "":
 		svcEType, svcKey = proto.ETypeAES256, s.hostKey(s.ownService(sname))
@@ -781,11 +781,11 @@ func (s *Server) tgs(a *Adversary, ip string, r *proto.KDCReq, fields map[string
 		replyKey, replyEType, usage = au.SubKey, au.SubEType, 9
 	}
 	s.logon(a, "kerberos", ip, fields, &authResult{user: u, ok: true, reason: "ok"})
-	if class == "deep" {
-		s.cloudResults(s.T.Root(a), []shell.Cloud{{Service: "ad", Class: "deep", Principal: u.Name, Call: "kerberoast " + strings.Join(sname, "/")}}, nil)
+	if class == "kerberoast" {
+		s.cloudResults(s.T.Root(a), []shell.Cloud{{Service: "ad", Class: "kerberoast", Principal: u.Name, Call: "kerberoast " + strings.Join(sname, "/")}}, nil)
 	}
 	if r.S4UProxy {
-		s.cloudResults(s.T.Root(a), []shell.Cloud{{Service: "ad", Class: "deep", Principal: u.Name, Call: "s4u " + strings.Join(cname, "/") + " " + strings.Join(sname, "/")}}, nil)
+		s.cloudResults(s.T.Root(a), []shell.Cloud{{Service: "ad", Class: "s4u", Principal: u.Name, Call: "s4u " + strings.Join(cname, "/") + " " + strings.Join(sname, "/")}}, nil)
 	}
 	rep, sessKey := proto.KDCReply(13, replyEType, replyKey, usage, realm, cname, sname, r, "", now, svcEType, svcKey, sessEType)
 	if s.ownService(sname) != "" { // the SMB listener links the session presenting this ticket back here

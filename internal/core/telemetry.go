@@ -166,7 +166,7 @@ const (
 // new events show without a change here.
 var notActions = map[string]bool{"dns_query": true, "edr": true, "engine_error": true, "model": true, "adversary_new": true,
 	"adversary_detected": true, "stage": true, "link": true, "cred_issued": true, "cred_planted": true,
-	"world_load": true, "world_evict": true, "world_error": true, "whitelist": true}
+	"world_load": true, "world_evict": true, "world_error": true, "whitelist": true, "ioc": true, "attack": true}
 
 // actionWhat is what an action shows: its command, request or target. A credential shows only its
 // realm and whether it worked, never its hashes.
@@ -354,9 +354,9 @@ func (t *Telemetry) note(id, event string, f map[string]any) {
 	}
 	where, kind := "", ""
 	keys := []string{"host", "vhost", "pod", "service", "listener"}
-	if event == "cloud" {
-		// a side record of another event (an AD logon or LDAP search, a shell run's API call): its
-		// service (ad, azure, k8s) is no place the adversary went
+	if event == "cloud" || event == "ioc" || event == "attack" {
+		// a side record of another event (an AD logon or LDAP search, a shell run's API call; what the
+		// feed recorded of it): its service (ad, azure, k8s, vite...) is no place the adversary went
 		keys = nil
 	}
 	for _, k := range keys {

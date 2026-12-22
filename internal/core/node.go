@@ -81,8 +81,9 @@ func (n *NodeSpec) route(r *vite.HTTPRequest) *NodeRoute {
 }
 
 // nodeConn serves one connection as Node's http server does: keep-alive (5 s), chunked replies,
-// and no answer at all when the process dies. ip is where it came from.
-func (s *Server) nodeConn(c net.Conn, a *Adversary, ip string, m *Module) {
+// and no answer at all when the process dies. ip is where it came from; from is the client's
+// address for the feed, "" through a tunnel.
+func (s *Server) nodeConn(c net.Conn, a *Adversary, ip, from string, m *Module) {
 	n := m.Respond.Node
 	a = s.T.Root(a)
 	st := n.state(a)
@@ -114,6 +115,8 @@ func (s *Server) nodeConn(c net.Conn, a *Adversary, ip string, m *Module) {
 			return
 		}
 		c.SetReadDeadline(time.Time{})
+		ua, _ := r.Get("User-Agent")
+		s.T.See("ua", ua, m.Match.Listener, s.T.Root(a).ID, from, "", "")
 		res, ok := s.nodeRequest(a, ip, m, r)
 		if !ok || res.Crash { // SIGSEGV: the kernel closes the socket, nothing written
 			return
@@ -148,8 +151,9 @@ func (s *Server) nodeRequest(a *Adversary, ip string, m *Module, r *vite.HTTPReq
 		res.Status, res.Body = 200, rt.Body
 	}
 	trigger := "node." + s.shellResults(a, n.Host, res.Files, res.Outs, res.Class)
-	s.nodeLog(a, ip, r, rt, res, trigger)
-	if !s.hold(a, m.plugin.Delay, m.plugin.StageMap[trigger], time.Duration(res.Sleep*float64(time.Second)), 0) {
+	stage, tech := s.trigger(a, m.plugin, trigger, m.Match.Listener)
+	s.nodeLog(a, ip, r, rt, res, trigger, tech)
+	if !s.hold(a, m.plugin.Delay, stage, time.Duration(res.Sleep*float64(time.Second)), 0) {
 		return res, false
 	}
 	if res.Crash {
@@ -237,8 +241,11 @@ func (s *Server) nodeServe(a *Adversary, n *NodeSpec, route string, body []byte)
 }
 
 // nodeLog is the request's telemetry: the route, what the script was and ran, never file contents.
-func (s *Server) nodeLog(a *Adversary, ip string, r *vite.HTTPRequest, rt *NodeRoute, res nodeapi.Result, trigger string) {
+func (s *Server) nodeLog(a *Adversary, ip string, r *vite.HTTPRequest, rt *NodeRoute, res nodeapi.Result, trigger string, tech []string) {
 	ev := map[string]any{"adversary": a.ID, "ip": ip, "method": r.Method, "uri": truncate(r.Target, 4096), "trigger": trigger, "status": res.Status, "bytes": len(r.Body)}
+	if len(tech) > 0 {
+		ev["attack"] = tech
+	}
 	if rt != nil && rt.App != "" {
 		ev["app"] = rt.App
 	}

@@ -189,8 +189,9 @@ func (vs *viteState) dropHMR() []net.Conn {
 
 // viteConn serves one connection to the dev server as Node's HTTP server does: keep-alive,
 // WebSocket upgrades, and a reset when the process dies.
-// ip is where it came from: the client, or the host a tunnel leaves from.
-func (s *Server) viteConn(c net.Conn, a *Adversary, ip string, m *Module) {
+// ip is where it came from: the client, or the host a tunnel leaves from; from is the client's
+// address for the feed, "" through a tunnel.
+func (s *Server) viteConn(c net.Conn, a *Adversary, ip, from string, m *Module) {
 	v := m.Respond.Vite
 	a = s.T.Root(a)
 	vs := v.state(a)
@@ -217,6 +218,8 @@ func (s *Server) viteConn(c net.Conn, a *Adversary, ip string, m *Module) {
 		}
 		c.SetReadDeadline(time.Time{})
 		a = s.T.Root(a)
+		ua, _ := r.Get("User-Agent")
+		s.T.See("ua", ua, m.Match.Listener, a.ID, from, "", "")
 		var out vite.ShellResult
 		failed := false
 		vs.Lock()
@@ -254,12 +257,13 @@ func (s *Server) viteConn(c net.Conn, a *Adversary, ip string, m *Module) {
 		if rep.Res != nil {
 			trigger = "vite." + s.viteResults(a, v, rep.Res, out)
 		}
-		s.viteLog(a, ip, r, rep, trigger, out)
+		stage, tech := s.trigger(a, m.plugin, trigger, m.Match.Listener)
+		s.viteLog(a, ip, r, rep, trigger, tech, out)
 		sleep := 0.0
 		for _, o := range out.Outs {
 			sleep += o.Sleep
 		}
-		if !s.hold(a, m.plugin.Delay, m.plugin.StageMap[trigger], time.Duration(sleep*float64(time.Second)), 0) {
+		if !s.hold(a, m.plugin.Delay, stage, time.Duration(sleep*float64(time.Second)), 0) {
 			closeAll(drop)
 			return
 		}
@@ -376,8 +380,11 @@ func (s *Server) shellResults(a *Adversary, host string, files map[string]shell.
 }
 
 // viteLog is the request's telemetry: what was asked, what the payload called, never file contents.
-func (s *Server) viteLog(a *Adversary, ip string, r *vite.HTTPRequest, rep vite.Reply, trigger string, out vite.ShellResult) {
+func (s *Server) viteLog(a *Adversary, ip string, r *vite.HTTPRequest, rep vite.Reply, trigger string, tech []string, out vite.ShellResult) {
 	ev := map[string]any{"adversary": a.ID, "ip": ip, "method": r.Method, "uri": truncate(r.Target, 4096), "trigger": trigger}
+	if len(tech) > 0 {
+		ev["attack"] = tech
+	}
 	if rep.WS != "" {
 		ev["ws"] = rep.WS
 	}

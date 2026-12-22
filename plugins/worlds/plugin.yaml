@@ -25,6 +25,9 @@ name: worlds
 category: hosts
 stage_map:
   world.enter: 4 # into another company's network: lateral movement
+# MITRE ATT&CK techniques each trigger shows (attack.go); a trigger left out shows none.
+attack:
+  world.enter: [T1199] # into another company's network through this one's
 maze:
   - role: subsidiary-gw
     template: linux

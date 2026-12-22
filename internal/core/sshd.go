@@ -66,8 +66,8 @@ func (s *Server) sshConn(c net.Conn, host string, signer ssh.Signer) {
 	}
 	attempt := func(m ssh.ConnMetadata) { // every login attempt is hostile: the address and the client's version
 		id := s.T.Root(a).ID
-		s.T.IOC.See("ip", ip, "ssh", id, ip, "login", "")
-		s.T.IOC.See("ssh", string(m.ClientVersion()), "ssh", id, ip, "login", "")
+		s.T.See("ip", ip, "ssh", id, ip, "login", "")
+		s.T.See("ssh", string(m.ClientVersion()), "ssh", id, ip, "login", "")
 	}
 	cfg := &ssh.ServerConfig{
 		ServerVersion: "SSH-2.0-OpenSSH_8.9p1 Ubuntu-3ubuntu0.10",

@@ -16,6 +16,13 @@ stage_map:
   webshell.call: 2
   webshell.discover: 3
   webshell.lateral: 4
+# MITRE ATT&CK techniques each trigger shows (attack.go); a trigger left out shows none. A request
+# fires only its highest trigger, so each lists the techniques of the lower ones it implies.
+attack:
+  upload.accept: [T1105]
+  webshell.call: [T1505.003]
+  webshell.discover: [T1505.003] # recon, config reads, credential dumps: the active-directory plug-in names the domain ones
+  webshell.lateral: [T1505.003, T1021, T1078] # net use, winrs, runas, tickets passed
 modules:
   - name: kyc-upload
     match: {path: /kyc/Upload.aspx}

@@ -61,7 +61,7 @@ func vcDial(t *testing.T, s *Server, ip string) (net.Conn, *Adversary) {
 	cli, srv := net.Pipe()
 	go func() {
 		defer srv.Close()
-		s.serviceConn(srv, a, ip, sv)
+		s.serviceConn(srv, a, ip, sv, false)
 	}()
 	t.Cleanup(func() { cli.Close() })
 	return cli, a

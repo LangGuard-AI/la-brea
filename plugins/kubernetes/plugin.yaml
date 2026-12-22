@@ -17,6 +17,13 @@ stage_map:
   k8s.discover: 3
   k8s.lateral: 4
   k8s.deep: 5
+# MITRE ATT&CK techniques each trigger shows (attack.go); a trigger left out shows none.
+attack:
+  k8s.denied: [T1613]
+  k8s.read: [T1613]
+  k8s.discover: [T1613]
+  k8s.lateral: [T1609, T1552.007] # exec into a pod; secrets read through the API
+  k8s.deep: [T1552.007]
 modules:
   - name: api-server
     match: {listener: k8s-api, path_regex: '^/'}

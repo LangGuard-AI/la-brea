@@ -104,8 +104,11 @@ type Plugin struct {
 	Paths    string         `yaml:"paths"`
 	Delay    DelayParams    `yaml:"delay"`
 	StageMap map[string]int `yaml:"stage_map"`
-	Modules  []*Module      `yaml:"modules"`
-	Tests    []Test         `yaml:"tests"`
+	// Attack maps triggers to the MITRE ATT&CK techniques they show (attack.go); a trigger it
+	// leaves out shows none.
+	Attack  map[string][]string `yaml:"attack"`
+	Modules []*Module           `yaml:"modules"`
+	Tests   []Test              `yaml:"tests"`
 	// Maze are kinds of generated host the plug-in adds to the persona's maze, as world.yaml's maze
 	// roles; a template may be a class (linux, windows) where a plug-in cannot know host names.
 	Maze []world.MazeRole `yaml:"maze"`
@@ -186,9 +189,9 @@ var outcomes = map[string][]string{
 	// target_id path; fail and login are the login form; editor a page a logged-in editor sees.
 	"drupal": {"probe", "enum", "oracle", "smuggle", "fail", "login", "editor"},
 	// vmdir: vCenter's directory over LDAP (vcenter.go). exploit is an operation on a token a failed
-	// SASL bind left on the connection; command a write or a secret read; discover a dump or an
-	// enumeration of groups and tenants.
-	"vmdir": {"probe", "exploit", "command", "discover"},
+	// SASL bind left on the connection; create an entry added, command another write, secrets a
+	// search that returned secrets; discover a dump or an enumeration of groups and tenants.
+	"vmdir": {"probe", "exploit", "create", "command", "secrets", "discover"},
 	// vcenter: the vSphere Client's and the REST API's logons and inventory. fail is a refused
 	// logon, login one that worked, discover an inventory read with its session.
 	"vcenter": {"probe", "fail", "login", "discover"},
@@ -542,6 +545,9 @@ func readPlugin(dir string, p *Persona) (*Plugin, error) {
 		if st < 0 || st > 5 {
 			return nil, fmt.Errorf("%s: trigger %s maps to stage %d; stages are 0 to 5", file, trig, st)
 		}
+	}
+	if err := pl.checkAttack(file); err != nil {
+		return nil, err
 	}
 	for _, t := range pl.Tools {
 		if err := t.Check(); err != nil {

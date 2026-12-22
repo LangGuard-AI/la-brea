@@ -110,7 +110,7 @@ func (s *Server) upload(m *Module, a *Adversary, r *http.Request, out outFn) *Re
 	s.payloads(a, w.Web.Host, "windows", ch, nil)
 	if ext := strings.ToLower(path.Ext(name)); inf.Exe == nil && s.handler(ext) { // a web shell
 		h := sha256.Sum256(data)
-		s.T.IOC.See("file", hex.EncodeToString(h[:]), "drop", a.ID, "", "payload", "server-side script "+ext)
+		s.T.See("file", hex.EncodeToString(h[:]), "drop", a.ID, "", "payload", "server-side script "+ext)
 	}
 	resp := render("accept", map[string]any{"Saved": name, "URL": w.Web.UploadURL + "/" + customer(a) + "/" + url.PathEscape(name)})
 	resp.inMB = float64(len(data)) / (1 << 20)
@@ -488,10 +488,10 @@ func (s *Server) payloadIOCs(a *Adversary, how, sum, tool string, exe *shell.Exe
 	if tool != "" {
 		note += ", La Brea's " + tool + " profile"
 	}
-	s.T.IOC.See("file", sum, how, adv, "", "payload", note)
+	s.T.See("file", sum, how, adv, "", "payload", note)
 	see := func(kind, v string) {
 		if v != "" && !s.T.Holds(a, v) {
-			s.T.IOC.See(kind, v, "payload", adv, "", "", sum)
+			s.T.See(kind, v, "payload", adv, "", "", sum)
 		}
 	}
 	if exe != nil {

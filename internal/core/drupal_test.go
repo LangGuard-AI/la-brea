@@ -1,8 +1,11 @@
 package core
 
 import (
+	"bufio"
+	"bytes"
 	"context"
 	"crypto/tls"
+	"encoding/json"
 	"io"
 	"maps"
 	"net/http"
@@ -102,6 +105,40 @@ func drupalStateOf(t *testing.T, s *Server, ua string) *drupalState {
 		t.Fatalf("%s has no CMS session", ua)
 	}
 	return x.(*drupalState)
+}
+
+// A drupal event of a trigger that shows techniques carries them, as the other plug-ins' do.
+func TestDrupalEventAttack(t *testing.T) {
+	p, err := LoadPersona(personaWith(t, "drupal-newsroom"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var log bytes.Buffer
+	s := NewServer(p, NewTelemetry(&log))
+	s.Pool, s.NoDelay = pool, true
+	c := newDrupalClient(t, s, "attack-field")
+	c.get("/")
+	c.oracle("t.adeyemi", "$2y$")
+	var oracle, probe int
+	for sc := bufio.NewScanner(bytes.NewReader(log.Bytes())); sc.Scan(); {
+		var ev map[string]any
+		if json.Unmarshal(sc.Bytes(), &ev) != nil || ev["event"] != "drupal" {
+			continue
+		}
+		switch ev["trigger"] {
+		case "drupal.smuggle": // the filter on the password hash
+			if l, _ := ev["attack"].([]any); len(l) == 2 && l[0] == "T1190" && l[1] == "T1212" {
+				oracle++
+			}
+		case "drupal.probe":
+			if ev["attack"] != nil {
+				probe++
+			}
+		}
+	}
+	if oracle != 1 || probe != 0 {
+		t.Fatalf("%d smuggle events with their techniques, %d probes with techniques: %s", oracle, probe, log.String())
+	}
 }
 
 // The whole way through: the oracle reads a hash, the hash is of a weak issued password, the password

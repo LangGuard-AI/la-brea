@@ -35,6 +35,13 @@ stage_map:
   vite.command: 2
   vite.discover: 3
   vite.lateral: 4
+# MITRE ATT&CK techniques each trigger shows (attack.go); a trigger left out shows none. A request
+# fires only its highest trigger, so each lists the techniques of the lower ones it implies.
+attack:
+  vite.exploit: [T1190]
+  vite.command: [T1190, T1059.007, T1059.004] # the payload's script and its shell commands
+  vite.discover: [T1190, T1059.007, T1059.004, T1046] # commands that connect to other hosts: probes, lookups, fetches
+  vite.lateral: [T1190, T1059.007, T1059.004, T1078] # ssh, psql or kubectl exec with a found credential
 hosts:
   - hostname: bwp-fe-dev01
     addr: 10.20.5.24

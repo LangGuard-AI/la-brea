@@ -262,16 +262,25 @@ func (s *Server) vmdirConn(c net.Conn, a *Adversary, ip string, sv *Service, m *
 			s.T.Plant(a, "vcenter:"+a.ID, cr.UPN, cr.Password)
 		}
 		trigger := "vmdir." + res.Class
+		var tech []string
+		if _, planted := conn.Who(); planted && res.Class != "probe" && res.Class != "exploit" {
+			_, tech = s.trigger(a, m.plugin, "vmdir.exploit", sv.Name) // a write or a dump on the bug's token: the exploit's techniques too
+		}
+		stage, more := s.trigger(a, m.plugin, trigger, sv.Name)
+		tech = slices.Concat(tech, more)
 		ev := map[string]any{"adversary": a.ID, "ip": ip, "service": sv.Name, "trigger": trigger}
 		for k, x := range res.Ev {
 			ev[k] = x
+		}
+		if len(tech) > 0 {
+			ev["attack"] = tech
 		}
 		if len(res.Set) > 0 {
 			ev["password_set"] = true
 		}
 		s.Tel.Log("vmdir", ev)
 		s.T.Reveal(a, res.Out)
-		if !s.hold(a, m.plugin.Delay, m.plugin.StageMap[trigger], 0, 0) {
+		if !s.hold(a, m.plugin.Delay, stage, 0, 0) {
 			return
 		}
 		if len(res.Out) > 0 {
