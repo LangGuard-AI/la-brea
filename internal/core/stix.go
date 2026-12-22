@@ -414,6 +414,10 @@ func (c *IOCs) reportable(o *Observable, stage int, why []string, onlyHostile bo
 		}
 		desc := "Network indicator found in the strings of a program an attacker dropped on a La Brea sensor (SHA-256 " + o.Note + "). " +
 			"It is attacker-controlled and unverified: the program never ran, and it may be a decoy or someone else's address. Low confidence."
+		if !slices.Contains(svc, "payload") { // payloadIntel: a command an exploit ran, and its decoded layers
+			desc = "Network indicator found in a command an attacker ran through an exploit of a La Brea sensor (SHA-256 of its text " + o.Note + "). " +
+				"It is attacker-controlled and unverified: the sensor never connects to it, and it may be a decoy or someone else's address. Low confidence."
+		}
 		return indicator{"Address in an attacker's program " + strconv.Quote(short), desc, pattern, []string{"unknown"}, 15, indicatorTTL}, true
 	}
 	return indicator{}, false
