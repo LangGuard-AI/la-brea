@@ -384,7 +384,10 @@ fuzz targets (`go test -fuzz`).
   feed reports it once the adversary is past recon. `attack` is logged the first time an adversary
   shows an ATT&CK technique (its first 32): `adversary`, `technique`, `name`, `tactics`, `trigger`,
   `plugin` and `service`. Both are logged once per adversary and value or technique, so a busy
-  scanner does not flood the log, and both carry `world` inside the maze. The events of a trigger
+  scanner does not flood the log, and both carry `world` inside the maze. The store's bounds apply to
+  `ioc` too: a value is recorded, and logged, for its first 32 adversaries only, and a client network
+  (a /24, an IPv6 /48) adds at most 256 new addresses, 32 User-Agents and 16 SSH client strings;
+  past these, nothing more is logged for them. The events of a trigger
   that shows techniques (`request`, `vite`, `node`, `vmdir`, `drupal`, `cloud`, `world_enter`) carry
   their IDs in `attack`; the other plug-in events (`webshell`, `k8s`, `sql`...) are side records of
   a `request`, which carries them. Add `ioc` or `attack` to `-webhook-events` to have them posted.
@@ -949,7 +952,8 @@ only. The persona enables it by listing its name in `plugins:`. The top-level ke
 - `attack`: trigger to the MITRE ATT&CK techniques it shows, e.g. `vite.exploit: [T1190]`. A
   trigger left out shows none. A request fires only its highest trigger, so list there the
   techniques of the lower ones it implies (`vite.command: [T1190, T1059.007, T1059.004]`). Each ID
-  must be in the core's table (`internal/core/attack.go`, with its name and tactics); a plug-in that
+  must be in the core's table (`internal/core/attack.go`, with its name and tactics as ATT&CK v19
+  gives them); a plug-in that
   names another, or a trigger not in `stage_map`, is refused.
 - `delay`: per-stage `base` and `growth`, which the core clamps.
 - `tests`: steps (`request`, `expect`) run at every start. A plug-in with modules and no tests is
