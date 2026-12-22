@@ -145,9 +145,10 @@ modules:
     match: {listener: vcenter, path_regex: '^/sdk/vimServiceVersions\.xml$'}
     trigger: vcenter.page
     respond: {kind: static, body_file: pages/vimServiceVersions.xml, content_type: text/xml}
+  # the client, the API, the MOB and every other path: the reverse proxy's empty 404, never Go's page
   - name: client
     cve: CVE-2026-123903
-    match: {listener: vcenter, path_regex: '^/(ui|websso|rest|api)(/|$)'}
+    match: {listener: vcenter, path_regex: '^'}
     trigger: vcenter
     respond:
       kind: vcenter
@@ -157,7 +158,7 @@ modules:
     trigger: vcenter.page
     respond: {kind: static, body_file: pages/vami.html, content_type: text/html}
   - name: vami
-    match: {listener: vcenter-vami, path_regex: '^/(rest|api)(/|$)'}
+    match: {listener: vcenter-vami, path_regex: '^'}
     trigger: vcenter
     respond:
       kind: vcenter
@@ -191,6 +192,18 @@ tests:
         expect: {status: 200, contains: [CastleAuthorization]}
       - request: {listener: vcenter, path: /websso/SAML2/SSO/vsphere.local, form: {CastleAuthorization: "Basic YWRtaW5pc3RyYXRvckB2c3BoZXJlLmxvY2FsOlZNd2FyZTEyMyE="}}
         expect: {status: 401, not_contains: [vsc-app]}
+  - name: the proxy's empty 404, and the MOB's Basic logon
+    steps:
+      - request: {listener: vcenter, path: /no-such-page}
+        expect: {status: 404, not_contains: [404 page not found], header: {Content-Type: text/plain}, stage: 0}
+      - request: {listener: vcenter, path: /sdk}
+        expect: {status: 404, not_contains: [404 page not found]}
+      - request: {listener: vcenter, path: /mob}
+        expect: {status: 401, header: {WWW-Authenticate: 'Basic realm="VMware HTTP server"'}}
+      - request: {listener: vcenter, path: /folder, header: {Authorization: "Basic cm9vdDp2bXdhcmU="}}
+        expect: {status: 401, header: {WWW-Authenticate: 'Basic realm="VMware HTTP server"'}, stage: 0}
+      - request: {listener: vcenter-vami, path: /no-such-page}
+        expect: {status: 404, not_contains: [404 page not found]}
   - name: VAMI takes no SSO account
     steps:
       - request: {listener: vcenter-vami, path: /}
