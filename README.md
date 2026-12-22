@@ -165,7 +165,7 @@ adversary when its address changes. Each adversary climbs stages, and a stage ne
 | 2 | Code execution | a command through SQL injection or an injected payload |
 | 3 | Credentials and discovery | a backup dump, a working admin login, a web shell |
 | 4 | Lateral movement | SMB, Kerberos, WinRM or RDP logons with stolen credentials, hops |
-| 5 | Domain and crown jewels | Domain Admin hashes, forged tickets, the DC's NTDS |
+| 5 | Domain and high-value data | Domain Admin hashes, forged tickets, the DC's NTDS |
 
 The first move past recon logs `adversary_detected`. Every secret an adversary sees is issued to it
 alone. When another session uses that secret, the tracker links the two (a `link` event) and merges
@@ -231,7 +231,7 @@ agents, PostgreSQL servers, git servers, monitoring servers and child-domain DCs
 kinds are generated per session, on demand, from the persona's own hosts. Crumbs (shell histories,
 scripts, notes, `/etc/hosts`, `.pgpass`, inventories) lead on: a persona host's to one or two
 generated hosts, each generated host's to two more. Tiers put the
-crown jewels a few hops in: tier 1 is ordinary, tier 3 holds fake customer and card data, tier 4
+high-value data a few hops in: tier 1 is ordinary, tier 3 holds fake customer and card data, tier 4
 the child-domain DCs. A host leads to kinds at most one tier above its own. The hosts are reached
 with winrs, `net use`, PsExec, tickets, `ssh` (also through the SSH listener's `-J`/`-L`/`-D`) and
 `psql`. Every login is issued per session.
@@ -581,7 +581,7 @@ flowchart TB
         git[gitea29<br/>git server]
         ci[CI-AGENT04<br/>build agent]
       end
-      subgraph t3 [Tier 3: crown jewels]
+      subgraph t3 [Tier 3: high-value data]
         csql[CARD-SQL07<br/>SQL Server]
         vault[cardvault-db31<br/>fake card data]
       end
@@ -968,7 +968,7 @@ and their config names the hosts they lead to.
    maze:
      - role: rsnapshot
        template: linux     # a copy of the persona's first Linux server with a login account
-       tier: 1             # 1 ordinary .. 3 crown jewels (4 child-domain DCs)
+       tier: 1             # 1 ordinary .. 3 high-value data (4 child-domain DCs)
        near: [bwp-db01]    # db01's crumbs lead to this kind or another kind near it
        names: [{% pick "rsnap_n" "rsnap" "snapshot" %}{% pick "maze_lsep" "" "-" %}]
        host:
@@ -1071,7 +1071,7 @@ The maze role fields:
 - `template`: a persona host name, or a class: `linux` (the first Linux server with a login account;
   the copy keeps its image and admin login) or `windows` (the first member server other than the web
   host). There is no class for DCs.
-- `tier`: 1 ordinary up to 3 crown jewels, 4 for child-domain DCs. A host leads to kinds at most one
+- `tier`: 1 ordinary up to 3 high-value data, 4 for child-domain DCs. A host leads to kinds at most one
   tier above its own.
 - `names`: name prefixes. The maze numbers them from 02. Linux names are lower case, Windows names
   upper case. A name another role uses is refused. With a seed some hosts go by a themed name from

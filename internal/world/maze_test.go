@@ -18,7 +18,7 @@ import (
 )
 
 // TestMazeRoles walks the persona's maze: names come from its roles, a host leads at most one tier
-// up, the crown jewels are reached, and each role's fields are laid over its template.
+// up, the high-value data is reached, and each role's fields are laid over its template.
 func TestMazeRoles(t *testing.T) {
 	w, err := Load("../../personas/brindlewood/world.yaml")
 	if err != nil {
@@ -55,8 +55,8 @@ func TestMazeRoles(t *testing.T) {
 		}
 		queue = next
 	}
-	if !top["sql"] || !top["crown-db"] || !top["dc"] {
-		t.Fatalf("crown jewels not reached in 6 hops: %v (%d hosts)", top, len(seen))
+	if !top["sql"] || !top["prod-db"] || !top["dc"] {
+		t.Fatalf("high-value data not reached in 6 hops: %v (%d hosts)", top, len(seen))
 	}
 	sql := w.MazeHost("PAY-SQL-PRD17")
 	if sql == nil || !slices.ContainsFunc(sql.Procs, func(p winshell.Proc) bool { return p.Name == "sqlservr.exe" }) || sql.Shares["SQLBackups"] == "" || sql.Shares["Treasury"] != "" ||
