@@ -171,12 +171,11 @@ func (s *Server) textIOCs(a *Adversary, service, text string) {
 		case ip.Is4():
 			port := u.Port()
 			if port == "" {
-				port = map[string]string{"http": "80", "ws": "80"}[strings.ToLower(u.Scheme)]
+				port = map[string]string{"http": "80", "ws": "80", "https": "443", "wss": "443", "ftp": "21"}[strings.ToLower(u.Scheme)]
 			}
-			if port == "" {
-				port = "443"
+			if port != "" {
+				see("addr", h+":"+port)
 			}
-			see("addr", h+":"+port)
 		}
 	}
 	for _, h := range e.Hosts {
