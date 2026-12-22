@@ -286,6 +286,34 @@ func take() bool {
 
 func give() { <-rawSlots }
 
+// rawPerSource caps one address's share of rawSlots, so that one source cannot hold them all, with
+// idle sockets or with a stream of connect-and-close (the floor holds each close in its slot).
+const rawPerSource = 32
+
+var bySource = struct {
+	sync.Mutex
+	n map[string]int
+}{n: map[string]int{}}
+
+func takeFor(ip string) bool {
+	bySource.Lock()
+	defer bySource.Unlock()
+	if bySource.n[ip] >= rawPerSource || !take() {
+		return false
+	}
+	bySource.n[ip]++
+	return true
+}
+
+func giveFor(ip string) {
+	bySource.Lock()
+	defer bySource.Unlock()
+	if bySource.n[ip]--; bySource.n[ip] <= 0 {
+		delete(bySource.n, ip)
+	}
+	give()
+}
+
 // udpLimit allows each source a few datagrams per second: a spoofed source
 // gets at most that many PREAUTH_REQUIRED replies (about twice the request's size) a second.
 type udpLimit struct {
@@ -316,12 +344,13 @@ func serve(ln net.Listener, handle func(net.Conn)) error {
 			}
 			return err
 		}
-		if !take() {
+		ip := remoteIP(c)
+		if !takeFor(ip) {
 			closeNow(c) // full: a flooded service refuses, as a real one would
 			continue
 		}
 		go func() {
-			defer give()
+			defer giveFor(ip)
 			defer c.Close()
 			defer func() { recover() }()
 			handle(c)

@@ -32,6 +32,24 @@ func TestRawLimits(t *testing.T) {
 	if n != cap(rawSlots) {
 		t.Fatalf("took %d slots", n)
 	}
+
+	for i := 0; i < rawPerSource; i++ {
+		if !takeFor("192.0.2.1") {
+			t.Fatal("under the per-source cap refused")
+		}
+	}
+	if takeFor("192.0.2.1") || !takeFor("192.0.2.2") {
+		t.Fatal("per-source cap")
+	}
+	giveFor("192.0.2.2")
+	for i := 0; i < rawPerSource; i++ {
+		giveFor("192.0.2.1")
+	}
+	bySource.Lock()
+	defer bySource.Unlock()
+	if n := bySource.n["192.0.2.1"] + bySource.n["192.0.2.2"]; n != 0 {
+		t.Fatalf("%d left", n)
+	}
 }
 
 func TestTrackerSecretIndex(t *testing.T) {
