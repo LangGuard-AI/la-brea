@@ -116,7 +116,7 @@ func (s *Server) nodeConn(c net.Conn, a *Adversary, ip, from string, m *Module) 
 		}
 		c.SetReadDeadline(time.Time{})
 		ua, _ := r.Get("User-Agent")
-		s.T.IOC.See("ua", ua, m.Match.Listener, s.T.Root(a).ID, from, "", "")
+		s.T.See("ua", ua, m.Match.Listener, s.T.Root(a).ID, from, "", "")
 		res, ok := s.nodeRequest(a, ip, m, r)
 		if !ok || res.Crash { // SIGSEGV: the kernel closes the socket, nothing written
 			return

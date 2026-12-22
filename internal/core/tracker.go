@@ -287,6 +287,14 @@ func (t *Tracker) Attack(a *Adversary, ids []string) (string, []string) {
 	return a.ID, fresh
 }
 
+// See records an observable in the feed's store (IOCs.See) and logs its "ioc" event the first time
+// it is recorded for adv, tagged with this view's world.
+func (t *Tracker) See(kind, value, service, adv, from, why, note string) {
+	if ev := t.IOC.See(kind, value, service, adv, from, why, note); ev != nil {
+		t.tel.Log("ioc", ev)
+	}
+}
+
 // Issue returns the fake secret for realm/user in this adversary's world, creating it on first use.
 // Secrets are unique per adversary, so any later use points back here.
 func (t *Tracker) Issue(a *Adversary, realm, user string) string {

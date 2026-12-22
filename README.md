@@ -383,9 +383,11 @@ fuzz targets (`go test -fuzz`).
   `file`, `url`, `domain`, `addr`), `value` (cut at 512 bytes), `service`, and `feed`, whether the
   feed reports it once the adversary is past recon. `attack` is logged the first time an adversary
   shows an ATT&CK technique (its first 32): `adversary`, `technique`, `name`, `tactics`, `trigger`,
-  `plugin` and `service`. The events of a trigger that shows techniques (`request`, `vite`, `node`,
-  `vmdir`, `cloud`, `world_enter`) carry their IDs in `attack`. Add `ioc` or `attack` to
-  `-webhook-events` to have them posted.
+  `plugin` and `service`. Both are logged once per adversary and value or technique, so a busy
+  scanner does not flood the log, and both carry `world` inside the maze. The events of a trigger
+  that shows techniques (`request`, `vite`, `node`, `vmdir`, `drupal`, `cloud`, `world_enter`) carry
+  their IDs in `attack`; the other plug-in events (`webshell`, `k8s`, `sql`...) are side records of
+  a `request`, which carries them. Add `ioc` or `attack` to `-webhook-events` to have them posted.
 - **Export.** `-export-url` sends every event to a collector as batched NDJSON, with the bearer token
   in `LABREA_EXPORT_TOKEN`.
 - **Webhook.** `-webhook-url` posts selected events (`-webhook-events`, default `adversary_detected`)
@@ -470,7 +472,9 @@ reported adversary showed (the plug-ins map their triggers to techniques, see Pl
 an `attack-pattern` with its ATT&CK ID, link and tactics (`kill_chain_phases`), and each of the
 adversary's indicators `indicates` it (a `relationship`); both are in its grouping. An adversary
 with no indicator reported shows none of its techniques: there is nothing to link them to. An
-attack-pattern, once sent, stays; a relationship is revoked with its indicator. Object IDs are stable for the
+attack-pattern, once sent, stays; a relationship is revoked with its indicator. The feed holds at
+most 30,000 relationships: past that, the adversaries first seen last get none, though their
+groupings still list the attack-patterns. Object IDs are stable for the
 deployment, so a re-export updates objects instead of duplicating them. Address and AS objects use
 STIX's own deterministic IDs. What leaves the feed (an address you then ignore, an adversary merged
 into another, an old entry dropped from the store) is sent again with `revoked: true`. Changing
@@ -943,8 +947,10 @@ only. The persona enables it by listing its name in `plugins:`. The top-level ke
   `cost` or `cost_per_mb`.
 - `stage_map`: trigger and outcome to stage, e.g. `backup.download: 3`.
 - `attack`: trigger to the MITRE ATT&CK techniques it shows, e.g. `vite.exploit: [T1190]`. A
-  trigger left out shows none. Each ID must be in the core's table (`internal/core/attack.go`, with
-  its name and tactics); a plug-in that names another, or a trigger not in `stage_map`, is refused.
+  trigger left out shows none. A request fires only its highest trigger, so list there the
+  techniques of the lower ones it implies (`vite.command: [T1190, T1059.007, T1059.004]`). Each ID
+  must be in the core's table (`internal/core/attack.go`, with its name and tactics); a plug-in that
+  names another, or a trigger not in `stage_map`, is refused.
 - `delay`: per-stage `base` and `growth`, which the core clamps.
 - `tests`: steps (`request`, `expect`) run at every start. A plug-in with modules and no tests is
   refused. A plug-in with only hosts or tool profiles needs no tests.

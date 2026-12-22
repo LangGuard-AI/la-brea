@@ -219,7 +219,7 @@ func (s *Server) viteConn(c net.Conn, a *Adversary, ip, from string, m *Module) 
 		c.SetReadDeadline(time.Time{})
 		a = s.T.Root(a)
 		ua, _ := r.Get("User-Agent")
-		s.T.IOC.See("ua", ua, m.Match.Listener, a.ID, from, "", "")
+		s.T.See("ua", ua, m.Match.Listener, a.ID, from, "", "")
 		var out vite.ShellResult
 		failed := false
 		vs.Lock()

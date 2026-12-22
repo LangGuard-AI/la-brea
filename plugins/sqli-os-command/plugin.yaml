@@ -13,7 +13,7 @@ stage_map:
 # MITRE ATT&CK techniques each trigger shows (attack.go); a trigger left out shows none.
 attack:
   sqli.inject: [T1190]
-  sqli.program: [T1059.004] # COPY FROM PROGRAM
+  sqli.program: [T1190, T1059.004] # COPY FROM PROGRAM, through the injection
 modules:
   - name: track-ref
     match: {path: /Track.aspx}

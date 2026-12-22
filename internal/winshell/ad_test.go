@@ -4,7 +4,9 @@ import (
 	"encoding/hex"
 	"fmt"
 	"labrea/internal/proto"
+	"labrea/internal/shell"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -99,6 +101,9 @@ func TestDomainSession(t *testing.T) {
 	run(`T:\Windows\Temp\b.bat x`, `from \\bwp-fs01\c$\Windows\Temp\ x`)
 	run(`\\bwp-fs01\c$\Windows\Temp\b x`, `from \\bwp-fs01\c$\Windows\Temp\ x`)
 	o := run(`winrs -r:bwp-fs01 C:\Windows\Temp\m.exe privilege::debug sekurlsa::logonpasswords`, "* NTLM     : "+h.Dom.Users[1].NTLM)
+	if !slices.ContainsFunc(o.Cloud, func(c shell.Cloud) bool { return c.Service == "ad" && c.Class == "dump" }) {
+		t.Fatalf("no dump record: %+v", o.Cloud)
+	}
 	h.Remotes["bwp-fs01"].LocalNT = "00112233445566778899aabbccddeeff"
 	if o := run(`winrs -r:bwp-fs01 C:\Windows\Temp\m.exe lsadump::sam`, "RID  : 000001f4 (500)\r\nUser : Administrator\r\n  Hash NTLM: 00112233445566778899aabbccddeeff\r\n"); !strings.Contains(o.Stdout, "User : WDAGUtilityAccount") {
 		t.Fatal(o.Stdout)
@@ -207,6 +212,9 @@ func TestKerberoastHashCracks(t *testing.T) {
 	}
 	if _, ok := proto.Decrypt(proto.ETypeRC4, proto.Key(proto.ETypeRC4, "guess", ""), 2, c); ok {
 		t.Fatal("cracks to any password")
+	}
+	if !slices.ContainsFunc(o.Cloud, func(c shell.Cloud) bool { return c.Service == "ad" && c.Class == "roast" }) || o.Class != "discover" {
+		t.Fatalf("records %+v, class %q", o.Cloud, o.Class)
 	}
 }
 

@@ -16,12 +16,13 @@ stage_map:
   nemesiis.command: 2
   nemesiis.discover: 3
   nemesiis.lateral: 4
-# MITRE ATT&CK techniques each trigger shows (attack.go); a trigger left out shows none.
+# MITRE ATT&CK techniques each trigger shows (attack.go); a trigger left out shows none. A request
+# fires only its highest trigger, so each lists the techniques of the lower ones it implies.
 attack:
   nemesiis.inject: [T1190]
-  nemesiis.command: [T1059.003]
-  nemesiis.discover: [T1082, T1016]
-  nemesiis.lateral: [T1021.002]
+  nemesiis.command: [T1190, T1059.003]
+  nemesiis.discover: [T1190, T1082, T1016]
+  nemesiis.lateral: [T1190, T1021, T1078] # net use, winrs, runas, tickets passed
 modules:
   - name: nemesiis
     cve: CVE-2026-142748

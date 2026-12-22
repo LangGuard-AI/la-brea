@@ -51,7 +51,6 @@ type IOCs struct {
 	IgnoreDN []string       // -feed-ignore's domain suffixes
 	allow    []netip.Prefix // the operator's whitelist from the admin page, kept in the store
 	ASN      *ASNTable      // nil: no AS data
-	Tel      *Telemetry     // gets an "ioc" event per observable newly recorded for an adversary
 	ownNets  []netip.Prefix
 	ownNames []string
 }
@@ -74,10 +73,10 @@ type Observable struct {
 
 // advIOC is what one adversary did that makes all it used hostile.
 type advIOC struct {
-	Stage  int       `json:"stage"`
-	Why    []string  `json:"why,omitempty"`    // login, lure, payload
-	Attack []string  `json:"attack,omitempty"` // ATT&CK techniques it showed, the first attackMax
-	Last   time.Time `json:"last"`
+	Stage  int                  `json:"stage"`
+	Why    []string             `json:"why,omitempty"`    // login, lure, payload
+	Attack map[string]time.Time `json:"attack,omitempty"` // ATT&CK techniques it showed, the first attackMax, and when first
+	Last   time.Time            `json:"last"`
 }
 
 // iocCaps bounds each kind of observable: how many the store keeps, and how many new ones one source
@@ -89,15 +88,19 @@ var iocCaps = map[string][2]int{"ip": {30000, 256}, "ua": {2000, 32}, "ssh": {10
 	"url": {4000, 256}, "domain": {4000, 256}, "addr": {4000, 256}}
 
 // shortcut: past advMax the adversaries no observable names go first, then the oldest; an
-// observable keeps the first iocAdvMax adversaries only. pubMax bounds the published-object records:
-// revoked ones go oldest first, and a re-reported observable could then get a revoked ID back.
+// observable keeps the first iocAdvMax adversaries only.
 const (
 	advMax     = 20000
-	pubMax     = 120000
 	iocAdvMax  = 32
 	iocSvcMax  = 16
 	iocTextMax = 1024 // bytes kept of an attacker's string
 )
+
+// pubMax bounds the published-object records: revoked ones go oldest first (never in the build that
+// revoked them), and a re-reported observable could then get a revoked ID back. relMax bounds the
+// relationships among them, so that the live ones (indicators, groupings, relationships) stay well
+// under pubMax. Variables for the tests.
+var pubMax, relMax = 120000, 30000
 
 // iocSaveEvery debounces the store's rewrite. shortcut: a crash loses up to this much; Save on
 // shutdown covers a clean stop.
@@ -173,8 +176,19 @@ func LoadIOCs(path string, p *Persona) (*IOCs, error) {
 			c.adv[id] = a
 		}
 	}
-	for id, r := range f.Published {
-		if r != nil && len(c.pub) < pubMax {
+	ids := slices.Collect(maps.Keys(f.Published)) // past pubMax, the live records first, then the newest revoked
+	sort.Slice(ids, func(i, j int) bool {
+		a, b := f.Published[ids[i]], f.Published[ids[j]]
+		if a == nil || b == nil {
+			return b == nil && a != nil
+		}
+		if a.Revoked.IsZero() != b.Revoked.IsZero() {
+			return a.Revoked.IsZero()
+		}
+		return a.Revoked.After(b.Revoked)
+	})
+	for _, id := range ids[:min(len(ids), pubMax)] {
+		if r := f.Published[id]; r != nil {
 			c.pub[id] = r
 		}
 	}
@@ -207,8 +221,9 @@ func srcNet(a netip.Addr) string {
 
 // See records one observation of value. from is the client's address ("" for what a program holds).
 // why is what makes it hostile ("" for nothing yet): a login attempt, or a payload. note describes it
-// for the feed (see Observable).
-func (c *IOCs) See(kind, value, service, adv, from, why, note string) {
+// for the feed (see Observable). ev is the "ioc" event's fields the first time value is recorded for
+// adv, else nil: the caller logs it (Tracker.See), with its world's tag.
+func (c *IOCs) See(kind, value, service, adv, from, why, note string) (ev map[string]any) {
 	lim, ok := iocCaps[kind]
 	if c == nil || !ok {
 		return
@@ -221,12 +236,6 @@ func (c *IOCs) See(kind, value, service, adv, from, why, note string) {
 		value = a.Unmap().WithZone("").String() // one spelling per address: one indicator ID
 	}
 	value = clean(value, iocTextMax)
-	var ev map[string]any // the "ioc" event, logged once c.mu is released
-	defer func() {
-		if ev != nil {
-			c.Tel.Log("ioc", ev)
-		}
-	}()
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	now := c.now().UTC()
@@ -275,6 +284,7 @@ func (c *IOCs) See(kind, value, service, adv, from, why, note string) {
 		ev["feed"] = c.wouldReport(o, from)
 	}
 	c.dirty()
+	return ev
 }
 
 // wouldReport says whether the feed reports o once an adversary that used it is past recon, for
@@ -312,24 +322,35 @@ func (c *IOCs) stage(adv string, stage int) {
 	}
 }
 
-// attack records ATT&CK techniques an adversary showed (Tracker.Attack). They change no indicator,
-// so Last stays: the feed's relationships and groupings carry them.
+// attack records ATT&CK techniques an adversary showed (Tracker.Attack), and when it first did: the
+// feed's relationships are made from that, so that every build of the store gives them the same
+// created. They change no indicator, so Last stays.
 func (c *IOCs) attack(adv string, ids []string) {
 	if c == nil || len(ids) == 0 {
 		return
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	addAttack(c.advOf(adv), ids)
+	now := c.now().UTC()
+	for _, id := range ids {
+		addAttack(c.advOf(adv), id, now)
+	}
 	c.dirty()
 }
 
-// addAttack adds techniques to a's, up to attackMax.
-func addAttack(a *advIOC, ids []string) {
-	for _, id := range ids {
-		if !slices.Contains(a.Attack, id) && len(a.Attack) < attackMax {
-			a.Attack = append(a.Attack, id)
+// addAttack adds technique id, first shown at t, to a's, up to attackMax.
+func addAttack(a *advIOC, id string, t time.Time) {
+	if old, ok := a.Attack[id]; ok {
+		if t.Before(old) {
+			a.Attack[id] = t
 		}
+		return
+	}
+	if len(a.Attack) < attackMax {
+		if a.Attack == nil {
+			a.Attack = map[string]time.Time{}
+		}
+		a.Attack[id] = t
 	}
 }
 
@@ -378,7 +399,9 @@ func (c *IOCs) merge(from, to string) {
 				t.Why = append(t.Why, w)
 			}
 		}
-		addAttack(t, f.Attack)
+		for _, id := range slices.Sorted(maps.Keys(f.Attack)) {
+			addAttack(t, id, f.Attack[id])
+		}
 		delete(c.adv, from)
 	}
 	for _, o := range c.obs {
@@ -394,6 +417,13 @@ func (c *IOCs) merge(from, to string) {
 
 func maxTime(a, b time.Time) time.Time {
 	if b.After(a) {
+		return b
+	}
+	return a
+}
+
+func minTime(a, b time.Time) time.Time {
+	if b.Before(a) {
 		return b
 	}
 	return a
@@ -490,7 +520,7 @@ func (c *IOCs) snapshot() iocFile {
 	}
 	for id, a := range c.adv {
 		x := *a
-		x.Why, x.Attack = slices.Clone(a.Why), slices.Clone(a.Attack)
+		x.Why, x.Attack = slices.Clone(a.Why), maps.Clone(a.Attack)
 		f.Adversaries[id] = &x
 	}
 	for id, r := range c.pub {

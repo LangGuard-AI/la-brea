@@ -53,11 +53,14 @@ var techniques = map[string]technique{
 	"T1552":     {"Unsecured Credentials", []string{"credential-access"}},
 	"T1552.001": {"Unsecured Credentials: Credentials In Files", []string{"credential-access"}},
 	"T1552.007": {"Unsecured Credentials: Container API", []string{"credential-access"}},
+	"T1555.004": {"Credentials from Password Stores: Windows Credential Manager", []string{"credential-access"}},
 	"T1558":     {"Steal or Forge Kerberos Tickets", []string{"credential-access"}},
+	"T1558.003": {"Steal or Forge Kerberos Tickets: Kerberoasting", []string{"credential-access"}},
 	"T1580":     {"Cloud Infrastructure Discovery", []string{"discovery"}},
 	"T1609":     {"Container Administration Command", []string{"execution"}},
 	"T1613":     {"Container and Resource Discovery", []string{"discovery"}},
 	"T1651":     {"Cloud Administration Command", []string{"execution"}},
+	"T1673":     {"Virtual Machine Discovery", []string{"discovery"}},
 }
 
 // attackMax bounds the techniques kept per adversary.

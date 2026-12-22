@@ -28,7 +28,7 @@ func TestTelemetryAttackEvents(t *testing.T) {
 		t.Fatal(err)
 	}
 	c.SetIgnore("11.77.0.0/16")
-	c.Tel, s.T.IOC = s.Tel, c
+	s.T.IOC = c
 	vite := func(path, ip string) {
 		t.Helper()
 		req, _ := http.NewRequest("GET", path, nil)
@@ -52,6 +52,10 @@ func TestTelemetryAttackEvents(t *testing.T) {
 	req.RemoteAddr = "11.40.0.10:40000"
 	req.Header.Set("User-Agent", "python-requests/2.31.0")
 	s.ServeHTTP(httptest.NewRecorder(), req)
+	// a world inside the maze logs it with its world, as its other events
+	w := s.T.For("w-test", nil, s.Tel.With("world", "w-test"))
+	x, _ := w.Resolve(nil, "fp|11.40.0.11")
+	w.See("ip", "11.40.0.11", "vite", w.Root(x).ID, "11.40.0.11", "", "")
 
 	var evs []map[string]any
 	for sc := bufio.NewScanner(&buf); sc.Scan(); {
@@ -79,6 +83,12 @@ func TestTelemetryAttackEvents(t *testing.T) {
 	}
 	if l := ioc("ip", "11.77.0.9"); len(l) != 1 || l[0]["feed"] != false {
 		t.Errorf("ignored ip %v", l)
+	}
+	if l := ioc("ip", "11.40.0.11"); len(l) != 1 || l[0]["world"] != "w-test" {
+		t.Errorf("world tag %v", l)
+	}
+	if l := ioc("ip", "11.40.0.9"); len(l) == 1 && l[0]["world"] != nil {
+		t.Errorf("a root event has a world: %v", l)
 	}
 	if l := find("ioc", func(ev map[string]any) bool { return ev["kind"] == "ua" && ev["feed"] == true }); len(l) != 2 {
 		t.Errorf("the ignored client's ua is reported: %v", l)
@@ -129,6 +139,7 @@ func TestPluginAttackIDs(t *testing.T) {
 	}
 	ents, _ := os.ReadDir("../../plugins")
 	n := 0
+	attack := map[string][]string{} // trigger -> techniques, all plug-ins
 	for _, e := range ents {
 		dir := filepath.Join("../../plugins", e.Name())
 		if _, err := os.Stat(filepath.Join(dir, "plugin.yaml")); err != nil {
@@ -142,11 +153,19 @@ func TestPluginAttackIDs(t *testing.T) {
 			if len(ids) == 0 {
 				t.Errorf("%s: %s maps to nothing; leave it out", pl.Name, trig)
 			}
+			attack[trig] = ids
 			n++
 		}
 	}
 	if n < 13 {
 		t.Fatalf("%d triggers mapped", n)
+	}
+	// a request fires its highest trigger only, so a higher one lists what the lower ones show
+	for trig, want := range map[string]string{"vite.command": "T1190", "vite.lateral": "T1059.004", "node.discover": "T1190",
+		"nemesiis.command": "T1190", "webshell.discover": "T1505.003", "ad.dump": "T1003", "ad.vault": "T1555.004", "ad.roast": "T1558.003"} {
+		if !slices.Contains(attack[trig], want) {
+			t.Errorf("%s: %v lacks %s", trig, attack[trig], want)
+		}
 	}
 	for attack, want := range map[string]string{
 		"{t: [T1190, T1059.004]}": "",

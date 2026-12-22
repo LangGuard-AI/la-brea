@@ -23,6 +23,7 @@ import (
 
 	"golang.org/x/crypto/ssh"
 
+	"labrea/internal/proto"
 	"labrea/internal/shell"
 )
 
@@ -956,9 +957,76 @@ func TestFeedPluginServices(t *testing.T) {
 	if _, a, err = s.serviceStep(s.service("vite"), req); err != nil {
 		t.Fatal(err)
 	}
-	if x := c.adv[s.T.Root(a).ID]; x == nil || !slices.Equal(x.Attack, []string{"T1190"}) {
+	if x := c.adv[s.T.Root(a).ID]; x == nil || !slices.Equal(slices.Sorted(maps.Keys(x.Attack)), []string{"T1190"}) {
 		t.Errorf("techniques %+v", x)
 	}
+
+	// an account added straight after the bug planted its token: the exploit's technique too
+	cl, a = vcDial(t, s, "11.40.0.5")
+	ldapRoundTrip(t, cl, cs[0], 0x61)
+	ldapRoundTrip(t, cl, cs[1], 0x61)
+	ldapRoundTrip(t, cl, proto.LDAPAddReq(4, "cn=Svc Mon,cn=Users,dc=vsphere,dc=local", []proto.LDAPAttr{{Name: "objectClass", Vals: [][]byte{[]byte("user")}},
+		{Name: "sAMAccountName", Vals: [][]byte{[]byte("svcmon")}}}), 0x69)
+	if x := c.adv[s.T.Root(a).ID]; x == nil || !slices.Equal(slices.Sorted(maps.Keys(x.Attack)), []string{"T1098", "T1190", "T1552"}) {
+		t.Errorf("planted token's techniques %+v", x)
+	}
+}
+
+// A maze web site reached over an ssh tunnel records the ssh client's address and its User-Agent
+// under maze-web, as the web server would; never a world host's address.
+func TestFeedMazeWebTunnel(t *testing.T) {
+	s := feedServer(t, "")
+	c, w := s.T.IOC, s.P.world
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	go s.ServeSSH(fromLn{ln, "11.40.0.30"}, "bwp-db01")
+	for i := range 200 {
+		web, _ := s.T.Resolve(nil, fmt.Sprintf("fp|11.40.1.%d", i))
+		root := s.T.Root(web).ID
+		site, via := "", ""
+		for _, h := range append([]string{"bwp-db01"}, w.MazeNext(root, "bwp-db01")...) {
+			for _, n := range w.MazeNext(root, h) {
+				if _, ok := w.MazeSite(n); ok && site == "" {
+					site, via = n, h
+				}
+			}
+		}
+		if site == "" {
+			continue
+		}
+		if via != "bwp-db01" {
+			web.Overlay.Reach(strings.ToLower(via)) // as an ssh hop there would
+		}
+		cl, err := ssh.Dial("tcp", ln.Addr().String(), &ssh.ClientConfig{User: "bwpadmin", Auth: []ssh.AuthMethod{ssh.Password(s.T.Issue(web, "ssh", "bwpadmin@bwp-db01"))},
+			HostKeyCallback: ssh.InsecureIgnoreHostKey(), Timeout: 30 * time.Second})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer cl.Close()
+		fc, err := cl.Dial("tcp", site+":80")
+		if err != nil {
+			t.Fatal(site, err)
+		}
+		defer fc.Close()
+		fc.Write([]byte("GET / HTTP/1.1\r\nHost: " + site + "\r\nUser-Agent: maze-tunnel-test/1.0\r\nConnection: close\r\n\r\n"))
+		if _, err := http.ReadResponse(bufio.NewReader(fc), nil); err != nil {
+			t.Fatal(err)
+		}
+		ip, ua := c.obs["ip\x0011.40.0.30"], c.obs["ua\x00maze-tunnel-test/1.0"]
+		if ip == nil || !slices.Contains(ip.Services, "maze-web") || ua == nil || !slices.Equal(ua.Services, []string{"maze-web"}) {
+			t.Fatalf("ip %+v, ua %+v", ip, ua)
+		}
+		for k := range c.obs {
+			if strings.HasPrefix(k, "ip\x00") && k != "ip\x0011.40.0.30" {
+				t.Errorf("recorded %q", k)
+			}
+		}
+		return
+	}
+	t.Fatal("no maze web site two hops from bwp-db01")
 }
 
 // The ATT&CK techniques an adversary showed: an attack-pattern each, which each of its indicators
@@ -969,12 +1037,16 @@ func TestFeedAttack(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	clock := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
+	c.now, c.created = func() time.Time { return clock }, clock
 	tr := NewTracker(DefaultBudget, nil)
 	tr.IOC = c
 	a, _ := tr.Resolve(nil, "fp|11.5.5.5")
 	c.See("ip", "11.5.5.5", "vite", a.ID, "11.5.5.5", "", "")
 	c.See("ua", "python-requests/2.31.0", "vite", a.ID, "11.5.5.5", "", "")
 	tr.Advance(a, 1)
+	clock = clock.Add(time.Minute)
+	shown := clock
 	if _, fresh := tr.Attack(a, []string{"T1190", "T1059.004"}); len(fresh) != 2 {
 		t.Fatalf("new %v", fresh)
 	}
@@ -994,6 +1066,36 @@ func TestFeedAttack(t *testing.T) {
 		}
 		return m
 	}
+
+	// Two processes that build the feed from the same store (the server and -feed-export), at other
+	// times and before either saved what it sent, give the objects the same created and modified: a
+	// relationship's is when its indicator and the technique were both first seen.
+	if err := c.Save(); err != nil {
+		t.Fatal(err)
+	}
+	built := func(at time.Time) map[string]map[string]any {
+		x, err := LoadIOCs(path, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		x.now = func() time.Time { return at }
+		out := map[string]map[string]any{}
+		for _, o := range checkBundle(t, must(x.Bundle())) {
+			out[o["id"].(string)] = o
+		}
+		return out
+	}
+	b1, b2 := built(clock.Add(time.Hour)), built(clock.Add(2*time.Hour))
+	for id, o := range b1 {
+		if o["type"] != "attack-pattern" && o["type"] != "relationship" {
+			continue
+		}
+		if b2[id] == nil || b2[id]["created"] != o["created"] || b2[id]["modified"] != o["modified"] || o["created"] != stixTime(shown) {
+			t.Errorf("%s: %v, %v then %v", id, o["created"], o["modified"], b2[id])
+		}
+	}
+
+	clock = clock.Add(time.Hour)
 	objs := checkBundle(t, must(c.Bundle()))
 	m := of(objs)
 	if len(m["attack-pattern"]) != 2 || len(m["relationship"]) != 2*2 || len(m["grouping"]) != 1 {
@@ -1035,7 +1137,7 @@ func TestFeedAttack(t *testing.T) {
 		t.Fatal(err)
 	}
 	c2, err := LoadIOCs(path, nil)
-	if err != nil || !slices.Equal(c2.adv[a.ID].Attack, []string{"T1190", "T1059.004"}) {
+	if err != nil || !maps.EqualFunc(c2.adv[a.ID].Attack, map[string]time.Time{"T1190": shown, "T1059.004": shown}, time.Time.Equal) {
 		t.Fatalf("reloaded: %v %+v", err, c2.adv[a.ID])
 	}
 	again := of(checkBundle(t, must(c2.Bundle())))
@@ -1068,6 +1170,126 @@ func TestFeedAttack(t *testing.T) {
 	}
 	if n != 4 || len(m["attack-pattern"]) != 2 || m["attack-pattern"][0]["revoked"] != nil {
 		t.Errorf("%d relationships revoked; attack-patterns %v", n, m["attack-pattern"])
+	}
+}
+
+// A client that polls with added_after gets a relationship whose created is older than its last
+// poll: it goes out again with its indicator. An attack-pattern an older build revoked (taking it
+// for a grouping) goes out revoked as an attack-pattern, and the technique gets a new ID. Past
+// relMax, the adversary first seen last gets no relationships; past pubMax, the oldest revoked
+// records go, never those this build revoked.
+func TestFeedAttackPolls(t *testing.T) {
+	c, err := LoadIOCs("", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	clock := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
+	c.now, c.created = func() time.Time { return clock }, clock
+	c.See("ip", "11.6.6.1", "vite", "a", "11.6.6.1", "", "")
+	c.stage("a", 1)
+	c.See("ip", "11.6.6.2", "vite", "b", "11.6.6.2", "", "")
+	c.attack("b", []string{"T1190"}) // shown before b counted as hostile
+	clock = clock.Add(time.Hour)
+	var last time.Time
+	poll := func() (got map[string]feedObj) {
+		got = map[string]feedObj{}
+		after := last
+		for _, f := range c.Feed() {
+			if f.added.After(after) {
+				got[f.id()] = f
+			}
+			last = maxTime(last, f.added)
+		}
+		return got
+	}
+	typ := func(got map[string]feedObj, ty string) (l []feedObj) {
+		for _, f := range got {
+			if f.typ() == ty {
+				l = append(l, f)
+			}
+		}
+		return l
+	}
+	if got := poll(); len(typ(got, "relationship")) != 0 || len(typ(got, "indicator")) != 1 {
+		t.Fatalf("first poll: %d", len(got))
+	}
+	clock = clock.Add(time.Hour)
+	c.stage("b", 1)
+	got := poll()
+	if r := typ(got, "relationship"); len(r) != 1 || len(typ(got, "attack-pattern")) != 1 || !r[0].added.After(c.created) {
+		t.Fatalf("second poll: %d relationships, %d attack-patterns", len(r), len(typ(got, "attack-pattern")))
+	}
+
+	// an older build revoked the attack-pattern
+	c.mu.Lock()
+	ns := c.ns()
+	old := "attack-pattern--" + fmtUUID(uuid5(ns, "attack-pattern\x00T1190"))
+	if c.pub[old] == nil {
+		c.mu.Unlock()
+		t.Fatal("no record of the attack-pattern")
+	}
+	c.pub[old].Revoked = clock
+	c.dirty()
+	c.mu.Unlock()
+	clock = clock.Add(time.Hour)
+	objs := checkBundle(t, must(c.Bundle()))
+	nu := "attack-pattern--" + fmtUUID(uuid5(ns, "attack-pattern\x00T1190\x001"))
+	var revoked, live, rel bool
+	for _, o := range objs {
+		switch {
+		case o["id"] == old:
+			revoked = o["revoked"] == true && o["type"] == "attack-pattern" && o["name"] == techniques["T1190"].Name
+		case o["id"] == nu:
+			live = o["revoked"] == nil
+		case o["type"] == "relationship" && o["revoked"] == nil:
+			rel = o["target_ref"] == nu
+		}
+	}
+	if !revoked || !live || !rel {
+		t.Errorf("rolled forward: revoked %v, new %v, relationship %v", revoked, live, rel)
+	}
+
+	// bounds
+	defer func(p, r int) { pubMax, relMax = p, r }(pubMax, relMax)
+	relMax = 1
+	c.See("ip", "11.6.6.3", "vite", "a", "11.6.6.3", "", "")
+	c.attack("a", []string{"T1190"})
+	m := map[string]int{}
+	for _, o := range checkBundle(t, must(c.Bundle())) {
+		if o["revoked"] == nil {
+			m[o["type"].(string)]++
+		}
+	}
+	if m["relationship"] != 1 {
+		t.Errorf("%d relationships past relMax", m["relationship"])
+	}
+	pubMax = 2
+	clock = clock.Add(time.Hour)
+	c.SetIgnore("11.6.6.0/24") // this build revokes all but the attack-pattern
+	c.mu.Lock()
+	c.dirty()
+	c.mu.Unlock()
+	gone := 0
+	for _, o := range checkBundle(t, must(c.Bundle())) {
+		if o["revoked"] == true {
+			gone++
+		}
+	}
+	c.mu.Lock()
+	_, kept := c.pub[old]
+	n := len(c.pub)
+	c.dirty()
+	c.mu.Unlock()
+	if gone < 6 || kept || n <= pubMax { // 3 indicators, their sightings, 2 groupings, a relationship
+		t.Errorf("this build's withdrawals: %d sent, %d records kept, the oldest %v", gone, n, kept)
+	}
+	clock = clock.Add(time.Hour)
+	c.Bundle()
+	c.mu.Lock()
+	n = len(c.pub)
+	c.mu.Unlock()
+	if n != pubMax {
+		t.Errorf("past pubMax: %d records", n)
 	}
 }
 

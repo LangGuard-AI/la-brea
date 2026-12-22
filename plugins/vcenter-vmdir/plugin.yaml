@@ -49,10 +49,10 @@ stage_map:
 # MITRE ATT&CK techniques each trigger shows (attack.go); a trigger left out shows none.
 attack:
   vmdir.exploit: [T1190]
-  vmdir.command: [T1098, T1552] # a password set or an admin added; secrets read
-  vmdir.discover: [T1087.002]
+  vmdir.command: [T1098, T1552] # a password set or an admin added; secrets read (on the bug's token, vmdir.exploit's too)
+  vmdir.discover: [T1087.002, T1078] # a dump, or a bind with a password taken elsewhere
   vcenter.fail: [T1110.001]
-  vcenter.discover: [T1018]
+  vcenter.discover: [T1673] # the inventory: VMs, hosts, clusters
   vcenter.login: [T1078]
 hosts:
   - hostname: bwp-vc01

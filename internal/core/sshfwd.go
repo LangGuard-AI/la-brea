@@ -251,8 +251,8 @@ func (s *Server) serveFwd(nc ssh.NewChannel, a *Adversary, from, host string, wi
 			serve = func(c *fwdConn) {
 				s.serveOne(c, http.HandlerFunc(func(rw http.ResponseWriter, r *http.Request) {
 					ip, _, _ := net.SplitHostPort(r.RemoteAddr) // the ssh client's, as the web server records it
-					s.T.IOC.See("ip", ip, "maze-web", s.T.Root(a).ID, ip, "", "")
-					s.T.IOC.See("ua", r.UserAgent(), "maze-web", s.T.Root(a).ID, ip, "", "")
+					s.T.See("ip", ip, "maze-web", s.T.Root(a).ID, ip, "", "")
+					s.T.See("ua", r.UserAgent(), "maze-web", s.T.Root(a).ID, ip, "", "")
 					resp := s.mazeWeb(a, strings.ToLower(host), r)
 					for k, v := range resp.Header {
 						rw.Header()[k] = v

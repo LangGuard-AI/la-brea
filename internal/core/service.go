@@ -260,7 +260,7 @@ func (s *Server) serviceConn(c net.Conn, a *Adversary, ip string, sv *Service, t
 	from := "" // the client's address for the feed
 	if !tunnel {
 		from = ip
-		s.T.IOC.See("ip", ip, sv.Name, s.T.Root(a).ID, ip, "", "")
+		s.T.See("ip", ip, sv.Name, s.T.Root(a).ID, ip, "", "")
 	}
 	switch sv.Engine {
 	case "vite":

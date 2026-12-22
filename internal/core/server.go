@@ -240,8 +240,8 @@ func (s *Server) handle(w http.ResponseWriter, r *http.Request) *Adversary {
 		ev["attack"] = tech
 	}
 	s.Tel.Log("request", ev)
-	s.T.IOC.See("ip", ip, svc, a.ID, ip, "", "")
-	s.T.IOC.See("ua", r.UserAgent(), svc, a.ID, ip, "", "")
+	s.T.See("ip", ip, svc, a.ID, ip, "", "")
+	s.T.See("ua", r.UserAgent(), svc, a.ID, ip, "", "")
 
 	h, release, ok := s.T.Admit(a, len(resp.Body), r.Context().Done())
 	if !ok {

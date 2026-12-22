@@ -201,7 +201,7 @@ func (s *Server) logon(a *Adversary, service, ip string, fields map[string]any, 
 	if res != nil || strField(fields, "user") != "" {
 		why = "login"
 	}
-	s.T.IOC.See("ip", ip, service, a.ID, ip, why, "")
+	s.T.See("ip", ip, service, a.ID, ip, why, "")
 	s.cloudResults(a, []shell.Cloud{{Service: "ad", Class: class, Principal: strField(fields, "user"), Call: service}}, nil)
 }
 

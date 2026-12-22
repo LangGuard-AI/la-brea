@@ -460,7 +460,7 @@ func (f feedObj) version() string {
 // to send it again, revoked, once it leaves the feed (an address now ignored, an observable trimmed,
 // an adversary merged into another). STIX allows no version after a revoked one, so an observable
 // reported again gets a new ID. An attack-pattern is kept too, for when it was first sent; it
-// describes a technique, not an attacker, so it is never revoked.
+// describes a technique, not an attacker, so this build never revokes it.
 type pubRec struct {
 	Type    string    `json:"t"`
 	Name    string    `json:"n"` // what its ID is made from
@@ -583,9 +583,13 @@ func (c *IOCs) build(s iocFile, now time.Time) (out []feedObj, changed bool) {
 	}
 
 	slices.SortFunc(s.Observables, func(a, b *Observable) int { return cmp.Or(cmp.Compare(a.Kind, b.Kind), cmp.Compare(a.Value, b.Value)) })
-	sent := map[string]bool{}        // IDs of the objects pub records that are in this build
-	groups := map[string][]string{}  // adversary -> its objects
-	inds := map[string][][2]string{} // adversary -> its indicators' IDs and what they are made from
+	type indRef struct {
+		id, name   string    // its ID and what it is made from
+		first, mod time.Time // its created and its date_added
+	}
+	sent := map[string]bool{}       // IDs of the objects pub records that are in this build
+	groups := map[string][]string{} // adversary -> its objects
+	inds := map[string][]indRef{}   // adversary -> its indicators
 	gtime := map[string][2]time.Time{}
 	asAdded := map[string]int{} // autonomous-system ID -> its index in out
 	for _, o := range s.Observables {
@@ -644,7 +648,7 @@ func (c *IOCs) build(s iocFile, now time.Time) (out []feedObj, changed bool) {
 		for _, x := range o.Advs {
 			if hostile(x) {
 				groups[x] = append(groups[x], refs...)
-				inds[x] = append(inds[x], [2]string{iid, name})
+				inds[x] = append(inds[x], indRef{iid, name, o.First, mod})
 				t := gtime[x]
 				if t[0].IsZero() || o.First.Before(t[0]) {
 					t[0] = o.First
@@ -656,54 +660,91 @@ func (c *IOCs) build(s iocFile, now time.Time) (out []feedObj, changed bool) {
 
 	// The ATT&CK techniques a hostile adversary showed (attack.go): an attack-pattern each, which each
 	// of the adversary's indicators indicates. An adversary with no indicator reported has nothing to
-	// link them to, so its techniques are left out. shortcut: a relationship per indicator and
-	// technique, so an adversary seen from many addresses makes many; link the grouping alone if that
-	// grows the feed too much.
-	for x, l := range inds {
-		for _, t := range s.Adversaries[x].Attack {
+	// link them to, so its techniques are left out. Their times come from the store, so that every
+	// build of it (the server's, -feed-export's) gives them the same created: a relationship's is
+	// when its indicator and its adversary's technique were both first seen, an attack-pattern's the
+	// earliest of an adversary that showed it. These times may be older than a TAXII client's last
+	// poll, so each goes out (date_added) again with its indicator, an attack-pattern with its
+	// groupings, as an autonomous system does with its addresses. Past relMax relationships, the
+	// adversaries first seen last get none (their groupings still list the attack-patterns).
+	type relRec struct {
+		src, dst, name string
+		at, added      time.Time
+	}
+	type apRec struct {
+		name      string
+		at, added time.Time
+	}
+	rels, aps := map[string]*relRec{}, map[string]*apRec{}
+	advs := slices.Collect(maps.Keys(inds))
+	slices.SortFunc(advs, func(a, b string) int { return cmp.Or(gtime[a][0].Compare(gtime[b][0]), cmp.Compare(a, b)) })
+	for _, x := range advs {
+		att := s.Adversaries[x].Attack
+		for _, t := range slices.Sorted(maps.Keys(att)) {
 			if _, ok := techniques[t]; !ok {
 				continue // a store from a build that knew more
 			}
-			apid := id("attack-pattern", t)
-			if pub[apid] == nil {
-				pub[apid], changed = &pubRec{Type: "attack-pattern", Name: t, Created: now}, true
+			apid, apName := live("attack-pattern", t)
+			when := maxTime(gtime[x][0], att[t])
+			if p := aps[apid]; p == nil {
+				aps[apid] = &apRec{apName, when, gtime[x][1]}
+			} else {
+				p.at, p.added = minTime(p.at, when), maxTime(p.added, gtime[x][1])
 			}
 			groups[x] = append(groups[x], apid)
-			for _, in := range l {
-				rid, name := live("relationship", in[1]+"\x00"+t)
+			for _, in := range inds[x] {
+				rid, name := live("relationship", in.name+"\x00"+apName)
+				when := maxTime(in.first, att[t])
+				switch r := rels[rid]; {
+				case r == nil && len(rels) >= relMax:
+					continue
+				case r == nil:
+					rels[rid] = &relRec{in.id, apid, name, when, in.mod}
+				default: // an indicator two adversaries share
+					r.at = minTime(r.at, when)
+				}
 				groups[x] = append(groups[x], rid)
-				if sent[rid] {
-					continue // an indicator two adversaries share
-				}
-				sent[rid] = true
-				r := pub[rid]
-				if r == nil {
-					r = &pubRec{Type: "relationship", Name: name, Source: in[0], Target: apid, Created: now}
-					pub[rid], changed = r, true
-				}
-				add(map[string]any{"type": "relationship", "spec_version": "2.1", "id": rid, "created": stixTime(r.Created), "modified": stixTime(at(r.Created)),
-					"created_by_ref": ident, "relationship_type": "indicates", "source_ref": r.Source, "target_ref": r.Target, "object_marking_refs": marks}, at(r.Created))
 			}
 		}
 	}
+	for rid, x := range rels {
+		sent[rid] = true
+		r := pub[rid]
+		if r == nil {
+			r = &pubRec{Type: "relationship", Name: x.name, Source: x.src, Target: x.dst, Created: x.at}
+			pub[rid], changed = r, true
+		}
+		add(map[string]any{"type": "relationship", "spec_version": "2.1", "id": rid, "created": stixTime(r.Created), "modified": stixTime(at(r.Created)),
+			"created_by_ref": ident, "relationship_type": "indicates", "source_ref": r.Source, "target_ref": r.Target, "object_marking_refs": marks}, maxTime(at(r.Created), x.added))
+	}
+	for apid, x := range aps {
+		if pub[apid] == nil {
+			pub[apid], changed = &pubRec{Type: "attack-pattern", Name: x.name, Created: x.at}, true
+		}
+	}
 	for x, r := range pub { // once sent, an attack-pattern stays: consumers may hold relationships to it
-		if r.Type != "attack-pattern" {
-			continue
+		if r.Type != "attack-pattern" || !r.Revoked.IsZero() {
+			continue // one an older build revoked goes out revoked below; live gave its technique a new ID
 		}
 		sent[x] = true
-		t := techniques[r.Name]
-		name := cmp.Or(t.Name, r.Name)
+		tid, _, _ := strings.Cut(r.Name, "\x00")
+		t := techniques[tid]
+		name := cmp.Or(t.Name, tid)
 		var phases []map[string]any
 		for _, p := range t.Tactics {
 			phases = append(phases, map[string]any{"kill_chain_name": "mitre-attack", "phase_name": p})
 		}
 		m := map[string]any{"type": "attack-pattern", "spec_version": "2.1", "id": x, "created": stixTime(r.Created), "modified": stixTime(at(r.Created)),
-			"created_by_ref": ident, "name": name, "description": "MITRE ATT&CK technique " + r.Name + ": " + name + ".",
-			"external_references": []map[string]any{{"source_name": "mitre-attack", "external_id": r.Name, "url": attackURL(r.Name)}}, "object_marking_refs": marks}
+			"created_by_ref": ident, "name": name, "description": "MITRE ATT&CK technique " + tid + ": " + name + ".",
+			"external_references": []map[string]any{{"source_name": "mitre-attack", "external_id": tid, "url": attackURL(tid)}}, "object_marking_refs": marks}
 		if len(phases) > 0 {
 			m["kill_chain_phases"] = phases
 		}
-		add(m, at(r.Created))
+		added := at(r.Created)
+		if p := aps[x]; p != nil {
+			added = maxTime(added, p.added)
+		}
+		add(m, added)
 	}
 
 	for x, refs := range groups {
@@ -740,8 +781,14 @@ func (c *IOCs) build(s iocFile, now time.Time) (out []feedObj, changed bool) {
 			gone = append(gone, x)
 		}
 	}
-	sort.Slice(gone, func(i, j int) bool { return pub[gone[i]].Revoked.Before(pub[gone[j]].Revoked) })
-	for len(pub) > pubMax && len(gone) > 0 {
+	sort.Slice(gone, func(i, j int) bool { // oldest first; a relationship before the indicator it names
+		a, b := pub[gone[i]], pub[gone[j]]
+		if !a.Revoked.Equal(b.Revoked) {
+			return a.Revoked.Before(b.Revoked)
+		}
+		return a.Type == "relationship" && b.Type != "relationship"
+	})
+	for len(pub) > pubMax && len(gone) > 0 && pub[gone[0]].Revoked.Before(now) { // never one this build revoked: its withdrawal goes out first
 		delete(pub, gone[0])
 		gone, changed = gone[1:], true
 	}
@@ -758,6 +805,9 @@ func (c *IOCs) build(s iocFile, now time.Time) (out []feedObj, changed bool) {
 			add(sm, r.Revoked)
 		case "relationship":
 			m["relationship_type"], m["source_ref"], m["target_ref"] = "indicates", r.Source, r.Target
+		case "attack-pattern": // only one a build from before attack-patterns revoked, taking it for a grouping
+			tid, _, _ := strings.Cut(r.Name, "\x00")
+			m["name"] = cmp.Or(techniques[tid].Name, tid)
 		default:
 			m["context"], m["object_refs"] = "suspicious-activity", []string{ident}
 		}
