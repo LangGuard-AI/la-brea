@@ -572,6 +572,9 @@ func (s *Server) drupal(m *Module, a *Adversary, r *http.Request) *Response {
 	}
 	resp.trigger, resp.mod = m.trigger(outcome), m
 	ev["status"], ev["trigger"] = resp.Status, resp.trigger
+	if ids := m.plugin.Attack[resp.trigger]; len(ids) > 0 { // recorded when handle fires the trigger
+		ev["attack"] = ids
+	}
 	s.Tel.Log("drupal", ev)
 	return resp
 }

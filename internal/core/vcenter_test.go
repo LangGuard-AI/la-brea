@@ -10,6 +10,8 @@ import (
 	"encoding/asn1"
 	"encoding/base64"
 	"encoding/hex"
+	"encoding/json"
+	"fmt"
 	"io"
 	"net"
 	"net/http"
@@ -61,7 +63,7 @@ func vcDial(t *testing.T, s *Server, ip string) (net.Conn, *Adversary) {
 	cli, srv := net.Pipe()
 	go func() {
 		defer srv.Close()
-		s.serviceConn(srv, a, ip, sv)
+		s.serviceConn(srv, a, ip, sv, false)
 	}()
 	t.Cleanup(func() { cli.Close() })
 	return cli, a
@@ -296,6 +298,13 @@ func TestVCenterChain(t *testing.T) {
 	if res := api("POST", "/rest/com/vmware/cis/session", `BWPAY\adm.n.okafor`, adPW, ""); res.StatusCode != 200 {
 		t.Fatal("the AD admin did not log on", res.StatusCode)
 	}
+	// the MOB's Basic logon takes the planted password too
+	res = api("GET", "/mob", "svcmon@vsphere.local", pw, "")
+	b.Reset()
+	b.ReadFrom(res.Body)
+	if res.StatusCode != 503 || b.String() != "no healthy upstream" {
+		t.Fatalf("the planted password at the MOB: %d %q", res.StatusCode, b.String())
+	}
 
 	// telemetry: the planted password as a hash only
 	if !strings.Contains(log.String(), `"cred_planted"`) || !strings.Contains(log.String(), Hash(pw)) || strings.Contains(log.String(), pw) {
@@ -379,25 +388,158 @@ func TestVCenterPluginListenOneSession(t *testing.T) {
 	}
 }
 
-// The client's redirect to SSO carries a deflated AuthnRequest, as the HTTP-Redirect binding does.
+// The client's redirect to SSO carries a deflated AuthnRequest, as the HTTP-Redirect binding does,
+// and both name the host the browser came by when it is an IP address or the appliance's own name.
+// Any other Host gets the FQDN, as a real appliance's PNID: it echoes no name it does not know.
 func TestVCenterSAMLRequest(t *testing.T) {
 	s := loadWith(t, "vcenter-vmdir")
-	rec := httptest.NewRecorder()
-	s.Listener("vcenter").ServeHTTP(rec, httptest.NewRequest("GET", "/ui/login", nil))
-	loc, err := url.Parse(rec.Header().Get("Location"))
+	s.NoDelay = true
+	fqdn := s.service("vmdir").plugin.vmdir().Respond.VMDir.fqdn
+	short, _, _ := strings.Cut(fqdn, ".")
+	if !strings.HasPrefix(fqdn, "bwp-vc01.") {
+		t.Fatal("fqdn", fqdn)
+	}
+	cases := map[string]string{
+		"":                  fqdn,
+		"203.0.113.16":      "203.0.113.16",
+		"203.0.113.16:443":  "203.0.113.16",
+		"203.0.113.16:8443": "203.0.113.16:8443",
+		"203.0.113.16:0443": "203.0.113.16",
+		"127.0.0.1:9443":    "127.0.0.1:9443",
+		"[2001:db8::5]":     "[2001:db8::5]",
+		"[2001:db8::5]:443": "[2001:db8::5]",
+		"[2001:db8::5]:943": "[2001:db8::5]:943",
+		"[::ffff:1.2.3.4]":  "[::ffff:1.2.3.4]",
+		"evil.example":      fqdn,
+		"localhost:9443":    fqdn,
+		short + ".evil":     fqdn,
+		"evil.example/x":    fqdn,
+		"a b":               fqdn,
+		"user@host":         fqdn,
+		"host:0":            fqdn,
+		"203.0.113.16:+443": fqdn,
+		"203.0.113.16:x":    fqdn,
+		short + ":65536":    fqdn,
+		"[evil]":            fqdn,
+		"[" + short + "]":   fqdn,
+		"[fe80::1%eth0]":    fqdn,
+		"host\r\nX-A: 1":    fqdn,
+	}
+	cases[short] = short
+	cases[strings.ToUpper(short)+":8443"] = strings.ToUpper(short) + ":8443"
+	cases[fqdn] = fqdn
+	cases[strings.ToUpper(fqdn)+":443"] = strings.ToUpper(fqdn)
+	for host, want := range cases {
+		req := httptest.NewRequest("GET", "/ui/login", nil)
+		req.Host = host
+		rec := httptest.NewRecorder()
+		s.Listener("vcenter").ServeHTTP(rec, req)
+		loc, err := url.Parse(rec.Header().Get("Location"))
+		if err != nil {
+			t.Fatal(host, err)
+		}
+		got := loc.Host
+		if got != want || loc.Scheme != "https" || loc.Path != "/websso/SAML2/SSO/vsphere.local" {
+			t.Fatalf("Host %q: Location %s, want host %q", host, loc, want)
+		}
+		z, err := base64.StdEncoding.DecodeString(loc.Query().Get("SAMLRequest"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		x, err := io.ReadAll(flate.NewReader(bytes.NewReader(z)))
+		if err != nil {
+			t.Fatal(err)
+		}
+		h := regexp.QuoteMeta(got)
+		if !regexp.MustCompile(`^<\?xml .*<saml2p:AuthnRequest .*AssertionConsumerServiceURL="https://` + h + `/ui/saml/websso/sso" Destination="https://` + h + `/websso/SAML2/SSO/vsphere.local" .*ID="_[0-9a-f]{32}" .*IssueInstant="20\d\d-.*">https://` + h + `/ui/saml/websso/metadata</saml2:Issuer>`).Match(x) {
+			t.Fatalf("Host %q: AuthnRequest %s", host, x)
+		}
+	}
+}
+
+// Every path on the client's and VAMI's addresses is the appliance's: the reverse proxy's empty 404,
+// never Go's page, and the MOB and the datastore browser ask for vpxd's Basic logon, which a guess
+// does not pass. A path that is none of vCenter's fires no trigger, nor does a logon with no name.
+func TestVCenterNotFound(t *testing.T) {
+	p, err := LoadPersona(personaWith(t, "vcenter-vmdir"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	z, err := base64.StdEncoding.DecodeString(loc.Query().Get("SAMLRequest"))
-	if err != nil {
-		t.Fatal(err)
+	var log bytes.Buffer
+	s := NewServer(p, NewTelemetry(&log))
+	s.Pool, s.NoDelay = pool, true
+	do := func(lis, method, path string, auth ...string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(method, path, nil)
+		if len(auth) == 2 {
+			req.SetBasicAuth(auth[0], auth[1])
+		}
+		rec := httptest.NewRecorder()
+		s.Listener(lis).ServeHTTP(rec, req)
+		return rec
 	}
-	x, err := io.ReadAll(flate.NewReader(bytes.NewReader(z)))
-	if err != nil {
-		t.Fatal(err)
+	// write() keeps a header key as given: the realm's must be VMware's spelling, not Go's "Www-"
+	realm := func(rec *httptest.ResponseRecorder) string {
+		v := rec.Header()["WWW-Authenticate"]
+		if len(v) != 1 || rec.Header()["Www-Authenticate"] != nil {
+			return fmt.Sprint(rec.Header())
+		}
+		return v[0]
 	}
-	fqdn := loc.Host
-	if !strings.HasPrefix(fqdn, "bwp-vc01.") || !regexp.MustCompile(`^<\?xml .*<saml2p:AuthnRequest .*Destination="https://`+regexp.QuoteMeta(fqdn)+`/websso/SAML2/SSO/vsphere.local" .*ID="_[0-9a-f]{32}" .*IssueInstant="20\d\d-.*">https://`+regexp.QuoteMeta(fqdn)+`/ui/saml/websso/metadata</saml2:Issuer>`).Match(x) {
-		t.Fatalf("AuthnRequest %s", x)
+	for _, c := range [][3]string{
+		{"vcenter", "GET", "/sdk"}, {"vcenter", "GET", "/favicon.ico"}, {"vcenter", "GET", "/no-such-page"},
+		{"vcenter", "POST", "/no-such-page"}, {"vcenter", "HEAD", "/no-such-page"}, {"vcenter", "OPTIONS", "/no-such-page"},
+		{"vcenter", "GET", "/api"}, {"vcenter", "GET", "/UI/"}, {"vcenter-vami", "GET", "/no-such-page"}, {"vcenter-vami", "GET", "/mob"},
+	} {
+		rec := do(c[0], c[1], c[2])
+		if rec.Code != 404 || rec.Body.Len() != 0 || rec.Header().Get("Content-Type") != "text/plain" {
+			t.Fatalf("%s %s on %s: %d %q %q", c[1], c[2], c[0], rec.Code, rec.Header().Get("Content-Type"), rec.Body.String())
+		}
+	}
+	for _, path := range []string{"/mob", "/mob/?moid=ServiceInstance", "/folder", "/folder/ha-datacenter?dcPath=x"} {
+		rec := do("vcenter", "GET", path)
+		if rec.Code != 401 || realm(rec) != `Basic realm="VMware HTTP server"` || rec.Body.Len() != 0 {
+			t.Fatalf("%s: %d %q", path, rec.Code, realm(rec))
+		}
+	}
+	// a guessed password: refused like no password, logged as a refused logon, hashed; no name: not a logon
+	const guess = "VMware1!-guess"
+	for _, path := range []string{"/mob", "/folder"} {
+		if rec := do("vcenter", "GET", path, "administrator@vsphere.local", guess); rec.Code != 401 || realm(rec) != `Basic realm="VMware HTTP server"` {
+			t.Fatalf("%s with a guess: %d %q", path, rec.Code, realm(rec))
+		}
+	}
+	if rec := do("vcenter", "GET", "/folder/x", "", ""); rec.Code != 401 {
+		t.Fatalf("/folder/x with an empty logon: %d", rec.Code)
+	}
+	trig, via, empty := map[string]string{}, map[string]bool{}, false
+	for _, l := range strings.Split(log.String(), "\n") {
+		var e map[string]any
+		if json.Unmarshal([]byte(l), &e) != nil {
+			continue
+		}
+		switch e["event"] {
+		case "request":
+			k := fmt.Sprint(e["listener"], " ", e["method"], " ", e["uri"])
+			if _, seen := trig[k]; !seen { // the first request for it: no credentials
+				trig[k], _ = e["trigger"].(string)
+			}
+		case "vcenter_logon":
+			if e["ok"] == false && e["password_sha256"] == Hash(guess) {
+				via[fmt.Sprint(e["via"])] = true
+			}
+			empty = empty || e["user"] == ""
+		}
+	}
+	if !via["mob"] || !via["folder"] || empty || strings.Contains(log.String(), guess) {
+		t.Fatalf("vcenter_logon for the MOB's guesses: %v, empty name logged %v", via, empty)
+	}
+	for k, want := range map[string]string{
+		"vcenter GET /favicon.ico": "", "vcenter GET /no-such-page": "", "vcenter-vami GET /no-such-page": "",
+		"vcenter GET /sdk": "vcenter.probe", "vcenter GET /mob": "vcenter.probe", "vcenter GET /api": "vcenter.probe",
+		"vcenter GET /folder/x": "vcenter.probe",
+	} {
+		if got, ok := trig[k]; !ok || got != want {
+			t.Fatalf("%s: trigger %q (logged %v), want %q", k, got, ok, want)
+		}
 	}
 }

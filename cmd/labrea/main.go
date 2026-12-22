@@ -52,7 +52,7 @@ func main() {
 	gcL := flag.String("gc-listen", "", "serve the global catalog on this address, e.g. :3268: the same directory as -ldap-listen (child domains' entries are not merged in)")
 	ldapL := flag.String("ldap-listen", "", "serve the domain's LDAP on this address, e.g. :389 (active-directory plug-in); like the KDC, use it only where the address poses as a DC")
 	dnsL := flag.String("dns-listen", "", "serve the domain's DNS on this address, TCP and UDP, e.g. :53: SRV records for the DC and A records for the persona's hosts (active-directory plug-in)")
-	dnsAddr := flag.String("dns-dc-addr", "", "the address the DC's name resolves to: the public address attackers reach the DC listeners on (default: the address a query arrives on, when -dns-listen names one)")
+	dnsAddr := flag.String("dns-dc-addr", "", "the address the DC's name resolves to: the public address the DNS listener is reached on (default: the address a query arrives on, when -dns-listen names one)")
 	rdpL := flag.String("rdp-listen", "", "serve RDP network level authentication (login only) on this address, e.g. :3389 (active-directory plug-in)")
 	winrmL := flag.String("winrm-listen", "", "serve WinRM (WS-Management over HTTP) on this address, e.g. :5985 (active-directory plug-in)")
 	buildIn := flag.String("build-world", "", "offline: sanitize this captured world YAML into -world-out (secrets become ${issued:...} placeholders, names and addresses mapped by -world-map), print the report and exit")
@@ -442,9 +442,13 @@ func main() {
 		ls := server(l.addr, s.Listener(l.name))
 		ls.TLSConfig = s.TLSConfig()
 		ls.TLSConfig.Certificates = []tls.Certificate{cert}
+		ln, err := net.Listen("tcp", l.addr)
+		if err != nil {
+			log.Fatal(err)
+		}
 		log.Printf("%s listening on %s", l.name, l.addr)
 		up = append(up, core.Listening{Name: l.name, Addr: l.addr})
-		go func() { log.Fatal(ls.ListenAndServeTLS("", "")) }()
+		go func() { log.Fatal(ls.ServeTLS(s.Floor(ln), "", "")) }()
 	}
 	if *smbL+*krbL+*ldapL+*gcL+*dnsL+*rdpL+*winrmL != "" && !s.ADEnabled() {
 		log.Fatal("-smb-listen, -kerberos-listen, -ldap-listen, -gc-listen, -dns-listen, -rdp-listen and -winrm-listen need a world domain, the sandbox and the active-directory plug-in serving")
@@ -459,7 +463,7 @@ func main() {
 		}
 		log.Printf("%s listening on %s", name, addr)
 		up = append(up, core.Listening{Name: name, Addr: addr})
-		go func() { log.Fatal(serveFn(ln)) }()
+		go func() { log.Fatal(serveFn(s.Floor(ln))) }()
 	}
 	svcL, err := core.ParsePairs(*pluginL)
 	if err != nil {
@@ -540,13 +544,17 @@ func main() {
 		}
 		log.Printf("ssh listening on %s as %s", *sshL, h)
 		up = append(up, core.Listening{Name: "ssh as " + h, Addr: *sshL})
-		go func() { log.Fatal(s.ServeSSH(ln, h)) }()
+		go func() { log.Fatal(s.ServeSSH(s.Floor(ln), h)) }()
 	}
 	if *winrmL != "" {
 		ws := server(*winrmL, s.Listener("winrm"))
+		ln, err := net.Listen("tcp", *winrmL)
+		if err != nil {
+			log.Fatal(err)
+		}
 		log.Printf("winrm listening on %s", *winrmL)
 		up = append(up, core.Listening{Name: "winrm", Addr: *winrmL})
-		go func() { log.Fatal(ws.ListenAndServe()) }()
+		go func() { log.Fatal(ws.Serve(s.Floor(ln))) }()
 	}
 	srv := server(*listen, s)
 	var webTLS *tls.Config
@@ -588,5 +596,5 @@ func main() {
 	} else if os.Getenv("LABREA_FEED_TOKEN") != "" {
 		log.Print("warning: $LABREA_FEED_TOKEN is set but -admin-listen is not: the feed is served on the admin listener only")
 	}
-	log.Fatal(core.ServeIIS(ln, srv, webTLS))
+	log.Fatal(core.ServeIIS(s.Floor(ln), srv, webTLS))
 }

@@ -14,7 +14,7 @@ layers keep the two apart, and each works without the others:
 | Subnet | public, route to an internet gateway | private, no internet gateway route |
 | Address | Elastic IP, mapped to private IP `10.0.1.10` | private IP `10.0.2.10` only |
 | Security group | `labrea-tarpit` | `labrea-admin` |
-| Inbound | the tarpit ports (80, 445, 88 tcp+udp, 389, 3268, 3389, 5985, 6443, 10250, 53 tcp+udp, and 22 if served; for the plug-ins' services, which install.sh turns on, 443, 3000, 5173, 5480, 11711 and 11712) from `0.0.0.0/0` and `::/0` | tcp 9090 (and 22 for the operator's SSH) from the VPN or bastion only, ideally as a reference to its security group |
+| Inbound | the tarpit ports (80, 3389, 53 tcp+udp, and 22 if served; for the plug-ins' services, which install.sh turns on, 443, 3000 and 5173) from `0.0.0.0/0` and `::/0`; nothing else (ec2.md, Ports) | tcp 9090 (and 22 for the operator's SSH) from the VPN or bastion only, ideally as a reference to its security group |
 | Outbound | none: delete the default allow-all rule (security groups are stateful, so replies still leave) | none, as for the tarpit ENI |
 
 Example addresses: `10.0.1.10` and `10.0.2.10`. Use your own.
@@ -86,8 +86,12 @@ LABREA_PUBLIC_IP=10.0.1.10 LABREA_ADMIN_IP=10.0.2.10 LABREA_DNS_ADDR=<Elastic IP
 since the ENI's own address is private (see DNS, below).
 
 To upgrade, run a newer package's `install.sh`: it replaces the program and keeps `/etc/labrea` and
-`/var/lib/labrea`, so the deployment stays the same company with the same host keys. Telemetry goes to
-the journal: `journalctl -u labrea -o cat -f`.
+`/var/lib/labrea`, so the deployment stays the same company with the same host keys. It keeps the
+listener flags in `labrea.conf` too: a listener a newer `install.sh` no longer writes stays on until you
+remove it there and its rule in `labrea-tarpit` (ec2.md, Ports). Before an upgrade, copy
+`/var/lib/labrea/iocs.json` (the feed store). To go back to an older build, stop the service and
+restore that copy first: an older build misreads the feed records a newer one wrote and sends
+invalid withdrawals. Telemetry goes to the journal: `journalctl -u labrea -o cat -f`.
 
 ## Running it with Docker instead
 
@@ -105,16 +109,19 @@ sudo deploy/docker-egress.sh
 - Docker publishes each port on the IP you give it.
   - The tarpit ports are published only on `10.0.1.10`.
   - Port 9090 is published only on `10.0.2.10`.
+- `compose.yaml` serves only 80 and 3389 until you uncomment more. Add a `labrea-tarpit` rule for 22,
+  53, 443, 3000 or 5173 only when you turn on its listener: an open rule with nothing behind it
+  answers as closed, not filtered, and shows the rule to a scan.
 - Inside the container the admin page listens on every address, so La Brea logs a warning about it. In
   this setup, the published IP is what keeps the page off the tarpit address.
 
 Without Docker, give every listener the tarpit IP and the admin page the management IP:
 
 ```
-LABREA_ADMIN_TOKEN=... labrea -listen 10.0.1.10:80 -smb-listen 10.0.1.10:445 ... -admin-listen 10.0.2.10:9090
+LABREA_ADMIN_TOKEN=... labrea -listen 10.0.1.10:80 -rdp-listen 10.0.1.10:3389 ... -admin-listen 10.0.2.10:9090
 ```
 
-- Listeners given as bare ports (`:445`) also answer on the management IP. La Brea warns when that
+- Listeners given as bare ports (`:3389`) also answer on the management IP. La Brea warns when that
   happens.
 - Load `deploy/nftables.conf` as on any other host.
 
@@ -153,7 +160,9 @@ nobody answers for, is a tell. La Brea serves the AD zone itself; you publish th
    `labrea-tarpit`; `deploy/nftables.conf` already lets the replies out (it filters only new outbound
    traffic). Resolvers then get every persona host, and every generated host once the maze has given
    it away to anyone (kept in `/var/lib/labrea/dns-hosts`); other names are NXDOMAIN, and names
-   outside the zone REFUSED.
+   outside the zone REFUSED. The zone keeps the DC's SRV records (LDAP 389, Kerberos 88, global
+   catalog 3268, kpasswd 464) at the Elastic IP, where `labrea-tarpit` drops those ports, as a
+   firewall in front of a real DC does. This is intended: an AD zone without them is a tell.
 4. **Reverse DNS.** Set the Elastic IP's reverse DNS to the www name (EC2 > Elastic IPs > Update reverse
    DNS); AWS checks that the forward record points at the address first, so publish step 2 before.
 

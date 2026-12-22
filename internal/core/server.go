@@ -203,9 +203,14 @@ func (s *Server) handle(w http.ResponseWriter, r *http.Request) *Adversary {
 	bodyDone(r)     // the responder is done with the body: the delay below holds only the response
 	s.T.Reveal(a, resp.Body, []byte(fmt.Sprint(resp.Header)))
 
-	stage, dp, cost := 0, DelayParams{}, 1.0
+	svc := lis
+	if svc == "" {
+		svc = "http"
+	}
+	stage, dp, cost, tech := 0, DelayParams{}, 1.0, []string(nil)
 	if m := resp.mod; m != nil {
-		stage, dp = m.plugin.StageMap[resp.trigger], m.plugin.Delay
+		stage, tech = s.trigger(a, m.plugin, resp.trigger, svc)
+		dp = m.plugin.Delay
 		cost = max(m.Cost, 1) + (float64(len(resp.Body))/(1<<20)+resp.inMB)*m.CostPerMB
 	}
 	cur, n := s.T.Advance(a, stage)
@@ -219,10 +224,10 @@ func (s *Server) handle(w http.ResponseWriter, r *http.Request) *Adversary {
 
 	s.root().inflight.Add(1)
 	defer s.root().inflight.Add(-1)
-	var d time.Duration
+	var d, dd time.Duration // the whole wait; dd, the scheduler's part of it
 	if !s.NoDelay {
-		d = Delay(dp, cur, n, cost, Load(s.root().inflight.Load()), rand.Float64(), s.Lim)
-		d = min(d+resp.sleep, time.Duration(s.Lim.DMax*float64(time.Second)))
+		dd = Delay(dp, cur, n, cost, Load(s.root().inflight.Load()), rand.Float64(), s.Lim)
+		d = min(dd+resp.sleep, time.Duration(s.Lim.DMax*float64(time.Second)))
 	}
 	ev := map[string]any{
 		"adversary": a.ID, "ip": ip, "fp": fp, "ua": truncate(r.UserAgent(), 512), "method": r.Method, "uri": truncate(r.RequestURI, 32<<10),
@@ -231,13 +236,12 @@ func (s *Server) handle(w http.ResponseWriter, r *http.Request) *Adversary {
 	if vh != "" {
 		ev["vhost"] = truncate(vh, 256)
 	}
-	s.Tel.Log("request", ev)
-	svc := lis
-	if svc == "" {
-		svc = "http"
+	if len(tech) > 0 {
+		ev["attack"] = tech
 	}
-	s.T.IOC.See("ip", ip, svc, a.ID, ip, "", "")
-	s.T.IOC.See("ua", r.UserAgent(), svc, a.ID, ip, "", "")
+	s.Tel.Log("request", ev)
+	s.T.See("ip", ip, svc, a.ID, ip, "", "")
+	s.T.See("ua", r.UserAgent(), svc, a.ID, ip, "", "")
 
 	h, release, ok := s.T.Admit(a, len(resp.Body), r.Context().Done())
 	if !ok {
@@ -249,17 +253,25 @@ func (s *Server) handle(w http.ResponseWriter, r *http.Request) *Adversary {
 		}
 	}
 	defer release()
-	s.write(w, r, h, resp, d)
+	// the time the delay really held it: less if the client leaves or the request is killed (a
+	// deferred call runs on that panic too), and never the run time of its own command (resp.sleep:
+	// a real server takes that too)
+	var waited time.Duration
+	defer func() { s.T.Slowed(a, min(waited, dd)) }()
+	s.write(w, r, h, resp, d, &waited)
 	return a
 }
 
 // write holds most of the delay before the first byte, then drip-feeds the body
-// over the rest so the connection stays open (design: Progressive slowdown).
-func (s *Server) write(w http.ResponseWriter, r *http.Request, h *held, resp *Response, d time.Duration) {
+// over the rest so the connection stays open (design: Progressive slowdown). It adds the time it
+// actually waited to waited.
+func (s *Server) write(w http.ResponseWriter, r *http.Request, h *held, resp *Response, d time.Duration, waited *time.Duration) {
 	wait := func(d time.Duration) bool {
 		if d <= 0 {
 			return true
 		}
+		t0 := time.Now()
+		defer func() { *waited += time.Since(t0) }()
 		t := time.NewTimer(d)
 		defer t.Stop()
 		select {
@@ -298,7 +310,11 @@ func (s *Server) write(w http.ResponseWriter, r *http.Request, h *held, resp *Re
 	if !resp.chunked {
 		hd.Set("Content-Length", strconv.Itoa(len(resp.Body)))
 	}
-	if !wait(d * 6 / 10) {
+	first := d * 6 / 10
+	if first < time.Duration(s.Lim.DMin*float64(time.Second)) { // a short delay is held whole: no reply comes sooner than the floor
+		first = d
+	}
+	if !wait(first) {
 		return
 	}
 	w.WriteHeader(resp.Status)
@@ -316,7 +332,7 @@ func (s *Server) write(w http.ResponseWriter, r *http.Request, h *held, resp *Re
 		}
 		rc.Flush()
 		body = body[c:]
-		if len(body) > 0 && !wait(d*4/10/time.Duration(parts)) {
+		if len(body) > 0 && !wait((d-first)/time.Duration(parts)) {
 			return
 		}
 	}
@@ -459,7 +475,7 @@ func (s *Server) ConnState(c net.Conn, st http.ConnState) {
 	switch st {
 	case http.StateNew:
 		if s.httpN.Add(1) > MaxHTTPConns {
-			c.Close()
+			closeNow(c) // in the accept loop: at once
 		}
 	case http.StateClosed, http.StateHijacked:
 		s.httpN.Add(-1)

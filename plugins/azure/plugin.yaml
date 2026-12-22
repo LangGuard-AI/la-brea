@@ -13,6 +13,11 @@ stage_map:
   azure.discover: 3
   azure.lateral: 4
   azure.deep: 5
+# MITRE ATT&CK techniques each trigger shows (attack.go); a trigger left out shows none.
+attack:
+  azure.discover: [T1078.004, T1580] # a cloud login, then listing resources
+  azure.lateral: [T1651] # Run Command on a VM
+  azure.deep: [T1098, T1114.002] # app credentials and role assignments; mailbox reads
 modules: []
 tests:
   - name: the database host's managed identity is refused at the vault and Graph

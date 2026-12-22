@@ -103,7 +103,7 @@ func (s *Server) mazeWeb(a *Adversary, name string, r *http.Request) *Response {
 	}
 	s.ov(a).PutFiles(v.Hostname, res.Changes)
 	s.payloads(a, v.Hostname, "windows", res.Changes, res.Runs)
-	s.winResults(a, &res.Out)
+	s.winResults(a, v.Hostname, &res.Out)
 	if s.ov(a).Reach(v.Hostname) {
 		s.Tel.Log("maze", map[string]any{"adversary": a.ID, "host": v.Hostname, "reached": len(s.ov(a).Reached()), "via": "web"})
 	}

@@ -86,7 +86,7 @@ type MazeVocab struct {
 type MazeRole struct {
 	Role     string    `yaml:"role"`
 	Template string    `yaml:"template"`  // a Windows member server or Linux server of the persona, or a class: linux, windows (mazeClass)
-	Tier     int       `yaml:"tier"`      // 1 ordinary ... 3 crown jewels
+	Tier     int       `yaml:"tier"`      // 1 ordinary ... 3 high-value data
 	Names    []string  `yaml:"names"`     // name prefixes; a number follows, e.g. PAY-SQL-PRD → PAY-SQL-PRD07
 	Postgres bool      `yaml:"postgres"`  // a copy of the persona database's PostgreSQL runs on it
 	Data     []string  `yaml:"data"`      // generated content: customers, cards (tables, or exports and dumps), source (repositories)
@@ -346,6 +346,48 @@ func (w *World) mazeKindOf(name string) (k *mazeKind, n int, ok bool) {
 		return nil, 0, false
 	}
 	return w.mazePattern(name)
+}
+
+// MazeRoleInfo is one maze role as the status page's map shows it.
+type MazeRoleInfo struct {
+	Role    string `json:"role"`
+	Tier    int    `json:"tier"`
+	Windows bool   `json:"windows,omitempty"`
+	DC      bool   `json:"dc,omitempty"`
+	Story   string `json:"story,omitempty"` // a gateway role's: what its far side is to the company
+}
+
+// MazeRoles lists the maze's roles, one entry each: its kinds' roles, then its gateways'. Nil
+// without a maze. It reads the kinds as loaded, so a plug-in's roles are in it and a gateway role
+// with no hosts (no domain for its far side) is not.
+func (w *World) MazeRoles() []MazeRoleInfo {
+	if w.maze == nil {
+		return nil
+	}
+	var out []MazeRoleInfo
+	seen := map[string]bool{}
+	for _, k := range slices.Concat(w.maze.kinds, w.maze.gates) {
+		if seen[k.role] {
+			continue
+		}
+		seen[k.role] = true
+		r := MazeRoleInfo{Role: k.role, Tier: k.tier, Windows: k.win != nil, DC: k.dc}
+		if k.gate != nil {
+			r.Story = k.gate.Story
+		}
+		out = append(out, r)
+	}
+	return out
+}
+
+// MazePlace is the role and tier of the generated host name (any case, or its FQDN); ok is false
+// for any other name. It only reads what the load built, so it is safe from any goroutine.
+func (w *World) MazePlace(name string) (role string, tier int, ok bool) {
+	k, _, ok := w.mazeKindOf(name)
+	if !ok {
+		return "", 0, false
+	}
+	return k.role, k.tier, true
 }
 
 // mazePattern is mazeKindOf for a pattern name, whatever name its host goes by.

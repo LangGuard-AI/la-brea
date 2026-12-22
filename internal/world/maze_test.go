@@ -10,6 +10,7 @@ import (
 	"strings"
 	"testing"
 
+	"labrea/internal/salt"
 	"labrea/internal/shell"
 	"labrea/internal/winshell"
 
@@ -17,7 +18,7 @@ import (
 )
 
 // TestMazeRoles walks the persona's maze: names come from its roles, a host leads at most one tier
-// up, the crown jewels are reached, and each role's fields are laid over its template.
+// up, the high-value data is reached, and each role's fields are laid over its template.
 func TestMazeRoles(t *testing.T) {
 	w, err := Load("../../personas/brindlewood/world.yaml")
 	if err != nil {
@@ -54,8 +55,8 @@ func TestMazeRoles(t *testing.T) {
 		}
 		queue = next
 	}
-	if !top["sql"] || !top["crown-db"] || !top["dc"] {
-		t.Fatalf("crown jewels not reached in 6 hops: %v (%d hosts)", top, len(seen))
+	if !top["sql"] || !top["prod-db"] || !top["dc"] {
+		t.Fatalf("high-value data not reached in 6 hops: %v (%d hosts)", top, len(seen))
 	}
 	sql := w.MazeHost("PAY-SQL-PRD17")
 	if sql == nil || !slices.ContainsFunc(sql.Procs, func(p winshell.Proc) bool { return p.Name == "sqlservr.exe" }) || sql.Shares["SQLBackups"] == "" || sql.Shares["Treasury"] != "" ||
@@ -473,5 +474,56 @@ func TestMazeNoexecVarTmp(t *testing.T) {
 	}
 	if tmp == 0 {
 		t.Fatal("no crumb in /tmp: the test reaches no shared host")
+	}
+}
+
+// TestMazePlace: the status page's map reads the maze's roles once each, and places a generated
+// host, in any case or by a themed name, on its role and tier; a named host is no maze host.
+func TestMazePlace(t *testing.T) {
+	defer salt.Set(nil)
+	w, err := Load("../../personas/brindlewood/world.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	roles, tiers := map[string]MazeRoleInfo{}, map[int]bool{}
+	for _, r := range w.MazeRoles() {
+		if _, dup := roles[r.Role]; dup || r.Tier < 1 || r.Tier > 4 {
+			t.Fatalf("role %+v twice or out of tiers 1-4", r)
+		}
+		roles[r.Role], tiers[r.Tier] = r, true
+	}
+	for _, r := range w.Maze { // the world file's roles; plug-ins add theirs in the core
+		if _, ok := roles[r.Role]; !ok {
+			t.Errorf("role %s missing", r.Role)
+		}
+	}
+	if len(roles) != len(w.Maze) || !tiers[1] || !tiers[4] || !roles["dc"].DC || !roles["dc"].Windows || roles["git"].Windows {
+		t.Fatalf("roles %v", roles)
+	}
+	next := w.MazeNext("adv", "BWP-WEB01")
+	if len(next) == 0 {
+		t.Fatal("BWP-WEB01 leads nowhere")
+	}
+	for _, n := range next {
+		k, _, _ := w.mazeKindOf(n)
+		for _, name := range []string{strings.ToUpper(n), strings.ToLower(n)} {
+			if role, tier, ok := w.MazePlace(name); !ok || role != k.role || tier != k.tier {
+				t.Fatalf("%s: %s %d %v, want %s %d", name, role, tier, ok, k.role, k.tier)
+			}
+		}
+	}
+	if _, _, ok := w.MazePlace("BWP-WEB01"); ok {
+		t.Fatal("a named host placed in the maze")
+	}
+	salt.Set([]byte("maze-place-0123456789"))
+	if w, err = Load("../../personas/brindlewood/world.yaml"); err != nil || len(w.maze.themed) == 0 {
+		t.Fatalf("seeded: %v, %d themed", err, len(w.maze.themed))
+	}
+	for pat, name := range w.maze.themed {
+		k, _, _ := w.mazePattern(pat)
+		if role, tier, ok := w.MazePlace(name); !ok || role != k.role || tier != k.tier {
+			t.Fatalf("themed %s (%s): %s %d %v, want %s", name, pat, role, tier, ok, k.role)
+		}
+		break
 	}
 }

@@ -1184,7 +1184,7 @@ func (r *run) azureCall(u *url.URL, method, data string, hdr map[string]string) 
 		r.out.Azure = append(r.out.Azure, &azure.Changes{Ops: map[string]string{resp.Run.Op: string(azure.RunResult("", ""))}})
 	}
 	class := resp.Class
-	if class == "" {
+	if class == "" && resp.Status < 400 { // a refused call fires no trigger, as from the Linux shells
 		class = "discover"
 	}
 	r.out.Cloud = append(r.out.Cloud, shell.Cloud{Service: "azure", Class: class, Principal: resp.Principal, Call: method + " " + u.Hostname() + u.Path, Status: resp.Status})

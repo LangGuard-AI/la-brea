@@ -270,7 +270,9 @@ func Start(n int, timeout time.Duration) (*Pool, error) {
 
 func (p *Pool) spawn() (*worker, error) {
 	cmd := exec.Command(p.exe)
-	cmd.Env = append([]string{childEnv + "=1"}, testEnv...) // nothing from the parent's environment, such as API keys
+	// Nothing from the parent's environment, such as API keys. In a cgo build glibc gives each new
+	// thread its own 64 MiB malloc arena, which puts the child at its RLIMIT_AS; two are enough.
+	cmd.Env = append([]string{childEnv + "=1", "MALLOC_ARENA_MAX=2"}, testEnv...)
 	cmd.Stderr = os.Stderr
 	in, err := cmd.StdinPipe()
 	if err != nil {

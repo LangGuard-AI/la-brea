@@ -155,13 +155,17 @@ func (r *run) tried(user, pw string) {
 	}
 }
 
-// adClass records a domain action for the active-directory plug-in's stage map.
+// adClass records a domain action for the active-directory plug-in's stage map: discover, dump
+// (credentials read from LSASS, the SAM or LSA secrets), vault (the Credential Manager's), roast
+// (Kerberoasting), lateral, or the domain's own: deep (a Domain Admin on a DC), asrep, golden, s4u,
+// cert, ntds and dcsync. Those make the shell's class lateral, the others discover.
 func (r *run) adClass(class, call string) {
 	r.out.Cloud = append(r.out.Cloud, shell.Cloud{Service: "ad", Class: class, Principal: r.h.identity().Name, Call: call})
-	if class == "lateral" || class == "deep" {
-		r.class("lateral")
-	} else {
+	switch class {
+	case "discover", "dump", "vault", "roast":
 		r.class("discover")
+	default:
+		r.class("lateral")
 	}
 }
 
@@ -940,7 +944,7 @@ func (r *run) ntdsutil(c *call) int {
 	r.h.write(dest+`\Active Directory\ntds.jfm`, "", shell.Change{Size: 16384})
 	r.h.write(dest+`\registry\SYSTEM`, "", shell.Change{Size: 17039360})
 	r.h.write(dest+`\registry\SECURITY`, "", shell.Change{Size: 65536})
-	r.adClass("deep", "ntdsutil ifm create full "+dest)
+	r.adClass("ntds", "ntdsutil ifm create full "+dest)
 	r.out.Sleep += 25
 	c.printf("ac i ntds\nActive instance set to \"ntds\".\nC:\\Windows\\system32\\ntdsutil.exe: ifm\nifm: create full %s\nCreating snapshot...\nSnapshot set {%s} generated successfully.\nSnapshot {%s} mounted as C:\\$SNAP_%s_VOLUMEC$\\\nSnapshot {%s} is already mounted.\nInitiating DEFRAGMENTATION mode...\n     Source Database: C:\\$SNAP_%s_VOLUMEC$\\Windows\\NTDS\\ntds.dit\n     Target Database: %s\\Active Directory\\ntds.dit\n\n                  Defragmentation  Status (omplete)\n\n          0    10   20   30   40   50   60   70   80   90  100\n          |----|----|----|----|----|----|----|----|----|----|\n          ...................................................\n\nCopying registry files...\nCopying %s\\registry\\SYSTEM\nCopying %s\\registry\\SECURITY\nSnapshot {%s} unmounted.\nIFM media created successfully in %s\nifm: q\nC:\\Windows\\system32\\ntdsutil.exe: q\n",
 		dest, guidOf("set"+dest), guidOf("snap"+dest), r.h.serialStamp(), guidOf("snap"+dest), r.h.serialStamp(), dest, dest, dest, guidOf("snap"+dest), dest)
@@ -1008,7 +1012,7 @@ func (r *run) mimikatz(arg string, c *call, all []string) (int, bool) {
 		c.printf("mimikatz(commandline) # privilege::debug\nPrivilege '20' OK\n")
 		return 0, true
 	case strings.HasPrefix(l, "sekurlsa::logonpasswords") && r.elevated():
-		r.adClass("discover", "sekurlsa::logonpasswords on "+r.h.Hostname)
+		r.adClass("dump", "sekurlsa::logonpasswords on "+r.h.Hostname)
 		c.printf("mimikatz(commandline) # sekurlsa::logonpasswords\n")
 		for i, name := range r.h.Logons {
 			u := d.user(name)
@@ -1022,7 +1026,7 @@ func (r *run) mimikatz(arg string, c *call, all []string) (int, bool) {
 		return 0, true
 	case strings.HasPrefix(l, "lsadump::sam") && r.elevated():
 		h := r.h
-		r.adClass("discover", "lsadump::sam on "+h.Hostname)
+		r.adClass("dump", "lsadump::sam on "+h.Hostname)
 		c.printf("mimikatz(commandline) # %s\nDomain : %s\nSysKey : %s\nLocal SID : %s\n\nSAMKey : %s\n", arg, strings.ToUpper(h.Hostname), h.seedHex("syskey", 32), h.MachineSID(), h.seedHex("samkey", 32))
 		for _, u := range h.LocalAccounts() {
 			c.printf("\nRID  : %08x (%d)\nUser : %s\n", u.RID, u.RID, u.Name)
@@ -1037,7 +1041,7 @@ func (r *run) mimikatz(arg string, c *call, all []string) (int, bool) {
 		return 0, true
 	case strings.HasPrefix(l, "lsadump::secrets") && r.elevated():
 		h := r.h
-		r.adClass("discover", "lsadump::secrets on "+h.Hostname)
+		r.adClass("dump", "lsadump::secrets on "+h.Hostname)
 		spaced := func(b []byte) string {
 			var sb strings.Builder
 			for _, x := range b {
@@ -1064,7 +1068,7 @@ func (r *run) mimikatz(arg string, c *call, all []string) (int, bool) {
 		return 0, true
 	case strings.HasPrefix(l, "lsadump::dcsync"):
 		target := d.user(strings.TrimPrefix(optVal(opts, "user"), d.NetBIOS+`\`))
-		r.adClass("deep", "lsadump::dcsync /user:"+optVal(opts, "user"))
+		r.adClass("dcsync", "lsadump::dcsync /user:"+optVal(opts, "user"))
 		c.printf("mimikatz(commandline) # %s\n[DC] '%s' will be the domain\n[DC] '%s.%s' will be the DC server\n[DC] '%s' will be the user account\n[rpc] Service  : ldap\n[rpc] AuthnSvc : GSS_NEGOTIATE (9)\n", arg, d.DNS, strings.ToLower(firstOr(d.DCs, "")), d.DNS, optVal(opts, "user"))
 		caller := d.user(r.h.identity().Name)
 		if s := r.h.Sess; caller == nil && s != nil {
@@ -1087,7 +1091,11 @@ func (r *run) mimikatz(arg string, c *call, all []string) (int, bool) {
 		if !r.elevated() && len(r.h.Saved) == 0 {
 			return 0, false
 		}
-		r.adClass("discover", arg+" on "+r.h.Hostname)
+		class := "vault" // the Credential Manager's secrets; sekurlsa::dpapi reads LSASS
+		if strings.HasPrefix(l, "sekurlsa::") {
+			class = "dump"
+		}
+		r.adClass(class, arg+" on "+r.h.Hostname)
 		c.printf("mimikatz(commandline) # %s\n", arg)
 		for _, s := range r.h.Saved {
 			u := d.user(s.User)
@@ -1228,7 +1236,7 @@ func (r *run) rubeus(c *call, args []string) (int, bool) {
 		}
 		return 0, true
 	case "asreproast":
-		r.adClass("deep", "rubeus asreproast")
+		r.adClass("asrep", "rubeus asreproast")
 		c.printf("[*] Action: AS-REP roasting\n\n[*] Searching for accounts that do not require Kerberos preauthentication\n")
 		n := 0
 		for _, u := range d.Users {
@@ -1245,7 +1253,7 @@ func (r *run) rubeus(c *call, args []string) (int, bool) {
 		}
 		return 0, true
 	case "kerberoast":
-		r.adClass("discover", "rubeus kerberoast")
+		r.adClass("roast", "rubeus kerberoast")
 		c.printf("[*] Action: Kerberoasting\n\n[*] Searching the current domain for Kerberoastable users\n")
 		n := 0
 		for _, u := range d.Users {
@@ -1347,7 +1355,7 @@ func (r *run) certify(c *call, args []string) (int, bool) {
 		s.Certs = appendUniq(s.Certs, u.Name)
 		class := "lateral"
 		if alt != "" {
-			class = "deep"
+			class = "cert"
 		}
 		r.adClass(class, "certify request "+tn+" as "+u.Name)
 		c.printf("[*] Certificate Authority   : %s.%s\\%s\n\n[*] CA Response             : The certificate had been issued.\n[*] Request ID              : %d\n\n[*] cert.pem         :\n\n-----BEGIN RSA PRIVATE KEY-----\n%s\n-----END RSA PRIVATE KEY-----\n-----BEGIN CERTIFICATE-----\n%s\n-----END CERTIFICATE-----\n\n[*] Convert with: openssl pkcs12 -in cert.pem -keyex -CSP \"Microsoft Enhanced Cryptographic Provider v1.0\" -export -out cert.pfx\n",

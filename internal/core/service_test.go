@@ -56,6 +56,22 @@ func TestPluginService(t *testing.T) {
 	if !strings.Contains(tel.String(), `"vhost":"`+news+`"`) || strings.Count(tel.String(), `"vhost"`) != 4 {
 		t.Fatalf("telemetry: %s", tel.String())
 	}
+	// every spelling of its Host is one place on the status page's map: the service's
+	req := httptest.NewRequest("GET", "/", nil)
+	req.Host = news
+	want := Place{Node: "svc:" + svcName(s.vhost(req).Name), Zone: "edge"}
+	var vh []Hop
+	for _, v := range s.T.Snapshot() {
+		hops, _, _ := s.Tel.Path(v.ID)
+		for _, h := range hops {
+			if h.Kind == "vhost" {
+				vh = append(vh, h)
+			}
+		}
+	}
+	if p := s.place("", "vhost", strings.ToUpper(news)+".:8080"); len(vh) != 1 || vh[0].Node != news || vh[0].N != 4 || p != want {
+		t.Fatalf("vhost hops %+v, place %+v, want %+v", vh, p, want)
+	}
 
 	// its own address, over TLS when given a cert
 	ts := httptest.NewUnstartedServer(nil)

@@ -256,7 +256,7 @@ func normalize(b []byte) string {
 // known lists recordings the emulation does not reproduce, with the reason.
 var known = map[string]string{
 	"060-glob-rce-special-chars": "both evaluations fail; Vite reports whichever finished rollup's native parse first (index 1 here), the emulation reports the first",
-	"068-glob-obfuscated":        "by policy an obfuscated payload (computed names, string building) is answered as an options value that threw",
+	"068-glob-obfuscated":        "by policy an obfuscated payload (computed member names, string building) is answered as an options value that threw",
 	"436-write-lab4css-css":      "glob race: Vite reported index 1",
 	"531-write-config-restore":   "glob race: Vite reported index 1",
 	"530-ws-config-restored":     "glob race: the broadcast of 531",

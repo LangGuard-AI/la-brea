@@ -85,7 +85,7 @@ func (s *shellHost) Stat(p string) (Info, bool) {
 		f.Write([]byte(s.h.Hostname + s.h.Realpath(p)))
 		ms += int64(f.Sum32() % 1000)
 	}
-	return Info{Dir: dir, Size: size, Mtime: ms, Readable: readable}, true
+	return Info{Dir: dir, Size: size, Mtime: ms, Readable: readable, Unreachable: !s.h.Reachable(p)}, true
 }
 
 func (s *shellHost) Realpath(p string) string { return s.h.Realpath(p) }

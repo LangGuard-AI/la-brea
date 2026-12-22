@@ -11,6 +11,7 @@ import (
 	"log"
 	"maps"
 	"net/http"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"slices"
@@ -113,8 +114,8 @@ func (t *Telemetry) Log(event string, f map[string]any) {
 	}
 }
 
-// Activity is an adversary's latest moves, from its events: the last command it ran and where it
-// last did anything.
+// Activity is an adversary's latest moves, from its events: the last command it ran, where it
+// last did anything and its last few actions.
 type Activity struct {
 	Cmd    string    `json:"cmd,omitempty"`     // the last command, query or web shell argument it ran
 	CmdVia string    `json:"cmd_via,omitempty"` // the event that carried it: ssh_cmd, winrm_command, webshell...
@@ -123,13 +124,179 @@ type Activity struct {
 	Where  string    `json:"where,omitempty"` // the host or service it last touched
 	World  string    `json:"world,omitempty"` // the world inside the maze that was in; "" for the root world
 	At     time.Time `json:"at"`
+	Recent []Action  `json:"recent,omitempty"` // its last actionsN actions, oldest first
+
+	kind string // which field of the event named Where: host, vhost, pod, service, listener, or site
+	path []Hop  // where it has been (Path); kept out of the status list, which would carry every path on each poll
+	cut  int    // places dropped from path to keep it within pathMax
+}
+
+// Action is one thing an adversary did, for the admin page's last actions.
+type Action struct {
+	At    time.Time `json:"at"`
+	Event string    `json:"event"`
+	What  string    `json:"what,omitempty"`  // the command, "GET /uri", path or query; cut at whatMax bytes
+	Where string    `json:"where,omitempty"` // as Activity.Where
+	World string    `json:"world,omitempty"`
+
+	svc string // a listener event's service, which the AD record logged after it names (repeatedBy)
+}
+
+// repeatedBy says whether an AD cloud record whose call is call only repeats x, the action logged
+// just before it: a logon's record names its service, a share connection's the share, an LDAP
+// search's the filter. A record that names an attack (kerberoast, golden ticket, psexec, svcctl
+// create...) repeats nothing: it is the only event that says what was done.
+func (x Action) repeatedBy(call string) bool {
+	switch x.Event {
+	case "ldap_search":
+		return strings.HasPrefix(call, "ldap ")
+	case "listener":
+		return call == x.svc || x.svc == "smb" && strings.HasPrefix(call, `smb \\`)
+	}
+	return false
+}
+
+const (
+	actionsN = 5
+	whatMax  = 256
+)
+
+// notActions are events that are nothing an adversary did: noise, La Brea's own doing, state the
+// page shows elsewhere, and events about no adversary. Every other event counts, so a plug-in's
+// new events show without a change here.
+var notActions = map[string]bool{"dns_query": true, "edr": true, "engine_error": true, "model": true, "adversary_new": true,
+	"adversary_detected": true, "stage": true, "link": true, "cred_issued": true, "cred_planted": true,
+	"world_load": true, "world_evict": true, "world_error": true, "whitelist": true, "ioc": true, "attack": true}
+
+// actionWhat is what an action shows: its command, request or target. A credential shows only its
+// realm and whether it worked, never its hashes.
+func actionWhat(event string, f map[string]any, str func(...string) string) string {
+	var s string
+	switch event {
+	case "request", "internal_fetch":
+		s = strings.TrimSpace(str("method") + " " + str("uri", "url"))
+	case "cred_tried":
+		s = "logon failed"
+		if ok, _ := f["ok"].(bool); ok {
+			s = "logon ok"
+		}
+		s = strings.TrimSpace(str("realm") + " " + s)
+	case "file_rename":
+		s = str("path") + " -> " + str("to")
+	default:
+		s = str("cmd", "cmdline", "sql", "arg", "code", "filter", "call", "path", "url", "uri", "user")
+	}
+	// a cut never leaves half a character; the copy keeps the event's own string (a request's URI
+	// can be 32 KiB) from staying in memory behind the 256 bytes kept
+	return strings.Clone(strings.ToValidUTF8(truncate(s, whatMax), ""))
+}
+
+// push adds x to the last actions. The oldest is shifted out in place, so the slice's backing array
+// never keeps one that dropped out.
+func (a *Activity) push(x Action) {
+	if len(a.Recent) < actionsN {
+		a.Recent = append(a.Recent, x)
+		return
+	}
+	copy(a.Recent, a.Recent[1:])
+	a.Recent[actionsN-1] = x
+}
+
+// Hop is one place an adversary reached, in the order it first reached them.
+type Hop struct {
+	World string    `json:"world,omitempty"` // the world inside the maze it is in, "" the root; for kind world, the one it was entered from
+	Node  string    `json:"node"`            // lower case: a host (its first label unless an address), vhost, pod (ns/name), service, listener, "web site" or a world's ID
+	Kind  string    `json:"kind"`            // host, vhost, pod, service, listener, site or world
+	From  string    `json:"from,omitempty"`  // the host it came from, where La Brea knows it: an ssh hop's or forward's, a logon's service, a run's host
+	Via   string    `json:"via"`             // the event that first placed it there ("reach" or "run" for Reached)
+	First time.Time `json:"first"`
+	Last  time.Time `json:"last"`
+	N     int       `json:"n"`
+}
+
+// pathMax bounds an adversary's path: the way in (path[0]) and the latest, as Overlay.Reached keeps 32.
+const pathMax = 32
+
+// hopNode is how a path names a place: in lower case, a host by its first label unless it is an
+// address, and a vhost as it matched (a Host header's port and trailing dot are no other place).
+func hopNode(kind, s string) string {
+	if kind == "vhost" {
+		return bareHost(s)
+	}
+	s = strings.ToLower(strings.TrimSuffix(s, "."))
+	if _, err := netip.ParseAddr(s); kind == "host" && err != nil {
+		s, _, _ = strings.Cut(s, ".")
+	}
+	return s
+}
+
+// addHop records that the adversary reached h at now: a place it reached before only counts again;
+// from, via and kind stay those of its first reach.
+func (a *Activity) addHop(h Hop, now time.Time) {
+	if h.From == h.Node { // a forward to localhost: it stayed where it was
+		h.From = ""
+	}
+	for i := range a.path {
+		if p := &a.path[i]; p.World == h.World && p.Node == h.Node {
+			p.Last = now
+			p.N++
+			return
+		}
+	}
+	if len(a.path) == pathMax { // keep the way in; drop the oldest after it
+		a.path = slices.Delete(a.path, 1, 2)
+		a.cut++
+	}
+	h.First, h.Last, h.N = now, now, 1
+	h.Node, h.From = strings.Clone(h.Node), strings.Clone(h.From) // not cut from an event's longer string, which they would keep in memory
+	a.path = append(a.path, h)
+}
+
+// mergePath joins two adversaries' paths: a place both reached is the first reach of it, with the
+// move that made it, counted on both sides until the latest. It returns how many places it dropped
+// past pathMax.
+func mergePath(a, b []Hop) ([]Hop, int) {
+	// each side keeps the places it reached first (a on a tie), with the other side's counts
+	first := func(p, q []Hop, tieP bool) []Hop {
+		var out []Hop
+		for _, h := range p {
+			if i := slices.IndexFunc(q, func(x Hop) bool { return x.World == h.World && x.Node == h.Node }); i >= 0 {
+				o := q[i]
+				if o.First.Before(h.First) || o.First.Equal(h.First) && !tieP {
+					continue // the other side's copy stands for both
+				}
+				h.N += o.N
+				h.Last = maxTime(h.Last, o.Last)
+			}
+			out = append(out, h)
+		}
+		return out
+	}
+	pa, pb := first(a, b, true), first(b, a, false)
+	// both are in order of first reach: merge them, keeping each one's own order on equal times
+	// (a logon's service and host are reached at one instant)
+	out := make([]Hop, 0, len(pa)+len(pb))
+	for len(pa) > 0 && len(pb) > 0 {
+		if pb[0].First.Before(pa[0].First) {
+			out, pb = append(out, pb[0]), pb[1:]
+		} else {
+			out, pa = append(out, pa[0]), pa[1:]
+		}
+	}
+	out = append(append(out, pa...), pb...)
+	if n := len(out) - pathMax; n > 0 {
+		return append(out[:1], out[1+n:]...), n
+	}
+	return out, 0
 }
 
 // actMax bounds the adversaries Activity is kept for. shortcut: past it, those idle past IdleTTL go,
 // then the longest idle; key it on the tracker's sweep if the tracker gets a cap of its own.
 const actMax = 1 << 15
 
-// note records event's place and command in adversary id's Activity. Caller holds t.mu.
+// note records event's place and command in adversary id's Activity, the place in its path and
+// the event in its last actions. Caller holds t.mu. It must never call into other locks: Log runs
+// under some of them (the worlds' while one is evicted), so places are classified when read (admin.go).
 func (t *Telemetry) note(id, event string, f map[string]any) {
 	str := func(keys ...string) string {
 		for _, k := range keys {
@@ -161,26 +328,73 @@ func (t *Telemetry) note(id, event string, f map[string]any) {
 		t.act[id] = a
 	}
 	now := time.Now().UTC()
+	prevAt := a.At
 	a.At = now
 	if event == "link" { // the merged adversary's moves are this one's now
 		if b := t.act[str("merged")]; b != nil && b != a {
 			if b.CmdAt.After(a.CmdAt) {
 				a.Cmd, a.CmdVia, a.CmdOn, a.CmdAt = b.Cmd, b.CmdVia, b.CmdOn, b.CmdAt
 			}
+			if b.Where != "" && b.At.After(prevAt) { // it moved last as b: that is where it is now
+				a.Where, a.World, a.kind = b.Where, b.World, b.kind
+			}
+			var dropped int
+			a.path, dropped = mergePath(a.path, b.path)
+			a.cut += b.cut + dropped
+			r := slices.Concat(a.Recent, b.Recent)
+			slices.SortStableFunc(r, func(x, y Action) int { return x.At.Compare(y.At) })
+			a.Recent = slices.Clone(r[max(0, len(r)-actionsN):]) // a copy: the actions cut off are not kept behind it
 			delete(t.act, str("merged"))
 		}
 		return
 	}
-	where := str("host", "vhost", "pod", "service", "listener")
-	if where == "" && event == "request" {
-		where = "web site"
+	world := str("world")
+	if event == "world_enter" { // logged by the world entered: f["world"] is it, f["parent"] the one it came from
+		a.addHop(Hop{World: str("parent"), Node: world, Kind: "world", Via: event}, now)
 	}
+	where, kind := "", ""
+	keys := []string{"host", "vhost", "pod", "service", "listener"}
+	if event == "cloud" || event == "ioc" || event == "attack" {
+		// a side record of another event (an AD logon or LDAP search, a shell run's API call; what the
+		// feed recorded of it): its service (ad, azure, k8s, vite...) is no place the adversary went
+		keys = nil
+	}
+	for _, k := range keys {
+		if where = str(k); where != "" {
+			kind = k
+			break
+		}
+	}
+	if where == "" && event == "request" {
+		where, kind = "web site", "site"
+	}
+	where = strings.Clone(where) // a vhost is cut from a Host header of up to 64 KiB, which it would keep in memory
 	if where != "" {
-		a.Where, a.World = where, str("world")
+		from := str("from")
+		if svc := str("service"); event == "listener" && kind == "host" && svc != "" { // a logon (ssh, smb, winrm): the service, then the host behind it
+			a.addHop(Hop{World: world, Node: hopNode("service", svc), Kind: "service", Via: event}, now)
+			from = svc
+		}
+		a.addHop(Hop{World: world, Node: hopNode(kind, where), Kind: kind, From: hopNode("host", from), Via: event}, now)
+		a.Where, a.World, a.kind = where, world, kind
 	}
 	// edr events repeat a command's processes; the command's own event carries what was typed
 	if c := str("cmd", "cmdline", "sql", "arg"); c != "" && event != "edr" {
-		a.Cmd, a.CmdVia, a.CmdOn, a.CmdAt = truncate(c, 1024), event, where, now
+		a.Cmd, a.CmdVia, a.CmdOn, a.CmdAt = strings.Clone(truncate(c, 1024)), event, where, now
+	}
+	// a bare connection to a listener is any scanner's; a logon or what it ran is an action. So is a
+	// cloud event, except the probe a listener's connection records, and the record an AD logon,
+	// share connection or LDAP search adds just after its own event, which is that action already.
+	side := false
+	if n := len(a.Recent); event == "cloud" {
+		side = str("class") == "probe" || str("service") == "ad" && n > 0 && a.Recent[n-1].repeatedBy(str("call"))
+	}
+	if !notActions[event] && !side && (event != "listener" || str("user", "cmdline", "result") != "") {
+		x := Action{At: now, Event: event, What: actionWhat(event, f, str), Where: where, World: world}
+		if event == "listener" {
+			x.svc = strings.Clone(str("service"))
+		}
+		a.push(x)
 	}
 }
 
@@ -196,9 +410,54 @@ func (t *Telemetry) Activity(id string) *Activity {
 	defer t.mu.Unlock()
 	if a := t.act[id]; a != nil {
 		x := *a
+		x.Recent, x.path = slices.Clone(a.Recent), nil // the caller encodes it after the lock is gone
 		return &x
 	}
 	return nil
+}
+
+// Path is where adversary id has been: the places it reached in the order it first reached them, and
+// how many were dropped to keep the first and the latest pathMax. ok is false if it logged nothing.
+func (t *Telemetry) Path(id string) (hops []Hop, dropped int, ok bool) {
+	if t == nil {
+		return nil, 0, false
+	}
+	for t.up != nil {
+		t = t.up
+	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	a := t.act[id]
+	if a == nil {
+		return nil, 0, false
+	}
+	return slices.Clone(a.path), a.cut, true
+}
+
+// Reached records that adversary id reached host, in world, from host from in t's own world: a
+// run's net use, winrs, ssh or psql, which no event names. The from host goes in first if the path
+// lacks it, so no place comes before the one it was reached from. It logs nothing and moves no
+// Where: the adversary is still on from. Nothing happens for an adversary that logged nothing.
+func (t *Telemetry) Reached(id, world, host, from string) {
+	if t == nil || host == "" {
+		return
+	}
+	own, _ := t.with["world"].(string)
+	for t.up != nil {
+		t = t.up
+	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	a := t.act[id]
+	if a == nil {
+		return
+	}
+	now := time.Now().UTC()
+	from = hopNode("host", from)
+	if from != "" && !slices.ContainsFunc(a.path, func(h Hop) bool { return h.World == own && h.Node == from }) {
+		a.addHop(Hop{World: own, Node: from, Kind: "host", Via: "run"}, now)
+	}
+	a.addHop(Hop{World: world, Node: hopNode("host", host), Kind: "host", From: from, Via: "reach"}, now)
 }
 
 // Export sends every event to url as batched NDJSON (application/x-ndjson), with token as a Bearer

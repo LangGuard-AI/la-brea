@@ -90,8 +90,9 @@ type Cred struct{ UPN, Password string }
 type Result struct {
 	Out   []byte // the replies, in order
 	Close bool
-	// Class is how far it went: probe, exploit (an operation on a planted token), command
-	// (writes, secrets read), discover (dumps, group and tenant enumeration).
+	// Class is how far it went: probe, exploit (an operation on a planted token), create (an entry
+	// added), command (another write), secrets (a search that returned secrets), discover (dumps,
+	// group and tenant enumeration).
 	Class string
 	Ev    map[string]any // telemetry fields; never a password
 	Set   []Cred         // passwords set by this message
@@ -293,7 +294,7 @@ func (c *Conn) search(m *proto.LDAPMsg, r *Result, res func(int, string, string,
 	}
 	r.Ev["entries"] = n
 	if len(secrets) > 0 {
-		r.Ev["secrets"], r.Class = secrets, "command"
+		r.Ev["secrets"], r.Class = secrets, "secrets"
 	} else if q.Scope == 2 && (base == c.D.Base || strings.Contains(base, "cn=services")) || q.Filter.String() != "(objectClass=*)" && strings.Contains(strings.ToLower(q.Filter.String()), "member") ||
 		strings.Contains(base, "cn=tenants") || strings.Contains(base, "cn=identityproviders") {
 		r.Class = "discover"
@@ -447,6 +448,9 @@ func (c *Conn) write(m *proto.LDAPMsg, r *Result, res func(int, string, string, 
 		return
 	}
 	r.Class = "command"
+	if m.Write == "add" {
+		r.Class = "create"
+	}
 	now := c.Cfg.Now
 	if now == nil {
 		now = time.Now
