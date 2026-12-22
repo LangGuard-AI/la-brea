@@ -543,13 +543,23 @@ func (s *Server) enter(a *Adversary, via string) {
 		return
 	}
 	a = s.T.Root(a)
-	s.Tel.Log("world_enter", map[string]any{"adversary": a.ID, "parent": d.Parent, "story": d.Story, "depth": d.Depth, "via": via})
-	for _, pl := range s.root().enabled {
-		if _, ok := pl.StageMap["world.enter"]; ok {
-			st, _ := s.trigger(a, pl, "world.enter", via)
-			s.T.Advance(a, st)
-			break
+	var pl *Plugin
+	for _, x := range s.root().enabled {
+		if _, ok := x.StageMap["world.enter"]; ok && pl == nil {
+			pl = x
 		}
+	}
+	ev := map[string]any{"adversary": a.ID, "parent": d.Parent, "story": d.Story, "depth": d.Depth, "via": via}
+	st, tech := 0, []string(nil)
+	if pl != nil {
+		st, tech = s.trigger(a, pl, "world.enter", via)
+	}
+	if len(tech) > 0 {
+		ev["attack"] = tech
+	}
+	s.Tel.Log("world_enter", ev)
+	if pl != nil {
+		s.T.Advance(a, st)
 	}
 }
 

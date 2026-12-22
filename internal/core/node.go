@@ -151,8 +151,8 @@ func (s *Server) nodeRequest(a *Adversary, ip string, m *Module, r *vite.HTTPReq
 		res.Status, res.Body = 200, rt.Body
 	}
 	trigger := "node." + s.shellResults(a, n.Host, res.Files, res.Outs, res.Class)
-	stage, _ := s.trigger(a, m.plugin, trigger, m.Match.Listener)
-	s.nodeLog(a, ip, r, rt, res, trigger)
+	stage, tech := s.trigger(a, m.plugin, trigger, m.Match.Listener)
+	s.nodeLog(a, ip, r, rt, res, trigger, tech)
 	if !s.hold(a, m.plugin.Delay, stage, time.Duration(res.Sleep*float64(time.Second)), 0) {
 		return res, false
 	}
@@ -241,8 +241,11 @@ func (s *Server) nodeServe(a *Adversary, n *NodeSpec, route string, body []byte)
 }
 
 // nodeLog is the request's telemetry: the route, what the script was and ran, never file contents.
-func (s *Server) nodeLog(a *Adversary, ip string, r *vite.HTTPRequest, rt *NodeRoute, res nodeapi.Result, trigger string) {
+func (s *Server) nodeLog(a *Adversary, ip string, r *vite.HTTPRequest, rt *NodeRoute, res nodeapi.Result, trigger string, tech []string) {
 	ev := map[string]any{"adversary": a.ID, "ip": ip, "method": r.Method, "uri": truncate(r.Target, 4096), "trigger": trigger, "status": res.Status, "bytes": len(r.Body)}
+	if len(tech) > 0 {
+		ev["attack"] = tech
+	}
 	if rt != nil && rt.App != "" {
 		ev["app"] = rt.App
 	}

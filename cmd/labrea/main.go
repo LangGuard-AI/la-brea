@@ -398,6 +398,7 @@ func main() {
 		log.Fatal("no plug-in passed its tests")
 	}
 	s.T.IOC = iocs // after the self-tests and any replay, which feed nothing
+	iocs.Tel = tel
 	if *feedPush != "" {
 		if s.Push, err = iocs.NewFeedPush(*feedPush, os.Getenv("LABREA_FEED_PUSH_USER"), os.Getenv("LABREA_FEED_PUSH_PASSWORD"), os.Getenv("LABREA_FEED_PUSH_TOKEN")); err != nil {
 			log.Fatal(err)

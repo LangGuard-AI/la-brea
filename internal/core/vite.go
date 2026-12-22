@@ -257,8 +257,8 @@ func (s *Server) viteConn(c net.Conn, a *Adversary, ip, from string, m *Module) 
 		if rep.Res != nil {
 			trigger = "vite." + s.viteResults(a, v, rep.Res, out)
 		}
-		stage, _ := s.trigger(a, m.plugin, trigger, m.Match.Listener)
-		s.viteLog(a, ip, r, rep, trigger, out)
+		stage, tech := s.trigger(a, m.plugin, trigger, m.Match.Listener)
+		s.viteLog(a, ip, r, rep, trigger, tech, out)
 		sleep := 0.0
 		for _, o := range out.Outs {
 			sleep += o.Sleep
@@ -380,8 +380,11 @@ func (s *Server) shellResults(a *Adversary, host string, files map[string]shell.
 }
 
 // viteLog is the request's telemetry: what was asked, what the payload called, never file contents.
-func (s *Server) viteLog(a *Adversary, ip string, r *vite.HTTPRequest, rep vite.Reply, trigger string, out vite.ShellResult) {
+func (s *Server) viteLog(a *Adversary, ip string, r *vite.HTTPRequest, rep vite.Reply, trigger string, tech []string, out vite.ShellResult) {
 	ev := map[string]any{"adversary": a.ID, "ip": ip, "method": r.Method, "uri": truncate(r.Target, 4096), "trigger": trigger}
+	if len(tech) > 0 {
+		ev["attack"] = tech
+	}
 	if rep.WS != "" {
 		ev["ws"] = rep.WS
 	}

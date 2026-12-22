@@ -114,15 +114,23 @@ func (s *Server) cloudResults(a *Adversary, calls []shell.Cloud, changes []*azur
 			}
 			continue
 		}
-		s.Tel.Log("cloud", map[string]any{"adversary": a.ID, "service": c.Service, "class": c.Class, "principal": c.Principal, "call": c.Call, "status": c.Status})
-		if c.Class == "" {
-			continue
-		}
-		for _, pl := range s.enabled {
-			if pl.Name == plugin[c.Service] {
-				stage, _ := s.trigger(a, pl, c.Service+"."+c.Class, c.Service)
-				s.T.Advance(a, stage)
+		var pl *Plugin
+		for _, x := range s.enabled {
+			if c.Class != "" && x.Name == plugin[c.Service] {
+				pl = x
 			}
+		}
+		stage, tech := 0, []string(nil)
+		if pl != nil {
+			stage, tech = s.trigger(a, pl, c.Service+"."+c.Class, c.Service)
+		}
+		ev := map[string]any{"adversary": a.ID, "service": c.Service, "class": c.Class, "principal": c.Principal, "call": c.Call, "status": c.Status}
+		if len(tech) > 0 {
+			ev["attack"] = tech
+		}
+		s.Tel.Log("cloud", ev)
+		if pl != nil {
+			s.T.Advance(a, stage)
 		}
 	}
 }

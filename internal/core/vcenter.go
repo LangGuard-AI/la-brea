@@ -262,10 +262,13 @@ func (s *Server) vmdirConn(c net.Conn, a *Adversary, ip string, sv *Service, m *
 			s.T.Plant(a, "vcenter:"+a.ID, cr.UPN, cr.Password)
 		}
 		trigger := "vmdir." + res.Class
-		stage, _ := s.trigger(a, m.plugin, trigger, sv.Name)
+		stage, tech := s.trigger(a, m.plugin, trigger, sv.Name)
 		ev := map[string]any{"adversary": a.ID, "ip": ip, "service": sv.Name, "trigger": trigger}
 		for k, x := range res.Ev {
 			ev[k] = x
+		}
+		if len(tech) > 0 {
+			ev["attack"] = tech
 		}
 		if len(res.Set) > 0 {
 			ev["password_set"] = true

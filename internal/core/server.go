@@ -207,9 +207,9 @@ func (s *Server) handle(w http.ResponseWriter, r *http.Request) *Adversary {
 	if svc == "" {
 		svc = "http"
 	}
-	stage, dp, cost := 0, DelayParams{}, 1.0
+	stage, dp, cost, tech := 0, DelayParams{}, 1.0, []string(nil)
 	if m := resp.mod; m != nil {
-		stage, _ = s.trigger(a, m.plugin, resp.trigger, svc)
+		stage, tech = s.trigger(a, m.plugin, resp.trigger, svc)
 		dp = m.plugin.Delay
 		cost = max(m.Cost, 1) + (float64(len(resp.Body))/(1<<20)+resp.inMB)*m.CostPerMB
 	}
@@ -235,6 +235,9 @@ func (s *Server) handle(w http.ResponseWriter, r *http.Request) *Adversary {
 	}
 	if vh != "" {
 		ev["vhost"] = truncate(vh, 256)
+	}
+	if len(tech) > 0 {
+		ev["attack"] = tech
 	}
 	s.Tel.Log("request", ev)
 	s.T.IOC.See("ip", ip, svc, a.ID, ip, "", "")

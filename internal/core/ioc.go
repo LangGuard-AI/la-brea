@@ -51,6 +51,7 @@ type IOCs struct {
 	IgnoreDN []string       // -feed-ignore's domain suffixes
 	allow    []netip.Prefix // the operator's whitelist from the admin page, kept in the store
 	ASN      *ASNTable      // nil: no AS data
+	Tel      *Telemetry     // gets an "ioc" event per observable newly recorded for an adversary
 	ownNets  []netip.Prefix
 	ownNames []string
 }
@@ -220,6 +221,12 @@ func (c *IOCs) See(kind, value, service, adv, from, why, note string) {
 		value = a.Unmap().WithZone("").String() // one spelling per address: one indicator ID
 	}
 	value = clean(value, iocTextMax)
+	var ev map[string]any // the "ioc" event, logged once c.mu is released
+	defer func() {
+		if ev != nil {
+			c.Tel.Log("ioc", ev)
+		}
+	}()
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	now := c.now().UTC()
@@ -252,6 +259,7 @@ func (c *IOCs) See(kind, value, service, adv, from, why, note string) {
 	if !slices.Contains(o.Advs, adv) {
 		if len(o.Advs) < iocAdvMax {
 			o.Advs = append(o.Advs, adv)
+			ev = map[string]any{"adversary": adv, "kind": kind, "value": clean(value, 512), "service": service}
 		} else {
 			o.More = true
 		}
@@ -263,7 +271,21 @@ func (c *IOCs) See(kind, value, service, adv, from, why, note string) {
 	if a := c.adv[adv]; a != nil {
 		o.Stage = max(o.Stage, a.Stage)
 	}
+	if ev != nil {
+		ev["feed"] = c.wouldReport(o, from)
+	}
 	c.dirty()
+}
+
+// wouldReport says whether the feed reports o once an adversary that used it is past recon, for
+// the "ioc" event: an adversary's first request is often a page view, which is not reported yet.
+// Caller holds c.mu.
+func (c *IOCs) wouldReport(o *Observable, from string) bool {
+	if a, err := netip.ParseAddr(from); err == nil && !c.reportableIP(a) {
+		return false // its client is one the feed never reports: an ignored or an inside address
+	}
+	_, ok := c.reportable(o, max(o.Stage, 1), nil, true)
+	return ok
 }
 
 // dropped reports whether a program of this SHA-256 was dropped (payloads).

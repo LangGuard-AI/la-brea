@@ -1,11 +1,124 @@
 package core
 
 import (
+	"bufio"
+	"bytes"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 )
+
+// What the feed records is logged: an "ioc" event per observable and adversary and an "attack"
+// event per technique and adversary, each once; the trigger's own event carries its techniques.
+func TestTelemetryAttackEvents(t *testing.T) {
+	p, err := LoadPersona("../../personas/brindlewood/persona.yaml", "../../plugins")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var buf bytes.Buffer
+	s := NewServer(p, NewTelemetry(&buf))
+	s.Pool, s.NoDelay = pool, true
+	c, err := LoadIOCs("", s.P)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.SetIgnore("11.77.0.0/16")
+	c.Tel, s.T.IOC = s.Tel, c
+	vite := func(path, ip string) {
+		t.Helper()
+		req, _ := http.NewRequest("GET", path, nil)
+		req.RemoteAddr = ip + ":40000"
+		req.Header.Set("User-Agent", "python-requests/2.31.0")
+		if _, _, err := s.serviceStep(s.service("vite"), req); err != nil {
+			t.Fatal(err)
+		}
+	}
+	vite("/", "11.40.0.9")
+	vite("/@fs/etc/passwd?raw", "11.40.0.9")
+	vite("/@fs/etc/passwd?raw", "11.40.0.9")
+	vite("/", "11.77.0.9") // an ignored client
+	var backup string
+	for _, pl := range s.enabled {
+		if pl.Name == "exposed-backups" {
+			backup = pl.Modules[0].Match.Path
+		}
+	}
+	req := httptest.NewRequest("GET", backup, nil)
+	req.RemoteAddr = "11.40.0.10:40000"
+	req.Header.Set("User-Agent", "python-requests/2.31.0")
+	s.ServeHTTP(httptest.NewRecorder(), req)
+
+	var evs []map[string]any
+	for sc := bufio.NewScanner(&buf); sc.Scan(); {
+		var ev map[string]any
+		if json.Unmarshal(sc.Bytes(), &ev) == nil {
+			evs = append(evs, ev)
+		}
+	}
+	find := func(event string, keep func(map[string]any) bool) (out []map[string]any) {
+		for _, ev := range evs {
+			if ev["event"] == event && keep(ev) {
+				out = append(out, ev)
+			}
+		}
+		return out
+	}
+	ioc := func(kind, v string) []map[string]any {
+		return find("ioc", func(ev map[string]any) bool { return ev["kind"] == kind && ev["value"] == v })
+	}
+	if l := ioc("ip", "11.40.0.9"); len(l) != 1 || l[0]["service"] != "vite" || l[0]["feed"] != true {
+		t.Errorf("ioc ip %v", l)
+	}
+	if l := ioc("ua", "python-requests/2.31.0"); len(l) != 3 { // its three adversaries: 11.40.0.9's, 11.77.0.9's and 11.40.0.10's
+		t.Errorf("ioc ua %v", l)
+	}
+	if l := ioc("ip", "11.77.0.9"); len(l) != 1 || l[0]["feed"] != false {
+		t.Errorf("ignored ip %v", l)
+	}
+	if l := find("ioc", func(ev map[string]any) bool { return ev["kind"] == "ua" && ev["feed"] == true }); len(l) != 2 {
+		t.Errorf("the ignored client's ua is reported: %v", l)
+	}
+	att := find("attack", func(map[string]any) bool { return true })
+	want := map[string]string{"T1190": "vite.exploit", "T1552.001": "backup.download"}
+	if len(att) != 2 {
+		t.Fatalf("attack events %v", att)
+	}
+	for _, ev := range att {
+		id, _ := ev["technique"].(string)
+		x := techniques[id]
+		tac, _ := json.Marshal(x.Tactics)
+		got, _ := json.Marshal(ev["tactics"])
+		if want[id] != ev["trigger"] || ev["name"] != x.Name || string(got) != string(tac) || ev["adversary"] == nil || ev["plugin"] == nil || ev["service"] == nil {
+			t.Errorf("attack %v", ev)
+		}
+	}
+	if l := find("vite", func(ev map[string]any) bool { return ev["trigger"] == "vite.exploit" }); len(l) != 2 || !slices.Equal(l[1]["attack"].([]any), []any{"T1190"}) {
+		t.Errorf("vite.exploit events %v", l)
+	}
+	if l := find("vite", func(ev map[string]any) bool { return ev["trigger"] == "vite.probe" && ev["attack"] != nil }); len(l) != 0 {
+		t.Errorf("a probe carries techniques: %v", l)
+	}
+	if l := find("request", func(ev map[string]any) bool { return ev["trigger"] == "backup.download" }); len(l) != 1 || !slices.Equal(l[0]["attack"].([]any), []any{"T1552.001"}) {
+		t.Errorf("request events %v", l)
+	}
+	// they are no place the adversary went, and no action of its own
+	for _, ev := range att {
+		a := s.Tel.Activity(ev["adversary"].(string))
+		if a == nil {
+			t.Fatalf("no activity for %v", ev["adversary"])
+		}
+		for _, x := range a.Recent {
+			if x.Event == "ioc" || x.Event == "attack" {
+				t.Errorf("action %v", x)
+			}
+		}
+	}
+}
 
 // Each shipped plug-in, gated ones too, names techniques the table knows; a plug-in that names a
 // malformed or unknown one, or a trigger it lacks, is refused.

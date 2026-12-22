@@ -88,11 +88,17 @@ func (pl *Plugin) checkAttack(file string) error {
 }
 
 // trigger is what a plug-in's trigger does to adversary a, seen on service: its stage, and the
-// ATT&CK techniques it shows, which are recorded for the feed.
+// ATT&CK techniques it shows, which are recorded for the feed. Each technique a shows for the first
+// time is logged (an "attack" event).
 func (s *Server) trigger(a *Adversary, pl *Plugin, trig, service string) (int, []string) {
 	ids := pl.Attack[trig]
 	if len(ids) > 0 {
-		s.T.Attack(a, ids)
+		root, fresh := s.T.Attack(a, ids)
+		for _, id := range fresh {
+			t := techniques[id]
+			s.Tel.Log("attack", map[string]any{"adversary": root, "technique": id, "name": t.Name, "tactics": t.Tactics,
+				"trigger": trig, "plugin": pl.Name, "service": service})
+		}
 	}
 	return pl.StageMap[trig], ids
 }
