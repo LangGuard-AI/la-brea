@@ -29,7 +29,11 @@ var techniques = map[string]technique{
 	"T1021":     {"Remote Services", []string{"lateral-movement"}},
 	"T1021.002": {"Remote Services: SMB/Windows Admin Shares", []string{"lateral-movement"}},
 	"T1021.004": {"Remote Services: SSH", []string{"lateral-movement"}},
+	"T1033":     {"System Owner/User Discovery", []string{"discovery"}},
 	"T1046":     {"Network Service Discovery", []string{"discovery"}},
+	"T1049":     {"System Network Connections Discovery", []string{"discovery"}},
+	"T1053.003": {"Scheduled Task/Job: Cron", []string{"execution", "persistence", "privilege-escalation"}},
+	"T1057":     {"Process Discovery", []string{"discovery"}},
 	"T1059":     {"Command and Scripting Interpreter", []string{"execution"}},
 	"T1059.003": {"Command and Scripting Interpreter: Windows Command Shell", []string{"execution"}},
 	"T1059.004": {"Command and Scripting Interpreter: Unix Shell", []string{"execution"}},
@@ -40,6 +44,8 @@ var techniques = map[string]technique{
 	"T1078.002": {"Valid Accounts: Domain Accounts", []string{"stealth", "persistence", "privilege-escalation", "initial-access"}},
 	"T1078.004": {"Valid Accounts: Cloud Accounts", []string{"stealth", "persistence", "privilege-escalation", "initial-access"}},
 	"T1082":     {"System Information Discovery", []string{"discovery"}},
+	"T1083":     {"File and Directory Discovery", []string{"discovery"}},
+	"T1087.001": {"Account Discovery: Local Account", []string{"discovery"}},
 	"T1087":     {"Account Discovery", []string{"discovery"}},
 	"T1087.002": {"Account Discovery: Domain Account", []string{"discovery"}},
 	"T1098":     {"Account Manipulation", []string{"persistence", "privilege-escalation"}},
@@ -104,13 +110,20 @@ func (pl *Plugin) checkAttack(file string) error {
 // time is logged (an "attack" event).
 func (s *Server) trigger(a *Adversary, pl *Plugin, trig, service string) (int, []string) {
 	ids := pl.Attack[trig]
-	if len(ids) > 0 {
-		root, fresh := s.T.Attack(a, ids)
-		for _, id := range fresh {
-			t := techniques[id]
-			s.Tel.Log("attack", map[string]any{"adversary": root, "technique": id, "name": t.Name, "tactics": t.Tactics,
-				"trigger": trig, "plugin": pl.Name, "service": service})
-		}
-	}
+	s.recordAttack(a, pl, trig, service, ids)
 	return pl.StageMap[trig], ids
+}
+
+// recordAttack adds techniques to those the adversary used, and logs an "attack" event for each
+// one new to it.
+func (s *Server) recordAttack(a *Adversary, pl *Plugin, trig, service string, ids []string) {
+	if len(ids) == 0 {
+		return
+	}
+	root, fresh := s.T.Attack(a, ids)
+	for _, id := range fresh {
+		t := techniques[id]
+		s.Tel.Log("attack", map[string]any{"adversary": root, "technique": id, "name": t.Name, "tactics": t.Tactics,
+			"trigger": trig, "plugin": pl.Name, "service": service})
+	}
 }

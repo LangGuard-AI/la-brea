@@ -258,6 +258,9 @@ func (s *Server) viteConn(c net.Conn, a *Adversary, ip, from string, m *Module) 
 			trigger = "vite." + s.viteResults(a, v, rep.Res, out)
 		}
 		stage, tech := s.trigger(a, m.plugin, trigger, m.Match.Listener)
+		if rep.Res != nil {
+			tech = mergeIDs(tech, s.payloadIntel(a, m.plugin, trigger, m.Match.Listener, rep.Res.Calls))
+		}
 		s.viteLog(a, ip, r, rep, trigger, tech, out)
 		sleep := 0.0
 		for _, o := range out.Outs {
