@@ -388,8 +388,9 @@ fuzz targets (`go test -fuzz`).
   Queues never hold up a reply.
 - **Status page.** `-admin-listen ADDR` with `LABREA_ADMIN_TOKEN` (16 characters or more) serves the
   operator's page: listeners, plug-ins, queues, event counts and the last 200 events, and a map of
-  the company as an attacker meets it, from the internet inward: the public services, the company's
-  own servers by subnet (with the cluster and the Azure tenant), the maze's generated hosts by role
+  the company as an attacker meets it, from the internet inward: the company's services (coloured
+  where a tarpit listener opens them to the internet, plain where they are reached only from inside),
+  its own servers by subnet (with the cluster and the Azure tenant), the maze's generated hosts by role
   and tier (1 ordinary to 4 child domain controllers) and, with the worlds plug-in, the other
   companies inside the maze (a selector shows each one and whether it is loaded). It is La Brea's
   own world, not geography. Each place shows how many adversaries are there now; the table's

@@ -114,7 +114,10 @@ function placeLabel(at, w) {
 function zoneText(at, w) {
   if (!at) return "";
   const n = lc(at.node);
-  if (at.zone === "edge") return (netNode(n, lc(w)) || { exposed: true }).exposed ? "public service" : "service reached only from inside";
+  if (at.zone === "edge") { // the map lists only this company's services: one in the maze has no listener
+    const m = lc(w) ? null : netNode(n, "");
+    return m ? (m.exposed ? "public service" : "service reached only from inside") : "service";
+  }
   if (at.zone === "maze") return "maze tier " + (at.tier || "?") + (at.role ? ", " + at.role : "");
   if (at.zone === "world") return "another company";
   if (n.startsWith("pod:")) return "pod in the cluster";
