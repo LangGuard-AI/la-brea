@@ -18,9 +18,10 @@ import (
 // run JavaScript. It understands literals, objects (computed keys too, and their own toString and
 // valueOf where JavaScript calls them), arrays, + and the Node calls exploits make with literal
 // arguments (child_process, fs, os, through process.getBuiltinModule and Function tagged
-// templates), and emulates their effects on the dev host. Anything else (computed member names,
-// String.fromCharCode, atob, eval, loops, method bodies) is "unsupported": Vite answers it as an
-// options value that threw, which is what the plug-in's policy wants for obfuscated payloads.
+// templates), and emulates their effects on the dev host. The decoders payloads wrap their
+// commands in (Buffer.from and toString, atob, btoa, String.fromCharCode) work as in Node, since a
+// real dev server runs them. Anything else (computed member names, eval, loops, method bodies) is
+// "unsupported": Vite answers it as an options value that threw.
 
 type vkind int
 
@@ -91,6 +92,7 @@ type fn struct {
 	body   []token // a Function's body
 	src    string  // and its text
 	native func(this value, args []value) (value, error)
+	props  *object // a native function's own properties: Buffer.from, String.fromCharCode
 }
 
 var undef = value{}
@@ -471,7 +473,7 @@ func (p *parser) args(close string) ([]value, error) {
 			}
 			out = append(out, v)
 		}
-		if len(out) > 64 {
+		if len(out) > 1024 { // String.fromCharCode takes a command's characters
 			return nil, unsupported("too many")
 		}
 		if !p.eat(",") && !p.is(close) {
@@ -815,6 +817,8 @@ func (ev *evaluator) ident(n string) (value, error) {
 			return r, nil
 		}))
 		return objv(o), nil
+	case "Buffer", "atob", "btoa", "String":
+		return ev.decoder(n), nil
 	case "JSON":
 		o := newObj()
 		o.tag = "[object JSON]"
@@ -829,7 +833,7 @@ func (ev *evaluator) ident(n string) (value, error) {
 	if !ev.global {
 		return undef, throwf("ReferenceError: " + n + " is not defined")
 	}
-	return undef, unsupported("global " + n) // String, Buffer, eval, atob, ...: obfuscation helpers
+	return undef, unsupported("global " + n) // eval, setTimeout, ...: not followed
 }
 
 func jsonValue(v value) string {
@@ -860,6 +864,9 @@ func (ev *evaluator) globalThis() value {
 	o := newObj()
 	o.tag = "[object global]"
 	o.set("process", ev.process())
+	for _, n := range []string{"Buffer", "atob", "btoa", "String"} {
+		o.set(n, ev.decoder(n))
+	}
 	return objv(o)
 }
 
@@ -970,6 +977,13 @@ func (ev *evaluator) member(v value, name string) (value, error) {
 			}), nil
 		case "toString":
 			return native("toString", func(value, []value) (value, error) { return ev.toPrimitive(v, "string") }), nil
+		}
+		return undef, nil
+	case vFn:
+		if v.f.props != nil {
+			if e, ok := v.f.props.get(name); ok {
+				return e, nil
+			}
 		}
 		return undef, nil
 	case vObj:
@@ -1139,35 +1153,345 @@ func (ev *evaluator) bufMember(b []byte, name string) value {
 	switch name {
 	case "length":
 		return num(float64(len(b)))
-	case "toString":
+	case "toString": // Buffer.prototype.toString(encoding, start, end), as Node 22 has it
 		return native(name, func(_ value, args []value) (value, error) {
 			enc := "utf8"
 			if len(args) > 0 && args[0].k != vUndef {
-				enc = strings.ToLower(args[0].toStr())
+				enc = args[0].toStr()
 			}
-			switch enc {
-			case "utf8", "utf-8":
-				return str(toValid(string(b))), nil
-			case "base64":
-				return str(base64.StdEncoding.EncodeToString(b)), nil
-			case "base64url":
-				return str(base64.RawURLEncoding.EncodeToString(b)), nil
-			case "hex":
-				return str(hex.EncodeToString(b)), nil
-			case "latin1", "binary", "ascii":
-				r := make([]rune, len(b))
-				for i, c := range b {
-					r[i] = rune(c)
-					if enc == "ascii" {
-						r[i] = rune(c & 0x7f)
+			start, end := 0, len(b)
+			if len(args) > 1 && args[1].k != vUndef {
+				n := args[1].toNum()
+				if n >= float64(len(b)) {
+					return str(""), nil
+				}
+				if n > 0 {
+					start = int(n)
+				}
+			}
+			if len(args) > 2 && args[2].k != vUndef {
+				if n := args[2].toNum(); !(n > float64(len(b))) {
+					end = 0
+					if n > 0 {
+						end = int(n)
 					}
 				}
-				return str(string(r)), nil
 			}
-			return undef, throwf("TypeError [ERR_UNKNOWN_ENCODING]: Unknown encoding: " + enc)
+			s, ok := decodeBytes(b[start:max(start, end)], enc)
+			if !ok {
+				return undef, throwf("TypeError [ERR_UNKNOWN_ENCODING]: Unknown encoding: " + enc)
+			}
+			if len(s) > maxDecoded {
+				return undef, unsupported("too long")
+			}
+			return str(s), nil
 		})
 	}
 	return undef
+}
+
+// maxDecoded bounds a value a decoder makes: nested toString('hex') doubles one at each level.
+const maxDecoded = 1 << 20
+
+// decodeBytes is buf.toString(enc); false for an encoding Node does not know.
+func decodeBytes(b []byte, enc string) (string, bool) {
+	switch strings.ToLower(enc) {
+	case "utf8", "utf-8":
+		return toValid(string(b)), true
+	case "base64":
+		return base64.StdEncoding.EncodeToString(b), true
+	case "base64url":
+		return base64.RawURLEncoding.EncodeToString(b), true
+	case "hex":
+		return hex.EncodeToString(b), true
+	case "latin1", "binary":
+		return latin1(b), true
+	case "ascii": // latin1 with the high bit unset
+		a := make([]byte, len(b))
+		for i, c := range b {
+			a[i] = c & 0x7f
+		}
+		return string(a), true
+	case "ucs2", "ucs-2", "utf16le", "utf-16le":
+		u := make([]uint16, len(b)/2)
+		for i := range u {
+			u[i] = uint16(b[2*i]) | uint16(b[2*i+1])<<8
+		}
+		return str16(u), true
+	}
+	return "", false
+}
+
+// encodeString is Buffer.from(s, enc); false for an encoding Node does not know.
+func encodeString(s, enc string) ([]byte, bool) {
+	switch strings.ToLower(enc) {
+	case "utf8", "utf-8":
+		return []byte(s), true
+	case "latin1", "binary", "ascii": // each UTF-16 code unit's low byte
+		u := u16(s)
+		b := make([]byte, len(u))
+		for i, c := range u {
+			b[i] = byte(c)
+		}
+		return b, true
+	case "ucs2", "ucs-2", "utf16le", "utf-16le":
+		u := u16(s)
+		b := make([]byte, 2*len(u))
+		for i, c := range u {
+			b[2*i], b[2*i+1] = byte(c), byte(c>>8)
+		}
+		return b, true
+	case "hex": // pairs up to the first that is not one
+		var b []byte
+		for i := 0; i+1 < len(s); i += 2 {
+			hi, ok1 := unhex(s[i])
+			lo, ok2 := unhex(s[i+1])
+			if !ok1 || !ok2 {
+				break
+			}
+			b = append(b, hi<<4|lo)
+		}
+		return b, true
+	case "base64", "base64url":
+		return decodeBase64(s), true
+	}
+	return nil, false
+}
+
+func unhex(c byte) (byte, bool) {
+	switch {
+	case '0' <= c && c <= '9':
+		return c - '0', true
+	case 'a' <= c && c <= 'f':
+		return c - 'a' + 10, true
+	case 'A' <= c && c <= 'F':
+		return c - 'A' + 10, true
+	}
+	return 0, false
+}
+
+// b64val is a base64 digit's value in either alphabet (Node decodes both for base64 and
+// base64url), or -1.
+func b64val(c byte) int {
+	switch {
+	case 'A' <= c && c <= 'Z':
+		return int(c - 'A')
+	case 'a' <= c && c <= 'z':
+		return int(c-'a') + 26
+	case '0' <= c && c <= '9':
+		return int(c-'0') + 52
+	case c == '+' || c == '-':
+		return 62
+	case c == '/' || c == '_':
+		return 63
+	}
+	return -1
+}
+
+// decodeBase64 is Node's lenient base64 decoder: characters outside the alphabets (whitespace
+// too) are skipped, decoding stops at the first '=', and a last group of 2 or 3 digits gives 1 or
+// 2 bytes.
+func decodeBase64(s string) []byte {
+	out := make([]byte, 0, len(s)*3/4)
+	var acc uint32
+	n := 0
+	for i := 0; i < len(s) && s[i] != '='; i++ {
+		v := b64val(s[i])
+		if v < 0 {
+			continue
+		}
+		acc, n = acc<<6|uint32(v), n+1
+		if n == 4 {
+			out = append(out, byte(acc>>16), byte(acc>>8), byte(acc))
+			acc, n = 0, 0
+		}
+	}
+	switch n {
+	case 2:
+		out = append(out, byte(acc>>4))
+	case 3:
+		out = append(out, byte(acc>>10), byte(acc>>2))
+	}
+	return out
+}
+
+func latin1(b []byte) string {
+	r := make([]rune, len(b))
+	for i, c := range b {
+		r[i] = rune(c)
+	}
+	return string(r)
+}
+
+const errInvalidChar = "InvalidCharacterError: Invalid character"
+
+// atob is the WHATWG forgiving-base64 decode of Node 22's atob: ASCII whitespace is skipped, any
+// other character outside the standard alphabet throws, '=' only at the end; the result is latin1.
+func atob(s string) (string, error) {
+	nonWS, eq := 0, 0
+	for _, c := range u16(s) {
+		switch {
+		case c == '\t' || c == '\n' || c == '\f' || c == '\r' || c == ' ':
+			continue
+		case c == '=':
+			eq++
+		case c < 0x80 && c != '-' && c != '_' && b64val(byte(c)) >= 0:
+			if eq > 0 {
+				return "", throwf(errInvalidChar)
+			}
+		default:
+			return "", throwf(errInvalidChar)
+		}
+		nonWS++
+		if eq > 2 {
+			return "", throwf(errInvalidChar)
+		}
+	}
+	rem := nonWS % 4
+	if rem == 0 {
+		rem = (nonWS - eq) % 4
+	} else if eq > 0 {
+		return "", throwf(errInvalidChar)
+	}
+	if rem == 1 {
+		return "", throwf("InvalidCharacterError: The string to be decoded is not correctly encoded.")
+	}
+	return latin1(decodeBase64(s)), nil
+}
+
+// btoa is Node 22's btoa: latin1 bytes in standard base64; a code unit above 0xFF throws.
+func btoa(s string) (string, error) {
+	u := u16(s)
+	if len(u) > maxDecoded*3/4 {
+		return "", unsupported("too long")
+	}
+	b := make([]byte, len(u))
+	for i, c := range u {
+		if c > 0xff {
+			return "", throwf(errInvalidChar)
+		}
+		b[i] = byte(c)
+	}
+	return base64.StdEncoding.EncodeToString(b), nil
+}
+
+// toUint16 is ToUint16, which String.fromCharCode applies to each code.
+func toUint16(n float64) uint16 {
+	if math.IsNaN(n) || math.IsInf(n, 0) {
+		return 0
+	}
+	return uint16(int64(math.Mod(math.Trunc(n), 65536)))
+}
+
+// received is how Node's ERR_INVALID_ARG_TYPE names the value it was given.
+func received(v value) string {
+	switch v.k {
+	case vUndef, vNull:
+		return v.toStr()
+	case vFn:
+		return "function " + v.f.name
+	case vBuf:
+		return "an instance of Buffer"
+	case vArr:
+		return "an instance of Array"
+	case vObj:
+		return "an instance of Object"
+	case vStr:
+		s := v.s
+		if u := u16(s); len(u) > 25 {
+			s = str16(u[:25]) + "..."
+		}
+		return "type string ('" + s + "')"
+	}
+	return "type " + v.typeOf() + " (" + v.toStr() + ")"
+}
+
+// decoder is a global payloads decode their commands with: Buffer, atob, btoa or String. They are
+// globals in evalValue's scope too, which shadows only process and the CommonJS names, and a real
+// dev server runs them, so a payload wrapped in them runs here as it would there.
+func (ev *evaluator) decoder(n string) value {
+	switch n {
+	case "Buffer":
+		f := native("Buffer", func(value, []value) (value, error) { return undef, unsupported("Buffer()") })
+		f.f.props = newObj()
+		f.f.props.set("from", native("from", func(_ value, args []value) (value, error) { return ev.bufferFrom(args) }))
+		f.f.props.set("isBuffer", native("isBuffer", func(_ value, args []value) (value, error) {
+			return boolean(len(args) > 0 && args[0].k == vBuf), nil
+		}))
+		return f
+	case "atob", "btoa":
+		return native(n, func(_ value, args []value) (value, error) {
+			if len(args) == 0 {
+				return undef, throwf(`TypeError [ERR_MISSING_ARGS]: The "input" argument must be specified`)
+			}
+			s, err := ev.toString(args[0])
+			if err != nil {
+				return undef, err
+			}
+			if n == "atob" {
+				s, err = atob(s)
+			} else {
+				s, err = btoa(s)
+			}
+			if err != nil {
+				return undef, err
+			}
+			return str(s), nil
+		})
+	}
+	f := native("String", func(_ value, args []value) (value, error) {
+		if len(args) == 0 {
+			return str(""), nil
+		}
+		s, err := ev.toString(args[0])
+		return str(s), err
+	})
+	f.f.props = newObj()
+	f.f.props.set("fromCharCode", native("fromCharCode", func(_ value, args []value) (value, error) {
+		u := make([]uint16, len(args))
+		for i, a := range args {
+			p, err := ev.toPrimitive(a, "number")
+			if err != nil {
+				return undef, err
+			}
+			u[i] = toUint16(p.toNum())
+		}
+		return str(str16(u)), nil
+	}))
+	return f
+}
+
+// bufferFrom is Buffer.from: a string in an encoding, an array of byte values, or a copy of a Buffer.
+func (ev *evaluator) bufferFrom(args []value) (value, error) {
+	var a value
+	if len(args) > 0 {
+		a = args[0]
+	}
+	var b []byte
+	switch a.k {
+	case vStr:
+		enc := "utf8" // an encoding that is not a non-empty string is utf8
+		if len(args) > 1 && args[1].k == vStr && args[1].s != "" {
+			enc = args[1].s
+		}
+		var ok bool
+		if b, ok = encodeString(a.s, enc); !ok {
+			return undef, throwf("TypeError [ERR_UNKNOWN_ENCODING]: Unknown encoding: " + enc)
+		}
+	case vBuf:
+		b = slices.Clone(a.buf)
+	case vArr:
+		b = make([]byte, len(a.a))
+		for i, e := range a.a {
+			b[i] = byte(toUint16(e.toNum())) // ToUint8
+		}
+	default:
+		return undef, throwf("TypeError [ERR_INVALID_ARG_TYPE]: The first argument must be of type string or an instance of Buffer, ArrayBuffer, or Array or an Array-like Object. Received " + received(a))
+	}
+	if len(b) > maxDecoded {
+		return undef, unsupported("too long")
+	}
+	return value{k: vBuf, buf: b}, nil
 }
 
 // process is the dev server's process object, as far as payloads read it.
@@ -1239,7 +1563,7 @@ func (ev *evaluator) record(api, arg string, exit int) error {
 	if len(ev.calls) >= maxCalls {
 		return unsupported("too many calls")
 	}
-	ev.calls = append(ev.calls, Call{Sink: ev.sink, API: api, Arg: truncate(arg, 4096), Exit: exit})
+	ev.calls = append(ev.calls, Call{Sink: ev.sink, API: api, Arg: truncate(arg, 16<<10), Exit: exit}) // whole decoded payloads, for their IOCs
 	return nil
 }
 
@@ -1254,7 +1578,7 @@ func strArg(args []value, i int, what string) (string, error) {
 	if i >= len(args) || args[i].k != vStr {
 		got := "undefined"
 		if i < len(args) {
-			got = args[i].typeOf()
+			got = received(args[i])
 		}
 		return "", throwf("TypeError [ERR_INVALID_ARG_TYPE]: The \"" + what + "\" argument must be of type string. Received " + got)
 	}

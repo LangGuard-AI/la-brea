@@ -141,7 +141,6 @@ func TestEvalComputedKeys(t *testing.T) {
 	}
 	for _, src := range []string{
 		"{[Function`return process[\"env\"]```]: 1}", // computed member
-		"{[Function`return String.fromCharCode(105, 100)```]: 1}",
 		"{[a]: 1}", // a ReferenceError in evalValue's scope
 		"{[1]}", "{[1] 1}", "{a() {}", "{a() {} b: 1}",
 		"{get a() { return 1 }}",                 // accessors are not followed
