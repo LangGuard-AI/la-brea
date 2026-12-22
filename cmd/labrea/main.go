@@ -52,7 +52,7 @@ func main() {
 	gcL := flag.String("gc-listen", "", "serve the global catalog on this address, e.g. :3268: the same directory as -ldap-listen (child domains' entries are not merged in)")
 	ldapL := flag.String("ldap-listen", "", "serve the domain's LDAP on this address, e.g. :389 (active-directory plug-in); like the KDC, use it only where the address poses as a DC")
 	dnsL := flag.String("dns-listen", "", "serve the domain's DNS on this address, TCP and UDP, e.g. :53: SRV records for the DC and A records for the persona's hosts (active-directory plug-in)")
-	dnsAddr := flag.String("dns-dc-addr", "", "the address the DC's name resolves to: the public address attackers reach the DC listeners on (default: the address a query arrives on, when -dns-listen names one)")
+	dnsAddr := flag.String("dns-dc-addr", "", "the address the DC's name resolves to: the public address the DNS listener is reached on (default: the address a query arrives on, when -dns-listen names one)")
 	rdpL := flag.String("rdp-listen", "", "serve RDP network level authentication (login only) on this address, e.g. :3389 (active-directory plug-in)")
 	winrmL := flag.String("winrm-listen", "", "serve WinRM (WS-Management over HTTP) on this address, e.g. :5985 (active-directory plug-in)")
 	buildIn := flag.String("build-world", "", "offline: sanitize this captured world YAML into -world-out (secrets become ${issued:...} placeholders, names and addresses mapped by -world-map), print the report and exit")

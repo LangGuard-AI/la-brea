@@ -57,7 +57,8 @@ if [ ! -f "$conf" ]; then
 	# only what a company commonly leaves open to the internet: the site, RDP, vCenter's web client,
 	# and a node API and a Vite dev server left on their dev ports. The DC's SMB, Kerberos, LDAP, global
 	# catalog and WinRM, the Kubernetes API and kubelet, and vCenter's VAMI and directory get no
-	# listener: open on one address they read as a honeypot. They are reached from inside (ssh -L, shells).
+	# listener: open on one address they read as a honeypot. From inside, ssh -L (with LABREA_SSH=1)
+	# reaches the DC's (not the global catalog), VAMI and vmdir; the shells' kubectl and curl the cluster's.
 	# The Drupal newsroom answers on port 80 by its name (-dns-records publishes it).
 	f="-listen=$pub:80 -rdp-listen=$pub:3389"
 	f="$f -enable-plugins=all -plugin-listen=rules=$pub:3000,vite=$pub:5173,vcenter=$pub:443"

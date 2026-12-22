@@ -672,12 +672,14 @@ docker run --rm labrea -replay testdata/replay/full-attack.yaml -telemetry /dev/
 What `compose.yaml` sets up:
 
 - **Listeners and ports.** Web (host 80 to container 8080) and RDP 3389, published on
-  `LABREA_PUBLIC_IP` (default every address). SSH 22, DNS 53 and the status page 9090 are off. To
-  turn one on, uncomment its flag in `command:` and its port lines in `ports:`. The status page is
-  published on `LABREA_ADMIN_IP` (default host loopback). DNS also needs `-dns-dc-addr=<public IP>`.
+  `LABREA_PUBLIC_IP` (default every address). SSH 22, DNS 53, the plug-ins' Node.js API 3000 and
+  Vite dev server 5173 (`-plugin-listen`) and the status page 9090 are off. To turn one on, uncomment
+  its flag in `command:` and its port lines in `ports:`. The status page is published on
+  `LABREA_ADMIN_IP` (default host loopback). DNS also needs `-dns-dc-addr=<public IP>`.
   Only ports a company commonly leaves open to the internet are published: the DC's SMB, Kerberos,
-  LDAP and WinRM, and the Kubernetes API and kubelet, are reached from inside (`ssh -L`, the shells).
-  One address that shows them all reads as a honeypot.
+  LDAP and WinRM, and the Kubernetes API and kubelet, get no listener. One address that shows them
+  all reads as a honeypot. From inside, `ssh -L` (with `-ssh-listen`) reaches the DC's, and the
+  shells' `kubectl` and `curl` the cluster's.
 - **The `state` volume** at `/var/lib/labrea` holds the deployment seed (`deploy_seed`), the SSH host
   key seed (`ssh_host_seed`), the DNS registry (`dns-hosts`), the threat intelligence feed's store
   (`iocs.json`), the telemetry spool (`spool/`) and crash inputs (`crashes/`). Keep it: it is what makes this deployment the same company after a

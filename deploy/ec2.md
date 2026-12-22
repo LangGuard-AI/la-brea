@@ -101,8 +101,9 @@ On the Elastic IP (`<NAME>-tarpit`), from anywhere:
 These are ports a real company commonly leaves open. The company's other services get no listener on
 the internet: the DC's SMB, Kerberos, LDAP, global catalog and WinRM, the Kubernetes API and kubelet,
 and vCenter's appliance management (VAMI) and directory (vmdir). One address that shows them all reads
-as a honeypot. An attacker reaches them from inside: through the SSH listener's tunnels (`ssh -L`,
-with `LABREA_SSH=1`) and the shells.
+as a honeypot. An attacker reaches most of them from inside. With `LABREA_SSH=1`, the SSH listener's
+tunnels (`ssh -L`) reach the DC's SMB, Kerberos, LDAP and WinRM, and VAMI and vmdir. The shells
+answer `kubectl` and `curl` for the Kubernetes API and kubelet. The global catalog has no inside path.
 
 Every plug-in is on (`-enable-plugins=all` in `/etc/labrea/labrea.conf`), the gated and the off ones
 too (README, gated plug-ins). The Drupal newsroom answers on port 80 by its own name, which
