@@ -6,7 +6,7 @@ import (
 	"errors"
 	"io"
 	"net/http"
-	"net/url"
+	"regexp"
 	"strconv"
 	"strings"
 
@@ -18,6 +18,9 @@ import (
 const (
 	unmatchedRead = 8 << 10 // bytes read at most: one buffer per request
 	unmatchedLog  = 2 << 10 // bytes of it logged at most, cleaned
+	// A body declared larger is not read: net/http replies without reading it, and a client that
+	// sends none of it would otherwise hold the reply until the body's deadline.
+	unmatchedSkip = 256 << 10
 )
 
 // notGet reports whether a request is neither GET nor HEAD: a page that answers any method has
@@ -27,13 +30,13 @@ func notGet(r *http.Request) bool { return r.Method != http.MethodGet && r.Metho
 // readUnmatched reads the body of a request no module handled: at most unmatchedRead bytes, never
 // past its Content-Length, within the read deadline its listener set (BodyDeadline). A request that
 // expects 100-continue is not read: reading would send the interim reply, which these paths never
-// sent. cut says the body was longer than what was read; an unsized body that fills the buffer, or
-// that the deadline ends, counts as cut.
+// sent; nor is one declared over unmatchedSkip. cut says the body was longer than what was read;
+// an unsized body that fills the buffer, or that the deadline ends, counts as cut.
 func readUnmatched(r *http.Request) (body []byte, cut bool) {
 	if r.Body == nil || r.Body == http.NoBody || r.ContentLength == 0 {
 		return nil, false
 	}
-	if strings.Contains(strings.ToLower(r.Header.Get("Expect")), "100-continue") {
+	if strings.Contains(strings.ToLower(r.Header.Get("Expect")), "100-continue") || r.ContentLength > unmatchedSkip {
 		return nil, true
 	}
 	n := int64(unmatchedRead)
@@ -84,22 +87,25 @@ func (s *Server) unmatched(a *Adversary, service, query string, body []byte, dec
 	}
 }
 
-// formText is text and, when its form escapes (+, %XX) change it, the text they decode to, read
-// pair by pair as addParams reads a form: a loader URL posted urlencoded is found either way.
+// formEscape is one %XX escape of a form.
+var formEscape = regexp.MustCompile(`%[0-9A-Fa-f]{2}`)
+
+// formText is text and, when its form escapes (+, %XX) change it, the text they decode to, as a
+// form decodes (a malformed escape stays as sent): a loader URL posted urlencoded is found either
+// way. In the text kept as sent each %XX becomes a space, so its hex digits do not join the host
+// name after it (%2Fevil.example.com is not the domain 2fevil.example.com); a '+' in a base64 run
+// stays.
 func formText(text string) string {
 	if !strings.ContainsAny(text, "%+") {
 		return text
 	}
-	parts := strings.Split(text, "&")
-	for i, p := range parts {
-		if u, err := url.QueryUnescape(p); err == nil {
-			parts[i] = u
-		} else {
-			parts[i] = strings.ReplaceAll(p, "+", " ")
-		}
+	kept := formEscape.ReplaceAllString(text, " ")
+	d := formEscape.ReplaceAllStringFunc(strings.ReplaceAll(text, "+", " "), func(e string) string {
+		b, _ := hex.DecodeString(e[1:])
+		return string(b)
+	})
+	if d == kept {
+		return kept
 	}
-	if d := strings.Join(parts, "&"); d != text {
-		return text + "\n" + d
-	}
-	return text
+	return kept + "\n" + d
 }
