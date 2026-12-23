@@ -11,8 +11,9 @@
 # B; step 2 never checks a proof (no password opens it) and plants the token unless patched: true.
 # Writes land in the session's own copy of the directory; a password set on an account there
 # works for that session's vSphere Client, /rest and /api logons (and a browser at the same address):
-# anyone else trying it is guessing. A built-in SSO account no session set a password on also takes an
-# uncommon guess (the core's guess policy, pinned per adversary and account); common guesses fail.
+# anyone else trying it is guessing. A built-in SSO person account (Administrator) no session set a
+# password on also takes an uncommon guess (the core's guess policy, pinned per adversary and
+# account); common guesses fail. krbtgt, K/M, the waiter and the machine and solution users take none.
 # Secrets read from it (vmwSRPSecret, userPassword, krbPrincipalKey, the STS signing key and
 # chain, the tenant key and the AD bind password under it) are the session's own: real formats,
 # random values.
@@ -205,6 +206,10 @@ tests:
         expect: {status: 401, not_contains: [vsc-app]}
       - request: {listener: vcenter, method: POST, path: /api/session, header: {Authorization: "Basic YWRtaW5pc3RyYXRvckB2c3BoZXJlLmxvY2FsOktlc3RyZWwtTGFudGVybi01OA=="}}
         expect: {status: 201}
+  - name: a service principal such as K/M takes no guess
+    steps:
+      - request: {listener: vcenter, method: POST, path: /api/session, header: {Authorization: "Basic Sy9NQHZzcGhlcmUubG9jYWw6TGFyay1NZWFkb3ctNzc="}}
+        expect: {status: 401, contains: [UNAUTHENTICATED]}
   - name: the proxy's empty 404, and the MOB's Basic logon
     steps:
       - request: {listener: vcenter, path: /no-such-page}

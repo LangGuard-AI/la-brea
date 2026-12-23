@@ -46,7 +46,7 @@ func TestGuessPolicy(t *testing.T) {
 	try := func(x *Adversary, user, pw string, exists bool) (ok, guessed bool) {
 		return s.passwordLogon(x, "ssh", user+"@bwp-db01", user, pw, exists, none)
 	}
-	for _, pw := range []string{"", "123456", "UBUNTU", "Root", "rOOt", "Winter2026!"} {
+	for _, pw := range []string{"", "123456", "UBUNTU", "Root", "rOOt", "Winter2026!", strings.Repeat("Kx9-", 33)} {
 		if ok, _ := try(a, "root", pw, true); ok {
 			t.Fatalf("%q logged on", pw)
 		}
@@ -183,6 +183,44 @@ func TestSSHGuess(t *testing.T) {
 	}
 	if st := s.T.Root(a).Stage; st < 1 {
 		t.Fatalf("stage after a guessed logon: %d", st)
+	}
+}
+
+// TestSSHPinnedInside: the password a session logged on to an account with works for sshpass inside
+// the network, as at the interactive prompt; another password does not.
+func TestSSHPinnedInside(t *testing.T) {
+	p, err := LoadPersona("../../personas/brindlewood/persona.yaml", "../../plugins")
+	if err != nil {
+		t.Fatal(err)
+	}
+	log := &lockedBuf{}
+	s := NewServer(p, NewTelemetry(log))
+	s.Pool, s.NoDelay = pool, true
+	a, _ := s.T.Resolve(nil, "ssh|192.0.2.41")
+	w, id := s.P.world, s.T.Root(a).ID
+	next := ""
+	for _, n := range w.MazeNext(id, "bwp-db01") {
+		if w.MazeLinux(n) != nil {
+			next = n
+			break
+		}
+	}
+	if next == "" {
+		t.Fatal("no generated host next to bwp-db01")
+	}
+	s.T.Pin(a, "ssh", "root@"+strings.ToLower(next), "Kestrel-Lantern-58") // as a guessed logon at its front door pins it
+	for pw, want := range map[string]int{"Kestrel-Lantern-58": 0, "Orchid-Basalt-31": 5} {
+		res, _ := s.sshRun(a, "bwp-db01", "bwpadmin", nil, "sshpass -p "+pw+" ssh -o StrictHostKeyChecking=no root@"+next+" whoami")
+		if res.Exit != want || want == 0 && res.Stdout != "root\n" {
+			t.Errorf("%s: exit %d %q %q", pw, res.Exit, res.Stdout, res.Stderr)
+		}
+	}
+	var ok []any
+	for _, e := range eventsNamed(log, "cred_tried") {
+		ok = append(ok, e["ok"])
+	}
+	if fmt.Sprint(ok) != "[true false]" && fmt.Sprint(ok) != "[false true]" {
+		t.Fatalf("cred_tried ok: %v", ok)
 	}
 }
 

@@ -2322,6 +2322,9 @@ func cmdFree(c *call) int {
 }
 
 func cmdSudo(c *call) int {
+	if c.h.User == "root" {
+		return asRoot(c)
+	}
 	_, _, _, ok := c.flags("nlSkiuE", "")
 	switch {
 	case slices.Contains(c.args, "-n"):
@@ -2345,8 +2348,129 @@ func cmdSudo(c *call) int {
 }
 
 func cmdSu(c *call) int {
+	if c.h.User == "root" {
+		return asRoot(c)
+	}
 	c.err.WriteString("su: must be run from a terminal\n")
 	return 1
+}
+
+// rootSwitch reads sudo or su (args[0]) as root runs them, with no password: the account they run
+// as, whether it is a login (sudo -i, su -), and what runs: sudo's command, su -c's script under
+// bash -c, or nothing for a shell. ok is false for forms this does not cover (sudo with nothing to
+// run, -l, -V, VAR=value, an unknown option), which the model answers.
+func rootSwitch(args []string) (user string, login bool, run []string, ok bool) {
+	user = "root"
+	if args[0] == "su" {
+		named := false
+		for i := 1; i < len(args); i++ {
+			switch a := args[i]; {
+			case a == "-" || a == "-l" || a == "--login":
+				login = true
+			case a == "-m" || a == "-p" || a == "--preserve-environment":
+			case (a == "-c" || a == "--command") && i+1 < len(args):
+				i++
+				run = []string{"bash", "-c", args[i]}
+			case (a == "-s" || a == "--shell") && i+1 < len(args):
+				i++
+			case strings.HasPrefix(a, "-") || named:
+				return "", false, nil, false
+			default:
+				user, named = a, true
+			}
+		}
+		return user, login, run, true
+	}
+	shell, i := false, 1
+opts:
+	for ; i < len(args) && strings.HasPrefix(args[i], "-"); i++ {
+		switch a := args[i]; {
+		case a == "--":
+			i++
+			break opts
+		case (a == "-u" || a == "-g" || a == "-C" || a == "-D" || a == "-p" || a == "-r" || a == "-t" || a == "-T") && i+1 < len(args):
+			i++
+			if a == "-u" {
+				user = args[i]
+			}
+		case strings.HasPrefix(a, "--user="):
+			user = a[len("--user="):]
+		case strings.HasPrefix(a, "-u") && len(a) > 2:
+			user = a[2:]
+		case a == "--login" || a == "--shell":
+			login, shell = login || a == "--login", true
+		case a == "--preserve-env" || strings.HasPrefix(a, "--preserve-env=") || a == "--non-interactive" || a == "--stdin" || a == "--set-home":
+		case len(a) > 1 && a[1] != '-' && strings.Trim(a[1:], "nSkEHPAbis") == "":
+			login, shell = login || strings.Contains(a, "i"), shell || strings.ContainsAny(a, "is")
+		default:
+			return "", false, nil, false
+		}
+	}
+	run = args[i:]
+	if len(run) == 0 && !shell || len(run) > 0 && strings.Contains(run[0], "=") {
+		return "", false, nil, false
+	}
+	return user, login, run, true
+}
+
+// asRoot answers sudo and su for root, who needs no password: the command runs as the account they
+// switch to, and a shell with no command reads its script from stdin, as with no terminal.
+func asRoot(c *call) int {
+	user, login, run, ok := rootSwitch(c.args)
+	if !ok {
+		return uncov
+	}
+	u := c.h.user(user)
+	switch {
+	case u == nil && c.args[0] == "su":
+		fmt.Fprintf(&c.err, "su: user %s does not exist or the user entry does not contain all the required fields\n", user)
+		return 1
+	case u == nil:
+		fmt.Fprintf(&c.err, "sudo: unknown user %s\nsudo: error initializing audit plugin sudoers_audit\n", user)
+		return 1
+	case c.args[0] == "su" && strings.HasSuffix(u.Shell, "nologin"):
+		c.err.WriteString("This account is currently not available.\n")
+		return 1
+	case c.args[0] == "su" && strings.HasSuffix(u.Shell, "/false"):
+		return 1
+	}
+	if len(run) == 0 {
+		run = []string{"bash"} // a shell: with no terminal it reads its script from stdin
+	} else if code, _ := c.s.execCheck(run[0]); code == 127 && c.args[0] == "sudo" {
+		fmt.Fprintf(&c.err, "sudo: %s: command not found\n", run[0])
+		return 1
+	}
+	if user != c.h.User || login {
+		defer func(name, cwd string, env map[string]string) { c.h.User, c.s.cwd, c.s.env = name, cwd, env }(c.h.User, c.s.cwd, c.s.env)
+		c.s.env = maps.Clone(c.s.env)
+		c.h.User, c.s.env["HOME"], c.s.env["USER"], c.s.env["LOGNAME"] = user, u.Home, user, user
+		if login && u.Home != "" {
+			c.s.cwd, c.s.env["PWD"] = u.Home, u.Home
+		}
+	}
+	o, e := c.s.exec(run, c.in)
+	c.out.WriteString(o)
+	c.err.WriteString(e)
+	return c.s.last
+}
+
+// RootShell reports whether args, a sudo or su line root types at a terminal, opens a shell with no
+// password (sudo -i or -s, sudo su, sudo bash, su - bob) and as which account. The engine runs every
+// other form, a command included.
+func RootShell(h *Host, args []string) (string, bool) {
+	user := "root"
+	for len(args) > 0 && !(len(args) == 1 && (args[0] == "bash" || args[0] == "sh")) {
+		if user != "root" || args[0] != "sudo" && args[0] != "su" {
+			return "", false
+		}
+		u, _, run, ok := rootSwitch(args)
+		if !ok {
+			return "", false
+		}
+		user, args = u, run
+	}
+	u := h.user(user)
+	return user, u != nil && !strings.HasSuffix(u.Shell, "nologin") && !strings.HasSuffix(u.Shell, "/false")
 }
 
 func cmdCrontab(c *call) int {
