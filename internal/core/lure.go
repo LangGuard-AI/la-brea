@@ -175,11 +175,7 @@ func (p *Persona) lureEnv(key []byte, k *LureKit) string {
 	dbPass := from(alnum, 16+4*r.IntN(3)) // pwgen -s: nothing to escape in a URL
 	pg := r.IntN(3) > 0
 	var b strings.Builder
-	line := func(kv ...string) {
-		for i := 0; i < len(kv); i += 2 {
-			fmt.Fprintf(&b, "%s=%s\n", kv[i], envQuote(kv[i+1]))
-		}
-	}
+	line := func(kv ...string) { envLines(&b, kv...) }
 	dbURL := "mysql://" + dbUser + ":" + dbPass + "@localhost:3306/" + app
 	if pg {
 		dbURL = "postgres://" + dbUser + ":" + dbPass + "@localhost:5432/" + app
@@ -216,6 +212,15 @@ func (p *Persona) lureEnv(key []byte, k *LureKit) string {
 		b.WriteString("\n")
 		line("EMAIL_HOST", "localhost", "EMAIL_PORT", "25", "DEFAULT_FROM_EMAIL", "webmaster@localhost")
 	}
+	p.envLeak(&b, r, k)
+	return b.String()
+}
+
+// envLeak writes what a leaked file gives away: the back-office login, the SSH login when k has
+// one, and a node service's API key. r goes on from the file's own settings.
+func (p *Persona) envLeak(b *strings.Builder, r *rand.Rand, k *LureKit) {
+	pick := func(opts ...string) string { return opts[r.IntN(len(opts))] }
+	line := func(kv ...string) { envLines(b, kv...) }
 	// The integration's settings are named after the provider, as its docs suggest.
 	pfx, _, _ := strings.Cut(p.world.Domain, ".")
 	pfx = strings.ToUpper(strings.NewReplacer("-", "_").Replace(pfx))
@@ -231,7 +236,13 @@ func (p *Persona) lureEnv(key []byte, k *LureKit) string {
 		b.WriteString("\n" + pick("# "+k.APIName+" API (internal)", "# "+k.APIName+" service - node, VPN only", "# "+k.APIName+" API key for the nightly jobs") + "\n")
 		line(svc+"_API_URL", k.APIURL, svc+"_API_KEY", k.APIKey)
 	}
-	return b.String()
+}
+
+// envLines writes dotenv settings: names and values in turn.
+func envLines(b *strings.Builder, kv ...string) {
+	for i := 0; i < len(kv); i += 2 {
+		fmt.Fprintf(b, "%s=%s\n", kv[i], envQuote(kv[i+1]))
+	}
 }
 
 // lureClient is a node service's browser client for the operator's site: it names the endpoints,

@@ -17,15 +17,16 @@ import (
 
 // IIS answers a request for one of the site's folders itself when no page or module takes it. The
 // site has the folders the persona names (server.folders: an install's aspnet_client), those above
-// its pages, its upload folder, and those its modules on the web answer under. Without its trailing
-// slash a folder gets IIS's courtesy redirect; with it, its directory listing where browsing is on
-// (server.browse), else IIS's 403 page (server.forbidden).
+// its pages, its upload folder and the folders a session's uploads make in it, and those its modules
+// on the web answer under. Without its trailing slash a folder gets IIS's courtesy redirect; with
+// it, its directory listing where browsing is on (server.browse), else IIS's 403 page
+// (server.forbidden).
 // shortcut: these replies follow IIS 10's documented behaviour; record them in a lab (IMPROVEMENTS).
 
 // folder answers a GET or HEAD of a folder the site has. nil: path is no such folder.
 func (s *Server) folder(a *Adversary, r *http.Request, path string) *Response {
 	dir, slash := strings.CutSuffix(path, "/")
-	if dir == "" || notGet(r) || !s.isFolder(dir) {
+	if dir == "" || notGet(r) || !s.isFolder(dir) && !s.uploadFolder(a, dir) {
 		return nil
 	}
 	switch {
@@ -73,8 +74,29 @@ func (s *Server) isFolder(dir string) bool {
 	return false
 }
 
-// moved is IIS's courtesy redirect to the folder with its trailing slash. Location is absolute: the
-// host the client named or, when it named none (HTTP/1.0), the server's own address, as IIS gives it.
+// uploadFolder reports whether dir is a folder under the upload folder on the web server's disk as
+// this session sees it: a customer's folder its uploads made, or one its web shell made.
+func (s *Server) uploadFolder(a *Adversary, dir string) bool {
+	w := s.P.world
+	up := w.Web.UploadURL
+	if a == nil || up == "" || len(dir) <= len(up) || dir[len(up)] != '/' || !strings.EqualFold(dir[:len(up)], up) {
+		return false
+	}
+	h := s.winHostView(s.T.Root(a), w.Web.Host)
+	if h == nil {
+		return false
+	}
+	file := h.Abs(w.Web.UploadDir + strings.ReplaceAll(dir[len(up):], "/", `\`))
+	if !strings.HasPrefix(strings.ToLower(file), strings.ToLower(w.Web.UploadDir)+`\`) {
+		return false
+	}
+	_, isDir, ok := h.Stat(file)
+	return ok && isDir
+}
+
+// moved is IIS's courtesy redirect to the folder with its trailing slash, the query string kept.
+// Location is absolute: the host the client named or, when it named none (HTTP/1.0), the server's
+// own address, as IIS gives it.
 func (s *Server) moved(r *http.Request) *Response {
 	scheme, host := "http", r.Host
 	if r.TLS != nil {
@@ -84,6 +106,9 @@ func (s *Server) moved(r *http.Request) *Response {
 		host = s.P.world.WebAddr
 	}
 	loc := scheme + "://" + host + r.URL.EscapedPath() + "/"
+	if r.URL.RawQuery != "" {
+		loc += "?" + r.URL.RawQuery
+	}
 	body := "<head ><title>Document Moved</title></head>\n<body><h1>Object Moved</h1>This document may be found <a HREF=\"" + htmlpkg.EscapeString(loc) + "\">here</a></body>"
 	h := s.iisNative(http.Header{"Content-Type": {"text/html; charset=UTF-8"}, "Location": {loc}})
 	return &Response{Status: http.StatusMovedPermanently, Header: h, Body: []byte(body), own: true, unmatched: true}
@@ -188,11 +213,11 @@ func (s *Server) staticHeader(ctype string, t time.Time) http.Header {
 	return h
 }
 
-// envFile is the dotenv file a front-end build left in the site's root, read as a lure kit's env
-// (lureEnv): the same settings in every session, and this session's own issued passwords for the
-// account its plug-in's login module names, at the back office and, where this deployment serves
-// SSH, on the SSH listener's host. It names hosts by their short internal names, never by a name in
-// the company's domain. IIS serves it as a static file.
+// envFile is the dotenv file a front-end build left in the site's root (siteEnv): the same settings
+// in every session, and this session's own issued passwords for the account its plug-in's login
+// module names, at the back office and, where this deployment serves SSH, on the SSH listener's
+// host. It names hosts by their short internal names, never by a name in the company's domain. IIS
+// serves it as a static file.
 // shortcut: stock IIS may answer 404.3 for .env without a mimeMap; confirm in a lab (IMPROVEMENTS).
 func (s *Server) envFile(m *Module, a *Adversary, out outFn) *Response {
 	lm := m.plugin.lureLogin()
@@ -207,9 +232,47 @@ func (s *Server) envFile(m *Module, a *Adversary, out outFn) *Response {
 		}
 	}
 	key := s.salt().Key("site env")
-	resp := out(200, "", []byte(s.P.lureEnv(key[:], k)), "text/plain")
+	resp := out(200, "", []byte(s.P.siteEnv(key[:], k)), "text/plain")
 	resp.Header, resp.own = s.staticHeader("text/plain", s.P.siteTime()), true
 	return resp
+}
+
+// siteEnv is the site's .env: the front-end build's settings and where it deploys, then what a lure
+// kit's file gives away (envLeak). Unlike a kit's file it has no web framework's settings and no
+// database: on an IIS site only the front-end build reads a .env. Its comments and names vary by
+// deployment.
+func (p *Persona) siteEnv(key []byte, k *LureKit) string {
+	r := lureRand(key, "site", "env")
+	pick := func(opts ...string) string { return opts[r.IntN(len(opts))] }
+	var b strings.Builder
+	b.WriteString(pick("# front-end build (npm run build)", "# gulp build: bundles and minifies the site's scripts and styles", "# webpack build settings") + "\n")
+	envLines(&b, "NODE_ENV", "production")
+	if d := p.staticDir(); d != "" {
+		envLines(&b, pick("PUBLIC_PATH", "ASSET_PATH", "STATIC_URL"), d+"/")
+	}
+	envLines(&b, "GENERATE_SOURCEMAP", "false", "BROWSERSLIST_ENV", "production")
+	b.WriteString("\n" + pick("# deploy: robocopy to the web server", "# Web Deploy (msdeploy) target", "# npm run deploy copies the build here") + "\n")
+	envLines(&b, "DEPLOY_HOST", strings.ToLower(p.world.Web.Host))
+	if p.Identity != nil && p.Identity.WebRoot != "" {
+		fmt.Fprintf(&b, "DEPLOY_PATH='%s'\n", p.Identity.WebRoot) // single quotes: dotenv keeps the backslashes
+	}
+	p.envLeak(&b, r, k)
+	return b.String()
+}
+
+// staticDir is the site's folder of static files, as its pages name it: its style sheet's folder.
+// "" when the site has no style sheet below its root.
+func (p *Persona) staticDir() string {
+	for _, pg := range slices.Sorted(maps.Keys(p.Server.Pages)) {
+		k := pg
+		if p.Server.CaseInsensitive {
+			k = strings.ToLower(pg)
+		}
+		if _, ok := p.pages[k]; ok && path.Ext(k) == ".css" {
+			return strings.TrimSuffix(path.Dir(pg), "/")
+		}
+	}
+	return ""
 }
 
 // lureLogin is the plug-in's login module that names the account a leak gives away (lure_user).

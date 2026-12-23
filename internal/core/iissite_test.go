@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"maps"
+	"mime/multipart"
 	"net"
 	"net/http/httptest"
 	"net/url"
@@ -128,6 +129,11 @@ func TestFolderRedirect(t *testing.T) {
 	if rec := iisGet(s, "HEAD", "/backups", "192.0.2.11"); rec.Code != 301 {
 		t.Errorf("HEAD: %d", rec.Code)
 	}
+	// the query string is kept
+	if rec := iisGet(s, "GET", "/admin?ReturnUrl=%2fadmin&x=1", "192.0.2.11"); rec.Code != 301 || rec.Header().Get("Location") != "http://example.com/admin/?ReturnUrl=%2fadmin&x=1" ||
+		!strings.Contains(rec.Body.String(), `<a HREF="http://example.com/admin/?ReturnUrl=%2fadmin&amp;x=1">here</a>`) {
+		t.Errorf("with a query: %d %q\n%s", rec.Code, rec.Header().Get("Location"), rec.Body)
+	}
 	// HTTP/1.0 without a Host: IIS names its own address
 	req := httptest.NewRequest("GET", "/admin", nil)
 	req.Host = ""
@@ -211,6 +217,55 @@ func TestFolderForbidden(t *testing.T) {
 	if rec := iisGet(s, "GET", "/admin/", "192.0.2.13"); rec.Code != 200 { // its default document: the login
 		t.Errorf("/admin/: %d", rec.Code)
 	}
+	// IIS has one 403 page: a refused config file gets the same one
+	if rec := iisGet(s, "GET", "/web.config", "192.0.2.13"); rec.Code != 403 || rec.Body.String() != string(page) {
+		t.Errorf("/web.config: %d, or another 403 page", rec.Code)
+	}
+}
+
+// A folder the session's upload made in the upload folder is a folder of the site for that session:
+// 301 without its slash, 403 with it. Another session has no such folder.
+func TestUploadFolder(t *testing.T) {
+	s := load(t)
+	s.NoDelay = true
+	var page string
+	for _, pl := range s.enabled {
+		for _, m := range pl.Modules {
+			if m.Respond.Kind == "upload" {
+				page = m.Match.Path
+			}
+		}
+	}
+	var form bytes.Buffer
+	mw := multipart.NewWriter(&form)
+	fw, _ := mw.CreateFormFile("document", "passport.pdf")
+	fw.Write([]byte("%PDF-1.4\n%%EOF\n"))
+	mw.Close()
+	req := httptest.NewRequest("POST", page, &form)
+	req.RemoteAddr = "192.0.2.16:40000"
+	req.Header.Set("User-Agent", "Mozilla/5.0 (compatible; scanner)")
+	req.Header.Set("Content-Type", mw.FormDataContentType())
+	rec := httptest.NewRecorder()
+	s.ServeHTTP(rec, req)
+	dir := regexp.MustCompile(regexp.QuoteMeta(s.P.world.Web.UploadURL) + `/CUS-\d{6}`).FindString(rec.Body.String())
+	if dir == "" {
+		t.Fatalf("upload to %s: %d, no folder named", page, rec.Code)
+	}
+	if rec := iisGet(s, "GET", dir+"/passport.pdf", "192.0.2.16"); rec.Code != 200 {
+		t.Fatalf("the uploaded file: %d", rec.Code)
+	}
+	forbidden, _ := os.ReadFile("../../personas/brindlewood/pages/403.html")
+	if rec := iisGet(s, "GET", dir, "192.0.2.16"); rec.Code != 301 || rec.Header().Get("Location") != "http://example.com"+dir+"/" {
+		t.Errorf("%s: %d %q", dir, rec.Code, rec.Header().Get("Location"))
+	}
+	if rec := iisGet(s, "GET", dir+"/", "192.0.2.16"); rec.Code != 403 || rec.Body.String() != string(forbidden) {
+		t.Errorf("%s/: %d", dir, rec.Code)
+	}
+	for _, u := range []string{dir, dir + "/"} {
+		if rec := iisGet(s, "GET", u, "198.51.100.42"); rec.Code != 404 {
+			t.Errorf("another session: %s: %d", u, rec.Code)
+		}
+	}
 }
 
 // envField is a setting's value in a dotenv file: the first whose name ends in one of suffixes.
@@ -220,6 +275,22 @@ func envField(env string, suffixes ...string) string {
 			if k, v, _ := strings.Cut(l, "="); strings.HasSuffix(k, s) {
 				return strings.Trim(v, `"`)
 			}
+		}
+	}
+	return ""
+}
+
+// envMisfit is the first thing in a site .env that an IIS site's file would not have: a web
+// framework's settings, a database or cache on localhost, or a placeholder address. "" for none.
+func envMisfit(env string) string {
+	for _, name := range []string{"APP_KEY=", "APP_URL=", "DJANGO_", "DB_HOST=", "DATABASE_URL=", "REDIS_", "SESSION_SECRET="} {
+		if strings.Contains(env, "\n"+name) {
+			return name
+		}
+	}
+	for _, v := range []string{"localhost", "127.0.0.1", "example.com", "mysql://", "postgres://"} {
+		if strings.Contains(env, v) {
+			return v
 		}
 	}
 	return ""
@@ -263,6 +334,19 @@ func TestEnvFile(t *testing.T) {
 	}
 	if strings.Contains(strings.ToLower(env), strings.ToLower(p.world.Domain)) {
 		t.Error("the .env names a host in the company's public domain")
+	}
+	// a front-end build's file, deployed to the web server; no web framework's or database settings
+	if bad := envMisfit(env); bad != "" {
+		t.Errorf("the .env has %q", bad)
+	}
+	if h := envField(env, "DEPLOY_HOST"); h != strings.ToLower(p.world.Web.Host) || envField(env, "NODE_ENV") != "production" {
+		t.Errorf("deploy host %q", h)
+	}
+	for i := range 12 { // other deployments' variants
+		k := &LureKit{Name: "site", User: "u", Pass: "p", LoginURL: "http://h/x"}
+		if bad := envMisfit(p.siteEnv(fmt.Appendf(nil, "site-env-%02d-0123456789", i), k)); bad != "" {
+			t.Errorf("variant %d has %q", i, bad)
+		}
 	}
 	var req map[string]any
 	issued := map[string]bool{}
