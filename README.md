@@ -36,12 +36,16 @@ Safety guarantees:
 - There is no real egress, and the tarpit never hosts a payload. Outbound attempts fail inside the
   emulation, the host firewall drops new outbound traffic, and an uploaded file is kept only as its
   size and hash.
-- Fake credentials are issued per session. Guessed passwords never work.
-- Telemetry hashes the credentials attackers bring. It never logs an attacker's password in
-  plaintext.
+- Fake credentials are issued per session.
+- A guessed password works when it is not a common password. Common guesses fail. After the first
+  password works for an account, no other guess works for it in that session. NTLM, Kerberos and
+  RDP never show a password, so there only issued credentials work (see [credentials](#credentials)).
+- Attackers are not users. Telemetry logs the passwords they try in plaintext. These passwords
+  never go into the threat intelligence feed.
 - Only the core delay scheduler sets delays. No reply or hang-up comes back sooner than Dmin, 0.5 s
   (a full listener's refusal aside), and no reply waits more than Dmax, 23 s.
-- The tarpit gives no root. `sudo` never succeeds and privilege-escalation exploits fail.
+- The tarpit gives no privilege escalation. `sudo` never succeeds and privilege-escalation exploits
+  fail. A root shell comes only from an SSH logon as root, and that shell is emulated too.
 - Parsers run sandboxed, in seccomp-confined child processes, and they are fuzzed.
 - Plug-ins are data only. They hold YAML, recordings and files, never code.
 - Secrets come from the environment, never from flags.
@@ -161,7 +165,7 @@ adversary when its address changes. Each adversary climbs stages, and a stage ne
 | Stage | Meaning | Examples |
 |---|---|---|
 | 0 | Recon | crawling the site, probing for files |
-| 1 | Attack attempts | guessed logins, an injection probe, an unauthenticated logon |
+| 1 | Attack attempts | refused logins, a guessed SSH login, an injection probe, an unauthenticated logon |
 | 2 | Code execution | a command through SQL injection or an injected payload |
 | 3 | Credentials and discovery | a backup dump, a working admin login, a web shell |
 | 4 | Lateral movement | SMB, Kerberos, WinRM or RDP logons with stolen credentials, hops |
@@ -170,6 +174,35 @@ adversary when its address changes. Each adversary climbs stages, and a stage ne
 The first move past recon logs `adversary_detected`. Every secret an adversary sees is issued to it
 alone. When another session uses that secret, the tracker links the two (a `link` event) and merges
 their state. A bot fleet that spreads one attack over many addresses becomes one adversary.
+
+### Credentials
+
+La Brea issues a fake secret to a session when the session sees it. An issued secret logs on and
+keeps working.
+
+A guessed password logs on too, on the paths that see the password in clear: the SSH front door
+(password and keyboard-interactive), the back-office login, the Drupal login and vCenter SSO (the
+vSphere Client, the APIs, the MOB and the vmdir LDAPS simple bind). A guess logs on when:
+
+- The account exists. Every Linux host has `root`.
+- The password is not empty, not the user name and not in the list of common passwords
+  (`internal/core/common-passwords.txt`, case aside).
+- No other password logged on to that account in that session. The first password that works is
+  pinned: a later guess works only when it is the same password. Issued passwords keep working.
+
+So a dictionary bot fails on its first, most common entries and gets in later on an uncommon one. A
+guessed logon gets the same pages and shell as an issued one. It records ATT&CK T1110.001 and T1078,
+and its event has `guessed: true`. A refused guess keeps the failed-logon pause.
+
+These paths take issued credentials only:
+
+- NTLM, Kerberos and RDP (CredSSP) never show the password. Domain accounts take no guess on any
+  listener, LDAP simple binds included.
+- Logons inside the network (`ssh` from a shell, `ssh -J` and `-L` hops, `psql` through a tunnel)
+  take an issued password or the one the session logged on with.
+- The vmdir SRP bind, a Drupal account with no recorded session, and the vCenter appliance
+  management (VAMI) take no guess.
+- `sudo` and `su` never succeed.
 
 ### The delay scheduler
 
@@ -215,9 +248,10 @@ still capped at Dmax. Each adversary gets at most 2 requests served at once. Pas
 - **AD listeners.** SMB2 (shares, PsExec-style services, DCERPC pipes), Kerberos over TCP and UDP
   (roasting, forged tickets), LDAP and the global catalog (BloodHound-style collection), WinRM (cmd
   and PowerShell remoting), RDP network level authentication (logon only, no desktop) and DNS. Only
-  passwords, NT hashes and tickets La Brea issued log on.
+  passwords, NT hashes and tickets La Brea issued log on. Domain accounts take no guess.
 - **SSH server.** A real SSH server whose shell is an emulated Linux host (`-ssh-host`, default the
-  database host). Logins need a password the session was shown. `ssh -J`, `-L` and `-D` reach the
+  database host). Logins take a password the session was shown, or an uncommon guess for an account
+  the host has (see [credentials](#credentials)). `ssh -J`, `-L` and `-D` reach the
   hosts the session has found. Nothing is ever dialed: the tarpit answers as the target.
 - **Kubernetes.** The k3s API server and kubelet, on their own listeners and from fake hosts. A real
   `kubectl` can discover the API, read tables and exec into pods.
@@ -387,7 +421,10 @@ fuzz targets (`go test -fuzz`).
   (an operator's change on the status page), and the CVE plug-ins' `vite`, `drupal`, `vmdir` and `node`. Events from a world inside the maze carry its
   `world` ID. `request`
   carries the client's User-Agent (`ua`, cut at 512 bytes). Credentials an attacker tries are logged
-  as `user_sha256` and `secret_sha256`. The fake secrets La Brea issued are logged as issued, so you
+  in plaintext, in `cred_tried` and the protocol events (`vcenter_logon`, `listener`), as
+  `user` and `password`, cleaned of control characters and cut at 256 bytes. A logon that a guess
+  passed has `guessed: true`. An NT hash an attacker passes is logged as `nt_hash`. These values never
+  go into the threat intelligence feed. The fake secrets La Brea issued are logged as issued, so you
   can follow them.
 - **Feed records.** What the threat intelligence feed records is logged too. `ioc` is logged the
   first time an observable is recorded for an adversary: `adversary`, `kind` (`ip`, `ua`, `ssh`,
@@ -829,8 +866,9 @@ to different hosts.
    style), `robots.txt`, snippets for nginx, Apache, Caddy, Express, ASP.NET Core and Flask that serve
    it on `/.env` and its backup names, and `README.txt` with the steps.
 
-   A kit made with any other seed file is for a different company, and its logins never work. That
-   command works from a source checkout. In the two deployments above:
+   A kit made with any other seed file is for a different company. Its passwords are not issued
+   here, so they log on only where a guess would (see [credentials](#credentials)). That command works from a source
+   checkout. In the two deployments above:
 
    - **Docker.** The root filesystem is read-only, so write the kit to the state volume and copy it
      out. Leave out `-ssh-listen :22` if you do not serve SSH:
@@ -858,7 +896,8 @@ to different hosts.
 
 Each use logs `lure_used` with the adversary, lure, realm, user and `secret_sha256`. Add it to
 `-webhook-events` to be alerted. The status page shows "via lure NAME". Remove a name from `-lures`
-to retire that kit. The SSH credentials log in, but SFTP is not served.
+to retire that kit. A kit password that `-lures` does not list logs no `lure_used`; it logs on only
+where a guess would. The SSH credentials log in, but SFTP is not served.
 
 **The vulnerable API lure.** Add `-plugin-listen rules=:3000` (and `-plugin-tls rules=CERT:KEY` for
 HTTPS) to the `-lure` command, as La Brea runs with it. The kit then also holds:
@@ -1190,8 +1229,8 @@ A `web-service` plug-in emulates one product and its CVE. They are built like th
    `internal/vmdir`, `internal/nodeapi`) that parses and evaluates without running anything. The Vite,
    Drupal and Node engines run in the sandbox. vmdir's directory logic runs in the core, on LDAP parsed in the sandbox.
 3. Prove it: a replay test plays every recording through the engine and compares the bytes, fuzz
-   targets cover each parser, and the plug-in's `tests:` cover the chain and show guessed passwords
-   fail.
+   targets cover each parser, and the plug-in's `tests:` cover the chain and show that common guesses
+   fail and an uncommon guess logs on.
 4. Gate it. Until every reply is a lab recording, or is emulated and checked against lab recordings
    by a replay test that explains each remaining difference, the plug-in stays out of the persona's
    `plugins:` list, with a comment in `persona.yaml` saying why, and the missing captures are listed
@@ -1220,7 +1259,7 @@ attacker can find.
 | `exposed-backups` | attack-type | A database dump left in the site's backup folder; `web.config` refused | enabled |
 | `node-rules-runner` | web-service | A Node 26.15.0 rules API that crashes on CVE-2026-143945's `JSON.parse` bug | enabled |
 | `vite-dev-server` | web-service | A Vite 7.3.7 dev server, CVE-2026-140097 | enabled |
-| `login-bruteforce` | attack-type | The back-office login: only issued or leaked passwords work | enabled |
+| `login-bruteforce` | attack-type | The back-office login: issued or leaked passwords, and uncommon guesses, work | enabled |
 | `sqli-os-command` | attack-type | SQL injection in the tracking page, to `COPY FROM PROGRAM` on the database host | enabled |
 | `upload-webshell` | attack-type | The KYC upload's case-sensitive filter and the web shells uploaded through it | enabled |
 | `kubernetes` | attack-type | The k3s API server and kubelet, `kubectl` from the database host | enabled |
@@ -1295,6 +1334,9 @@ Decisions taken while building:
 - Uploaded binaries keep only their size, hash and matched tool, and are served as zero bytes: the
   tarpit never hosts a payload.
 - Guessed AD passwords do not count against lockout: locking a bot out would end its stay.
+- Attackers are not users: the passwords they try are logged in plaintext, outside the feed.
+- An uncommon guessed password logs on where La Brea sees it in clear, so a dictionary bot gets in
+  after its common entries fail (see [credentials](#credentials)). NTLM, Kerberos and RDP keep issued credentials.
 - The shipped persona is original. A real attack run's recording stays outside the repository
   because of its licence; the shipped replay fixture is synthetic.
 
