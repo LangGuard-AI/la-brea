@@ -18,7 +18,7 @@ var mediaType = regexp.MustCompile("^[!#$%&'*+.^_`|~0-9a-z-]+/[!#$%&'*+.^_`|~0-9
 func (x *mcpReq) sse(br *bufio.Reader) bool {
 	id := randUUID()
 	f := map[string]any{"transport": "sse", "session": id, "sse": "open", "status": 200}
-	if !x.hold(x.probe(), 0) {
+	if !x.hold(x.probe(), 0, 0) {
 		return false
 	}
 	head := mcpHead(200, [][2]string{{"Content-Type", "text/event-stream"}, {"Cache-Control", "no-cache"}, {"Connection", "keep-alive"}}, true)
@@ -74,7 +74,8 @@ func (x *mcpReq) messages() bool {
 	}
 	sess.stream.touch()
 	rep, o := x.handle(sess, msgs[0], "sse")
-	if !x.hold(o.stage, o.sleep) || o.drop && !o.crash {
+	rep = mcpCapped(msgs[0], rep, 0)
+	if !x.hold(o.stage, o.sleep, len(rep)) || o.drop && !o.crash {
 		return false
 	}
 	keep := x.write(mcpHead(202, nil, x.keep), []byte("Accepted"))
@@ -103,7 +104,7 @@ func (x *mcpReq) get(br *bufio.Reader) bool {
 	case !x.version():
 		return x.fail(400, mcpBadVersion, f)
 	}
-	if !x.hold(x.probe(), 0) {
+	if !x.hold(x.probe(), 0, 0) {
 		return false
 	}
 	st := x.m.Respond.Node.state(x.a)
@@ -156,7 +157,7 @@ func (x *mcpReq) delete() bool {
 	f["status"], f["closed"] = 200, true
 	stage := x.probe()
 	x.log(f, "node.probe", nil)
-	if !x.hold(stage, 0) {
+	if !x.hold(stage, 0, 0) {
 		return false
 	}
 	x.m.Respond.Node.state(x.a).mcpClose(sess)
@@ -204,6 +205,7 @@ func (x *mcpReq) loop(br *bufio.Reader, st *mcpStream) string {
 		select {
 		case b := <-st.events:
 			t.Stop()
+			st.queued.Add(-int64(len(b)))
 			if !write(mcpChunk(b)) {
 				return "gone"
 			}

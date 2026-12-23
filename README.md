@@ -1250,7 +1250,9 @@ and `run_rule` call its two routes, `read_rule_file` reads under the rules direc
 out), and `query_ledger` runs a `SELECT` on the ledger database through the SQL emulator, with no
 write kept. A tool call fires the same trigger, stage and command intel as its route. Each event
 stream takes a slot of its own (16 in all, 2 for each address), apart from the raw slots. A stream
-ends after 5 minutes with no message and gets a comment every 15 to 30 s until then. The server
+ends after 5 minutes with no message and gets a comment every 15 to 30 s until then. One POST
+takes a maximum of 4 tool calls. Its replies stop at 2 MiB: a reply past that is an internal
+error. A stream queues a maximum of 2 MiB for a client that does not read. The server
 never sends a request of its own. Telemetry kind `mcp` logs each method, tool, its arguments and
 the client's name and protocol version.
 

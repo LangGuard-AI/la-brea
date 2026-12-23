@@ -307,6 +307,10 @@ hosts:
           if (!t) {
             return res.writeHead(400).end(JSON.stringify({ jsonrpc: '2.0', error: { code: -32000, message: 'Bad Request: No valid session ID provided' }, id: null }));
           }
+          // the ledger pool has two connections; a long batch from the bot held up finance's own calls
+          if (Array.isArray(body) && body.filter(m => m && m.method === 'tools/call').length > 4) {
+            return res.writeHead(400).end(JSON.stringify({ jsonrpc: '2.0', error: { code: -32600, message: 'Invalid Request: at most 4 tool calls in one batch' }, id: null }));
+          }
           return t.handleRequest(req, res, body);
         };
 

@@ -58,46 +58,62 @@ func pgCommand(kind string) string {
 // pgRows is res's rows as JSON.stringify(result.rows) writes node-postgres's objects: a column
 // named twice keeps its first place and its last value; types it parses (integers, floats,
 // booleans, JSON, dates) are written as values, the rest as strings.
-// shortcut: rows past 1 MiB of output are left out.
+// shortcut: the output stops at pgRowsMax; the row that would pass it, and the rows after it, are
+// left out.
 func pgRows(res sqlengine.Result) string {
 	var b bytes.Buffer
 	b.WriteByte('[')
-	for i, row := range res.Rows {
-		if b.Len() > 1<<20 {
+	for _, row := range res.Rows {
+		r, ok := pgRow(res, row, pgRowsMax-b.Len()-2)
+		if !ok {
 			break
 		}
-		if i > 0 {
+		if b.Len() > 1 {
 			b.WriteByte(',')
 		}
-		var keys []string
-		vals := map[string]string{}
-		for j, col := range res.Columns {
-			if _, ok := vals[col]; !ok {
-				keys = append(keys, col)
-			}
-			var oid uint32
-			var cell *string
-			if j < len(res.OIDs) {
-				oid = res.OIDs[j]
-			}
-			if j < len(row) {
-				cell = row[j]
-			}
-			vals[col] = pgValue(cell, oid)
-		}
-		b.WriteByte('{')
-		for k, key := range keys {
-			if k > 0 {
-				b.WriteByte(',')
-			}
-			b.Write(jsJSON(key))
-			b.WriteByte(':')
-			b.WriteString(vals[key])
-		}
-		b.WriteByte('}')
+		b.Write(r)
 	}
 	b.WriteByte(']')
 	return b.String()
+}
+
+const pgRowsMax = 1 << 20
+
+// pgRow is one row as a JSON object, false when it would take more than room bytes. A cell is
+// checked before it is written, so a wide row stops at room too.
+func pgRow(res sqlengine.Result, row []*string, room int) ([]byte, bool) {
+	var keys []string
+	vals := map[string]string{}
+	size := 2
+	for j, col := range res.Columns {
+		var oid uint32
+		var cell *string
+		if j < len(res.OIDs) {
+			oid = res.OIDs[j]
+		}
+		if j < len(row) {
+			cell = row[j]
+		}
+		if cell != nil && size+len(*cell) > room { // the JSON is no shorter than the text
+			return nil, false
+		}
+		if _, ok := vals[col]; !ok {
+			keys = append(keys, col)
+			size += len(jsJSON(col)) + 2
+		}
+		vals[col] = pgValue(cell, oid)
+		if size += len(vals[col]); size > room {
+			return nil, false
+		}
+	}
+	b := []byte{'{'}
+	for k, key := range keys {
+		if k > 0 {
+			b = append(b, ',')
+		}
+		b = append(append(append(b, jsJSON(key)...), ':'), vals[key]...)
+	}
+	return append(b, '}'), true
 }
 
 // pgValue is one cell as node-postgres's type parsers give it, in JSON.
