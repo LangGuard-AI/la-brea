@@ -389,7 +389,8 @@ fuzz targets (`go test -fuzz`).
   carries the client's User-Agent (`ua`, cut at 512 bytes). A request that no module handled (a
   404, a POST to a page) also carries its body: `body_len` (`declared`, -1 if unknown, and `read`),
   `body_sha256` of the bytes read, `body_truncated`, and `body`, cleaned and cut at 2 KiB. At most
-  8 KiB is read. The `vite` and `node` events of their 404s carry the same. The URLs and addresses
+  8 KiB is read. A body declared larger than 256 KiB is not read. A logged body can hold
+  credentials in clear text. The `vite` and `node` events of their 404s carry the same. The URLs and addresses
   in the query and the body become IOCs. The stage does not change. Credentials an attacker tries are logged
   as `user_sha256` and `secret_sha256`. The fake secrets La Brea issued are logged as issued, so you
   can follow them.

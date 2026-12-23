@@ -82,6 +82,8 @@ func TestUnmatchedBody(t *testing.T) {
 	long := gponBody + "&pad=" + strings.Repeat("A", 9000)
 	do("", "POST", gponPath, "192.0.2.13", long)
 	do("", "POST", gponPath, "192.0.2.14", gponBody, "Expect", "100-continue")
+	// percent-encoded host names, in the query and the body: an escape's hex digits are not part of them
+	do("", "POST", "/GponForm/diag_Form?h=%24%28ping%20example.org%29", "192.0.2.15", "url=http%3A%2F%2Fexample.com%2Fx")
 
 	// the raw engines, over TCP
 	date := regexp.MustCompile(`(?m)^Date: .*\r\n`)
@@ -172,7 +174,12 @@ func TestUnmatchedBody(t *testing.T) {
 		svcs = slices.Clone(o.Services)
 	}
 	addr := c.obs["addr\x00198.51.100.9:80"] != nil
+	hosts := c.obs["domain\x00example.com"] != nil && c.obs["domain\x00example.org"] != nil
+	bogus := c.obs["domain\x002fexample.com"] != nil || c.obs["domain\x0020example.org"] != nil
 	c.mu.Unlock()
+	if !hosts || bogus {
+		t.Errorf("percent-encoded host names: the domain IOCs example.com and example.org %v, a domain with an escape's hex digits %v", hosts, bogus)
+	}
 	for _, sv := range []string{"http", "vcenter", "rules", "vite"} {
 		if !slices.Contains(svcs, sv) {
 			t.Errorf("the URL IOC was not seen on %s: %q", sv, svcs)
@@ -184,7 +191,8 @@ func TestUnmatchedBody(t *testing.T) {
 }
 
 // An unsized (chunked) body is read up to the buffer; one that fills it counts as cut, as what
-// follows is not read. A percent-encoded loader URL is scanned decoded too.
+// follows is not read. A body declared over 256 KiB is not read. A percent-encoded loader URL is
+// scanned decoded too.
 func TestUnmatchedUnsizedAndEncoded(t *testing.T) {
 	for _, c := range []struct {
 		n   int
@@ -201,5 +209,15 @@ func TestUnmatchedUnsizedAndEncoded(t *testing.T) {
 	}
 	if got := formText(`{"jsonrpc":"2.0"}`); got != `{"jsonrpc":"2.0"}` {
 		t.Errorf("formText changed text with no escapes: %q", got)
+	}
+	// a malformed escape stays; the good ones around it decode, and their hex digits are gone from the text as sent
+	if got := formText("u=http%3A%2F%2Fexample.com%zz"); !strings.Contains(got, "http://example.com%zz") || strings.Contains(got, "2Fexample") {
+		t.Errorf("formText with a malformed escape: %q", got)
+	}
+	// a body declared over unmatchedSkip is not read: net/http does not read it either
+	r := httptest.NewRequest("POST", "/x", strings.NewReader("a"))
+	r.ContentLength = unmatchedSkip + 1
+	if b, cut := readUnmatched(r); len(b) != 0 || !cut {
+		t.Errorf("a body declared over %d bytes: read %d, cut %v", unmatchedSkip, len(b), cut)
 	}
 }
