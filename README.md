@@ -44,8 +44,9 @@ Safety guarantees:
   never go into the threat intelligence feed.
 - Only the core delay scheduler sets delays. No reply or hang-up comes back sooner than Dmin, 0.5 s
   (a full listener's refusal aside), and no reply waits more than Dmax, 23 s.
-- The tarpit gives no privilege escalation. `sudo` never succeeds and privilege-escalation exploits
-  fail. A root shell comes only from an SSH logon as root, and that shell is emulated too.
+- The tarpit gives no privilege escalation. `sudo` never succeeds for a user who is not root, and
+  privilege-escalation exploits fail. A root shell comes only from an SSH logon as root, and that
+  shell is emulated too. Root runs `sudo` and `su` with no password, as on a real host.
 - Parsers run sandboxed, in seccomp-confined child processes, and they are fuzzed.
 - Plug-ins are data only. They hold YAML, recordings and files, never code.
 - Secrets come from the environment, never from flags.
@@ -184,9 +185,11 @@ A guessed password logs on too, on the paths that see the password in clear: the
 (password and keyboard-interactive), the back-office login, the Drupal login and vCenter SSO (the
 vSphere Client, the APIs, the MOB and the vmdir LDAPS simple bind). A guess logs on when:
 
-- The account exists. Every Linux host has `root`.
-- The password is not empty, not the user name and not in the list of common passwords
-  (`internal/core/common-passwords.txt`, case aside).
+- The account exists. Every Linux host has `root`, and its `sshd_config` permits a root logon. On
+  vCenter SSO only a person account takes a guess (Administrator). krbtgt, K/M, the machine account
+  and the solution users take none.
+- The password is not empty, not longer than 128 bytes, not the user name and not in the list of
+  common passwords (`internal/core/common-passwords.txt`, case aside).
 - No other password logged on to that account in that session. The first password that works is
   pinned: a later guess works only when it is the same password. Issued passwords keep working.
 
@@ -198,11 +201,14 @@ These paths take issued credentials only:
 
 - NTLM, Kerberos and RDP (CredSSP) never show the password. Domain accounts take no guess on any
   listener, LDAP simple binds included.
-- Logons inside the network (`ssh` from a shell, `ssh -J` and `-L` hops, `psql` through a tunnel)
-  take an issued password or the one the session logged on with.
+- SSH logons inside the network (`ssh` and `sshpass` from a shell, `ssh -J` and `-L` hops) take an
+  issued password or the one the session logged on to that account with. `psql` through a tunnel
+  takes an issued password only.
 - The vmdir SRP bind, a Drupal account with no recorded session, and the vCenter appliance
   management (VAMI) take no guess.
-- `sudo` and `su` never succeed.
+- `sudo` and `su` ask a user who is not root for a password and never take it. Root needs no
+  password: a command runs as root (or as the `-u` or `su` user), and `sudo -i`, `sudo -s`,
+  `sudo su` and `su` open a shell.
 
 ### The delay scheduler
 

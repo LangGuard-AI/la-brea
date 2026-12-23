@@ -400,6 +400,7 @@ func (s *Server) sshHosts(a *Adversary, host string) map[string]*shell.Host {
 		}
 		if v := s.baseView(a, k); v != nil {
 			v.SSHLogin = map[string]string{user: s.issueIn(a, secret)} // v.PG comes with the view
+			v.Pinned = s.T.pinsAt(a, "ssh", k)
 			out[k] = v
 		}
 	}

@@ -16,7 +16,7 @@ import (
 )
 
 // TestSSH logs on with the password the web host's migration push script gives, runs commands and keeps
-// the shell's state between lines; a guessed password never works.
+// the shell's state between lines; a common guess fails.
 func TestSSH(t *testing.T) {
 	s := load(t)
 	s.NoDelay = true
@@ -299,6 +299,50 @@ func TestSSHTerminalSudoLocalPsql(t *testing.T) {
 	}
 	if strings.Contains(got, pw+"\r") {
 		t.Fatal("a password was echoed")
+	}
+}
+
+// TestSSHGuessRootSudo: a session that guessed root's password runs sudo and su as root does, with no
+// password: a command with and without a terminal, sudo -u and su -c as another account, and sudo -i
+// or su - at the terminal open a nested shell (no banner, root's # prompt) until it exits.
+func TestSSHGuessRootSudo(t *testing.T) {
+	s := load(t)
+	s.NoDelay = true
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	go s.ServeSSH(ln, "bwp-db01")
+	cl, err := ssh.Dial("tcp", ln.Addr().String(), &ssh.ClientConfig{User: "root", Auth: []ssh.AuthMethod{ssh.Password("Kestrel-Lantern-58")},
+		HostKeyCallback: ssh.InsecureIgnoreHostKey(), Timeout: 5 * time.Second})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cl.Close()
+	for cmd, want := range map[string]string{"sudo id": "uid=0(root)", "sudo -u bwpadmin whoami": "bwpadmin\n", "su bwpadmin -c whoami": "bwpadmin\n", "su - bwpadmin -c pwd": "/home/bwpadmin\n"} {
+		se, _ := cl.NewSession()
+		if out, err := se.CombinedOutput(cmd); err != nil || !strings.Contains(string(out), want) {
+			t.Errorf("%s: %v %q", cmd, err, out)
+		}
+	}
+	se, _ := cl.NewSession()
+	se.RequestPty("xterm", 40, 80, ssh.TerminalModes{})
+	in, _ := se.StdinPipe()
+	var buf bytes.Buffer
+	se.Stdout = &buf
+	se.Shell()
+	io.WriteString(in, "sudo id\rsudo -i\rwhoami\rexit\rsu - bwpadmin\rwhoami\rexit\rhostname\rexit\r")
+	se.Wait()
+	got := buf.String()
+	for _, want := range []string{"root@bwp-db01:~# sudo id\r\nuid=0(root)", "root@bwp-db01:~# whoami\r\nroot\r\n", "bwpadmin@bwp-db01:~$ whoami\r\nbwpadmin\r\n",
+		"logout\r\nroot@bwp-db01:~# hostname\r\nbwp-db01\r\n"} {
+		if !strings.Contains(got, want) {
+			t.Fatalf("want %q in %q", want, got)
+		}
+	}
+	if strings.Contains(got, "assword") || strings.Count(got, "Welcome to Ubuntu") != 1 {
+		t.Fatalf("a password prompt or a second banner: %q", got)
 	}
 }
 

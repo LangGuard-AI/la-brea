@@ -23,8 +23,9 @@ import (
 const sshIdle = 10 * time.Minute
 
 // ServeSSH serves OpenSSH logins as host, a world or generated Linux host. A login needs a
-// password issued for ssh:user@host (guesses never work); its shell is the sandboxed Linux engine,
-// line by line, with the model for what the engine does not cover.
+// password issued for ssh:user@host, or an uncommon guess for an account the host has (the guess
+// policy, guess.go); its shell is the sandboxed Linux engine, line by line, with the model for what
+// the engine does not cover.
 func (s *Server) ServeSSH(ln net.Listener, host string) error {
 	if s.P.world.Host(host) == nil && s.P.world.MazeLinux(host) == nil {
 		return fmt.Errorf("ssh: no Linux host %q in the world", host)
@@ -229,7 +230,8 @@ func (s *Server) sshShell(ch ssh.Channel, a *Adversary, host, user, peer string,
 }
 
 // shellLoop is one shell on host; an interactive ssh to a host the session can reach runs a nested
-// shellLoop on the same terminal until it exits, as a real ssh client would.
+// shellLoop on the same terminal until it exits, as a real ssh client would. peer "" is a shell
+// started inside the session (root's sudo -i or su): no login banner and no utmp entry.
 func (s *Server) shellLoop(ch ssh.Channel, in *bufio.Reader, a *Adversary, host, user, peer string, pty bool, depth int) int {
 	v := s.hostView(a, host)
 	sess := &shell.Session{Cwd: sshHome(v, user)}
@@ -244,10 +246,14 @@ func (s *Server) shellLoop(ch ssh.Channel, in *bufio.Reader, a *Adversary, host,
 			if home := sshHome(v, user); cwd == home || strings.HasPrefix(cwd, home+"/") {
 				cwd = "~" + cwd[len(home):]
 			}
-			fmt.Fprintf(ch, "%s@%s:%s$ ", user, name, cwd)
+			sign := "$"
+			if user == "root" {
+				sign = "#"
+			}
+			fmt.Fprintf(ch, "%s@%s:%s%s ", user, name, cwd, sign)
 		}
 	}
-	if pty {
+	if pty && peer != "" {
 		fmt.Fprintf(ch, "Welcome to Ubuntu 22.04.5 LTS (GNU/Linux %s x86_64)\r\n\r\n * Documentation:  https://help.ubuntu.com\r\n * Management:     https://landscape.canonical.com\r\n * Support:        https://ubuntu.com/pro\r\n\r\n", v.Release())
 		if t, from, ok := v.LastLogin(user, time.Now()); ok { // as auth.log and last have it; none: sshd prints nothing
 			fmt.Fprintf(ch, "Last login: %s from %s\r\n", t.Format("Mon Jan _2 15:04:05 2006"), from)
@@ -286,7 +292,7 @@ func (s *Server) shellLoop(ch ssh.Channel, in *bufio.Reader, a *Adversary, host,
 				prompt()
 				continue
 			}
-			if code, ok := s.sshSudo(ch, in, a, host, user, cmd, pty); ok {
+			if code, ok := s.sshSudo(ch, in, a, host, user, cmd, pty, depth); ok {
 				last, sess.Last = code, code
 				prompt()
 				continue
@@ -363,13 +369,26 @@ func sshReadLine(ch ssh.Channel, in *bufio.Reader, pty, echo bool) (string, int,
 	}
 }
 
-// sshSudo answers sudo and su typed at a terminal: they ask for the password, as on the real host,
-// and never take it (no sudo gives root); each password tried is logged in cred_tried.
-// ok is false without a terminal or for sudo -n/-S, which the engine answers.
-func (s *Server) sshSudo(ch ssh.Channel, in *bufio.Reader, a *Adversary, host, user, cmd string, pty bool) (int, bool) {
+// sshSudo answers sudo and su typed at a terminal. A user who is not root is asked for the password,
+// as on the real host, and it is never taken (no sudo gives root); each password tried is logged in
+// cred_tried. Root needs no password: sudo -i or -s, sudo su and su [user] open a nested shell as
+// the account, until it exits. ok is false without a terminal, for sudo -n/-S and for a command root
+// runs through sudo or su, which the engine answers.
+func (s *Server) sshSudo(ch ssh.Channel, in *bufio.Reader, a *Adversary, host, user, cmd string, pty bool, depth int) (int, bool) {
 	f := strings.Fields(cmd)
 	if !pty || len(f) == 0 || f[0] != "sudo" && f[0] != "su" || strings.ContainsAny(cmd, "|<>;&`") {
 		return 0, false
+	}
+	if user == "root" {
+		v := s.baseView(a, host)
+		if v == nil || depth >= sshMaxHops {
+			return 0, false
+		}
+		as, ok := shell.RootShell(v, f)
+		if !ok {
+			return 0, false
+		}
+		return s.shellLoop(ch, in, a, host, as, "", pty, depth+1), true
 	}
 	for _, arg := range f[1:] {
 		if f[0] == "sudo" && (arg == "-n" || arg == "-S" || arg == "-h" || arg == "-V" || arg == "--help" || arg == "--version") {

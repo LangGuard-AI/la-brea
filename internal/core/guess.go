@@ -30,6 +30,10 @@ func commonPassword(pw string) bool { return commonPasswords[strings.ToLower(pw)
 // credMax caps the user name and password a cred_tried event holds.
 const credMax = 256
 
+// guessMax is the longest guess the policy takes: no real account has a longer password, and a
+// pinned password is kept for the session's life.
+const guessMax = 128
+
 // credEvent is a cred_tried event's fields: the user name and the password as the client sent them,
 // in clear, cleaned of control characters and cut at credMax bytes. They stay out of the threat
 // intelligence feed, whose observables come from See alone.
@@ -38,12 +42,13 @@ func credEvent(adv, realm, user, pw string, ok bool) map[string]any {
 }
 
 // Guess applies the guess policy's password rules to a guess for an account that exists (the
-// caller checked): it logs on when it is not empty, not the user name (case aside), not a common
-// password and not a secret held for cracking (Hold), and no other password was accepted for the
-// account in a's session. The first password accepted is pinned: a real account has one password.
-// realm and user name the account as CheckIssued does; name is its user name.
+// caller checked): it logs on when it is not empty, not longer than guessMax, not the user name
+// (case aside), not a common password and not a secret held for cracking (Hold), and no other
+// password was accepted for the account in a's session. The first password accepted is pinned: a
+// real account has one password. realm and user name the account as CheckIssued does; name is its
+// user name.
 func (t *Tracker) Guess(a *Adversary, realm, user, name, pw string) bool {
-	if pw == "" || strings.EqualFold(pw, name) || commonPassword(pw) {
+	if pw == "" || len(pw) > guessMax || strings.EqualFold(pw, name) || commonPassword(pw) {
 		return false
 	}
 	t.mu.Lock()
@@ -84,6 +89,24 @@ func (t *Tracker) Pinned(a *Adversary, realm, user, pw string) bool {
 	defer t.mu.Unlock()
 	p, ok := root(a).pins[realm+t.suffix+"\x00"+user]
 	return ok && pw != "" && p == pw
+}
+
+// pinsAt are the passwords a's session logged on to host's accounts with in realm (accounts named
+// user@host): user -> password, nil if none.
+func (t *Tracker) pinsAt(a *Adversary, realm, host string) map[string]string {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	pre, at := realm+t.suffix+"\x00", "@"+strings.ToLower(host)
+	var out map[string]string
+	for k, pw := range root(a).pins {
+		if u, ok := strings.CutPrefix(k, pre); ok && strings.HasSuffix(u, at) {
+			if out == nil {
+				out = map[string]string{}
+			}
+			out[strings.TrimSuffix(u, at)] = pw
+		}
+	}
+	return out
 }
 
 // passwordLogon is the check every cleartext logon that a guess may pass makes. A password issued

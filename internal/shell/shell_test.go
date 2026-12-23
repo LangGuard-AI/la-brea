@@ -336,6 +336,47 @@ func TestSudoPasswordIsReported(t *testing.T) {
 	}
 }
 
+// TestRootSudo: root's sudo and su take no password. The command runs as root or as the account
+// named, a login moves to its home, and an unknown account or command is refused as the real tools
+// refuse it. RootShell names the account whose shell a terminal line opens.
+func TestRootSudo(t *testing.T) {
+	h := testHost(t)
+	h.User, h.Cwd = "root", "/root"
+	for _, c := range []struct {
+		cmd, out, err string // out: stdout must contain it
+		exit          int
+	}{
+		{"sudo id", "uid=0(root)", "", 0},
+		{"sudo -n id -u", "0\n", "", 0},
+		{"sudo -u postgres whoami", "postgres\n", "", 0},
+		{"su postgres -c whoami", "postgres\n", "", 0},
+		{"su - postgres -c pwd", "/var/lib/postgresql\n", "", 0},
+		{"echo whoami | sudo -s", "root\n", "", 0},
+		{"sudo -i", "", "", 0},
+		{"sudo nosuchcmd", "", "sudo: nosuchcmd: command not found\n", 1},
+		{"su nosuch", "", "su: user nosuch does not exist or the user entry does not contain all the required fields\n", 1},
+		{"su www-data -c id", "", "This account is currently not available.\n", 1},
+	} {
+		if o := Run(h.Clone(), c.cmd, ""); !strings.Contains(o.Stdout, c.out) || o.Stderr != c.err || o.Exit != c.exit {
+			t.Errorf("%s: exit %d %q %q", c.cmd, o.Exit, o.Stdout, o.Stderr)
+		}
+	}
+	for _, c := range []struct {
+		line, user string
+		ok         bool
+	}{
+		{"sudo -i", "root", true}, {"sudo su -", "root", true}, {"su - postgres", "postgres", true}, {"sudo -u postgres bash", "postgres", true},
+		{"sudo id", "", false}, {"su -c id", "", false}, {"su www-data", "", false}, {"su nosuch", "", false},
+	} {
+		if u, ok := RootShell(h, strings.Fields(c.line)); ok != c.ok || ok && u != c.user {
+			t.Errorf("RootShell %q: %q %v", c.line, u, ok)
+		}
+	}
+	if o := Run(testHost(t), "sudo id", ""); o.Exit != 1 || !strings.Contains(o.Stderr, "a terminal is required") {
+		t.Fatalf("a user who is not root: exit %d %q", o.Exit, o.Stderr)
+	}
+}
+
 func TestTouchUpdatesTime(t *testing.T) {
 	h := testHost(t)
 	p := "/var/lib/postgresql/16/main/PG_VERSION"
