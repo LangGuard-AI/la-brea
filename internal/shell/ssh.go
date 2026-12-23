@@ -137,7 +137,7 @@ func sshLogon(c *call, name, target, key string, r *Host) int {
 		}
 	}
 	if c.s.sshpass != "" {
-		c.cloud("ssh", "", user+"@"+key, c.s.sshpass, 1) // the core hashes it into cred_tried, as sudo -S
+		c.cloud("ssh", "", user+"@"+key, c.s.sshpass, 1) // the core logs it in cred_tried, as sudo -S
 	}
 	if !auth {
 		if c.s.sshpass != "" {

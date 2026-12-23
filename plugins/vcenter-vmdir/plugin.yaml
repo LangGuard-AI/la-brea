@@ -11,7 +11,8 @@
 # B; step 2 never checks a proof (no password opens it) and plants the token unless patched: true.
 # Writes land in the session's own copy of the directory; a password set on an account there
 # works for that session's vSphere Client, /rest and /api logons (and a browser at the same address):
-# anyone else trying it is guessing.
+# anyone else trying it is guessing. A built-in SSO account no session set a password on also takes an
+# uncommon guess (the core's guess policy, pinned per adversary and account); common guesses fail.
 # Secrets read from it (vmwSRPSecret, userPassword, krbPrincipalKey, the STS signing key and
 # chain, the tenant key and the AD bind password under it) are the session's own: real formats,
 # random values.
@@ -45,9 +46,10 @@ stage_map:
   vmdir.discover: 3
   vcenter.page: 0
   vcenter.probe: 0
-  vcenter.fail: 0
+  vcenter.fail: 1
   vcenter.discover: 3
   vcenter.login: 4
+  vcenter.guessed: 4
 # MITRE ATT&CK techniques each trigger shows (attack.go); a trigger left out shows none.
 attack:
   vmdir.exploit: [T1190]
@@ -58,6 +60,7 @@ attack:
   vcenter.fail: [T1110.001]
   vcenter.discover: [T1673] # the inventory: VMs, hosts, clusters
   vcenter.login: [T1078]
+  vcenter.guessed: [T1110.001, T1078] # an uncommon guess logged on
 hosts:
   - hostname: bwp-vc01
     addr: 10.20.1.30
@@ -174,12 +177,12 @@ tests:
         expect: {status: 200, contains: [<name>VMware vCenter Server</name>, <apiType>VirtualCenter</apiType>, "<fullName>VMware vCenter Server 8.0.3 build-"], header: {Content-Type: text/xml}}
       - request: {listener: vcenter, path: /sdk/vimServiceVersions.xml}
         expect: {status: 200, contains: [<name>urn:vim25</name>]}
-  - name: the API refuses a missing or guessed logon
+  - name: the API refuses a missing logon or a common guess
     steps:
       - request: {listener: vcenter, method: POST, path: /rest/com/vmware/cis/session}
-        expect: {status: 401, contains: ['SIGN sts=\"https://bwp-vc01.', /sts/STSService/vsphere.local]}
+        expect: {status: 401, contains: ['SIGN sts=\"https://bwp-vc01.', /sts/STSService/vsphere.local], stage: 0}
       - request: {listener: vcenter, method: POST, path: /api/session, header: {Authorization: "Basic YWRtaW5pc3RyYXRvckB2c3BoZXJlLmxvY2FsOlZNd2FyZTEyMyE="}}
-        expect: {status: 401, contains: [UNAUTHENTICATED], stage: 0}
+        expect: {status: 401, contains: [UNAUTHENTICATED], stage: 1}
       - request: {listener: vcenter, path: /api/vcenter/vm}
         expect: {status: 401, not_contains: [BWP-DC01]}
   - name: the client sends a browser to SSO
@@ -192,6 +195,16 @@ tests:
         expect: {status: 200, contains: [CastleAuthorization]}
       - request: {listener: vcenter, path: /websso/SAML2/SSO/vsphere.local, form: {CastleAuthorization: "Basic YWRtaW5pc3RyYXRvckB2c3BoZXJlLmxvY2FsOlZNd2FyZTEyMyE="}}
         expect: {status: 401, not_contains: [vsc-app]}
+  - name: an uncommon guess logs on to SSO and stays the account's password
+    steps:
+      - request: {listener: vcenter, path: /websso/SAML2/SSO/vsphere.local, form: {CastleAuthorization: "Basic YWRtaW5pc3RyYXRvckB2c3BoZXJlLmxvY2FsOktlc3RyZWwtTGFudGVybi01OA=="}}
+        expect: {status: 302, header: {Location: /ui/}, stage: 4}
+      - request: {listener: vcenter, path: /ui/, cookies: true}
+        expect: {status: 200, contains: [vsc-app]}
+      - request: {listener: vcenter, path: /websso/SAML2/SSO/vsphere.local, form: {CastleAuthorization: "Basic YWRtaW5pc3RyYXRvckB2c3BoZXJlLmxvY2FsOk9yY2hpZC1CYXNhbHQtMzE="}}
+        expect: {status: 401, not_contains: [vsc-app]}
+      - request: {listener: vcenter, method: POST, path: /api/session, header: {Authorization: "Basic YWRtaW5pc3RyYXRvckB2c3BoZXJlLmxvY2FsOktlc3RyZWwtTGFudGVybi01OA=="}}
+        expect: {status: 201}
   - name: the proxy's empty 404, and the MOB's Basic logon
     steps:
       - request: {listener: vcenter, path: /no-such-page}
@@ -201,7 +214,7 @@ tests:
       - request: {listener: vcenter, path: /mob}
         expect: {status: 401, not_contains: [404 page not found]}
       - request: {listener: vcenter, path: /folder, header: {Authorization: "Basic cm9vdDp2bXdhcmU="}}
-        expect: {status: 401, stage: 0}
+        expect: {status: 401, stage: 1}
       - request: {listener: vcenter-vami, path: /no-such-page}
         expect: {status: 404, not_contains: [404 page not found]}
   - name: VAMI takes no SSO account

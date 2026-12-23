@@ -180,8 +180,9 @@ func (s *Server) ntlmCheck(a *Adversary, m *proto.NTLM, ch [8]byte) authResult {
 	return res
 }
 
-// logon records a listener event and moves the session's stage: any contact is a probe, a
-// working logon is lateral movement.
+// logon records a listener event and moves the session's stage: a bare connection is a scanner's
+// (connect), a refused password for a named user a guess (fail), any other contact a probe, and a
+// working logon lateral movement.
 func (s *Server) logon(a *Adversary, service, ip string, fields map[string]any, res *authResult) {
 	a = s.T.Root(a)
 	ev := map[string]any{"adversary": a.ID, "service": service, "ip": ip}
@@ -189,12 +190,17 @@ func (s *Server) logon(a *Adversary, service, ip string, fields map[string]any, 
 		ev[k] = v
 	}
 	class := "probe"
+	switch {
+	case res == nil && fields["event"] == "connect":
+		class = "connect"
+	case res != nil && res.ok:
+		class = "lateral"
+		ev["user"] = res.user.Name
+	case res != nil && strField(fields, "user") != "" && (res.reason == "bad_password" || fields["event"] == "logon" || fields["event"] == "bind"):
+		class = "fail"
+	}
 	if res != nil {
 		ev["result"] = res.reason
-		if res.ok {
-			class = "lateral"
-			ev["user"] = res.user.Name
-		}
 	}
 	s.Tel.Log("listener", ev)
 	why := "" // a connection alone is any scanner's; a logon, or a Kerberos request naming a user, is an attempt
@@ -1209,12 +1215,12 @@ func (s *Server) rdpSession(a *Adversary, ip string, tc *tls.Conn, ts *proto.TSR
 }
 
 // rdpCreds logs credentials an RDP client sent after logging on (CredSSP's TSCredentials or the
-// Client Info PDU): names as sent, the password only as a hash, checked against issued passwords.
+// Client Info PDU): names and the password as sent, the password checked against issued passwords.
 func (s *Server) rdpCreds(a *Adversary, ip, event string, typ int64, domain, user, pw string) {
 	ev := map[string]any{"adversary": s.T.Root(a).ID, "service": "rdp", "ip": ip, "event": event, "cred_type": typ,
 		"user": truncate(user, 256), "domain": truncate(domain, 256)}
 	if pw != "" {
-		ev["secret_sha256"], ev["ok"] = Hash(pw), s.check(a, user, func(p string) bool { return p == pw }).ok
+		ev["password"], ev["ok"] = clean(pw, credMax), s.check(a, user, func(p string) bool { return p == pw }).ok
 	} else if typ == 1 {
 		ev["restricted_admin"] = true // empty credentials: the logon's own token is used, nothing delegated
 	}
@@ -1327,7 +1333,11 @@ func (s *Server) winrm(m *Module, a *Adversary, r *http.Request) *Response {
 		}
 	}
 	if !strings.EqualFold(scheme, "Negotiate") && !strings.EqualFold(scheme, "Kerberos") {
-		s.logon(a, "winrm", ip, map[string]any{"event": "request", "scheme": truncate(scheme, 32)}, nil)
+		fields := map[string]any{"event": "request", "scheme": truncate(scheme, 32)}
+		if user, pw, ok := r.BasicAuth(); ok { // Basic, which the listener does not take: its password in clear all the same
+			fields["user"], fields["password"] = clean(user, credMax), clean(pw, credMax)
+		}
+		s.logon(a, "winrm", ip, fields, nil)
 		return deny()
 	}
 	raw, err := base64.StdEncoding.DecodeString(strings.TrimSpace(tok))

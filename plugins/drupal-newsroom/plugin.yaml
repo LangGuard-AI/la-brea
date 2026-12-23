@@ -9,7 +9,8 @@
 #
 # The hashes are of this session's issued passwords, weak ones (a word and a year) a cracker finds.
 # They log on (the form or JSON login) once the session has run enough pass filters to have read a
-# hash: before that a weak password is a guess, and guesses never work. Drupal's flood control
+# hash: before that a weak password fails. An uncommon guess logs on (the core's guess policy, pinned
+# per adversary and account); common guesses fail. Drupal's flood control
 # blocks an account after five failures and an address after fifty. An editor sees what the lab's
 # editors saw; t.adeyemi's own
 # unpublished draft names the session's next maze host, and k.haddad's password is also his ssh
@@ -37,6 +38,7 @@ stage_map:
   drupal.oracle: 2
   drupal.smuggle: 3
   drupal.login: 4
+  drupal.guessed: 4
   drupal.editor: 4
 # MITRE ATT&CK techniques each trigger shows (attack.go); a trigger left out shows none.
 attack:
@@ -44,6 +46,7 @@ attack:
   drupal.oracle: [T1190]
   drupal.smuggle: [T1190, T1212] # the exploit that leaks password hashes
   drupal.login: [T1110.002, T1078] # a cracked hash logs on
+  drupal.guessed: [T1110.001, T1078] # an uncommon guess logs on
   drupal.editor: [T1213]
 hosts:
   - hostname: bwp-news01
@@ -446,11 +449,11 @@ tests:
         expect: {status: 400}
       - request: {listener: cms, path: /jsonapi/node/article, method: POST, header: {Content-Type: application/vnd.api+json}, body: '{"data":{"type":"node--article"}}'}
         expect: {status: 405, contains: [JSON:API is configured to accept only read operations.], header: {Allow: GET}}
-  - name: guessed passwords never log on
+  - name: common guesses never log on
     steps:
       - request: {listener: cms, path: /user/login}
         expect: {status: 200, contains: [user_login_form]}
-      - request: {listener: cms, path: /user/login, method: POST, form: {name: t.adeyemi, pass: Lab-Only-Pass-2, form_id: user_login_form, op: Log in}}
+      - request: {listener: cms, path: /user/login, method: POST, form: {name: t.adeyemi, pass: Password123, form_id: user_login_form, op: Log in}}
         expect: {status: 200, contains: [Unrecognized username or password., 'value="t.adeyemi"'], stage: 1}
       - request: {listener: cms, path: /user/login, method: POST, form: {name: '<b>x</b>', pass: x, form_id: user_login_form}}
         expect: {status: 200, contains: ['value="&lt;b&gt;x&lt;/b&gt;"'], not_contains: ['<b>x</b>']}
@@ -460,3 +463,11 @@ tests:
         expect: {status: 400, contains: ['{"message":"Unrecognized username or password."}']}
       - request: {listener: cms, path: /session/token}
         expect: {status: 200, header: {Content-Type: text/plain; charset=utf-8}}
+  - name: an uncommon guess logs on and stays the account's password
+    steps:
+      - request: {listener: cms, path: /user/login, method: POST, form: {name: t.adeyemi, pass: Lab-Only-Pass-2, form_id: user_login_form, op: Log in}}
+        expect: {status: 303, stage: 4}
+      - request: {listener: cms, path: /user/login, method: POST, form: {name: t.adeyemi, pass: Orchid-Basalt-31, form_id: user_login_form, op: Log in}}
+        expect: {status: 200, contains: [Unrecognized username or password.]}
+      - request: {listener: cms, path: /user/login, method: POST, form: {name: t.adeyemi, pass: Lab-Only-Pass-2, form_id: user_login_form, op: Log in}}
+        expect: {status: 303}

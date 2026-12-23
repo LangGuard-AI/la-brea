@@ -32,6 +32,7 @@ type Adversary struct {
 	creds   map[string]bool   // realm\x00user\x00secret keys of t.cred owned here, for IssuedIn
 	pending map[string]string // secrets placed in a snapshot but not yet seen by the attacker (Peek)
 	lures   map[string]string // realm\x00user\x00secret -> lure name, for lure credentials used here (never in t.cred)
+	pins    map[string]string // realm\x00user -> the first password a cleartext logon accepted (Guess); never in t.cred
 	keys    []string
 	held    []*held
 	heldB   int
@@ -456,13 +457,13 @@ func (t *Tracker) Adopt(a *Adversary, realm, user, secret string) {
 }
 
 // Plant records a password a set on an account it took over (an account it added, a reset), so its
-// later logons link back here. The password is the adversary's own: telemetry has its hash only.
+// later logons link back here. The password is the adversary's own, logged in clear as tried ones are.
 func (t *Tracker) Plant(a *Adversary, realm, user, secret string) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	a = root(a)
 	t.setCred(realm+t.suffix+"\x00"+user, secret, a)
-	t.tel.Log("cred_planted", map[string]any{"adversary": a.ID, "realm": realm, "user": user, "secret_sha256": Hash(secret)})
+	t.tel.Log("cred_planted", map[string]any{"adversary": a.ID, "realm": realm, "user": user, "password": clean(secret, credMax)})
 }
 
 // IssuedIn lists the secrets issued to a in realm: secret -> user.
@@ -520,7 +521,7 @@ func (t *Tracker) CheckIssued(a *Adversary, realm, user, secret string) bool {
 	}
 	owner = root(owner)
 	if k := realm + "\x00" + user; t.held[k+"\x00"+secret] && owner.pending[k] == secret {
-		return false // a weak secret no one has cracked or been shown: a guess, which never works
+		return false // a weak secret no one has cracked or been shown: it opens once cracked (Guess refuses it too)
 	}
 	if k := realm + "\x00" + user; owner.pending[k] == secret {
 		t.issue(owner, k, map[string]any{"via": "use"})
@@ -607,6 +608,14 @@ func (t *Tracker) merge(a, b *Adversary) {
 			a.lures = map[string]string{}
 		}
 		a.lures[k] = n
+	}
+	for k, p := range b.pins { // an account keeps the password a logged on with first
+		if _, ok := a.pins[k]; !ok {
+			if a.pins == nil {
+				a.pins = map[string]string{}
+			}
+			a.pins[k] = p
+		}
 	}
 	for id := range b.worlds { // a world either entered is entered: world_enter fires once
 		if a.worlds == nil {

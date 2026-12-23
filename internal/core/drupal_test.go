@@ -239,8 +239,9 @@ func TestDrupalChain(t *testing.T) {
 	}
 }
 
-// Guessed passwords never work: a spray of the weak passwords' whole form from another adversary
-// logs on to nothing and merges no one, and Drupal's flood control stops it.
+// Common guesses and another session's weak password never work: a spray of the weak passwords'
+// whole form from another adversary logs on to nothing and merges no one, and Drupal's flood control
+// stops it.
 func TestDrupalSpray(t *testing.T) {
 	s := loadWith(t, "drupal-newsroom")
 	s.NoDelay = true
