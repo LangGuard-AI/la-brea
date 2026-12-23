@@ -117,6 +117,11 @@ func (s *Server) trigger(a *Adversary, pl *Plugin, trig, service string) (int, [
 // recordAttack adds techniques to those the adversary used, and logs an "attack" event for each
 // one new to it.
 func (s *Server) recordAttack(a *Adversary, pl *Plugin, trig, service string, ids []string) {
+	s.attackShown(a, pl.Name, trig, service, ids)
+}
+
+// attackShown is recordAttack for a trigger of plugin ("core" for the core's own listeners).
+func (s *Server) attackShown(a *Adversary, plugin, trig, service string, ids []string) {
 	if len(ids) == 0 {
 		return
 	}
@@ -124,6 +129,24 @@ func (s *Server) recordAttack(a *Adversary, pl *Plugin, trig, service string, id
 	for _, id := range fresh {
 		t := techniques[id]
 		s.Tel.Log("attack", map[string]any{"adversary": root, "technique": id, "name": t.Name, "tactics": t.Tactics,
-			"trigger": trig, "plugin": pl.Name, "service": service})
+			"trigger": trig, "plugin": plugin, "service": service})
 	}
+}
+
+// sshTriggers are the SSH listener's triggers. The core serves SSH, so no plug-in's stage_map and
+// attack hold them. An issued password's logon sets no stage, so a guessed one counts as an attack
+// attempt, as a refused one does.
+var sshTriggers = map[string]struct {
+	stage  int
+	attack []string
+}{
+	"ssh.fail":    {1, []string{"T1110.001"}},          // a password or keyboard-interactive answer refused
+	"ssh.guessed": {1, []string{"T1110.001", "T1078"}}, // a guessed password logged on
+}
+
+// sshTrigger records the techniques of one of sshTriggers for a and returns its stage.
+func (s *Server) sshTrigger(a *Adversary, trig string) int {
+	t := sshTriggers[trig]
+	s.attackShown(a, "core", trig, "ssh", t.attack)
+	return t.stage
 }

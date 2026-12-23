@@ -19,6 +19,7 @@ import (
 	"fmt"
 	"io"
 	"math/big"
+	"mime"
 	"net"
 	"net/http"
 	"net/url"
@@ -255,7 +256,8 @@ func (s *Server) vmdirConn(c net.Conn, a *Adversary, ip string, sv *Service, m *
 		a = s.T.Root(a)
 		st := v.state(a)
 		st.sess.Lock()
-		conn.S, conn.Sec = st.sess, &vcSecrets{s: s, a: a, v: v, st: st, ip: ip}
+		sec := &vcSecrets{s: s, a: a, v: v, st: st, ip: ip}
+		conn.S, conn.Sec = st.sess, sec
 		res := conn.Handle(p.LDAP)
 		st.sess.Unlock()
 		for _, cr := range res.Set {
@@ -269,9 +271,19 @@ func (s *Server) vmdirConn(c net.Conn, a *Adversary, ip string, sv *Service, m *
 		}
 		stage, more := s.trigger(a, m.plugin, trigger, sv.Name)
 		tech = slices.Concat(tech, more)
+		if sec.guessed { // a simple bind on an uncommon guess: the vSphere logons' guessed trigger too
+			gs, gt := s.trigger(a, m.plugin, "vcenter.guessed", sv.Name)
+			stage, tech = max(stage, gs), slices.Concat(tech, gt)
+		}
 		ev := map[string]any{"adversary": a.ID, "ip": ip, "service": sv.Name, "trigger": trigger}
 		for k, x := range res.Ev {
 			ev[k] = x
+		}
+		if b := p.LDAP.Bind; b != nil && b.Auth == "simple" && b.Password != "" { // in clear, as other logons
+			ev["password"] = clean(b.Password, credMax)
+		}
+		if sec.guessed {
+			ev["guessed"] = true
 		}
 		if len(tech) > 0 {
 			ev["attack"] = tech
@@ -330,6 +342,8 @@ type vcSecrets struct {
 	v  *VMDirSpec
 	st *vcState
 	ip string
+	// guessed says a simple bind passed on an uncommon guess (Guess)
+	guessed bool
 }
 
 func (x *vcSecrets) Password(upn string) string {
@@ -346,7 +360,8 @@ func (x *vcSecrets) Salt(upn string) []byte {
 }
 
 func (x *vcSecrets) Check(upn, pw string) bool {
-	_, ok := x.s.vcSSOLogon(x.a, x.v, x.ip, strings.ToLower(upn), pw)
+	_, ok, guessed := x.s.vcSSOLogon(x.a, x.v, x.ip, strings.ToLower(upn), pw)
+	x.guessed = x.guessed || guessed
 	return ok
 }
 
@@ -608,25 +623,30 @@ func (s *Server) ServiceTLS(name string) *tls.Config {
 // ---- HTTPS: the vSphere Client's logon, the REST API (/rest, /api), VAMI ----
 
 // vcSSOLogon checks an SSO account's password: the session's minted one for a built-in account,
-// or one a's session (or a session at ip) set. upn is lower case.
-func (s *Server) vcSSOLogon(a *Adversary, v *VMDirSpec, ip, upn, pw string) (planter string, ok bool) {
+// one a's session (or a session at ip) set, or an uncommon guess for a built-in account no session
+// set a password on (Guess; guessed says so). upn is lower case.
+func (s *Server) vcSSOLogon(a *Adversary, v *VMDirSpec, ip, upn, pw string) (planter string, ok, guessed bool) {
 	if pw == "" {
-		return "", false
+		return "", false, false
 	}
-	for _, id := range v.planters(s.T.Root(a), ip, upn) {
+	ids := v.planters(s.T.Root(a), ip, upn)
+	for _, id := range ids {
 		if s.T.CheckIssued(a, "vcenter:"+id, upn, pw) {
-			return id, true
+			return id, true, false
 		}
 	}
-	if v.dir.ByUPN(vmdir.NewSession(), upn) != nil && s.T.CheckIssued(a, "vcenter", upn, pw) {
-		return "", true
+	if v.dir.ByUPN(vmdir.NewSession(), upn) == nil {
+		return "", false, false
 	}
-	return "", false
+	name, _, _ := strings.Cut(upn, "@")
+	ok, guessed = s.passwordLogon(a, "vcenter", upn, name, pw, len(ids) == 0, func() bool { return s.T.CheckIssued(a, "vcenter", upn, pw) })
+	return "", ok, guessed
 }
 
 // vcLogon checks a vSphere logon: an SSO account (name@vsphere.local, VSPHERE.LOCAL\name, or a bare
-// name) or an AD account in an admin group. who is the session's user record ("" on failure).
-func (s *Server) vcLogon(a *Adversary, v *VMDirSpec, ip, user, pw string) (who string) {
+// name) or an AD account in an admin group. who is the session's user record ("" on failure);
+// guessed says an uncommon guess passed (SSO accounts only: a domain account takes La Brea's own).
+func (s *Server) vcLogon(a *Adversary, v *VMDirSpec, ip, user, pw string) (who string, guessed bool) {
 	name, dom := user, v.domain
 	if d, n, ok := strings.Cut(user, `\`); ok {
 		name, dom = n, d
@@ -636,23 +656,23 @@ func (s *Server) vcLogon(a *Adversary, v *VMDirSpec, ip, user, pw string) (who s
 	dom = strings.ToLower(dom)
 	if dom == v.domain {
 		upn := strings.ToLower(name + "@" + v.domain)
-		if id, ok := s.vcSSOLogon(a, v, ip, upn, pw); ok {
-			return upn + "\x00" + id
+		if id, ok, guessed := s.vcSSOLogon(a, v, ip, upn, pw); ok {
+			return upn + "\x00" + id, guessed
 		}
-		return ""
+		return "", false
 	}
 	d := s.P.world.AD
 	if d == nil || !s.ADEnabled() || dom != strings.ToLower(d.NetBIOS) && dom != strings.ToLower(d.DNS) {
-		return ""
+		return "", false
 	}
 	u := d.User(name)
 	if u == nil || !slices.ContainsFunc(v.AdminGroups, func(g string) bool { return d.InGroup(u, g) }) {
-		return ""
+		return "", false
 	}
 	if r := s.check(a, name, func(p string) bool { return p == pw }); r.ok {
-		return d.NetBIOS + `\` + u.Name + "\x00ad"
+		return d.NetBIOS + `\` + u.Name + "\x00ad", false
 	}
-	return ""
+	return "", false
 }
 
 // vcAdmin reports whether a logged-on user holds the Administrator role: an AD admin group's member,
@@ -695,20 +715,26 @@ func (s *Server) vcenter(m *Module, a *Adversary, r *http.Request) *Response {
 	who, _ := s.T.AuthUser(tok)
 	// verify logs a logon and returns who it logged on, "" for a refused one
 	verify := func(via, user, pw string) string {
-		ok := ""
+		ok, guessed := "", false
 		if w.Mode == "client" { // VAMI takes root's password only, which no session is shown
-			ok = s.vcLogon(a, v, clientIP(r), user, pw)
+			ok, guessed = s.vcLogon(a, v, clientIP(r), user, pw)
 		}
-		ev := map[string]any{"adversary": s.T.Root(a).ID, "via": via, "user": truncate(user, 256), "ok": ok != ""}
+		ev := map[string]any{"adversary": s.T.Root(a).ID, "via": via, "user": clean(user, credMax), "ok": ok != ""}
 		if pw != "" {
-			ev["password_sha256"] = Hash(pw)
+			ev["password"] = clean(pw, credMax)
+		}
+		if guessed {
+			ev["guessed"] = true
 		}
 		s.Tel.Log("vcenter_logon", ev)
-		if ok == "" {
+		switch {
+		case ok == "":
 			outcome = "fail"
-			return ""
+		case guessed:
+			outcome = "guessed"
+		default:
+			outcome = "login"
 		}
-		outcome = "login"
 		return ok
 	}
 	// logon is a logon that opens a session: its token, "" for a refused one
@@ -808,7 +834,10 @@ func (s *Server) vcenter(m *Module, a *Adversary, r *http.Request) *Response {
 		if r.Method != http.MethodPost {
 			return resp(200, http.Header{"Content-Type": {"text/html;charset=utf-8"}}, w.login)
 		}
-		user, pw := castle(r.PostFormValue("CastleAuthorization"))
+		var user, pw string
+		if f, ok := vcForm(r); ok { // any other body is a refused logon
+			user, pw = castle(f.Get("CastleAuthorization"))
+		}
 		if t := logon("ui", user, pw); t != "" {
 			return resp(302, http.Header{"Location": {"/ui/"}, "Set-Cookie": {"VSPHERE-UI-JSESSIONID=" + t + "; Path=/ui; Secure; HttpOnly"}}, nil)
 		}
@@ -864,6 +893,22 @@ func vcPath(p string) bool {
 
 // vcUnder reports whether p is dir or a path below it.
 func vcUnder(p, dir string) bool { return p == dir || strings.HasPrefix(p, dir+"/") }
+
+// vcForm is the SSO logon form's fields: a URL-encoded body of at most vcFormMax bytes, parsed in
+// memory. ok is false for a body of another type or a longer one, which is not read to its end.
+func vcForm(r *http.Request) (f url.Values, ok bool) {
+	if ct, _, _ := mime.ParseMediaType(r.Header.Get("Content-Type")); ct != "application/x-www-form-urlencoded" {
+		return nil, false
+	}
+	r.Body = http.MaxBytesReader(nil, r.Body, vcFormMax)
+	if r.ParseForm() != nil {
+		return nil, false
+	}
+	return r.PostForm, true
+}
+
+// vcFormMax caps the SSO logon form's body.
+const vcFormMax = 64 << 10
 
 // castle reads the SSO logon form's CastleAuthorization ("Basic base64(user:password)").
 func castle(v string) (user, pw string) {

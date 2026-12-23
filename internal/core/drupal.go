@@ -680,13 +680,14 @@ func (st *drupalState) failed(name string, now time.Time) {
 
 // logon is a login attempt's outcome before the form's or the JSON route's answer is chosen: the
 // account named (any case) and its key (ok:<uid>, wrong, unknown, blocked, flood-ip, flood-user).
-func (s *Server) drupalLogon(d *DrupalSpec, a *Adversary, st *drupalState, name, pass string, userFlood bool) (drupal.User, string) {
+// guessed says an uncommon guess logged on (Guess).
+func (s *Server) drupalLogon(d *DrupalSpec, a *Adversary, st *drupalState, name, pass string, userFlood bool) (u drupal.User, k string, guessed bool) {
 	u, known := d.users[strings.ToLower(name)]
 	now := time.Now()
 	st.Lock()
 	ipBlocked, userBlocked := st.flood(u.Name, now)
 	st.Unlock()
-	k := "wrong"
+	k = "wrong"
 	switch {
 	case known && u.Status == 0:
 		k = "blocked"
@@ -699,7 +700,8 @@ func (s *Server) drupalLogon(d *DrupalSpec, a *Adversary, st *drupalState, name,
 	case d.login["ok:"+strconv.Itoa(u.UID)] == nil: // no recorded session to serve it (the admin)
 	default:
 		d.password(s, a, st, u.Name) // the account's password exists before anyone tries it
-		if s.T.CheckIssued(a, "drupal", u.Name, pass) {
+		var ok bool
+		if ok, guessed = s.passwordLogon(a, "drupal", u.Name, u.Name, pass, true, func() bool { return s.T.CheckIssued(a, "drupal", u.Name, pass) }); ok {
 			k = "ok:" + strconv.Itoa(u.UID)
 		}
 	}
@@ -711,8 +713,12 @@ func (s *Server) drupalLogon(d *DrupalSpec, a *Adversary, st *drupalState, name,
 		delete(st.userFails, u.Name) // a logon clears the account's flood
 	}
 	st.Unlock()
-	s.Tel.Log("cred_tried", map[string]any{"adversary": a.ID, "realm": "drupal", "user_sha256": Hash(name), "secret_sha256": Hash(pass), "ok": strings.HasPrefix(k, "ok:")})
-	return u, k
+	ev := credEvent(a.ID, "drupal", name, pass, strings.HasPrefix(k, "ok:"))
+	if guessed {
+		ev["guessed"] = true
+	}
+	s.Tel.Log("cred_tried", ev)
+	return u, k, guessed
 }
 
 // drupalLogin is the login form's submission: a password this session (or another) was issued logs
@@ -726,9 +732,9 @@ func (s *Server) drupalLogin(d *DrupalSpec, a *Adversary, st *drupalState, r *ht
 	if r.PostForm.Get("form_id") != "user_login_form" {
 		return d.htmlPage(st, r, 0, q), "probe"
 	}
-	k, u := "empty", drupal.User{}
+	k, u, guessed := "empty", drupal.User{}, false
 	if strings.TrimSpace(name) != "" && pass != "" {
-		u, k = s.drupalLogon(d, a, st, name, pass, true)
+		u, k, guessed = s.drupalLogon(d, a, st, name, pass, true)
 	}
 	ev["login"] = k
 	x := d.login[k]
@@ -755,7 +761,7 @@ func (s *Server) drupalLogin(d *DrupalSpec, a *Adversary, st *drupalState, r *ht
 	s.T.BindToken(a, sid)
 	resp := d.page(st, x, q, nil)
 	resp.Header["Set-Cookie"] = []string{q.setCookie(sid)}
-	return resp, "login"
+	return resp, map[bool]string{true: "guessed", false: "login"}[guessed]
 }
 
 var jsonLoggedIn = regexp.MustCompile(`^\{"current_user":\{"uid":"\d+","name":"(?:[^"\\]|\\.)*"\},"csrf_token":"[^"]*","logout_token":"[^"]*"\}$`)
@@ -767,7 +773,7 @@ func (s *Server) drupalJSONLogin(d *DrupalSpec, a *Adversary, st *drupalState, r
 		Name *string `json:"name"`
 		Pass *string `json:"pass"`
 	}
-	k, u := "json:anon-only", drupal.User{}
+	k, u, guessed := "json:anon-only", drupal.User{}, false
 	if viewer == 0 {
 		b, err := io.ReadAll(http.MaxBytesReader(nil, r.Body, 64<<10))
 		ct, _, _ := mime.ParseMediaType(r.Header.Get("Content-Type"))
@@ -782,7 +788,7 @@ func (s *Server) drupalJSONLogin(d *DrupalSpec, a *Adversary, st *drupalState, r
 			k = "json:missing-pass"
 		default:
 			var lk string
-			u, lk = s.drupalLogon(d, a, st, *cred.Name, *cred.Pass, false) // measured: no account flood here
+			u, lk, guessed = s.drupalLogon(d, a, st, *cred.Name, *cred.Pass, false) // measured: no account flood here
 			k = "json:" + map[string]string{"blocked": "blocked", "flood-ip": "flood-ip"}[lk]
 			if strings.HasPrefix(lk, "ok:") {
 				k = "json:ok"
@@ -809,7 +815,7 @@ func (s *Server) drupalJSONLogin(d *DrupalSpec, a *Adversary, st *drupalState, r
 			u.UID, strings.ReplaceAll(string(name), "/", `\/`), st.token("rest", sid), st.token("logout", sid)))
 	}
 	resp.Header["Set-Cookie"] = []string{q.setCookie(sid)}
-	return resp, "login"
+	return resp, map[bool]string{true: "guessed", false: "login"}[guessed]
 }
 
 // token is the session's CSRF token for purpose: stable for the session, like Drupal's.

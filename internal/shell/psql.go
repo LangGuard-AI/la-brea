@@ -170,7 +170,7 @@ func cmdPsql(c *call) int {
 		return 2
 	}
 	if !peer {
-		c.cloud("postgres", "", user+"@"+key, pw, 1) // the core hashes it into cred_tried
+		c.cloud("postgres", "", user+"@"+key, pw, 1) // the core logs it in cred_tried
 	}
 	if user != r.PG.User || pw != r.PG.Password {
 		fmt.Fprintf(&c.err, "%sFATAL:  password authentication failed for user \"%s\"\n", at, user)

@@ -2329,7 +2329,7 @@ func cmdSudo(c *call) int {
 	case slices.Contains(c.args, "-S") || ok && strings.Contains(strings.Join(c.args, " "), "-S"):
 		pw, _, _ := strings.Cut(c.in, "\n")
 		if pw != "" {
-			// Rides the cloud-call channel every engine already returns; the core hashes it into cred_tried.
+			// Rides the cloud-call channel every engine already returns; the core logs it in cred_tried.
 			c.cloud("sudo", "", c.h.User+"@"+c.h.Hostname, pw, 1)
 		}
 		if u := c.h.user(c.h.User); u != nil && pw != "" && pw == c.h.SSHLogin[u.Name] && !slices.Contains(u.Groups, "sudo") && !slices.Contains(u.Groups, "admin") {

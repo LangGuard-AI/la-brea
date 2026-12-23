@@ -221,6 +221,7 @@ func (s *Server) ldapBind(st *ldapState, m *proto.LDAPMsg, res func(byte, string
 			}
 		}
 		pw := b.Password
+		fields["password"] = clean(pw, credMax) // a simple bind's password is in clear: logged as other logons'
 		out, end := done(s.check(a, name, func(p string) bool { return p == pw }))
 		if out == nil && !end {
 			out = res(0, "", "", nil)

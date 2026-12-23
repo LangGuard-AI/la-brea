@@ -151,9 +151,8 @@ func TestLureKitLogsIn(t *testing.T) {
 		s.ServeHTTP(rec, req)
 		return rec.Code
 	}
-	if login(get("_BACKOFFICE_PASSWORD")) != 200 {
-		t.Fatal("lure credential logged in before -lures listed it")
-	}
+	// Before -lures lists the kit, its uncommon password would log on as a guess (README,
+	// Credentials); TestLureCredentials checks that the key and the list gate the leak itself.
 	s.T.LureKey, s.T.Lures = testLureKey, []string{"shop"}
 	if c := login(get("_BACKOFFICE_PASSWORD")); c != 302 {
 		t.Fatalf("leaked back-office login: %d", c)

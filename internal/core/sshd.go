@@ -52,15 +52,31 @@ func (s *Server) sshConn(c net.Conn, host string, signer ssh.Signer) {
 	_, port, _ := net.SplitHostPort(c.RemoteAddr().String())
 	p, _ := strconv.Atoi(port)
 	authed := false
+	_, hop := c.(*fwdConn) // a connection through a forward (ssh -J, -L): a hop inside, not the front door
 	check := func(user, pw string) bool {
 		authed = true
-		ok := pw != "" && s.T.CheckIssued(a, "ssh", user+"@"+hostKey, pw)
+		key := user + "@" + hostKey
+		issued := func() bool { return s.T.CheckIssued(a, "ssh", key, pw) }
+		var ok, guessed bool
+		if hop { // a hop takes what the session found, or the password it logged on to the account with
+			ok = pw != "" && (issued() || s.T.Pinned(a, "ssh", key, pw))
+		} else {
+			ok, guessed = s.passwordLogon(a, "ssh", key, user, pw, s.sshAccount(host, user), issued)
+		}
 		if !ok {
 			s.tried(hostKey, shell.AuthTry{At: time.Now().Unix(), IP: ip, Port: p, User: user})
 		}
-		s.Tel.Log("cred_tried", map[string]any{"adversary": s.T.Root(a).ID, "realm": "ssh", "user_sha256": Hash(user + "@" + hostKey), "secret_sha256": Hash(pw), "ok": ok})
-		if !ok {
-			s.pause(a) // sshd's failed-login delay, from the core scheduler
+		ev := credEvent(s.T.Root(a).ID, "ssh", user, pw, ok)
+		ev["host"] = hostKey
+		if guessed {
+			ev["guessed"] = true
+		}
+		s.Tel.Log("cred_tried", ev)
+		switch {
+		case guessed:
+			s.T.Advance(a, s.sshTrigger(a, "ssh.guessed"))
+		case !ok: // sshd's failed-login delay, from the core scheduler, at the failure's stage
+			s.hold(a, s.adPlugin().Delay, s.sshTrigger(a, "ssh.fail"), 0, 0)
 		}
 		return ok
 	}
@@ -348,7 +364,7 @@ func sshReadLine(ch ssh.Channel, in *bufio.Reader, pty, echo bool) (string, int,
 }
 
 // sshSudo answers sudo and su typed at a terminal: they ask for the password, as on the real host,
-// and never take it (the tarpit gives no root); each password tried is hashed into cred_tried.
+// and never take it (no sudo gives root); each password tried is logged in cred_tried.
 // ok is false without a terminal or for sudo -n/-S, which the engine answers.
 func (s *Server) sshSudo(ch ssh.Channel, in *bufio.Reader, a *Adversary, host, user, cmd string, pty bool) (int, bool) {
 	f := strings.Fields(cmd)
@@ -361,7 +377,6 @@ func (s *Server) sshSudo(ch ssh.Channel, in *bufio.Reader, a *Adversary, host, u
 		}
 	}
 	a = s.T.Root(a)
-	key := user + "@" + strings.ToLower(host)
 	tries := 3
 	if f[0] == "su" {
 		tries = 1
@@ -376,8 +391,10 @@ func (s *Server) sshSudo(ch ssh.Channel, in *bufio.Reader, a *Adversary, host, u
 		if !ok || code != 0 {
 			return 1, true
 		}
-		s.Tel.Log("cred_tried", map[string]any{"adversary": a.ID, "realm": f[0], "user_sha256": Hash(key), "secret_sha256": Hash(pw), "ok": false})
-		if v := s.baseView(a, host); f[0] == "sudo" && v != nil && pw != "" && pw == v.SSHLogin[user] {
+		ev := credEvent(a.ID, f[0], user, pw, false)
+		ev["host"] = strings.ToLower(host)
+		s.Tel.Log("cred_tried", ev)
+		if v := s.baseView(a, host); f[0] == "sudo" && v != nil && pw != "" && (pw == v.SSHLogin[user] || s.T.Pinned(a, "ssh", user+"@"+strings.ToLower(host), pw)) {
 			if u := v.Account(user); u != nil && !slices.Contains(u.Groups, "sudo") && !slices.Contains(u.Groups, "admin") {
 				fmt.Fprintf(ch, "%s is not in the sudoers file.  This incident will be reported.\r\n", user)
 				return 1, true
@@ -634,8 +651,12 @@ func (s *Server) sshHop(ch ssh.Channel, in *bufio.Reader, a *Adversary, from, fr
 		if !ok || code != 0 {
 			return 255, true
 		}
-		auth = pw != "" && t.T.CheckIssued(a, "ssh", user+"@"+hk, pw)
-		t.Tel.Log("cred_tried", map[string]any{"adversary": a.ID, "realm": "ssh", "user_sha256": Hash(user + "@" + hk), "secret_sha256": Hash(pw), "ok": auth})
+		// A hop inside takes a password the session found, or the one it logged on to the account
+		// with: no guess policy here (README, Credentials).
+		auth = pw != "" && (t.T.CheckIssued(a, "ssh", user+"@"+hk, pw) || t.T.Pinned(a, "ssh", user+"@"+hk, pw))
+		ev := credEvent(a.ID, "ssh", user, pw, auth)
+		ev["host"] = hk
+		t.Tel.Log("cred_tried", ev)
 		if !auth {
 			s.pause(a)
 			if try < 2 {

@@ -169,7 +169,7 @@ var notActions = map[string]bool{"dns_query": true, "edr": true, "engine_error":
 	"world_load": true, "world_evict": true, "world_error": true, "whitelist": true, "ioc": true, "attack": true}
 
 // actionWhat is what an action shows: its command, request or target. A credential shows only its
-// realm and whether it worked, never its hashes.
+// realm and whether it worked, never its password (the event log has it).
 func actionWhat(event string, f map[string]any, str func(...string) string) string {
 	var s string
 	switch event {

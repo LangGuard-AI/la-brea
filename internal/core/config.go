@@ -166,7 +166,7 @@ type Match struct {
 var outcomes = map[string][]string{
 	"static": {""},
 	"dump":   {""},
-	"login":  {"view", "fail", "success"},
+	"login":  {"view", "fail", "success", "guessed"}, // guessed: an uncommon guess logged on (Guess)
 	"page":   {"", "denied"},
 	"sql":    {"view", "inject", "program"},
 	"upload": {"view", "reject", "accept"},
@@ -186,15 +186,17 @@ var outcomes = map[string][]string{
 	// PoC's probes and chain, command a script that ran a program; discover and lateral as vite's.
 	"node": {"probe", "exploit", "command", "discover", "lateral"},
 	// drupal: the newsroom CMS. enum read JSON:API, oracle filtered it, smuggle filtered through the
-	// target_id path; fail and login are the login form; editor a page a logged-in editor sees.
-	"drupal": {"probe", "enum", "oracle", "smuggle", "fail", "login", "editor"},
+	// target_id path; fail, login and guessed (an uncommon guess logged on) are the login form; editor
+	// a page a logged-in editor sees.
+	"drupal": {"probe", "enum", "oracle", "smuggle", "fail", "login", "guessed", "editor"},
 	// vmdir: vCenter's directory over LDAP (vcenter.go). exploit is an operation on a token a failed
 	// SASL bind left on the connection; create an entry added, command another write, secrets a
 	// search that returned secrets; discover a dump or an enumeration of groups and tenants.
 	"vmdir": {"probe", "exploit", "create", "command", "secrets", "discover"},
 	// vcenter: the vSphere Client's and the REST API's logons and inventory. fail is a refused
-	// logon, login one that worked, discover an inventory read with its session.
-	"vcenter": {"probe", "fail", "login", "discover"},
+	// logon, login one that worked, guessed one an uncommon guess passed, discover an inventory read
+	// with its session.
+	"vcenter": {"probe", "fail", "login", "guessed", "discover"},
 }
 
 // listeners are the core's own-address services besides the web server; a module names one, or a
