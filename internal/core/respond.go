@@ -374,6 +374,7 @@ func (s *Server) hostView(a *Adversary, name string) *shell.Host {
 		h.Tenant, h.VMs = t, s.vmHosts(a)
 	}
 	h.SSHHosts = s.sshHosts(a, h.Hostname)
+	h.Pinned = s.T.pinsAt(a, "ssh", name) // sudo -S takes the password a logon pinned, as the terminal's sudo does
 	h.Sites = s.sites(a, h.Hostname)
 	maps.Copy(h.Sites, s.serviceSites(h.Hostname))
 	if d := s.gate(h.Hostname); d != nil && s.worlds.peek(d.ID) != nil { // the far side's site, served by its world

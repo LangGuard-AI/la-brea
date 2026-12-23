@@ -222,6 +222,18 @@ func TestSSHPinnedInside(t *testing.T) {
 	if fmt.Sprint(ok) != "[true false]" && fmt.Sprint(ok) != "[false true]" {
 		t.Fatalf("cred_tried ok: %v", ok)
 	}
+	// sudo -S takes the password the session logged on to an account with: the copy's login is no
+	// sudoer, so it gets the sudoers refusal, as at the terminal; another password gets another try.
+	login, _, _ := w.MazeLogin(next)
+	hk := strings.ToLower(next)
+	s.T.Pin(a, "ssh", login+"@"+hk, "Lark-Meadow-77")
+	ask := "[sudo] password for " + login + ": "
+	if res, _ := s.sshRun(a, hk, login, nil, "echo Lark-Meadow-77 | sudo -S id"); res.Exit != 1 || res.Stderr != ask+login+" is not in the sudoers file.  This incident will be reported.\n" {
+		t.Errorf("the pinned password: exit %d %q", res.Exit, res.Stderr)
+	}
+	if res, _ := s.sshRun(a, hk, login, nil, "printf 'a\\nb\\nc\\n' | sudo -S id"); res.Exit != 1 || res.Stderr != ask+"Sorry, try again.\n"+ask+"Sorry, try again.\n"+ask+"sudo: 3 incorrect password attempts\n" {
+		t.Errorf("wrong passwords: exit %d %q", res.Exit, res.Stderr)
+	}
 }
 
 // TestRDPConnectStage: an RDP connection's X.224 request alone is any scanner's: class connect,

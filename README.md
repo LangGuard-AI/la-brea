@@ -208,7 +208,8 @@ These paths take issued credentials only:
   management (VAMI) take no guess.
 - `sudo` and `su` ask a user who is not root for a password and never take it. Root needs no
   password: a command runs as root (or as the `-u` or `su` user), and `sudo -i`, `sudo -s`,
-  `sudo su` and `su` open a shell.
+  `sudo su` and `su` open a shell. A login form (`sudo -i`, `su -`) starts in the account's home.
+  The other forms keep the current directory.
 
 ### The delay scheduler
 
