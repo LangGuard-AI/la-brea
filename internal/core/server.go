@@ -33,6 +33,9 @@ type Server struct {
 	Pool    *sandbox.Pool // parsing engines; nil means plug-ins that need one fail their tests
 	Model   *model.Client // fallback for uncovered shell commands; nil means off
 	Push    *FeedPush     // the feed's push to a remote TAXII collection; nil means off
+	// SSHHost and SSHPort are the host the SSH listener poses as and its port (-ssh-listen), which
+	// the site's .env names; "" when this deployment serves no SSH.
+	SSHHost, SSHPort string
 
 	enabled  []*Plugin
 	inflight atomic.Int64
@@ -370,17 +373,19 @@ func (s *Server) route(a *Adversary, r *http.Request) *Response {
 	if b, ok := s.P.pages[path]; ok {
 		post := notGet(r) // a page answers any method: it handles no body
 		if static(path) {
-			h := s.iisNative(http.Header{"Content-Type": {"text/css"}, "Accept-Ranges": {"bytes"}})
-			if strings.HasSuffix(path, ".js") {
-				h["Content-Type"] = []string{"application/javascript"} // IIS 10's mapping
+			ctype := "text/css"
+			switch {
+			case strings.HasSuffix(path, ".js"):
+				ctype = "application/javascript" // IIS 10's mapping
+			case strings.HasSuffix(path, ".txt"):
+				ctype = "text/plain"
 			}
-			if t := s.P.static[strings.ToLower(path)]; !t.IsZero() {
-				h.Set("Last-Modified", t.UTC().Format(http.TimeFormat))
-				h["ETag"] = []string{fmt.Sprintf(`"%x:0"`, t.UnixNano()/100+116444736000000000)}
-			}
-			return &Response{Status: 200, Header: h, Body: b, own: true, unmatched: post}
+			return &Response{Status: 200, Header: s.staticHeader(ctype, s.P.static[strings.ToLower(path)]), Body: b, own: true, unmatched: post}
 		}
 		return &Response{Status: 200, Header: http.Header{"Content-Type": {"text/html; charset=utf-8"}}, Body: b, unmatched: post}
+	}
+	if resp := s.folder(a, r, path); resp != nil { // a folder the site has (iissite.go)
+		return resp
 	}
 	return &Response{Status: 404, Header: s.iisNative(html()), Body: s.P.notFound, own: true, unmatched: true}
 }

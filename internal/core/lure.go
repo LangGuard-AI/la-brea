@@ -112,22 +112,11 @@ func (p *Persona) Lure(key []byte, name, host, sshHost, sshPort string, services
 	}
 	k.Pass = LurePassword(key, name, k.Realm, k.User)
 	if sshHost != "" {
-		h := p.world.MazeLinux(sshHost)
-		if b := p.world.Host(sshHost); b != nil {
-			h = b
+		u, err := p.sshLogin(sshHost)
+		if err != nil {
+			return nil, err
 		}
-		if h == nil {
-			return nil, fmt.Errorf("no Linux host %q in the world", sshHost)
-		}
-		for _, u := range h.Users { // the first person's account, as a settlement drop is usually set up
-			if u.UID >= 1000 && strings.HasSuffix(u.Shell, "sh") {
-				k.SSHUser = u.Name
-				break
-			}
-		}
-		if k.SSHUser == "" {
-			return nil, fmt.Errorf("%s has no login account to leak", sshHost)
-		}
+		k.SSHUser = u
 		// the SSH listener's realm and user (sshConn)
 		k.SSHPass = LurePassword(key, name, "ssh", k.SSHUser+"@"+strings.ToLower(sshHost))
 	}
@@ -141,6 +130,24 @@ func (p *Persona) Lure(key []byte, name, host, sshHost, sshPort string, services
 	}
 	k.Env = p.lureEnv(key, k)
 	return k, nil
+}
+
+// sshLogin is the account a leak gives for SSH to host, the host the SSH listener poses as: its
+// first person's account, as a settlement drop is usually set up.
+func (p *Persona) sshLogin(host string) (string, error) {
+	h := p.world.MazeLinux(host)
+	if b := p.world.Host(host); b != nil {
+		h = b
+	}
+	if h == nil {
+		return "", fmt.Errorf("no Linux host %q in the world", host)
+	}
+	for _, u := range h.Users {
+		if u.UID >= 1000 && strings.HasSuffix(u.Shell, "sh") {
+			return u.Name, nil
+		}
+	}
+	return "", fmt.Errorf("%s has no login account to leak", host)
 }
 
 // lureEnv is the leaked file: an ordinary application's settings, all useless (localhost services,
