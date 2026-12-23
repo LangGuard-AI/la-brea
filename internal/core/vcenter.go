@@ -729,9 +729,10 @@ func (s *Server) vcenter(m *Module, a *Adversary, r *http.Request) *Response {
 		return resp(vcJSON(401, map[string]any{"error_type": "UNAUTHENTICATED", "messages": vcAuthRequired}))
 	}
 	// notFound is the proxy's empty 404, as it answers a path no service behind it has; a path that
-	// is none of vCenter's is a scanner's guess and fires no trigger
+	// is none of vCenter's is a scanner's guess and fires no trigger. Its body is read for telemetry.
 	notFound := func() *Response {
 		res := resp(404, http.Header{"Content-Type": {"text/plain"}}, nil)
+		res.unmatched = true
 		if !vcPath(p) {
 			res.trigger = ""
 		}
