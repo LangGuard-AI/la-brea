@@ -46,7 +46,8 @@ type NodeRoute struct {
 
 type nodeState struct {
 	sync.Mutex
-	down time.Time // crashed: nothing listens until systemd starts it again
+	down time.Time              // crashed: nothing listens until systemd starts it again
+	mcp  map[string]*mcpSession // the MCP server's sessions by id (nodemcp.go)
 }
 
 func (n *NodeSpec) prepare(p *Persona, pl *Plugin, sv *Service) error {
@@ -117,10 +118,17 @@ func (s *Server) nodeConn(c net.Conn, a *Adversary, ip, from string, m *Module) 
 		c.SetReadDeadline(time.Time{})
 		ua, _ := r.Get("User-Agent")
 		s.T.See("ua", ua, m.Match.Listener, s.T.Root(a).ID, from, "", "")
+		if kind := mcpKind(r); kind != "" { // the MCP server mounted in server.js
+			if !s.mcpServe(c, br, a, ip, m, r, kind) {
+				return
+			}
+			continue
+		}
 		res, ok := s.nodeRequest(a, ip, m, r)
 		if !ok || res.Crash { // SIGSEGV: the kernel closes the socket, nothing written
 			return
 		}
+		s.T.Reveal(a, []byte(res.Body)) // a secret the reply shows is issued as it is read
 		keep := r.Proto == "HTTP/1.1"
 		if v, ok := r.Get("Connection"); ok && strings.EqualFold(strings.TrimSpace(v), "close") {
 			keep = false
@@ -150,19 +158,30 @@ func (s *Server) nodeRequest(a *Adversary, ip string, m *Module, r *vite.HTTPReq
 	case rt != nil:
 		res.Status, res.Body = 200, rt.Body
 	}
-	trigger := "node." + s.shellResults(a, n.Host, res.Files, res.Outs, res.Class)
-	stage, tech := s.trigger(a, m.plugin, trigger, m.Match.Listener)
+	trigger, stage, tech := s.nodeOutcome(a, m, res, nil)
 	s.nodeLog(a, ip, r, rt, res, trigger, tech)
 	if !s.hold(a, m.plugin.Delay, stage, time.Duration(res.Sleep*float64(time.Second)), 0) {
 		return res, false
 	}
 	if res.Crash {
-		st := n.state(a)
-		st.Lock()
-		st.down = time.Now().Add(time.Duration(n.Restart) * time.Second)
-		st.Unlock()
+		n.crashed(a)
 	}
 	return res, true
+}
+
+// nodeOutcome keeps what a run of the app did and fires its trigger: the path the HTTP routes and
+// the MCP tools that wrap them share. Each command the script ran, and each of calls, goes through
+// command intel (payloadIntel): its ATT&CK techniques and the network addresses written in it.
+func (s *Server) nodeOutcome(a *Adversary, m *Module, res nodeapi.Result, calls []vite.Call) (string, int, []string) {
+	trigger := "node." + s.shellResults(a, m.Respond.Node.Host, res.Files, res.Outs, res.Class)
+	stage, tech := s.trigger(a, m.plugin, trigger, m.Match.Listener)
+	for _, c := range res.Cmds {
+		calls = append(calls, vite.Call{API: "child_process.execSync", Arg: c})
+	}
+	if len(calls) > 0 {
+		tech = mergeIDs(tech, s.payloadIntel(a, m.plugin, trigger, m.Match.Listener, calls))
+	}
+	return trigger, stage, tech
 }
 
 // nodeAt is the node module a shell's curl on host from reaches at u (the service host's name or
