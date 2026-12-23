@@ -10,6 +10,7 @@ Every known limit is listed here as blocked on data we don't have, or kept on pu
 - The model prompt's output quality and refusal rate, and how often the answer checks (addresses, host names, accounts, homes, listening ports, persona paths, ps and tasklist processes, ls owners, file values) drop real answers: needs a real provider and key.
 - NemesIIS patched-build persona (plan test 4) and Zeek/Suricata detection (plan test 5): need a lab and sensors.
 - Whether stock IIS 10 serves the exposed backup's `.sql` at all (without a mimeMap it may answer 404.3), and so whether the persona's web.config needs a mimeMap to explain why it is served: needs a Windows Server 2019 lab.
+- IIS 10's folder replies are written from documentation, not recorded: the courtesy 301 for a folder without its slash (body, headers, whether it keeps the query string and answers other methods), the directory listing of the backup folder (layout, dates, sizes, headers), and the 403 page for a folder without a default document. Also whether stock IIS serves `/.env` and `robots.txt` with these headers, or `.env` needs a mimeMap: needs a Windows Server 2019 lab.
 - Sysinternals PsExec's PSEXESVC pipe protocol (impacket's RemCom is answered): needs captured PsExec traffic.
 - The seccomp allow-list measured on arm64: needs an arm64 host (arm64 uses the amd64 list unmeasured).
 - Which worker temp files (`o`/`e`) an ASP.NET compile leaves for injected code, and how path length varies the NemesIIS layout: needs lab recordings.
