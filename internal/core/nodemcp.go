@@ -27,6 +27,8 @@ const (
 	mcpServerInfo  = `{"name":"rules-runner","version":"1.1.0"}`
 	mcpSessionsMax = 32 // an adversary's sessions (the process's transports); a new one ends the least used
 	mcpBatchMax    = 32 // messages in one POST
+	mcpToolsMax    = 4  // tool calls in one POST: mcp.js refuses a batch with more
+	mcpReplyMax    = 2 << 20
 )
 
 // mcpSession is a transport the process holds: a Streamable HTTP session, or a legacy SSE one.
@@ -179,9 +181,10 @@ func (x *mcpReq) log(f map[string]any, trigger string, tech []string) {
 	x.s.Tel.Log("mcp", f)
 }
 
-// hold waits the core's delay at stage plus the commands' seconds; false if the session is over its budget.
-func (x *mcpReq) hold(stage int, work float64) bool {
-	return x.s.hold(x.a, x.m.plugin.Delay, stage, time.Duration(work*float64(time.Second)), 0)
+// hold waits the core's delay at stage plus the commands' seconds, size the bytes of the reply it
+// holds; false if the session is over its budget.
+func (x *mcpReq) hold(stage int, work float64, size int) bool {
+	return x.s.hold(x.a, x.m.plugin.Delay, stage, time.Duration(work*float64(time.Second)), size)
 }
 
 // write sends head and the body's chunks, then the last chunk, and issues the secrets they show.
@@ -200,7 +203,17 @@ func (x *mcpReq) fail(status int, body string, f map[string]any) bool {
 	f["status"] = status
 	stage := x.probe()
 	x.log(f, "node.probe", nil)
-	return x.hold(stage, 0) && x.write(mcpHead(status, nil, x.keep), []byte(body))
+	return x.hold(stage, 0, len(body)) && x.write(mcpHead(status, nil, x.keep), []byte(body))
+}
+
+// mcpCapped is rep, or the error that stands in for it when it would take a POST's replies (size
+// bytes so far) past mcpReplyMax.
+// shortcut: the SDK sends a reply of any size; the cap keeps what one POST holds small.
+func mcpCapped(m mcpMsg, rep []byte, size int) []byte {
+	if rep == nil || size+len(rep) <= mcpReplyMax {
+		return rep
+	}
+	return mcpFault(m["id"], &mcpError{-32603, "Internal error"})
 }
 
 // mcpHead is res.writeHead(status, hdr) after server.js's setHeader('Content-Type',

@@ -12,6 +12,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"labrea/internal/sqlengine"
 )
 
 // rulesMCP serves the rules runner's port on loopback, its telemetry kept.
@@ -452,5 +454,84 @@ func TestNodeMCPInfo(t *testing.T) {
 	_, addr, _ := rulesMCP(t)
 	if _, body := dialRules(t, addr).do("GET", "/info", ""); !strings.Contains(body, `"mcp": "POST /mcp"`) {
 		t.Fatalf("/info: %q", body)
+	}
+}
+
+// One POST takes at most four tool calls, and its replies stop at mcpReplyMax: a reply past it is
+// an internal error. A wrong Content-Type gets the SDK's 415.
+func TestNodeMCPBatchCaps(t *testing.T) {
+	_, addr, tel := rulesMCP(t)
+	c := dialRules(t, addr)
+	res, _ := c.do("POST", "/mcp", fmt.Sprintf(mcpInit, "2025-06-18"), jsonCT)
+	sh := "Mcp-Session-Id: " + res.Header.Get("Mcp-Session-Id")
+	batch := func(n int, sql string) string {
+		calls := make([]string, n)
+		for i := range calls {
+			calls[i] = mcpCall(i+1, "query_ledger", map[string]string{"sql": sql})
+		}
+		return "[" + strings.Join(calls, ",") + "]"
+	}
+	if res, body := c.do("POST", "/mcp", batch(5, "SELECT 1"), jsonCT, sh); res.StatusCode != 400 || body != `{"jsonrpc":"2.0","error":{"code":-32600,"message":"Invalid Request: at most 4 tool calls in one batch"},"id":null}` {
+		t.Fatalf("five tool calls: %d %q", res.StatusCode, body)
+	}
+	if res, body := c.do("POST", "/mcp", `{"jsonrpc":"2.0","id":1,"method":"ping"}`, "Content-Type: text/plain", sh); res.StatusCode != 415 || !strings.Contains(body, "Unsupported Media Type") {
+		t.Fatalf("text/plain: %d %q", res.StatusCode, body)
+	}
+	res, body := c.do("POST", "/mcp", batch(4, "SELECT repeat('x', 900000) AS a"), jsonCT, sh)
+	var reps []struct {
+		Result *struct{ Content []struct{ Text string } }
+		Error  *struct{ Code int }
+	}
+	if err := json.Unmarshal([]byte(body), &reps); err != nil || res.StatusCode != 200 || len(reps) != 4 || len(body) > mcpReplyMax+1024 {
+		t.Fatalf("four large results: %d, %d bytes, %v", res.StatusCode, len(body), err)
+	}
+	for i, r := range reps {
+		fits := i < 2
+		ok := r.Result != nil && len(r.Result.Content) == 1 && len(r.Result.Content[0].Text) > 900000
+		if fits != ok || !fits && (r.Error == nil || r.Error.Code != -32603) {
+			t.Fatalf("reply %d: %+v", i, r)
+		}
+	}
+	if !strings.Contains(tel.String(), `"tools":5`) {
+		t.Error("the refused batch was not logged")
+	}
+}
+
+// The ledger's rows stop at pgRowsMax, a wide row too.
+func TestPgRowsCap(t *testing.T) {
+	s := func(v string) *string { return &v }
+	big := strings.Repeat("x", 400<<10)
+	res := sqlengine.Result{Columns: []string{"id", "a", "b", "c"}, Rows: [][]*string{{s("1"), s("ok"), nil, nil}, {s("2"), s(big), s(big), s(big)}, {s("3"), s("after"), nil, nil}}}
+	if got := pgRows(res); got != `[{"id":"1","a":"ok","b":null,"c":null}]` {
+		t.Fatalf("a wide row: %d bytes", len(got))
+	}
+	res.Rows = [][]*string{{s("1"), s(big), nil, nil}, {s("2"), s(big), nil, nil}, {s("3"), s(big), nil, nil}}
+	if got := pgRows(res); strings.Count(got, `"id"`) != 2 || len(got) > pgRowsMax || !strings.HasSuffix(got, "}]") {
+		t.Fatalf("%d bytes, %d rows", len(got), strings.Count(got, `"id"`))
+	}
+}
+
+// A stream's queue holds 8 events, and mcpReplyMax bytes past the first: a client that does not
+// read holds no more.
+func TestMCPStreamQueue(t *testing.T) {
+	st := newMCPStream()
+	for range 3 {
+		st.send(make([]byte, 1<<20))
+	}
+	if len(st.events) != 2 || st.queued.Load() != 2<<20 {
+		t.Fatalf("%d events, %d bytes", len(st.events), st.queued.Load())
+	}
+	st = newMCPStream()
+	st.send(make([]byte, mcpReplyMax+64)) // alone, it fits
+	st.send([]byte("x"))
+	if len(st.events) != 1 {
+		t.Fatalf("%d events", len(st.events))
+	}
+	st = newMCPStream()
+	for range 9 {
+		st.send([]byte("event"))
+	}
+	if len(st.events) != 8 || st.queued.Load() != 40 {
+		t.Fatalf("%d events, %d bytes", len(st.events), st.queued.Load())
 	}
 }

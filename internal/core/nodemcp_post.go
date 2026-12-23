@@ -3,12 +3,15 @@ package core
 import (
 	"bytes"
 	"slices"
+	"strconv"
 	"strings"
 )
 
 // post is a POST to the Streamable HTTP endpoint as mcp.js hands it to the SDK: JSON.parse, the
-// session (a new one for an initialize without one), then the transport's own checks. The reply
-// is JSON, or an event stream when the client's Accept names one.
+// session (a new one for an initialize without one), mcp.js's cap on tool calls, then the
+// transport's own checks. The reply is JSON, or an event stream when the client's Accept names one.
+// shortcut: the SDK answers 406 to an Accept without both types and always streams; the spec here
+// wants JSON for a client that does not ask for a stream.
 func (x *mcpReq) post() bool {
 	f := map[string]any{"transport": "streamable"}
 	msgs, batch, ok := mcpParse(x.r.Body)
@@ -28,6 +31,20 @@ func (x *mcpReq) post() bool {
 	if sess == nil && !fresh {
 		f["error"] = "session"
 		return x.fail(400, `{"jsonrpc":"2.0","error":{"code":-32000,"message":"Bad Request: No valid session ID provided"},"id":null}`, f)
+	}
+	tools := 0
+	for _, m := range msgs {
+		if mcpMethod(m) == "tools/call" {
+			tools++
+		}
+	}
+	if tools > mcpToolsMax { // mcp.js, before the transport
+		f["error"], f["tools"] = "batch", tools
+		return x.fail(400, `{"jsonrpc":"2.0","error":{"code":-32600,"message":"Invalid Request: at most `+strconv.Itoa(mcpToolsMax)+` tool calls in one batch"},"id":null}`, f)
+	}
+	if ct, _ := x.r.Get("Content-Type"); !strings.Contains(ct, "application/json") {
+		f["error"] = "content-type"
+		return x.fail(415, `{"jsonrpc":"2.0","error":{"code":-32000,"message":"Unsupported Media Type: Content-Type must be application/json"},"id":null}`, f)
 	}
 	for _, m := range msgs {
 		if mcpCheck(m) == "" {
@@ -51,16 +68,18 @@ func (x *mcpReq) post() bool {
 	st.Unlock()
 	var replies [][]byte
 	var out mcpOut
+	size := 0
 	for _, m := range msgs {
 		rep, o := x.handle(sess, m, "streamable")
-		if rep != nil {
+		if rep = mcpCapped(m, rep, size); rep != nil {
 			replies = append(replies, rep)
+			size += len(rep)
 		}
 		if out.add(o); out.drop {
 			break
 		}
 	}
-	if !x.hold(out.stage, out.sleep) {
+	if !x.hold(out.stage, out.sleep, size) {
 		return false
 	}
 	if out.crash {

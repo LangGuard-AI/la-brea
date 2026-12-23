@@ -47,6 +47,7 @@ func mcpGive(ip string) {
 // session's GET. Its messages come from POSTs on other connections.
 type mcpStream struct {
 	events chan []byte
+	queued atomic.Int64 // the bytes in events
 	kill   chan struct{}
 	once   sync.Once
 	crash  atomic.Bool
@@ -73,11 +74,17 @@ func (st *mcpStream) end(crash bool) {
 	st.once.Do(func() { close(st.kill) })
 }
 
-// send queues an event; a client that does not read loses what its queue cannot hold.
+// send queues an event; a client that does not read loses what its queue cannot hold: 8 events,
+// and mcpReplyMax bytes past the first.
 func (st *mcpStream) send(b []byte) {
 	st.touch()
+	if n := st.queued.Add(int64(len(b))); n > mcpReplyMax && n > int64(len(b)) {
+		st.queued.Add(-int64(len(b)))
+		return
+	}
 	select {
 	case st.events <- b:
 	default:
+		st.queued.Add(-int64(len(b)))
 	}
 }
