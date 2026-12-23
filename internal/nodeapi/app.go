@@ -37,7 +37,7 @@ const (
 // Request is one POST to the run or validate route, for the parser sandbox.
 type Request struct {
 	Host  *shell.Host `json:"host"`  // User and Cwd set: the service's user and working directory
-	Route string      `json:"route"` // run | validate
+	Route string      `json:"route"` // run | validate | read (the MCP server's file read: Body is the path)
 	Body  []byte      `json:"body"`
 	Now   int64       `json:"now"`  // Date.now() when it arrived: the script file's name
 	Seed  uint64      `json:"seed"` // what differs between real runs (addresses, pids)
@@ -58,6 +58,9 @@ type Result struct {
 
 // Serve answers r.
 func Serve(r Request) Result {
+	if r.Route == "read" {
+		return readFile(r)
+	}
 	src := jsStr(string(r.Body))
 	v, perr := Parse(src)
 	if r.Route == "validate" {

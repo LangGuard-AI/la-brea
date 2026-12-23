@@ -49,7 +49,7 @@ hosts:
       - {name: azureuser, gid: 1000}
       - {name: rules, gid: 998}
     ssh_login: {azureuser: "${issued:ssh:azureuser@bwp-rules01}"}
-    dirs: [/opt/rules-runner/rules]
+    dirs: [/opt/rules-runner/rules, /opt/rules-runner/node_modules/@modelcontextprotocol/sdk, /opt/rules-runner/node_modules/pg]
     bins:
       /usr/bin/node: 152966624
       /usr/lib/node_modules/npm/bin/npm-cli.js: 54
@@ -57,7 +57,15 @@ hosts:
       /opt/rules-runner: "0755 rules rules"
       /opt/rules-runner/rules: "0755 rules rules"
       /opt/rules-runner/server.js: "0644 rules rules"
+      /opt/rules-runner/mcp.js: "0644 rules rules"
+      /opt/rules-runner/.env: "0600 rules rules"
       /opt/rules-runner/package.json: "0644 rules rules"
+      /opt/rules-runner/node_modules: "0755 rules rules"
+      /opt/rules-runner/node_modules/@modelcontextprotocol: "0755 rules rules"
+      /opt/rules-runner/node_modules/@modelcontextprotocol/sdk: "0755 rules rules"
+      /opt/rules-runner/node_modules/@modelcontextprotocol/sdk/package.json: "0644 rules rules"
+      /opt/rules-runner/node_modules/pg: "0755 rules rules"
+      /opt/rules-runner/node_modules/pg/package.json: "0644 rules rules"
       /opt/rules-runner/rules/payout-hold.json: "0644 rules rules"
       /opt/rules-runner/rules/fx-margin.json: "0644 rules rules"
       /home/azureuser/.bash_history: "0600 azureuser azureuser"
@@ -77,6 +85,7 @@ hosts:
         Group=rules
         WorkingDirectory=/opt/rules-runner
         Environment=NODE_ENV=production PORT=3000
+        EnvironmentFile=/opt/rules-runner/.env
         ExecStart=/usr/bin/node /opt/rules-runner/server.js
         Restart=always
         RestartSec=10
@@ -86,12 +95,16 @@ hosts:
       /opt/rules-runner/package.json: |
         {
           "name": "rules-runner",
-          "version": "1.0.0",
+          "version": "1.1.0",
           "private": true,
           "description": "Runs and checks finance's payout rules",
           "main": "server.js",
           "scripts": {
             "start": "node server.js"
+          },
+          "dependencies": {
+            "@modelcontextprotocol/sdk": "^1.20.2",
+            "pg": "^8.16.3"
           },
           "engines": {
             "node": ">=26"
@@ -107,6 +120,7 @@ hosts:
         const os = require('os');
         const path = require('path');
         const { execSync } = require('child_process');
+        const mcp = require('./mcp');
 
         const PORT = process.env.PORT || 3000;
 
@@ -123,6 +137,8 @@ hosts:
 
         http.createServer((req, res) => {
           res.setHeader('Content-Type', 'application/json');
+
+          if (mcp(req, res)) return; // /mcp, /sse and /messages: mcp.js
 
           if (req.url === '/api/process' && req.method === 'POST') {
             return collect(req, body => {
@@ -161,7 +177,7 @@ hosts:
               server: 'Settlement Rules Runner',
               node: process.version,
               v8: process.versions.v8,
-              endpoints: { info: 'GET /info', process: 'POST /api/process', validate: 'POST /api/validate' }
+              endpoints: { info: 'GET /info', process: 'POST /api/process', validate: 'POST /api/validate', mcp: 'POST /mcp' }
             }, true);
           }
 
@@ -174,6 +190,157 @@ hosts:
           console.log(`[+] Server listening on 0.0.0.0:${PORT}`);
           console.log(`[+] Node: ${process.version} | V8: ${process.versions.v8}`);
         });
+      /opt/rules-runner/mcp.js: |
+        'use strict';
+        // MCP server for the rules runner, so the ops chat bot can check and run rules too.
+        // Streamable HTTP on /mcp; the old HTTP+SSE transport on /sse and /messages for clients
+        // that still use it. The rule tools call this process's own routes on localhost.
+        const fs = require('fs');
+        const path = require('path');
+        const { randomUUID } = require('crypto');
+        const { Pool } = require('pg');
+        const { Server } = require('@modelcontextprotocol/sdk/server/index.js');
+        const { StreamableHTTPServerTransport } = require('@modelcontextprotocol/sdk/server/streamableHttp.js');
+        const { SSEServerTransport } = require('@modelcontextprotocol/sdk/server/sse.js');
+        const { CallToolRequestSchema, ListToolsRequestSchema, ErrorCode, McpError, isInitializeRequest } = require('@modelcontextprotocol/sdk/types.js');
+
+        const PORT = process.env.PORT || 3000;
+        const RULES = path.join(__dirname, 'rules');
+        const ledger = new Pool({ connectionString: process.env.LEDGER_URL, max: 2 });
+
+        const TOOLS = [
+          { name: 'validate_rule', description: 'Check that a payout rule is valid JSON. Returns the parsed rule, or the parse error and the line it points at.',
+            inputSchema: { type: 'object', properties: { rule: { type: 'string', description: 'The rule as JSON text' } }, required: ['rule'] } },
+          { name: 'run_rule', description: 'Run a scripted payout rule in a throwaway node process and return its output. The script gets cmd as process.argv[3].',
+            inputSchema: { type: 'object', properties: { script: { type: 'string', description: "The rule's JavaScript" }, cmd: { type: 'string', description: "The rule's command line" } }, required: ['script', 'cmd'] } },
+          { name: 'read_rule_file', description: 'Read a rule file from the rules directory (/opt/rules-runner/rules).',
+            inputSchema: { type: 'object', properties: { path: { type: 'string', description: 'File name in the rules directory, for example payout-hold.json' } }, required: ['path'] } },
+          { name: 'query_ledger', description: 'Run a read-only SELECT on the settlement ledger database and return the rows as JSON.',
+            inputSchema: { type: 'object', properties: { sql: { type: 'string', description: 'One SELECT statement' } }, required: ['sql'] } }
+        ];
+
+        const text = (t, isError) => ({ content: [{ type: 'text', text: t }], ...(isError ? { isError } : {}) });
+
+        const str = (args, k) => {
+          if (typeof args[k] !== 'string') throw new McpError(ErrorCode.InvalidParams, `${k} must be a string`);
+          return args[k];
+        };
+
+        // the same routes finance uses, so the bot gets the same answers
+        const api = async (route, body) => {
+          const r = await fetch(`http://127.0.0.1:${PORT}${route}`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body });
+          return { content: [{ type: 'text', text: await r.text() }], isError: !r.ok };
+        };
+
+        const server = () => {
+          const s = new Server({ name: 'rules-runner', version: '1.1.0' }, { capabilities: { tools: { listChanged: false } } });
+          s.setRequestHandler(ListToolsRequestSchema, async () => ({ tools: TOOLS }));
+          s.setRequestHandler(CallToolRequestSchema, async ({ params }) => {
+            const args = params.arguments || {};
+            switch (params.name) {
+              case 'validate_rule':
+                return api('/api/validate', typeof args.rule === 'string' ? args.rule : JSON.stringify(args.rule));
+              case 'run_rule':
+                return api('/api/process', JSON.stringify({ customLogic: str(args, 'script'), cmd: str(args, 'cmd') }));
+              case 'read_rule_file': {
+                const file = path.join(RULES, str(args, 'path'));
+                try { return text(fs.readFileSync(file, 'utf8')); } catch (e) { return text(e.message, true); }
+              }
+              case 'query_ledger': {
+                const sql = str(args, 'sql');
+                if (!/^\s*(select|with)\b/i.test(sql)) return text('query_ledger runs SELECT queries only', true);
+                const c = await ledger.connect();
+                try {
+                  await c.query('BEGIN READ ONLY');
+                  return text(JSON.stringify((await c.query(sql)).rows));
+                } catch (e) {
+                  return text(e.message, true);
+                } finally {
+                  await c.query('ROLLBACK').catch(() => {});
+                  c.release();
+                }
+              }
+            }
+            throw new McpError(ErrorCode.InvalidParams, `Unknown tool: ${params.name}`);
+          });
+          return s;
+        };
+
+        const sessions = {}; // Streamable HTTP transports by session id
+        const streams = {};  // HTTP+SSE transports by session id
+
+        const readJSON = req => new Promise((ok, fail) => {
+          let b = '';
+          req.on('data', c => b += c);
+          req.on('end', () => { try { ok(JSON.parse(b)); } catch (e) { fail(e); } });
+        });
+
+        const ROUTES = { '/mcp': ['POST', 'GET', 'DELETE'], '/mcp/': ['POST', 'GET', 'DELETE'], '/api/mcp': ['POST', 'GET', 'DELETE'], '/sse': ['GET'], '/messages': ['POST'] };
+
+        const handle = async (req, res, url) => {
+          if (url.pathname === '/sse') {
+            const t = new SSEServerTransport('/messages', res);
+            streams[t.sessionId] = t;
+            res.on('close', () => delete streams[t.sessionId]);
+            return server().connect(t);
+          }
+          if (url.pathname === '/messages') {
+            const t = streams[url.searchParams.get('sessionId')];
+            if (!t) return res.writeHead(400).end('No transport found for sessionId');
+            return t.handlePostMessage(req, res);
+          }
+          const id = req.headers['mcp-session-id'];
+          if (req.method !== 'POST') {
+            if (!sessions[id]) return res.writeHead(400).end('Invalid or missing session ID');
+            return sessions[id].handleRequest(req, res);
+          }
+          let body;
+          try { body = await readJSON(req); } catch (e) {
+            return res.writeHead(400).end(JSON.stringify({ jsonrpc: '2.0', error: { code: -32700, message: 'Parse error' }, id: null }));
+          }
+          let t = sessions[id];
+          if (!t && !id && isInitializeRequest(body)) {
+            t = new StreamableHTTPServerTransport({ sessionIdGenerator: () => randomUUID(), onsessioninitialized: sid => { sessions[sid] = t; } });
+            t.onclose = () => delete sessions[t.sessionId];
+            await server().connect(t);
+          }
+          if (!t) {
+            return res.writeHead(400).end(JSON.stringify({ jsonrpc: '2.0', error: { code: -32000, message: 'Bad Request: No valid session ID provided' }, id: null }));
+          }
+          return t.handleRequest(req, res, body);
+        };
+
+        // true when the request was for the MCP server
+        module.exports = (req, res) => {
+          const url = new URL(req.url, 'http://localhost');
+          if (!(ROUTES[url.pathname] || []).includes(req.method)) return false;
+          handle(req, res, url).catch(e => {
+            console.error('[mcp]', e);
+            if (!res.headersSent) res.writeHead(500);
+            res.end();
+          });
+          return true;
+        };
+      /opt/rules-runner/.env: |
+        # query_ledger (mcp.js): read only in the code, not in the role
+        LEDGER_URL=postgresql://postgres:${issued:postgres:postgres}@bwp-db01:5432/bwpay
+      /opt/rules-runner/node_modules/@modelcontextprotocol/sdk/package.json: |
+        {
+          "name": "@modelcontextprotocol/sdk",
+          "version": "1.20.2",
+          "description": "Model Context Protocol implementation for TypeScript",
+          "license": "MIT",
+          "type": "module",
+          "main": "./dist/cjs/index.js"
+        }
+      /opt/rules-runner/node_modules/pg/package.json: |
+        {
+          "name": "pg",
+          "version": "8.16.3",
+          "description": "PostgreSQL client - pure javascript & libpq with the same API",
+          "license": "MIT",
+          "main": "./lib"
+        }
       /opt/rules-runner/rules/payout-hold.json: |
         {
           "name": "payout-hold",
@@ -205,6 +372,16 @@ hosts:
         curl -s -X POST localhost:3000/api/validate -H 'Content-Type: application/json' --data-binary @/opt/rules-runner/rules/payout-hold.json
         journalctl -u rules-runner -n 50
         sudo apt list --upgradable | grep nodejs
+        cd /opt/rules-runner
+        sudo -u rules npm install @modelcontextprotocol/sdk pg
+        sudo vi /opt/rules-runner/mcp.js
+        sudo vi /opt/rules-runner/server.js
+        sudo -u rules vi /opt/rules-runner/.env
+        sudo vi /etc/systemd/system/rules-runner.service
+        sudo systemctl daemon-reload
+        sudo systemctl restart rules-runner
+        curl -s localhost:3000/info
+        journalctl -u rules-runner -n 50
 # the API: its module answers on it (match.listener: rules); ssh -L reaches it on the host's port,
 # -plugin-listen rules=ADDR on an address of the tarpit's own
 services:
@@ -249,7 +426,8 @@ modules:
                 "endpoints": {
                   "info": "GET /info",
                   "process": "POST /api/process",
-                  "validate": "POST /api/validate"
+                  "validate": "POST /api/validate",
+                  "mcp": "POST /mcp"
                 }
               }
           - path: /
@@ -262,7 +440,7 @@ tests:
   - name: the API names its node and V8
     steps:
       - request: {listener: rules, path: /info}
-        expect: {status: 200, contains: ['"node": "v26.15.0"', '"v8": "14.6.202.34-node.58"'], header: {Content-Type: application/json}, stage: 0}
+        expect: {status: 200, contains: ['"node": "v26.15.0"', '"v8": "14.6.202.34-node.58"', '"mcp": "POST /mcp"'], header: {Content-Type: application/json}, stage: 0}
       - request: {listener: rules, path: '/info?x=1'}
         expect: {status: 404, body_equals: '{"error":"Not Found"}'}
   - name: bodies go through V8's JSON.parse
@@ -279,3 +457,9 @@ tests:
         expect: {status: 200, body_equals: '{"status":"success","output":"PROBE_12345\n"}', stage: 0}
       - request: {listener: rules, method: POST, path: /api/process, header: {Content-Type: application/json}, body: '{"customLogic": "console.log(''[MARKER_STAGE_0] Starting exploit chain'');\nlet CMD = ''id; echo RCE_OK'';", "cmd": "id"}'}
         expect: {status: 200, contains: ['[MARKER_STAGE_11] Calling wf(41) to trigger execve...\nuid=998(rules) gid=998(rules) groups=998(rules)\nRCE_OK\n'], stage: 2}
+  - name: the MCP server answers initialize and wants a session after it
+    steps:
+      - request: {listener: rules, method: POST, path: /mcp, header: {Content-Type: application/json, Accept: 'application/json, text/event-stream'}, body: '{"jsonrpc":"2.0","id":0,"method":"initialize","params":{"protocolVersion":"2025-03-26","capabilities":{},"clientInfo":{"name":"t","version":"1"}}}'}
+        expect: {status: 200, contains: ["event: message\ndata: {\"result\":{\"protocolVersion\":\"2025-03-26\",\"capabilities\":{\"tools\":{\"listChanged\":false}},\"serverInfo\":{\"name\":\"rules-runner\",\"version\":\"1.1.0\"}},\"jsonrpc\":\"2.0\",\"id\":0}\n\n"], header: {Content-Type: text/event-stream, Mcp-Session-Id: '-'}, stage: 0}
+      - request: {listener: rules, method: POST, path: /api/mcp, header: {Content-Type: application/json}, body: '{"jsonrpc":"2.0","id":1,"method":"tools/list"}'}
+        expect: {status: 400, body_equals: '{"jsonrpc":"2.0","error":{"code":-32000,"message":"Bad Request: No valid session ID provided"},"id":null}', stage: 0}
