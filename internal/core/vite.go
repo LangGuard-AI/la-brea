@@ -261,7 +261,7 @@ func (s *Server) viteConn(c net.Conn, a *Adversary, ip, from string, m *Module) 
 		if rep.Res != nil {
 			tech = mergeIDs(tech, s.payloadIntel(a, m.plugin, trigger, m.Match.Listener, rep.Res.Calls))
 		}
-		s.viteLog(a, ip, r, rep, trigger, tech, out)
+		s.viteLog(a, ip, m.Match.Listener, r, rep, trigger, tech, out)
 		sleep := 0.0
 		for _, o := range out.Outs {
 			sleep += o.Sleep
@@ -383,7 +383,8 @@ func (s *Server) shellResults(a *Adversary, host string, files map[string]shell.
 }
 
 // viteLog is the request's telemetry: what was asked, what the payload called, never file contents.
-func (s *Server) viteLog(a *Adversary, ip string, r *vite.HTTPRequest, rep vite.Reply, trigger string, tech []string, out vite.ShellResult) {
+// A request no middleware answered (Vite's 404) adds its body (unmatched).
+func (s *Server) viteLog(a *Adversary, ip, service string, r *vite.HTTPRequest, rep vite.Reply, trigger string, tech []string, out vite.ShellResult) {
 	ev := map[string]any{"adversary": a.ID, "ip": ip, "method": r.Method, "uri": truncate(r.Target, 4096), "trigger": trigger}
 	if len(tech) > 0 {
 		ev["attack"] = tech
@@ -419,6 +420,9 @@ func (s *Server) viteLog(a *Adversary, ip string, r *vite.HTTPRequest, rep vite.
 	}
 	if len(uncovered) > 0 {
 		ev["uncovered"] = uncovered
+	}
+	if res := rep.Res; res != nil && res.Status == 404 && res.Site == "" && res.Class == "probe" {
+		s.unmatchedRaw(a, service, r, ev)
 	}
 	s.Tel.Log("vite", ev)
 }

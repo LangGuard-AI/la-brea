@@ -24,7 +24,8 @@ var cmdTech = map[string]string{
 	"crontab": "T1053.003",
 	"ip":      "T1016", "ifconfig": "T1016", "route": "T1016", "arp": "T1016",
 	"netstat": "T1049", "ss": "T1049",
-	"getent": "T1087.001",
+	"getent":     "T1087.001",
+	"systeminfo": "T1082", "ipconfig": "T1016", "tasklist": "T1057", // Windows
 }
 
 // cmdTextTech are techniques a command's text shows whatever program it runs: the files it reads
@@ -43,6 +44,9 @@ var cmdTextTech = []struct {
 
 // jsNet is code that loads a network module or calls fetch.
 var jsNet = regexp.MustCompile(`require\(\s*['"](node:)?(https?|net|tls)['"]\s*\)|\bfetch\(`)
+
+// winNet is a Windows download: certutil's URL cache, a BITS transfer, or a PowerShell web call.
+var winNet = regexp.MustCompile(`(?i)\bcertutil(\.exe)?\s[^\n&|;]*[-/]urlcache\b|\bbitsadmin(\.exe)?\s[^\n&|;]*/transfer\b|\b(invoke-webrequest|iwr|downloadfile|downloadstring)\b`)
 
 // cmdWrappers run the program named after them (and their own options).
 var cmdWrappers = map[string]bool{"sudo": true, "nohup": true, "setsid": true, "nice": true, "timeout": true, "exec": true,
@@ -68,7 +72,8 @@ func cmdTechniques(text string) []string {
 		if len(f) == 0 || f[0] == "for" || f[0] == "case" || f[0] == "select" {
 			continue
 		}
-		name := path.Base(strings.Trim(f[0], `"'\`))
+		// C:\Windows\System32\curl.exe is curl, as Windows names programs
+		name := strings.TrimSuffix(strings.ToLower(path.Base(strings.ReplaceAll(strings.Trim(f[0], `"'\`), `\`, "/"))), ".exe")
 		if id, ok := cmdTech[name]; ok {
 			add(id)
 		}
@@ -81,7 +86,7 @@ func cmdTechniques(text string) []string {
 			add(r.id)
 		}
 	}
-	if urls && jsNet.MatchString(text) {
+	if urls && (jsNet.MatchString(text) || winNet.MatchString(text)) {
 		add("T1105")
 	}
 	slices.Sort(ids)
@@ -104,7 +109,6 @@ func mergeIDs(a, b []string) []string {
 // what they do to the ATT&CK techniques the adversary used; a decoded layer is logged
 // (payload_decoded). It returns those techniques.
 func (s *Server) payloadIntel(a *Adversary, pl *Plugin, trigger, service string, calls []vite.Call) []string {
-	adv := s.T.Root(a).ID
 	var ids []string
 	for _, c := range calls {
 		switch {
@@ -123,21 +127,32 @@ func (s *Server) payloadIntel(a *Adversary, pl *Plugin, trigger, service string,
 		case !strings.HasPrefix(c.API, "child_process.") || c.Arg == "":
 			continue
 		}
-		layers := shell.DecodeLayers(c.Arg, 3)
-		for _, t := range append([]string{c.Arg}, layers...) {
-			ids = mergeIDs(ids, cmdTechniques(t))
-			s.textIOCs(a, service, t)
-		}
-		if len(layers) > 0 {
-			var sums, texts []string
-			for _, l := range layers {
-				sum := sha256.Sum256([]byte(l))
-				sums, texts = append(sums, hex.EncodeToString(sum[:])), append(texts, truncate(l, 1024))
-			}
-			s.Tel.Log("payload_decoded", map[string]any{"adversary": adv, "service": service, "api": c.API, "sha256": sums, "layers": texts})
-		}
+		ids = mergeIDs(ids, s.textIntel(a, service, c.API, c.Arg, true))
 	}
 	s.recordAttack(a, pl, trigger, service, ids)
+	return ids
+}
+
+// textIntel reads one payload text and the layers it carries encoded: their network addresses go
+// to the IOC feed and a decoded layer is logged (payload_decoded). For a command line (cmd) it
+// returns the ATT&CK techniques they show.
+func (s *Server) textIntel(a *Adversary, service, api, text string, cmd bool) []string {
+	var ids []string
+	layers := shell.DecodeLayers(text, 3)
+	for _, t := range append([]string{text}, layers...) {
+		if cmd {
+			ids = mergeIDs(ids, cmdTechniques(t))
+		}
+		s.textIOCs(a, service, t)
+	}
+	if len(layers) > 0 {
+		var sums, texts []string
+		for _, l := range layers {
+			sum := sha256.Sum256([]byte(l))
+			sums, texts = append(sums, hex.EncodeToString(sum[:])), append(texts, truncate(l, 1024))
+		}
+		s.Tel.Log("payload_decoded", map[string]any{"adversary": s.T.Root(a).ID, "service": service, "api": api, "sha256": sums, "layers": texts})
+	}
 	return ids
 }
 

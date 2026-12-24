@@ -35,9 +35,13 @@ func (s *Server) respond(m *Module, a *Adversary, r *http.Request) *Response {
 	}
 	switch rs.Kind {
 	case "static":
-		return out(max(rs.Status, 200), "", rs.body, ctype("text/html"))
+		resp := out(max(rs.Status, 200), "", rs.body, ctype("text/html"))
+		resp.unmatched = len(m.Match.Methods) == 0 && notGet(r) // a page for any method handles no body
+		return resp
 	case "dump":
 		return out(200, "", s.dump(a, rs.Tables), ctype("application/octet-stream"))
+	case "env":
+		return s.envFile(m, a, out)
 	case "login":
 		return s.login(m, a, r, out)
 	case "page":
