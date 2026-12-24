@@ -4,8 +4,10 @@ import (
 	"bufio"
 	"bytes"
 	"encoding/json"
+	"maps"
 	"net"
 	"net/http"
+	"net/netip"
 	"slices"
 	"strconv"
 	"strings"
@@ -21,7 +23,7 @@ import (
 // request of its own: no sampling, elicitation or roots. Event streams are in nodemcp_sse.go.
 
 // mcpVersions are the protocol versions initialize echoes; any other gets the first, the latest.
-var mcpVersions = []string{"2025-06-18", "2025-03-26", "2024-11-05"}
+var mcpVersions = []string{"2025-06-18", "2025-03-26", "2024-11-05", "2024-10-07"}
 
 const (
 	mcpServerInfo  = `{"name":"rules-runner","version":"1.1.0"}`
@@ -119,9 +121,25 @@ type mcpReq struct {
 	c    net.Conn
 	a    *Adversary // the root
 	ip   string
+	src  string // the key of the streams' per-source cap (mcpSource)
 	m    *Module
 	r    *vite.HTTPRequest
 	keep bool
+	body map[string]any // a POST's body fields (unmatched), for the event of a refused request
+}
+
+// mcpSource is the key of the streams' per-source cap for a client at ip: its address, an IPv6
+// client's /64. Through a tunnel (from is "") ip is the world host the tunnel leaves from, which
+// every adversary on that host shares, so the key is the adversary.
+func mcpSource(ip, from string, a *Adversary) string {
+	if from == "" {
+		return "adversary:" + a.ID
+	}
+	if addr, err := netip.ParseAddr(ip); err == nil && addr.Unmap().Is6() {
+		p, _ := addr.Prefix(64)
+		return p.String()
+	}
+	return ip
 }
 
 // mcpOut is what the messages of a request did: the highest stage they reached, the seconds their
@@ -140,8 +158,10 @@ func (o *mcpOut) add(p mcpOut) {
 }
 
 // mcpServe answers one request to the MCP server on c. false ends the connection: no keep-alive,
-// a crash, a hold that gave up, or a stream that had it.
-func (s *Server) mcpServe(c net.Conn, br *bufio.Reader, a *Adversary, ip string, m *Module, r *vite.HTTPRequest, kind string) bool {
+// a crash, a hold that gave up, or a stream that had it. src keys the streams' per-source cap.
+// The network addresses in a POST's query and body become the adversary's IOCs, as an unmatched
+// body's do, whatever the messages are; a refused POST logs its body.
+func (s *Server) mcpServe(c net.Conn, br *bufio.Reader, a *Adversary, ip, src string, m *Module, r *vite.HTTPRequest, kind string) bool {
 	a = s.T.Root(a)
 	for _, h := range []string{"X-Api-Key", "Authorization"} { // a lure kit's key logs lure_used; the server never checks one
 		if v, ok := r.Get(h); ok {
@@ -152,7 +172,11 @@ func (s *Server) mcpServe(c net.Conn, br *bufio.Reader, a *Adversary, ip string,
 	if v, ok := r.Get("Connection"); ok && strings.EqualFold(strings.TrimSpace(v), "close") {
 		keep = false
 	}
-	x := &mcpReq{s: s, c: c, a: a, ip: ip, m: m, r: r, keep: keep}
+	x := &mcpReq{s: s, c: c, a: a, ip: ip, src: src, m: m, r: r, keep: keep}
+	if r.Method == "POST" {
+		x.body = map[string]any{}
+		s.unmatchedRaw(a, m.Match.Listener, r, x.body)
+	}
 	switch {
 	case kind == "sse":
 		return x.sse(br)
@@ -193,13 +217,15 @@ func (x *mcpReq) write(head []byte, chunks ...[]byte) bool {
 	for _, ch := range chunks {
 		b = append(b, mcpChunk(ch)...)
 	}
-	_, err := x.c.Write(append(b, "0\r\n\r\n"...))
+	err := writeWithin(x.c, append(b, "0\r\n\r\n"...))
 	x.s.T.Reveal(x.a, chunks...)
 	return err == nil && x.keep
 }
 
 // fail answers status with body, as res.writeHead(status); res.end(body) does, after the delay.
+// A POST's event holds its body fields: no tool ran it.
 func (x *mcpReq) fail(status int, body string, f map[string]any) bool {
+	maps.Copy(f, x.body)
 	f["status"] = status
 	stage := x.probe()
 	x.log(f, "node.probe", nil)

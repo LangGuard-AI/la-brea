@@ -106,6 +106,21 @@ func mcpIDText(raw json.RawMessage) string {
 	return nodeapi.NumberString(f)
 }
 
+// mcpIsInit reports whether m is an initialize request as mcp.js's isInitializeRequest takes it
+// (the SDK's InitializeRequestSchema): params with a string protocolVersion, a capabilities object,
+// and a clientInfo object with a string name and version.
+func mcpIsInit(m mcpMsg) bool {
+	if mcpMethod(m) != "initialize" || m["id"] == nil {
+		return false
+	}
+	var p, ci mcpMsg
+	if json.Unmarshal(m["params"], &p) != nil || p == nil || json.Unmarshal(p["clientInfo"], &ci) != nil || ci == nil {
+		return false
+	}
+	str := func(raw json.RawMessage) bool { return len(raw) > 0 && raw[0] == '"' }
+	return str(p["protocolVersion"]) && bytes.HasPrefix(p["capabilities"], []byte("{")) && str(ci["name"]) && str(ci["version"])
+}
+
 // mcpMethod is m's method, "" if it has none.
 func mcpMethod(m mcpMsg) string {
 	var s string

@@ -16,7 +16,7 @@ func (x *mcpReq) post() bool {
 	f := map[string]any{"transport": "streamable"}
 	msgs, batch, ok := mcpParse(x.r.Body)
 	if !ok {
-		f["error"], f["bytes"], f["body"] = "parse", len(x.r.Body), clean(string(x.r.Body), 1024)
+		f["error"] = "parse" // fail adds the body
 		return x.fail(400, `{"jsonrpc":"2.0","error":{"code":-32700,"message":"Parse error"},"id":null}`, f)
 	}
 	st := x.m.Respond.Node.state(x.a)
@@ -26,7 +26,7 @@ func (x *mcpReq) post() bool {
 		f["session"] = clean(sid, 64)
 		sess = st.mcpFind(sid, false)
 	}
-	isInit := func(m mcpMsg) bool { return mcpMethod(m) == "initialize" && m["id"] != nil }
+	isInit := mcpIsInit
 	fresh := sess == nil && !hasSID && !batch && isInit(msgs[0])
 	if sess == nil && !fresh {
 		f["error"] = "session"
@@ -48,7 +48,7 @@ func (x *mcpReq) post() bool {
 	}
 	for _, m := range msgs {
 		if mcpCheck(m) == "" {
-			f["error"], f["body"] = "invalid", clean(string(x.r.Body), 1024)
+			f["error"] = "invalid"
 			return x.fail(400, `{"jsonrpc":"2.0","error":{"code":-32700,"message":"Parse error","data":"Invalid JSON-RPC message"},"id":null}`, f)
 		}
 	}

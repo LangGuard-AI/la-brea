@@ -1,11 +1,15 @@
 package core
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"labrea/internal/proto"
 	"labrea/internal/world"
 	"net"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
 	"strings"
 	"testing"
 	"time"
@@ -119,6 +123,45 @@ func TestGuessPinCap(t *testing.T) {
 	}
 	if len(s.T.Root(c).pins) != 0 {
 		t.Fatal("a renamed row pinned a password")
+	}
+}
+
+// A back-office login reached inside the network (a shell's curl through fetch) is the same site
+// as the front door's: a guess logs on and pins the account there too (README, guess policy).
+func TestBackOfficeInsideGuess(t *testing.T) {
+	s := load(t)
+	s.NoDelay = true
+	var m *Module
+	for _, pl := range s.enabled {
+		if x := pl.lureLogin(); x != nil {
+			m = x
+		}
+	}
+	tb := s.P.world.Table(m.Respond.Table)
+	rows, _ := tb.View(nil, nil)
+	user := rows[0][tb.Col(tb.Credential.UserColumn)] // an account the table holds
+	out := func(st int, _ string, _ []byte, _ string) *Response {
+		return &Response{Status: st, Header: http.Header{}}
+	}
+	login := func(ctx context.Context, a *Adversary, pass string) int {
+		form := url.Values{m.Respond.UserField: {user}, m.Respond.PassField: {pass}}
+		req := httptest.NewRequestWithContext(ctx, "POST", "/login", strings.NewReader(form.Encode()))
+		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		return s.login(m, a, req, out).Status
+	}
+	inside := context.WithValue(context.Background(), fetchKey{}, true)
+	a, _ := s.T.Resolve(nil, "ua:|192.0.2.51")
+	if c := login(inside, a, "123456"); c != 200 {
+		t.Fatalf("a common password inside the network: %d", c)
+	}
+	if c := login(inside, a, "Kestrel-Lantern-58"); c != 302 || !s.T.Pinned(a, tb.Credential.Realm, user, "Kestrel-Lantern-58") {
+		t.Fatalf("a guess inside the network: %d", c)
+	}
+	if c := login(context.Background(), a, "Orchid-Basalt-31"); c != 200 {
+		t.Fatalf("another guess at the front door after the pin: %d", c)
+	}
+	if c := login(context.Background(), a, s.T.Issue(a, tb.Credential.Realm, user)); c != 302 {
+		t.Fatalf("an issued password: %d", c)
 	}
 }
 

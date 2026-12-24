@@ -129,7 +129,7 @@ func (s *Server) sshConn(c net.Conn, host string, signer ssh.Signer) {
 		s.linuxResults(a, "", nil, []string{hostKey}) // the listener event placed it
 	}
 	depth := 0
-	slots := &sshSlots{sessions: make(chan struct{}, sshMaxSessions), forwards: make(chan struct{}, sshMaxForwards)}
+	slots := &sshSlots{sessions: make(chan struct{}, sshMaxSessions), forwards: make(chan struct{}, sshMaxForwards), conn: c}
 	if fc, ok := c.(*fwdConn); ok {
 		depth = fc.depth
 		if fc.slots != nil {
@@ -173,8 +173,12 @@ func (s *Server) sshConn(c net.Conn, host string, signer ssh.Signer) {
 // Channels one SSH connection may hold open at once: sshd's MaxSessions (10) for sessions, and a
 // cap on forwards (each is a nested connection to a world host). Past them a channel is refused,
 // so one login cannot make the tarpit buffer data for hundreds of channels. Jumps through forwards
-// share the outermost connection's slots, so nesting does not multiply them.
-type sshSlots struct{ sessions, forwards chan struct{} }
+// share the outermost connection's slots, so nesting does not multiply them. conn is that
+// connection: closing it is the only way to free a forward's write that the client's window holds.
+type sshSlots struct {
+	sessions, forwards chan struct{}
+	conn               net.Conn
+}
 
 const (
 	sshMaxSessions = 10

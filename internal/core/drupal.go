@@ -867,7 +867,7 @@ func (s *Server) drupalReset(d *DrupalSpec, a *Adversary, st *drupalState, r *ht
 	st.notes[sid] = name
 	st.Unlock()
 	s.T.BindToken(a, sid)
-	ev["reset_user_sha256"] = Hash(name)
+	ev["reset_user"] = clean(name, credMax) // a user name, logged in clear as cred_tried's are
 	resp := d.page(st, d.login["reset-post"], q, nil)
 	resp.Header["Set-Cookie"] = []string{q.setCookie(sid)}
 	return resp, "fail"
