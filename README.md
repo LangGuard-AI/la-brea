@@ -1295,6 +1295,19 @@ runs in the host's emulated shell as `rules`. Serve it with `-plugin-listen rule
 maze, a cron script on `bwp-db01` posts rules to `10.20.5.42:3000`; `curl` from a maze shell and
 `ssh -L` both reach it.
 
+The same port also serves an MCP server, as the official TypeScript SDK does. `POST /mcp` (also
+`/mcp/` and `/api/mcp`) is Streamable HTTP with sessions. `GET /sse` and `POST /messages` are the
+older HTTP+SSE transport. `GET /info` names the endpoint. The tools wrap the app: `validate_rule`
+and `run_rule` call its two routes, `read_rule_file` reads under the rules directory (`../` gets
+out), and `query_ledger` runs a `SELECT` on the ledger database through the SQL emulator, with no
+write kept. A tool call fires the same trigger, stage and command intel as its route. Each event
+stream takes a slot of its own (16 in all, 2 for each address), apart from the raw slots. A stream
+ends after 5 minutes with no message and gets a comment every 15 to 30 s until then. One POST
+takes a maximum of 4 tool calls. Its replies stop at 2 MiB: a reply past that is an internal
+error. A stream queues a maximum of 2 MiB for a client that does not read. The server
+never sends a request of its own. Telemetry kind `mcp` logs each method, tool, its arguments and
+the client's name and protocol version.
+
 `vite-dev-server` answers the app's own files from lab recordings and emulates the rest from Vite's
 source: the CVE's `import.meta.glob` and `import(...)` sinks, Range requests, `?raw`/`?url`/`?inline`
 and JSON imports, `import.meta.env`, HMR clients that get errors pushed to them, and the restart a
