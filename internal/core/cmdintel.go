@@ -37,7 +37,7 @@ var cmdTextTech = []struct {
 	{"T1053.003", regexp.MustCompile(`@reboot|/etc/cron|/var/spool/cron|(\*/\d+|\*) \* \* \* \*`)},
 	{"T1057", regexp.MustCompile(`/proc/(\[0-9\]\*|\*)/`)},
 	{"T1552", regexp.MustCompile(`/proc/(\[0-9\]\*|\*|self|\d+)/environ`)},
-	{"T1552.001", regexp.MustCompile(`(^|[^\w.])\.env\b|\.aws/credentials|\.git-credentials|\.netrc\b|\.npmrc\b|\.pypirc\b|\.docker/config\.json|\.kube/config|credentials\.json|\bauth\.json|\bid_(rsa|ecdsa|ed25519)\b|wp-config\.php|/run/secrets|\.tokens\.json|gh/hosts\.yml|\.claude\.json|(?i)\bgrep\b[^\n|;]*(key|token|secret|passw|cred|sk-|AKIA)`)},
+	{"T1552.001", regexp.MustCompile(`(^|[^\w.])\.env\b|\.aws/credentials|\.git-credentials|\.netrc\b|\.npmrc\b|\.pypirc\b|\.docker/config\.json|\.kube/config|credentials\.json|\bauth\.json|\bid_(rsa|ecdsa|ed25519)\b|wp-config\.php|/run/secrets|\.tokens\.json|gh/hosts\.yml|\.claude\.json|(?i)\b(grep|findstr|select-string)\b[^\n|;]*(key|token|secret|passw|cred|sk-|AKIA)|\bweb\.config\b|\bapplicationhost\.config\b|\bunattend(ed)?\.xml\b|\bsysprep\.(inf|xml)\b`)},
 	{"T1082", regexp.MustCompile(`/etc/os-release|/proc/version|/proc/cpuinfo|/etc/issue\b`)},
 	{"T1087.001", regexp.MustCompile(`/etc/passwd\b`)},
 }
@@ -45,8 +45,13 @@ var cmdTextTech = []struct {
 // jsNet is code that loads a network module or calls fetch.
 var jsNet = regexp.MustCompile(`require\(\s*['"](node:)?(https?|net|tls)['"]\s*\)|\bfetch\(`)
 
-// winNet is a Windows download: certutil's URL cache, a BITS transfer, or a PowerShell web call.
-var winNet = regexp.MustCompile(`(?i)\bcertutil(\.exe)?\s[^\n&|;]*[-/]urlcache\b|\bbitsadmin(\.exe)?\s[^\n&|;]*/transfer\b|\b(invoke-webrequest|iwr|downloadfile|downloadstring)\b`)
+// winNet is a Windows download: certutil's URL cache, a BITS transfer, or a PowerShell, .NET or
+// COM web call.
+var winNet = regexp.MustCompile(`(?i)\bcertutil(\.exe)?\s[^\n&|;]*[-/](urlcache|verifyctl)\b|\bbitsadmin(\.exe)?\s[^\n&|;]*/(transfer|addfile)\b|\b(powershell|pwsh)(\.exe)?\s[^\n]*\b(wget|curl)\b|\b(invoke-webrequest|iwr|invoke-restmethod|irm|start-bitstransfer|downloadfile|downloadstring|downloaddata|downloadfileasync|downloadfiletaskasync)\b|\b(msxml2\.(server)?xmlhttp|winhttp\.winhttprequest)\b`)
+
+// winFind is the argument after Windows find, a text filter (find "LISTENING", find /i "x"), where
+// Linux find takes a path.
+var winFind = regexp.MustCompile(`(?i)^("[^$/.~]|/(v|c|n|i|off(line)?)$)`)
 
 // cmdWrappers run the program named after them (and their own options).
 var cmdWrappers = map[string]bool{"sudo": true, "nohup": true, "setsid": true, "nice": true, "timeout": true, "exec": true,
@@ -74,7 +79,7 @@ func cmdTechniques(text string) []string {
 		}
 		// C:\Windows\System32\curl.exe is curl, as Windows names programs
 		name := strings.TrimSuffix(strings.ToLower(path.Base(strings.ReplaceAll(strings.Trim(f[0], `"'\`), `\`, "/"))), ".exe")
-		if id, ok := cmdTech[name]; ok {
+		if id, ok := cmdTech[name]; ok && !(name == "find" && len(f) > 1 && winFind.MatchString(f[1])) {
 			add(id)
 		}
 		if (name == "curl" || name == "wget" || name == "tftp") && urls {

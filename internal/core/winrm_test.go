@@ -3,6 +3,7 @@ package core
 import (
 	"bytes"
 	"encoding/base64"
+	"encoding/json"
 	"io"
 	"net"
 	"net/http"
@@ -170,4 +171,38 @@ print(r.status_code, r.std_out.decode())`
 		t.Fatalf("pywinrm kerberos:\n%s", out)
 	}
 	t.Log(out)
+}
+
+// A WinRM Basic logon that names a user is a refused guess (ad.fail, T1110.001), as a refused
+// NTLM password is; one with no user name stays a probe.
+func TestWinRMBasicIsAGuess(t *testing.T) {
+	p, err := LoadPersona("../../personas/brindlewood/persona.yaml", "../../plugins")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var log intelLog
+	s := NewServer(p, NewTelemetry(&log))
+	s.Pool, s.NoDelay = pool, true
+	post := func(from, user, pw string) {
+		req := httptest.NewRequest(http.MethodPost, "/wsman", strings.NewReader("<s:Envelope/>"))
+		req.RemoteAddr = from + ":50000"
+		req.SetBasicAuth(user, pw)
+		rec := httptest.NewRecorder()
+		s.Listener("winrm").ServeHTTP(rec, req)
+		if rec.Code != 401 {
+			t.Fatalf("Basic %q: %d", user, rec.Code)
+		}
+	}
+	post("192.0.2.91", "administrator", "Winter2026!")
+	post("192.0.2.92", "", "x")
+	guessed := map[string]bool{}
+	for _, l := range strings.Split(log.String(), "\n") {
+		var ev map[string]any
+		if json.Unmarshal([]byte(l), &ev) == nil && ev["event"] == "attack" && ev["technique"] == "T1110.001" {
+			guessed[ev["adversary"].(string)] = true
+		}
+	}
+	if len(guessed) != 1 {
+		t.Fatalf("T1110.001 for %d adversaries, want the named user's only: %s", len(guessed), log.String())
+	}
 }

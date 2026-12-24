@@ -61,6 +61,16 @@ func TestVCenterSSOFormCap(t *testing.T) {
 	if code := post("application/x-www-form-urlencoded", strings.NewReader(cred)); code != 302 {
 		t.Fatalf("a small form: %d", code)
 	}
+	// a POST that names no account is the login page again, as a probe: no logon is logged
+	m := s.service("vcenter").module("vcenter")
+	for _, body := range []string{"", "CastleAuthorization=", "x=1"} {
+		req := httptest.NewRequest("POST", "/websso/SAML2/SSO/vsphere.local", strings.NewReader(body))
+		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		a, _ := s.T.Resolve(nil, "ua:x|192.0.2.71")
+		if res := s.vcenter(m, a, req); res.Status != 401 || res.trigger != m.trigger("probe") {
+			t.Errorf("%q: %d %q", body, res.Status, res.trigger)
+		}
+	}
 	if left, _ := os.ReadDir(tmp); len(left) != 0 {
 		t.Fatalf("temporary files: %v", left)
 	}

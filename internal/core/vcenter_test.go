@@ -396,6 +396,42 @@ func TestVCenterPluginListenOneSession(t *testing.T) {
 	}
 }
 
+// An LDAPS simple bind is a vSphere logon: a refused password fires vcenter.fail (T1110.001) and
+// an uncommon guess vcenter.guessed, never vmdir.discover (a password taken elsewhere).
+func TestVMDirBindTriggers(t *testing.T) {
+	p, err := LoadPersona(personaWith(t, "vcenter-vmdir"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var log intelLog
+	s := NewServer(p, NewTelemetry(&log))
+	s.Pool, s.NoDelay = pool, true
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	go s.ServePlugin("vmdir-ldaps", ln)
+	c, err := net.Dial("tcp", ln.Addr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	admin := "cn=Administrator,cn=Users,dc=vsphere,dc=local"
+	ldapRoundTrip(t, c, proto.LDAPBindSimple(1, admin, "123456"), 0x61)
+	ldapRoundTrip(t, c, proto.LDAPBindSimple(2, admin, "Kestrel-Lantern-58"), 0x61)
+	var trig []string
+	for _, l := range strings.Split(log.String(), "\n") {
+		var ev map[string]any
+		if json.Unmarshal([]byte(l), &ev) == nil && ev["event"] == "vmdir" {
+			trig = append(trig, fmt.Sprint(ev["trigger"]))
+		}
+	}
+	if !slices.Equal(trig, []string{"vcenter.fail", "vcenter.guessed"}) {
+		t.Fatalf("bind triggers %q, want a refused one and a guess", trig)
+	}
+}
+
 // The client's redirect to SSO carries a deflated AuthnRequest, as the HTTP-Redirect binding does,
 // and both name the host the browser came by when it is an IP address or the appliance's own name.
 // Any other Host gets the FQDN, as a real appliance's PNID: it echoes no name it does not know.
