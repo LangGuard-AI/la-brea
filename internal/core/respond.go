@@ -99,7 +99,7 @@ func (s *Server) login(m *Module, a *Adversary, r *http.Request, out outFn) *Res
 	t := s.P.world.Table(rs.Table)
 	ok, guessed := s.checkLogin(a, t, user, pass)
 	ev := credEvent(s.T.Root(a).ID, t.Credential.Realm, user, pass, ok)
-	s.hideLure(ev, t.Credential.Realm, user, pass)
+	s.hideLure(ev, pass)
 	outcome := "success"
 	if guessed {
 		ev["guessed"], outcome = true, "guessed"

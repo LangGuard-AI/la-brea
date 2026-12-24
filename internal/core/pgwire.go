@@ -79,7 +79,9 @@ func (s *Server) pgConn(c net.Conn, a *Adversary, host string, pg pgTarget) {
 	}
 	pw := strings.TrimSuffix(string(body), "\x00")
 	ok := user == pg.user && pw != "" && s.T.CheckIssued(a, "postgres", pg.credUser, pw)
-	s.Tel.Log("cred_tried", credEvent(a.ID, "postgres", user, pw, ok)) // tunnelled in: no guess policy (README, Credentials)
+	ev := credEvent(a.ID, "postgres", user, pw, ok)
+	s.hideLure(ev, pw)
+	s.Tel.Log("cred_tried", ev) // tunnelled in: no guess policy (README, Credentials)
 	if !ok {
 		s.pause(a)
 		fail("28P01", `password authentication failed for user "`+user+`"`)

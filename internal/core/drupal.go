@@ -714,6 +714,7 @@ func (s *Server) drupalLogon(d *DrupalSpec, a *Adversary, st *drupalState, name,
 	}
 	st.Unlock()
 	ev := credEvent(a.ID, "drupal", name, pass, strings.HasPrefix(k, "ok:"))
+	s.hideLure(ev, pass)
 	if guessed {
 		ev["guessed"] = true
 	}

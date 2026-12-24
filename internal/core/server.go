@@ -53,6 +53,9 @@ type Server struct {
 	tgtOnce  sync.Once
 	tgtK     []byte   // this process's krbtgt key: TGTs from before a restart fail, as after a key roll
 	sshTries sync.Map // host -> *authTries: the failed ssh logins its listener really received
+	lureMu   sync.Mutex
+	lureIn   string   // the listed kits and SSH host lureSet was derived for (lureSecrets)
+	lureSet  []string // the listed kits' passwords
 
 	// A world inside the maze is served by a server of its own (worlds.go): top is the root
 	// company's, which keeps the state that outlives the world's eviction; nil at the root.
@@ -219,6 +222,11 @@ func (s *Server) handle(w http.ResponseWriter, r *http.Request) *Adversary {
 			// read of the rest then fails at once (deadlineBody) and the connection closes.
 			done = nil
 		}
+	}
+	if bodyTimedOut(r) {
+		// A responder's own read of the body (a login form) hit the deadline: its reply goes out
+		// too, where a skipped one would leave net/http's bare 200.
+		done = nil
 	}
 	bodyDone(r) // the responder is done with the body: the delay below holds only the response
 	s.T.Reveal(a, resp.Body, []byte(fmt.Sprint(resp.Header)))
@@ -590,16 +598,21 @@ func BodyDeadline(h http.Handler) http.Handler {
 		}
 		rc := http.NewResponseController(w)
 		if rc.SetReadDeadline(time.Now().Add(HTTPBodyTimeout)) == nil {
-			r.Body = &deadlineBody{ReadCloser: r.Body, rc: rc}
+			b := &deadlineBody{ReadCloser: r.Body, rc: rc}
+			r = r.WithContext(context.WithValue(r.Context(), deadlineBodyKey{}, b)) // a responder may wrap r.Body
+			r.Body = b
 		}
 		h.ServeHTTP(w, r)
 	})
 }
 
+type deadlineBodyKey struct{}
+
 type deadlineBody struct {
 	io.ReadCloser
-	rc   *http.ResponseController
-	done bool
+	rc       *http.ResponseController
+	done     bool
+	timedOut bool // the read hit HTTPBodyTimeout: that cancelled the request's context
 }
 
 func (b *deadlineBody) Read(p []byte) (int, error) {
@@ -609,9 +622,16 @@ func (b *deadlineBody) Read(p []byte) (int, error) {
 		// After a timeout the deadline stays past: net/http's read of the rest of the body, once
 		// the handler is done, then fails at once and the connection closes, where with no
 		// deadline it would wait for the client for ever.
-		if !errors.Is(err, os.ErrDeadlineExceeded) {
+		if b.timedOut = errors.Is(err, os.ErrDeadlineExceeded); !b.timedOut {
 			b.rc.SetReadDeadline(time.Time{})
 		}
 	}
 	return n, err
+}
+
+// bodyTimedOut says the request's body read hit its deadline (BodyDeadline). The request's context
+// is then cancelled, but the client still waits for the reply.
+func bodyTimedOut(r *http.Request) bool {
+	b, ok := r.Context().Value(deadlineBodyKey{}).(*deadlineBody)
+	return ok && b.timedOut
 }

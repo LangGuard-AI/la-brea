@@ -201,7 +201,7 @@ func TestUnmatchedShortBody(t *testing.T) {
 	srv := httptest.NewServer(BodyDeadline(s))
 	defer srv.Close()
 	date := regexp.MustCompile(`(?m)^Date: .*\r\n`)
-	send := func(req string) string {
+	sendTo := func(srv *httptest.Server, req string) string {
 		c, err := net.Dial("tcp", srv.Listener.Addr().String())
 		if err != nil {
 			t.Fatal(err)
@@ -215,6 +215,7 @@ func TestUnmatchedShortBody(t *testing.T) {
 		}
 		return date.ReplaceAllString(string(b), "")
 	}
+	send := func(req string) string { return sendTo(srv, req) }
 	want := send("POST /nope HTTP/1.1\r\nHost: example.com\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
 	if !strings.HasPrefix(want, "HTTP/1.1 404 Not Found\r\n") || !strings.Contains(want, "Microsoft-IIS") {
 		t.Fatalf("404 without a body: %q", want)
@@ -225,6 +226,18 @@ func TestUnmatchedShortBody(t *testing.T) {
 	} {
 		if got := send(req); got != want {
 			t.Errorf("%.60q: %q, want %q", req, got, want)
+		}
+	}
+	// A responder that reads the body itself (the back-office login form, the tracking page's
+	// search box) and gets a short one sends its own reply after the delay, not net/http's bare 200.
+	held := load(t)
+	srvHeld := httptest.NewServer(BodyDeadline(held))
+	defer srvHeld.Close()
+	for _, path := range []string{"/admin/", "/Track.aspx"} {
+		got := sendTo(srvHeld, "POST "+path+" HTTP/1.1\r\nHost: example.com\r\nContent-Type: application/x-www-form-urlencoded\r\nContent-Length: 10\r\n\r\nabc")
+		head, body, _ := strings.Cut(got, "\r\n\r\n")
+		if !strings.HasPrefix(head, "HTTP/1.1 200 OK\r\n") || !strings.Contains(head, "\r\nServer: Microsoft-IIS/") || body == "" {
+			t.Errorf("%s with a short body: %q", path, got)
 		}
 	}
 }
