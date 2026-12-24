@@ -1,7 +1,7 @@
 # Login brute force.
-# Secrets this tarpit issued (backup dump, SQL injection reads) or set through the session's overlay
-# log in. An uncommon guess for an account the table holds logs in too, and is then the account's
-# only password for that adversary; common guesses fail (the core's guess policy).
+# Secrets this tarpit issued (backup dump, SQL injection reads, the site's .env) or set through the
+# session's overlay log in. An uncommon guess for an account the table holds logs in too, and is then
+# the account's only password for that adversary; common guesses fail (the core's guess policy).
 name: login-bruteforce
 category: attack-type
 delay:
@@ -14,12 +14,14 @@ stage_map:
   login.guessed: 2
   admin: 3
   admin.denied: 0
+  env.download: 1
 # MITRE ATT&CK techniques each trigger shows (attack.go); a trigger left out shows none.
 attack:
   login.fail: [T1110.001]
   login.success: [T1078]
   login.guessed: [T1110.001, T1078]
   admin: [T1213]
+  env.download: [T1552.001]
 modules:
   - name: admin-login
     match: {path_regex: '(?i)^/admin/(default\.aspx)?$'}  # IIS serves the folder's default document
@@ -55,6 +57,13 @@ modules:
         '{%template "admin_pg" "Reports"%}': {title: '{%template "admin_t" "Reports"%}', table: customers, columns: [id, full_name, kyc_status, created_at]}{%end%}
 {%- if eq (c "admin_audit") "yes"%}
         '{%template "admin_pg" "Audit"%}': {title: '{%template "admin_t" "Audit"%}', table: admin_users, columns: [username, role, last_login]}{%end%}
+  # A front-end build's .env left in the site's root. It leaks the account admin-login names
+  # (lure_user), with each session's own issued password, and an SSH login where the deployment
+  # serves SSH. IIS serves it as a static file.
+  - name: env-file
+    match: {methods: [GET, HEAD], path: /.env}
+    trigger: env.download
+    respond: {kind: env}
 tests:
   - name: every failure is the same page at the same size
     steps:
@@ -90,3 +99,11 @@ tests:
         expect: {status: 302, header: {Location: "${admin_home}"}, stage: 3}
       - request: {path: '/admin/{%template "admin_pg" "Users"%}.aspx', cookies: true}
         expect: {status: 200, contains: ['{%template "au_svc"%}', '{%template "au_role" 0%}'], not_contains: ["${pw}"]}
+  # no "contains" on the .env: a failed check prints the body, and with it the issued password
+  - name: password from the site's .env logs in
+    steps:
+      - request: {path: /.env}
+        expect: {status: 200, header: {Content-Type: text/plain}, stage: 1}
+        capture: {pw: '_BACKOFFICE_PASSWORD="?([^"\n]+)'}
+      - request: {path: "${admin_login}", form: {'{%template "login_user_name"%}': '{%template "au_svc"%}', '{%template "login_pass_name"%}': "${pw}"}}
+        expect: {status: 302, header: {Location: "${admin_home}"}}

@@ -33,6 +33,9 @@ type Server struct {
 	Pool    *sandbox.Pool // parsing engines; nil means plug-ins that need one fail their tests
 	Model   *model.Client // fallback for uncovered shell commands; nil means off
 	Push    *FeedPush     // the feed's push to a remote TAXII collection; nil means off
+	// SSHHost and SSHPort are the host the SSH listener poses as and its port (-ssh-listen), which
+	// the site's .env names; "" when this deployment serves no SSH.
+	SSHHost, SSHPort string
 
 	enabled  []*Plugin
 	inflight atomic.Int64
@@ -140,6 +143,9 @@ type Response struct {
 	own     bool                              // answered on an own-address listener: none of the web server's headers
 	chunked bool                              // no Content-Length: the body goes chunked, as a streamed PHP error does
 	stream  func(c net.Conn, r *bufio.Reader) // a 101's: serves the upgraded connection after the delay
+	// unmatched: no module handled the request (a 404, a POST to a page), so handle reads its body
+	// for telemetry and IOCs (unmatched.go)
+	unmatched bool
 }
 
 type listenerKey struct{}
@@ -200,7 +206,12 @@ func (s *Server) handle(w http.ResponseWriter, r *http.Request) *Adversary {
 		resp = s.route(a, r)
 	}
 	a = s.T.Root(a) // a responder may have merged this adversary into another
-	bodyDone(r)     // the responder is done with the body: the delay below holds only the response
+	var body []byte
+	var cut bool
+	if resp.unmatched {
+		body, cut = readUnmatched(r) // no responder read it: at most 8 KiB, within the body's deadline
+	}
+	bodyDone(r) // the responder is done with the body: the delay below holds only the response
 	s.T.Reveal(a, resp.Body, []byte(fmt.Sprint(resp.Header)))
 
 	svc := lis
@@ -238,6 +249,9 @@ func (s *Server) handle(w http.ResponseWriter, r *http.Request) *Adversary {
 	}
 	if len(tech) > 0 {
 		ev["attack"] = tech
+	}
+	if resp.unmatched {
+		s.unmatched(a, svc, r.URL.RawQuery, body, r.ContentLength, cut, ev)
 	}
 	s.Tel.Log("request", ev)
 	s.T.See("ip", ip, svc, a.ID, ip, "", "")
@@ -351,26 +365,29 @@ func (s *Server) route(a *Adversary, r *http.Request) *Response {
 		}
 	}
 	if sv := s.service(lis); sv != nil && sv.notFound != nil {
-		return &Response{Status: 404, Header: html(), Body: sv.notFound}
+		return &Response{Status: 404, Header: html(), Body: sv.notFound, unmatched: true}
 	}
 	if lis != "" {
-		return &Response{Status: 404, Header: http.Header{"Content-Type": {"text/plain; charset=utf-8"}}, Body: []byte("404 page not found\n")}
+		return &Response{Status: 404, Header: http.Header{"Content-Type": {"text/plain; charset=utf-8"}}, Body: []byte("404 page not found\n"), unmatched: true}
 	}
 	if b, ok := s.P.pages[path]; ok {
+		post := notGet(r) // a page answers any method: it handles no body
 		if static(path) {
-			h := s.iisNative(http.Header{"Content-Type": {"text/css"}, "Accept-Ranges": {"bytes"}})
-			if strings.HasSuffix(path, ".js") {
-				h["Content-Type"] = []string{"application/javascript"} // IIS 10's mapping
+			ctype := "text/css"
+			switch {
+			case strings.HasSuffix(path, ".js"):
+				ctype = "application/javascript" // IIS 10's mapping
+			case strings.HasSuffix(path, ".txt"):
+				ctype = "text/plain"
 			}
-			if t := s.P.static[strings.ToLower(path)]; !t.IsZero() {
-				h.Set("Last-Modified", t.UTC().Format(http.TimeFormat))
-				h["ETag"] = []string{fmt.Sprintf(`"%x:0"`, t.UnixNano()/100+116444736000000000)}
-			}
-			return &Response{Status: 200, Header: h, Body: b, own: true}
+			return &Response{Status: 200, Header: s.staticHeader(ctype, s.P.static[strings.ToLower(path)]), Body: b, own: true, unmatched: post}
 		}
-		return &Response{Status: 200, Header: http.Header{"Content-Type": {"text/html; charset=utf-8"}}, Body: b}
+		return &Response{Status: 200, Header: http.Header{"Content-Type": {"text/html; charset=utf-8"}}, Body: b, unmatched: post}
 	}
-	return &Response{Status: 404, Header: s.iisNative(html()), Body: s.P.notFound, own: true}
+	if resp := s.folder(a, r, path); resp != nil { // a folder the site has (iissite.go)
+		return resp
+	}
+	return &Response{Status: 404, Header: s.iisNative(html()), Body: s.P.notFound, own: true, unmatched: true}
 }
 
 func html() http.Header { return http.Header{"Content-Type": {"text/html"}} }

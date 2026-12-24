@@ -242,8 +242,10 @@ still capped at Dmax. Each adversary gets at most 2 requests served at once. Pas
 ### The emulators
 
 - **IIS site.** The public site on IIS 10 and ASP.NET 4.x, in the persona's pages and IIS's own error
-  pages and headers. Plug-in modules answer their paths: backup files, the admin login, SQL
-  injection, the KYC upload filter and the web shells uploaded through it.
+  pages and headers. Plug-in modules answer their paths: backup files, the admin login, a `.env`
+  file, SQL injection, the KYC upload filter and the web shells uploaded through it. `robots.txt`
+  names the admin and backup folders. A folder the site has gets IIS's replies: a 301 to the path
+  with its slash, a directory listing for the backup folder, and a 403 page for the rest.
 - **Linux shell.** A `sh -c` parser over an Ubuntu 22.04 base and over 100 commands, answered from
   the host's records. File writes, permissions and umask are kept per session.
 - **Windows web shell.** A `cmd.exe` parser with about 40 programs and basic PowerShell. It reads an
@@ -426,7 +428,12 @@ fuzz targets (`go test -fuzz`).
   `maze`, `dns_query`, `model`, `world_load`, `world_evict`, `world_enter`, `world_error`, `whitelist`
   (an operator's change on the status page), and the CVE plug-ins' `vite`, `drupal`, `vmdir` and `node`. Events from a world inside the maze carry its
   `world` ID. `request`
-  carries the client's User-Agent (`ua`, cut at 512 bytes). Credentials an attacker tries are logged
+  carries the client's User-Agent (`ua`, cut at 512 bytes). A request that no module handled (a
+  404, a POST to a page) also carries its body: `body_len` (`declared`, -1 if unknown, and `read`),
+  `body_sha256` of the bytes read, `body_truncated`, and `body`, cleaned and cut at 2 KiB. At most
+  8 KiB is read. A body declared larger than 256 KiB is not read. A logged body can hold
+  credentials in clear text. The `vite` and `node` events of their 404s carry the same. The URLs and addresses
+  in the query and the body become IOCs. The stage does not change. Credentials an attacker tries are logged
   in plaintext, in `cred_tried` and the protocol events (`vcenter_logon`, `listener`), as
   `user` and `password`, cleaned of control characters and cut at 256 bytes. A logon that a guess
   passed has `guessed: true`. An NT hash an attacker passes is logged as `nt_hash`. These values never
@@ -1016,8 +1023,8 @@ only. The persona enables it by listing its name in `plugins:`. The top-level ke
 - `category`: `attack-type` (a weakness: SQL injection, uploads, AD), `web-service` (a product with
   its own CVE) or `hosts` (only adds kinds of host to the maze).
 - `modules`: each has a `match` (`listener`, `methods`, `path` or `path_regex`), a `respond` (a core
-  responder `kind` such as `static`, `dump`, `login`, `page`, `sql`, `upload`, `webshell`, `k8s`,
-  `winrm`, `vite`, `drupal`, `vmdir`, `vcenter` or `node`, with its settings), a `trigger`, and optionally
+  responder `kind` such as `static`, `dump`, `env`, `login`, `page`, `sql`, `upload`, `webshell`,
+  `k8s`, `winrm`, `vite`, `drupal`, `vmdir`, `vcenter` or `node`, with its settings), a `trigger`, and optionally
   `cost` or `cost_per_mb`.
 - `stage_map`: trigger and outcome to stage, e.g. `backup.download: 3`.
 - `attack`: trigger to the MITRE ATT&CK techniques it shows, e.g. `vite.exploit: [T1190]`. A
@@ -1265,7 +1272,7 @@ attacker can find.
 | `exposed-backups` | attack-type | A database dump left in the site's backup folder; `web.config` refused | enabled |
 | `node-rules-runner` | web-service | A Node 26.15.0 rules API that crashes on CVE-2026-143945's `JSON.parse` bug | enabled |
 | `vite-dev-server` | web-service | A Vite 7.3.7 dev server, CVE-2026-140097 | enabled |
-| `login-bruteforce` | attack-type | The back-office login: issued or leaked passwords, and uncommon guesses, work | enabled |
+| `login-bruteforce` | attack-type | The back-office login: issued or leaked passwords, and uncommon guesses, work. A `.env` in the site's root leaks a login per session | enabled |
 | `sqli-os-command` | attack-type | SQL injection in the tracking page, to `COPY FROM PROGRAM` on the database host | enabled |
 | `upload-webshell` | attack-type | The KYC upload's case-sensitive filter and the web shells uploaded through it | enabled |
 | `kubernetes` | attack-type | The k3s API server and kubelet, `kubectl` from the database host | enabled |
