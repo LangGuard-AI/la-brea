@@ -73,6 +73,7 @@ var techniques = map[string]technique{
 	"T1580":     {"Cloud Infrastructure Discovery", []string{"discovery"}},
 	"T1609":     {"Container Administration Command", []string{"execution"}},
 	"T1613":     {"Container and Resource Discovery", []string{"discovery"}},
+	"T1620":     {"Reflective Code Loading", []string{"stealth"}},
 	"T1649":     {"Steal or Forge Authentication Certificates", []string{"credential-access"}},
 	"T1651":     {"Cloud Administration Command", []string{"execution"}},
 	"T1673":     {"Virtual Machine Discovery", []string{"discovery"}},
