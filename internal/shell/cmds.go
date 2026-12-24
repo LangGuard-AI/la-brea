@@ -2325,22 +2325,48 @@ func cmdSudo(c *call) int {
 	if c.h.User == "root" {
 		return asRoot(c)
 	}
+	if bad := SudoArgError(c.args); bad != "" {
+		c.err.WriteString(bad)
+		return 1
+	}
 	_, _, _, ok := c.flags("nlSkiuE", "")
 	switch {
 	case slices.Contains(c.args, "-n"):
 		c.err.WriteString("sudo: a password is required\n")
 	case slices.Contains(c.args, "-S") || ok && strings.Contains(strings.Join(c.args, " "), "-S"):
-		pw, _, _ := strings.Cut(c.in, "\n")
-		if pw != "" {
-			// Rides the cloud-call channel every engine already returns; the core logs it in cred_tried.
-			c.cloud("sudo", "", c.h.User+"@"+c.h.Hostname, pw, 1)
+		// sudo -S reads one password per line of stdin, three tries at most. The account's password
+		// (issued, or pinned by the session's logon) is right, but it gives no root.
+		u := c.h.user(c.h.User)
+		sudoer := u == nil || slices.Contains(u.Groups, "sudo") || slices.Contains(u.Groups, "admin")
+		in, tries := c.in, 0
+		for tries < 3 {
+			if tries > 0 {
+				c.err.WriteString("Sorry, try again.\n")
+			}
+			fmt.Fprintf(&c.err, "[sudo] password for %s: ", c.h.User)
+			if in == "" {
+				c.err.WriteString("\nsudo: no password was provided\n")
+				break
+			}
+			pw, rest, _ := strings.Cut(in, "\n")
+			in, tries = rest, tries+1
+			if pw != "" {
+				// Rides the cloud-call channel every engine already returns; the core logs it in cred_tried.
+				c.cloud("sudo", "", c.h.User+"@"+c.h.Hostname, pw, 1)
+			}
+			if !sudoer && pw != "" && (pw == c.h.SSHLogin[u.Name] || pw == c.h.Pinned[u.Name]) {
+				// shortcut: auth.log does not get sudo's "user NOT in sudoers" line; add it when the logs keep a session's events.
+				fmt.Fprintf(&c.err, "%s is not in the sudoers file.  This incident will be reported.\n", u.Name)
+				return 1
+			}
 		}
-		if u := c.h.user(c.h.User); u != nil && pw != "" && pw == c.h.SSHLogin[u.Name] && !slices.Contains(u.Groups, "sudo") && !slices.Contains(u.Groups, "admin") {
-			// shortcut: auth.log does not get sudo's "user NOT in sudoers" line; add it when the logs keep a session's events.
-			fmt.Fprintf(&c.err, "[sudo] password for %s: %s is not in the sudoers file.  This incident will be reported.\n", u.Name, u.Name)
-			return 1
+		if tries == 0 {
+			c.err.WriteString("sudo: a password is required\n")
+		} else if tries == 1 {
+			c.err.WriteString("sudo: 1 incorrect password attempt\n")
+		} else if tries > 1 {
+			fmt.Fprintf(&c.err, "sudo: %d incorrect password attempts\n", tries)
 		}
-		fmt.Fprintf(&c.err, "[sudo] password for %s: Sorry, try again.\n[sudo] password for %s: \nsudo: no password was provided\nsudo: 1 incorrect password attempt\n", c.h.User, c.h.User)
 	default:
 		c.err.WriteString("sudo: a terminal is required to read the password; either use the -S option to read from standard input or configure an askpass helper\nsudo: a password is required\n")
 	}
@@ -2357,12 +2383,16 @@ func cmdSu(c *call) int {
 
 // rootSwitch reads sudo or su (args[0]) as root runs them, with no password: the account they run
 // as, whether it is a login (sudo -i, su -), and what runs: sudo's command, su -c's script under
-// bash -c, or nothing for a shell. ok is false for forms this does not cover (sudo with nothing to
-// run, -l, -V, VAR=value, an unknown option), which the model answers.
-func rootSwitch(args []string) (user string, login bool, run []string, ok bool) {
+// bash -c, or nothing for a shell. own says the account's own shell from passwd runs (su with no
+// -s, sudo -i), so a nologin or /bin/false account refuses; sudo -s and sudo bash run bash for any
+// account. ok is false for forms this does not cover (sudo with nothing to run, -l, -V, VAR=value,
+// an unknown option), which the model answers. bad is sudo's own reply to an option error (-u with
+// no argument or an empty one, -i with -s or -E), which it gives before anything else.
+func rootSwitch(args []string) (user string, login, own bool, run []string, bad string, ok bool) {
 	user = "root"
 	if args[0] == "su" {
 		named := false
+		own = true
 		for i := 1; i < len(args); i++ {
 			switch a := args[i]; {
 			case a == "-" || a == "-l" || a == "--login":
@@ -2373,50 +2403,125 @@ func rootSwitch(args []string) (user string, login bool, run []string, ok bool) 
 				run = []string{"bash", "-c", args[i]}
 			case (a == "-s" || a == "--shell") && i+1 < len(args):
 				i++
+				own = false // the shell named runs, not the account's own: su -s /bin/bash www-data
 			case strings.HasPrefix(a, "-") || named:
-				return "", false, nil, false
+				return "", false, false, nil, "", false
 			default:
 				user, named = a, true
 			}
 		}
-		return user, login, run, true
+		return user, login, own, run, "", true
 	}
-	shell, i := false, 1
+	// An option error gives sudo's usage text, after getopt's or sudo's own line when there is one.
+	usage := func(msg string) (string, bool, bool, []string, string, bool) {
+		return "", false, false, nil, msg + sudoUsage, true
+	}
+	named, sh, env, i := false, false, false, 1
+	takeUser := func(v string) bool { // sudo takes one -u, and not an empty one
+		if v == "" || named {
+			return false
+		}
+		user, named = v, true
+		return true
+	}
 opts:
 	for ; i < len(args) && strings.HasPrefix(args[i], "-"); i++ {
 		switch a := args[i]; {
 		case a == "--":
 			i++
 			break opts
-		case (a == "-u" || a == "-g" || a == "-C" || a == "-D" || a == "-p" || a == "-r" || a == "-t" || a == "-T") && i+1 < len(args):
-			i++
-			if a == "-u" {
-				user = args[i]
+		case a == "--user" || strings.HasPrefix(a, "--user="):
+			v, eq := strings.CutPrefix(a, "--user=")
+			if !eq {
+				if i+1 == len(args) {
+					return usage("sudo: option '--user' requires an argument\n")
+				}
+				i++
+				v = args[i]
 			}
-		case strings.HasPrefix(a, "--user="):
-			user = a[len("--user="):]
-		case strings.HasPrefix(a, "-u") && len(a) > 2:
-			user = a[2:]
-		case a == "--login" || a == "--shell":
-			login, shell = login || a == "--login", true
-		case a == "--preserve-env" || strings.HasPrefix(a, "--preserve-env=") || a == "--non-interactive" || a == "--stdin" || a == "--set-home":
-		case len(a) > 1 && a[1] != '-' && strings.Trim(a[1:], "nSkEHPAbis") == "":
-			login, shell = login || strings.Contains(a, "i"), shell || strings.ContainsAny(a, "is")
+			if !takeUser(v) {
+				return usage("")
+			}
+		case a == "--login":
+			login = true
+		case a == "--shell":
+			sh = true
+		case a == "--preserve-env":
+			env = true
+		case strings.HasPrefix(a, "--preserve-env=") || a == "--non-interactive" || a == "--stdin" || a == "--set-home":
+		case len(a) > 1 && a[1] != '-':
+			// Short options bundle as getopt reads them. One that takes a value (-u user) takes the rest
+			// of the word, or the next word when it ends the bundle: -upostgres, -iu postgres.
+			for j := 1; j < len(a); j++ {
+				switch ch := a[j]; {
+				case strings.IndexByte("nSkEHPABbis", ch) >= 0:
+					login, sh, env = login || ch == 'i', sh || ch == 's', env || ch == 'E'
+				case strings.IndexByte("ugCDprtT", ch) >= 0:
+					v := a[j+1:]
+					if v == "" {
+						if i+1 == len(args) {
+							return usage(fmt.Sprintf("sudo: option requires an argument -- '%c'\n", ch))
+						}
+						i++
+						v = args[i]
+					}
+					if ch == 'u' && !takeUser(v) {
+						return usage("")
+					}
+					continue opts
+				default:
+					return "", false, false, nil, "", false
+				}
+			}
 		default:
-			return "", false, nil, false
+			return "", false, false, nil, "", false
 		}
 	}
-	run = args[i:]
-	if len(run) == 0 && !shell || len(run) > 0 && strings.Contains(run[0], "=") {
-		return "", false, nil, false
+	switch {
+	case login && sh:
+		return usage("sudo: you may not specify both the -i and -s options\n")
+	case login && env:
+		return usage("sudo: you may not specify both the -i and -E options\n")
 	}
-	return user, login, run, true
+	run = args[i:]
+	if len(run) == 0 && !login && !sh || len(run) > 0 && strings.Contains(run[0], "=") {
+		return "", false, false, nil, "", false
+	}
+	return user, login, login, run, "", true
 }
 
+// SudoArgError is sudo's reply to an option error in args, a sudo line (sudo -u with no argument,
+// sudo -i -s), or "". sudo gives it before it asks for a password, for every user.
+func SudoArgError(args []string) string {
+	if len(args) == 0 || args[0] != "sudo" {
+		return ""
+	}
+	_, _, _, _, bad, _ := rootSwitch(args)
+	return bad
+}
+
+// sudoUsage is the usage text sudo 1.9.9 (Ubuntu 22.04, built with SELinux) gives after an option
+// error: src/sudo_usage.h.in wrapped at 80 columns with a 12-space indent, as sudo_lbuf does.
+const sudoUsage = `usage: sudo -h | -K | -k | -V
+usage: sudo -v [-ABknS] [-g group] [-h host] [-p prompt] [-u user]
+usage: sudo -l [-ABknS] [-g group] [-h host] [-p prompt] [-U user] [-u user]
+            [command]
+usage: sudo [-ABbEHknPS] [-r role] [-t type] [-C num] [-D directory] [-g group]
+            [-h host] [-p prompt] [-R directory] [-T timeout] [-u user]
+            [VAR=value] [-i|-s] [<command>]
+usage: sudo -e [-ABknS] [-r role] [-t type] [-C num] [-D directory] [-g group]
+            [-h host] [-p prompt] [-R directory] [-T timeout] [-u user] file ...
+`
+
 // asRoot answers sudo and su for root, who needs no password: the command runs as the account they
-// switch to, and a shell with no command reads its script from stdin, as with no terminal.
+// switch to, and a shell with no command reads its script from stdin, as with no terminal. When the
+// account's own shell runs (su, sudo -i), nologin refuses with its message and /bin/false with none.
 func asRoot(c *call) int {
-	user, login, run, ok := rootSwitch(c.args)
+	user, login, own, run, bad, ok := rootSwitch(c.args)
+	if bad != "" {
+		c.err.WriteString(bad)
+		return 1
+	}
 	if !ok {
 		return uncov
 	}
@@ -2428,10 +2533,10 @@ func asRoot(c *call) int {
 	case u == nil:
 		fmt.Fprintf(&c.err, "sudo: unknown user %s\nsudo: error initializing audit plugin sudoers_audit\n", user)
 		return 1
-	case c.args[0] == "su" && strings.HasSuffix(u.Shell, "nologin"):
+	case own && strings.HasSuffix(u.Shell, "nologin"):
 		c.err.WriteString("This account is currently not available.\n")
 		return 1
-	case c.args[0] == "su" && strings.HasSuffix(u.Shell, "/false"):
+	case own && strings.HasSuffix(u.Shell, "/false"):
 		return 1
 	}
 	if len(run) == 0 {
@@ -2455,22 +2560,33 @@ func asRoot(c *call) int {
 }
 
 // RootShell reports whether args, a sudo or su line root types at a terminal, opens a shell with no
-// password (sudo -i or -s, sudo su, sudo bash, su - bob) and as which account. The engine runs every
-// other form, a command included.
-func RootShell(h *Host, args []string) (string, bool) {
-	user := "root"
-	for len(args) > 0 && !(len(args) == 1 && (args[0] == "bash" || args[0] == "sh")) {
+// password (sudo -i or -s, sudo su, sudo bash, su - bob) and as which account. dir is where the shell
+// starts: a login form (sudo -i, su -) moves to the account's home, and dir "" keeps the current
+// directory, as the other forms do. login says the shell is a login shell, which says "logout" when
+// it exits (sudo -i bash moves home but runs a plain bash). A nologin or /bin/false account refuses
+// only when its own shell runs (su, sudo -i); sudo -s, sudo -u www-data bash and su -s /bin/bash
+// open bash for it. The engine runs every other form, a command and an option error included.
+func RootShell(h *Host, args []string) (user, dir string, login, ok bool) {
+	user, own := "root", false
+	shells := []string{"bash", "sh", "/bin/bash", "/bin/sh", "/usr/bin/bash", "/usr/bin/sh"}
+	for len(args) > 0 && !(len(args) == 1 && slices.Contains(shells, args[0])) {
 		if user != "root" || args[0] != "sudo" && args[0] != "su" {
-			return "", false
+			return "", "", false, false
 		}
-		u, _, run, ok := rootSwitch(args)
-		if !ok {
-			return "", false
+		as, home, mine, run, bad, covered := rootSwitch(args)
+		if !covered || bad != "" {
+			return "", "", false, false
 		}
-		user, args = u, run
+		if u := h.user(as); home && u != nil && u.Home != "" {
+			dir = u.Home
+		}
+		user, args, login, own = as, run, home && len(run) == 0, mine
 	}
 	u := h.user(user)
-	return user, u != nil && !strings.HasSuffix(u.Shell, "nologin") && !strings.HasSuffix(u.Shell, "/false")
+	if u == nil || own && (strings.HasSuffix(u.Shell, "nologin") || strings.HasSuffix(u.Shell, "/false")) {
+		return "", "", false, false
+	}
+	return user, dir, login, true
 }
 
 func cmdCrontab(c *call) int {
