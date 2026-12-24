@@ -1,16 +1,22 @@
 package core
 
 import (
+	"bytes"
 	"cmp"
+	"crypto/sha256"
+	"encoding/hex"
 	"io"
 	"maps"
 	"mime"
 	"net"
 	"net/http"
+	"regexp"
 	"slices"
 	"strings"
 	"time"
+	"unicode/utf8"
 
+	"labrea/internal/shell"
 	"labrea/internal/winshell"
 )
 
@@ -23,6 +29,169 @@ var reservedHeaders = map[string]bool{"set-cookie": true, "content-length": true
 func reservedHeader(name string) bool {
 	n := strings.ToLower(name)
 	return reservedHeaders[n] || strings.HasPrefix(n, "x-accel-") || strings.HasPrefix(n, "x-sendfile") || strings.HasPrefix(n, "x-litespeed-")
+}
+
+// A NemesIIS request's body: loaders post their next stage there, which the injected code reads
+// (Request.BinaryRead) and loads (Assembly.Load).
+const (
+	nemesiisRead = 4 << 20  // body bytes read at most: room for a stage-3 assembly
+	nemesiisText = 64 << 10 // body text given to the engine and to text intel
+)
+
+// readNemesiisBody reads up to nemesiisRead bytes of a request's body, whatever its method and
+// type, never past its Content-Length, within the read deadline its listener set (BodyDeadline).
+// declared is Content-Length, -1 when unsized; cut says bytes were left (an unsized body that the
+// read did not see end counts as cut). A client that expects 100-continue gets the interim reply
+// now, as IIS sends it when the page reads the body; the floor holds it like any reply.
+func readNemesiisBody(r *http.Request) (body []byte, declared int64, cut bool) {
+	declared = r.ContentLength
+	if r.Body == nil || r.Body == http.NoBody || declared == 0 {
+		return nil, 0, false
+	}
+	if declared > 0 {
+		buf := make([]byte, min(declared, nemesiisRead)) // the listener reserved this much (BodyDeadline)
+		k, _ := io.ReadFull(r.Body, buf)
+		return buf[:k], declared, declared > int64(k)
+	}
+	body, err := io.ReadAll(io.LimitReader(r.Body, nemesiisRead+1))
+	if len(body) > nemesiisRead {
+		return body[:nemesiisRead], declared, true
+	}
+	return body, declared, err != nil
+}
+
+// nemBody is what is kept of a NemesIIS request's body once read: never its bytes.
+type nemBody struct {
+	declared int64      // Content-Length, -1 when unsized
+	read     int        // bytes read
+	cut      bool       // bytes were left unread
+	sum      string     // SHA-256 of the bytes read
+	exe      *shell.Exe // the sandbox's inspection, for a program
+	tool     string     // the tool profile the bytes match
+	text     string     // the first nemesiisText bytes, for text
+}
+
+// nemesiisBody inspects a body read: hashed here, its type read in the sandbox, as a drop is. Nil
+// when no body was declared or sent.
+func (s *Server) nemesiisBody(a *Adversary, body []byte, declared int64, cut bool) *nemBody {
+	if declared == 0 && len(body) == 0 {
+		return nil
+	}
+	sum := sha256.Sum256(body)
+	nb := &nemBody{declared: declared, read: len(body), cut: cut, sum: hex.EncodeToString(sum[:]), text: bodyText(body)}
+	if len(body) > 0 {
+		info := s.fileInfo(a, "body", body)
+		nb.exe, nb.tool = info.Exe, info.Tool
+	}
+	return nb
+}
+
+// bodyText is the start of a body that is text: valid UTF-8 (a character cut at the end aside)
+// with no NUL anywhere, at most nemesiisText bytes.
+func bodyText(body []byte) string {
+	if len(body) == 0 || bytes.IndexByte(body, 0) >= 0 {
+		return ""
+	}
+	t := body[:min(len(body), nemesiisText)]
+	for i := 0; i < utf8.UTFMax-1 && len(t) > 0 && !utf8.Valid(t); i++ {
+		t = t[:len(t)-1]
+	}
+	if !utf8.Valid(t) {
+		return ""
+	}
+	return string(t)
+}
+
+// bodyKind is the engine's name for what a body is: a .NET assembly, another program, a script,
+// or "" for data.
+func bodyKind(exe *shell.Exe) string {
+	switch {
+	case exe == nil:
+		return ""
+	case exe.Kind == "pe" && exe.DotNet:
+		return "dotnet"
+	}
+	return exe.Kind
+}
+
+// fields adds the body to a nemesiis event: body_len (declared, -1 when unsized, and read),
+// body_sha256 of the bytes read, body_truncated, body_kind for a program, and body for text,
+// cleaned and cut at 2 KiB.
+func (nb *nemBody) fields(ev map[string]any) {
+	if nb == nil {
+		return
+	}
+	ev["body_len"] = map[string]int64{"declared": nb.declared, "read": int64(nb.read)}
+	ev["body_sha256"] = nb.sum
+	ev["body_truncated"] = nb.cut
+	if nb.exe != nil {
+		ev["body_kind"] = map[string]any{"kind": nb.exe.Kind, "arch": nb.exe.Arch, "dotnet": nb.exe.DotNet}
+	}
+	if nb.text != "" {
+		ev["body"] = clean(nb.text, unmatchedLog)
+	}
+}
+
+// loads is the nemesiis event's record of the code's Assembly.Load calls: where the bytes came
+// from, their size, SHA-256 and kind, and whether the load succeeded.
+func (nb *nemBody) loads(ls []winshell.Load) []map[string]any {
+	var out []map[string]any
+	for _, l := range ls[:min(len(ls), winshell.LoadsMax)] {
+		ev := map[string]any{"source": l.Source, "size": l.Size, "ok": l.OK}
+		switch {
+		case l.Source == "body" && nb != nil:
+			ev["sha256"] = nb.sum
+			if nb.exe != nil {
+				ev["kind"], ev["dotnet"] = nb.exe.Kind, nb.exe.DotNet
+			}
+		case l.Source == "code" && sha256Hex.MatchString(l.SHA256):
+			ev["sha256"] = l.SHA256
+			if l.Exe != nil {
+				ev["kind"], ev["dotnet"] = l.Exe.Kind, l.Exe.DotNet
+			}
+		}
+		out = append(out, ev)
+	}
+	return out
+}
+
+// mb is the body's size in MiB, which the reply's cost weighs.
+func (nb *nemBody) mb() float64 {
+	if nb == nil {
+		return 0
+	}
+	return float64(nb.read) / (1 << 20)
+}
+
+// winInterp is a Windows command interpreter, or a program that runs or fetches code, at the start
+// of a command line.
+var winInterp = regexp.MustCompile(`(?i)^(cmd|powershell|pwsh|certutil|bitsadmin|mshta|rundll32|regsvr32)(\.exe)?(\s|$)`)
+
+// winCommandText reports whether a body's text, or the first layer it carries encoded, is a Windows
+// command line: only then are ATT&CK techniques read from it. Nothing runs it.
+func winCommandText(text string) bool {
+	if winInterp.MatchString(strings.TrimSpace(text)) {
+		return true
+	}
+	l := shell.DecodeLayers(text, 1)
+	return len(l) > 0 && winInterp.MatchString(strings.TrimSpace(l[0]))
+}
+
+// nemesiisBodyIntel gives a body's indicators to the feed's store: a program's hash and the
+// addresses in its strings, a text's addresses and the layers it carries encoded (payload_decoded).
+// For a text that is a Windows command line it returns the ATT&CK techniques the command shows,
+// when cmd is set (the code ran).
+func (s *Server) nemesiisBodyIntel(a *Adversary, service string, nb *nemBody, cmd bool) []string {
+	if nb == nil {
+		return nil
+	}
+	if nb.exe != nil {
+		s.payloadIOCs(a, "nemesiis body", nb.sum, nb.tool, nb.exe, nil)
+	}
+	if nb.text == "" {
+		return nil
+	}
+	return s.textIntel(a, service, "body", nb.text, cmd && winCommandText(nb.text))
 }
 
 // vbinject answers NemesIIS requests: the sandboxed engine reads the VB.NET the path carries and
@@ -38,11 +207,16 @@ func (s *Server) vbinject(m *Module, a *Adversary, r *http.Request, out outFn) *
 		req.Headers[strings.ToLower(k)] = v[0]
 	}
 	addParams(req.Query, r.URL.RawQuery)
-	if ct, _, _ := mime.ParseMediaType(r.Header.Get("Content-Type")); ct == "application/x-www-form-urlencoded" {
-		if body, err := io.ReadAll(http.MaxBytesReader(nil, r.Body, 64<<10)); err == nil { // the app's other forms' limit
-			addParams(req.Form, string(body))
-		}
+	body, declared, cut := readNemesiisBody(r)
+	if ct, _, _ := mime.ParseMediaType(r.Header.Get("Content-Type")); ct == "application/x-www-form-urlencoded" && len(body) <= 64<<10 && !cut {
+		addParams(req.Form, string(body)) // the app's other forms' limit: a longer form stays empty
 	}
+	nb := s.nemesiisBody(a, body, declared, cut)
+	if nb != nil {
+		req.Body = &winshell.InjectBody{Length: max(declared, 0), Read: nb.read, Kind: bodyKind(nb.exe), Text: nb.text}
+	}
+	// The bytes are not kept: their room comes back before the engine runs and the reply is held.
+	bodyDone(r)
 	req.Headers["host"] = r.Host // Go keeps Host out of r.Header; IIS gives it as HTTP_HOST
 	// Cookies as ASP.NET reads them: split at ';', cut at the first '=', the value as sent (Go's
 	// parser drops a value with a backslash or a quote), the first of a name.
@@ -86,9 +260,14 @@ func (s *Server) vbinject(m *Module, a *Adversary, r *http.Request, out outFn) *
 			res = again
 		}
 	}
+	service := cmp.Or(listenerOf(r), "http")
 	if !res.Injected {
-		s.Tel.Log("nemesiis", map[string]any{"adversary": a.ID, "signs": res.Signs, "injected": false, "path": truncate(r.URL.Path, 4096)})
+		ev := map[string]any{"adversary": a.ID, "signs": res.Signs, "injected": false, "path": truncate(r.URL.Path, 4096)}
+		nb.fields(ev)
+		s.Tel.Log("nemesiis", ev)
+		s.nemesiisBodyIntel(a, service, nb, false)
 		resp := out(404, "probe", s.P.notFound, "text/html")
+		resp.inMB = nb.mb()
 		return resp
 	}
 	s.ov(a).PutFiles(w.Web.Host, res.Changes)
@@ -103,10 +282,15 @@ func (s *Server) vbinject(m *Module, a *Adversary, r *http.Request, out outFn) *
 	if res.Class != "" {
 		outcome = res.Class
 	}
-	tech := s.vbIntel(a, m.plugin, m.trigger(outcome), cmp.Or(listenerOf(r), "http"), &req, &res)
-	s.Tel.Log("nemesiis", map[string]any{"adversary": a.ID, "signs": res.Signs, "injected": true, "code": truncate(res.Code, 4096),
+	tech := s.nemesiisIntel(a, m.plugin, m.trigger(outcome), service, &req, &res, nb)
+	ev := map[string]any{"adversary": a.ID, "signs": res.Signs, "injected": true, "code": truncate(res.Code, 4096),
 		"unparsed": res.Unparsed, "targets": res.Targets, "uncovered": res.Uncovered, "class": res.Class, "sleep": res.Sleep,
-		"cached": res.Cached, "error": res.Error, "attack": tech})
+		"cached": res.Cached, "error": res.Error, "attack": tech}
+	nb.fields(ev)
+	if loads := nb.loads(res.Loads); len(loads) > 0 {
+		ev["loads"] = loads
+	}
+	s.Tel.Log("nemesiis", ev)
 	for _, e := range res.Events {
 		s.Tel.Log("edr", map[string]any{"adversary": a.ID, "host": w.Web.Host, "kind": e.Kind, "image": e.Image, "parent": e.Parent,
 			"cmdline": truncate(e.Cmdline, 4096), "threat": e.Threat, "path": e.Path})
@@ -114,9 +298,11 @@ func (s *Server) vbinject(m *Module, a *Adversary, r *http.Request, out outFn) *
 	if res.Error != "" { // a compile error or an exception the page did not catch
 		resp := out(500, outcome, rs.errorPage, "text/html; charset=utf-8")
 		resp.sleep = time.Duration(min(res.Sleep, 300) * float64(time.Second))
+		resp.inMB = nb.mb()
 		return resp
 	}
 	resp := out(200, outcome, []byte(res.Body), "text/html; charset=utf-8")
+	resp.inMB = nb.mb()
 	for _, hv := range res.Headers {
 		if reservedHeader(hv[0]) || len(resp.Header) > 32 {
 			continue
@@ -168,6 +354,13 @@ func (s *Server) iisVars(r *http.Request, root string) map[string]string {
 // the code started gives its ATT&CK techniques too, recorded under trigger, as does a download the
 // code itself calls (T1105). It returns those.
 func (s *Server) vbIntel(a *Adversary, pl *Plugin, trigger, service string, req *winshell.InjectRequest, res *winshell.InjectResponse) []string {
+	return s.nemesiisIntel(a, pl, trigger, service, req, res, nil)
+}
+
+// nemesiisIntel is vbIntel with the request body: it gives its indicators (nemesiisBodyIntel), and
+// the bytes an Assembly.Load call took give T1620 and, for decoded bytes that are a program, a file
+// IOC and the addresses in its strings.
+func (s *Server) nemesiisIntel(a *Adversary, pl *Plugin, trigger, service string, req *winshell.InjectRequest, res *winshell.InjectResponse, nb *nemBody) []string {
 	s.textIntel(a, service, "code", res.Code, false)
 	for api, vals := range map[string]map[string]string{"query": req.Query, "form": req.Form} {
 		if len(vals) > 0 { // one text per source: a form of many small values costs one scan
@@ -181,6 +374,15 @@ func (s *Server) vbIntel(a *Adversary, pl *Plugin, trigger, service string, req 
 	for _, e := range res.Events {
 		if line, ok := strings.CutPrefix(e.Cmdline, "cmd.exe /c "); ok && e.Kind == "process" && strings.HasSuffix(e.Parent, `\w3wp.exe`) {
 			ids = mergeIDs(ids, s.textIntel(a, service, "process", line, true))
+		}
+	}
+	ids = mergeIDs(ids, s.nemesiisBodyIntel(a, service, nb, true))
+	if len(res.Loads) > 0 {
+		ids = mergeIDs(ids, []string{"T1620"})
+	}
+	for _, l := range res.Loads[:min(len(res.Loads), winshell.LoadsMax)] {
+		if l.Source == "code" && l.Exe != nil && sha256Hex.MatchString(l.SHA256) {
+			s.payloadIOCs(a, "nemesiis load", l.SHA256, "", l.Exe, nil)
 		}
 	}
 	s.recordAttack(a, pl, trigger, service, ids)
