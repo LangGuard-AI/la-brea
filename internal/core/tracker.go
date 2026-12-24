@@ -206,7 +206,7 @@ func (t *Tracker) Resolve(tokens []string, fpIP string) (a *Adversary, isNew boo
 	if a == nil {
 		a = t.atIPCap(ip)
 	}
-	if a == nil && !op && t.nlive >= advCap && spoofable(fpIP) { // past the cap a source that can be forged shares one adversary per /24
+	if a == nil && !op && t.shareNear() && spoofable(fpIP) { // near the cap a source that can be forged shares one adversary per /24
 		fpIP = fpIP[:strings.IndexByte(fpIP, '|')+1] + clientNet(ip)
 		if x, ok := t.keys["f:"+fpIP]; ok {
 			a = root(x)
@@ -267,6 +267,7 @@ func (t *Tracker) atIPCap(ip string) *Adversary {
 func (t *Tracker) bind(a *Adversary, k string) {
 	t.keys[k] = a
 	a.keys = append(a.keys, k)
+	t.trimKeysLocked(a)
 	t.gen++
 }
 
@@ -281,8 +282,8 @@ func (t *Tracker) BindToken(a *Adversary, tok string) {
 func (t *Tracker) BindAuth(a *Adversary, tok, user string) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
+	t.auth[tok] = user // first: the key cap (trimKeysLocked) keeps logons before plain tokens
 	t.bind(root(a), "k:"+tok)
-	t.auth[tok] = user
 }
 
 func (t *Tracker) AuthUser(tok string) (string, bool) {
@@ -791,6 +792,7 @@ func (t *Tracker) merge(a, b *Adversary) {
 	}
 	a.keys = append(a.keys, b.keys...)
 	b.keys = nil
+	t.trimKeysLocked(a)
 	b.merged = a
 	if x, y := clusterRoot(a.cl), clusterRoot(b.cl); x != nil && y != nil && x != y && !a.operator {
 		t.joinClusters(x, y, "cred", a)

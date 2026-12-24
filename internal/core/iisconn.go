@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"crypto/tls"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -83,36 +84,55 @@ func (l *chanListener) Close() error {
 }
 
 // iisConn rewrites %uXXXX in each request line of an HTTP/1.x stream. It follows the framing:
-// request line, headers, then a Content-Length body; a chunked body ends the rewriting for the
-// connection (the rest passes through as is). On the way out it puts each response's headers in
-// the order IIS writes them (Go's server sorts them), and turns net/http's own error replies into
-// HTTP.sys's. With a server (s), a request whose first byte cannot start a method ends the
-// connection at once, as HTTP.sys refuses it.
+// request line, headers, then a Content-Length or chunked body. Framing it cannot follow (a bad
+// Content-Length or chunk size) ends the rewriting for the connection: the rest passes through as
+// is, and net/http refuses it. On the way out it puts each response's headers in the order IIS
+// writes them (Go's server sorts them), follows Content-Length and chunked bodies, and turns
+// net/http's own error replies into HTTP.sys's. With a server (s), a request whose first byte
+// cannot start a method ends the connection at once, and headers past HTTP.sys's size limits get
+// its Request Too Long page, as HTTP.sys refuses them.
 type iisConn struct {
 	net.Conn
 	s       *Server
 	in      []byte // read but not yet framed
 	out     []byte // ready for the caller
-	state   int    // 0 request line, 1 headers, 2 body, 3 pass through
-	length  int64  // body bytes left, or the Content-Length being read
+	state   int    // 0 request line, 1 headers, 2 body, 3 pass through, 4 chunk size line, 5 chunk data and its CRLF, 6 trailer
+	length  int64  // body or chunk bytes left, or the Content-Length being read
 	chunked bool
-	dead    bool // a binary first byte ended the connection
+	headN   int  // bytes of the current request's header lines
+	dead    bool // the connection was refused: reads end
 
 	wmu       sync.Mutex
 	methods   []string // request methods read and not yet answered, for HEAD's empty body
 	head      []byte   // a response's status line and headers, until the blank line
-	wstate    int      // 0 headers, 1 body, 2 pass through, 3 drop (an HTTP.sys error went out)
-	wlen      int64    // body bytes left
+	wstate    int      // 0 headers, 1 body, 2 pass through, 3 drop (an HTTP.sys error went out), 4 chunk size line, 5 chunk data and its CRLF, 6 trailer
+	wlen      int64    // body or chunk bytes left
+	wline     []byte   // a chunk size or trailer line written so far
 	line      []byte   // the last request line read, decoded, at most 256 bytes: for the bad_request event
 	simple    bool     // that line has fewer than three fields (HTTP/0.9, garbage)
 	badHeader bool     // a header line of that request has a name that is not a token
 }
 
-const maxIISLine = 64 << 10
+const (
+	maxIISLine      = 64 << 10
+	maxIISChunkLine = 4096 // a chunk size line, extensions included; longer: no framing to follow
+	// iisHeadMax is HTTP.sys's MaxFieldLength and MaxRequestBytes defaults: a longer header line, or
+	// header lines longer than this in all, get its Request Too Long page. The request line is left
+	// to the site's URL limit (its 414). net/http's MaxHeaderBytes stays the outer bound.
+	// shortcut: the defaults are from documentation, not measured; record an IIS 10 host.
+	iisHeadMax = 16 << 10
+)
+
+// errIISRefused ends net/http's read of a request the rewriter refused and answered itself: a read
+// error of this kind makes net/http close the connection with no reply of its own.
+var errIISRefused = &net.OpError{Op: "read", Net: "tcp", Err: errors.New("request refused as HTTP.sys refuses it")}
 
 func (c *iisConn) Read(p []byte) (int, error) {
 	for len(c.out) == 0 {
 		if c.dead {
+			if c.state == 1 { // refused inside a request's headers: an EOF there would make net/http answer 400 itself
+				return 0, errIISRefused
+			}
 			return 0, io.EOF
 		}
 		if c.state == 3 && len(c.in) == 0 {
@@ -183,14 +203,16 @@ func shortLine(b []byte) bool {
 // frame moves what it can from in to out; false means it needs more input.
 func (c *iisConn) frame() bool {
 	switch c.state {
-	case 2:
+	case 2, 5:
 		if len(c.in) == 0 {
 			return false
 		}
 		n := min(int64(len(c.in)), c.length)
 		c.out, c.in, c.length = append(c.out, c.in[:n]...), c.in[n:], c.length-n
-		if c.length == 0 {
+		if c.length == 0 && c.state == 2 {
 			c.state = 0
+		} else if c.length == 0 {
+			c.state = 4 // the next chunk's size follows
 		}
 		return true
 	case 3:
@@ -199,22 +221,44 @@ func (c *iisConn) frame() bool {
 	}
 	i := bytes.IndexByte(c.in, '\n')
 	if i < 0 {
-		if len(c.in) > maxIISLine { // no framing to follow: let the server reject it
+		switch {
+		case c.state == 1 && c.s != nil && c.headN+len(c.in) > iisHeadMax:
+			c.tooLarge()
+		case c.state == 4 && len(c.in) > maxIISChunkLine, len(c.in) > maxIISLine: // no framing to follow: let the server reject it
 			c.state = 3
-			return true
+		default:
+			return false
 		}
-		return false
+		return true
 	}
 	line := c.in[:i+1]
 	c.in = c.in[i+1:]
-	if c.state == 0 {
+	switch c.state {
+	case 4:
+		c.out = append(c.out, line...)
+		switch n, ok := chunkSize(line); {
+		case !ok:
+			c.state = 3 // the server answers the bad chunk
+		case n == 0:
+			c.state = 6
+		default:
+			c.state, c.length = 5, n+2
+		}
+		return true
+	case 6:
+		c.out = append(c.out, line...)
+		if len(bytes.TrimSpace(line)) == 0 {
+			c.state = 0
+		}
+		return true
+	case 0:
 		if len(bytes.TrimSpace(line)) == 0 { // stray CRLF between requests
 			c.out = append(c.out, line...)
 			return true
 		}
 		dec := decodePercentU(line)
 		c.out = append(c.out, dec...)
-		c.state, c.length, c.chunked = 1, 0, false
+		c.state, c.length, c.chunked, c.headN = 1, 0, false, 0
 		m, _, _ := bytes.Cut(line, []byte(" "))
 		dec = bytes.TrimRight(dec, "\r\n")
 		c.wmu.Lock()
@@ -222,6 +266,10 @@ func (c *iisConn) frame() bool {
 		c.line = append(c.line[:0], dec[:min(len(dec), 256)]...)
 		c.simple, c.badHeader = shortLine(dec), false
 		c.wmu.Unlock()
+		return true
+	}
+	if c.headN += len(line); c.s != nil && c.headN > iisHeadMax {
+		c.tooLarge()
 		return true
 	}
 	c.out = append(c.out, line...)
@@ -235,7 +283,7 @@ func (c *iisConn) frame() bool {
 	case len(bytes.TrimSpace(line)) == 0:
 		switch {
 		case c.chunked:
-			c.state = 3
+			c.state = 4
 		case c.length > 0:
 			c.state = 2
 		default:
@@ -253,6 +301,49 @@ func (c *iisConn) frame() bool {
 	return true
 }
 
+// tooLarge refuses a request whose headers passed iisHeadMax as HTTP.sys does: its Request Too Long
+// page, then the connection ends. net/http is reading this request's headers, so no response of its
+// own is on its way out.
+func (c *iisConn) tooLarge() {
+	c.dead, c.in, c.out = true, nil, nil
+	if hc := helloOf(c.Conn); hc != nil {
+		hc.active.Store(true) // a bad_request, not also a tls_only
+	}
+	c.wmu.Lock()
+	page, why := httpSys("too_large", c.line, c.simple, c.badHeader, time.Now())
+	c.s.badRequest("web", c.RemoteAddr().String(), 0, why, "httpsys", string(c.line))
+	c.wstate = 3
+	_, err := c.Conn.Write(page)
+	c.wmu.Unlock()
+	if err == nil {
+		// net/http closes next: what the client still sends is read for a moment, so the close is not a
+		// reset that can take the page with it (net/http waits the same way after its own 431). A
+		// tunnel's connection has no read deadline: the close ends that read.
+		const wait = 500 * time.Millisecond
+		c.Conn.SetReadDeadline(time.Now().Add(wait))
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			io.Copy(io.Discard, io.LimitReader(c.Conn, 1<<20))
+		}()
+		select {
+		case <-done:
+		case <-time.After(wait):
+		}
+	}
+}
+
+// chunkSize is the size a chunk size line gives (hex digits before any extension), as net/http
+// reads it; false when it gives none.
+func chunkSize(line []byte) (int64, bool) {
+	l, _, _ := bytes.Cut(bytes.TrimRight(line, " \t\r\n"), []byte(";"))
+	if len(l) == 0 || len(l) > 15 || l[0] == '+' || l[0] == '-' {
+		return 0, false
+	}
+	n, err := strconv.ParseInt(string(l), 16, 64)
+	return n, err == nil
+}
+
 func (c *iisConn) Write(p []byte) (int, error) {
 	c.wmu.Lock()
 	defer c.wmu.Unlock()
@@ -264,14 +355,47 @@ func (c *iisConn) Write(p []byte) (int, error) {
 		case 2:
 			_, err := c.Conn.Write(p)
 			return n, err
-		case 1:
+		case 1, 5:
 			k := min(int64(len(p)), c.wlen)
 			if _, err := c.Conn.Write(p[:k]); err != nil {
 				return n, err
 			}
 			p, c.wlen = p[k:], c.wlen-k
-			if c.wlen == 0 {
+			if c.wlen == 0 && c.wstate == 1 {
 				c.wstate = 0
+			} else if c.wlen == 0 {
+				c.wstate = 4 // the next chunk's size follows
+			}
+		case 4, 6: // a chunk size line, or the trailer after the last chunk: written as they come
+			k := len(p)
+			if i := bytes.IndexByte(p, '\n'); i >= 0 {
+				k = i + 1
+			}
+			if _, err := c.Conn.Write(p[:k]); err != nil {
+				return n, err
+			}
+			c.wline, p = append(c.wline, p[:k]...), p[k:]
+			if c.wline[len(c.wline)-1] != '\n' {
+				if len(c.wline) > maxIISChunkLine {
+					c.wstate, c.wline = 2, nil // no framing to follow: the rest as is
+				}
+				continue
+			}
+			line := c.wline
+			c.wline = c.wline[:0]
+			if c.wstate == 6 {
+				if len(bytes.TrimSpace(line)) == 0 {
+					c.wstate = 0
+				}
+				continue
+			}
+			switch size, ok := chunkSize(line); {
+			case !ok:
+				c.wstate = 2
+			case size == 0:
+				c.wstate = 6
+			default:
+				c.wstate, c.wlen = 5, size+2
 			}
 		default:
 			c.head, p = append(c.head, p...), nil
@@ -308,11 +432,15 @@ func (c *iisConn) Write(p []byte) (int, error) {
 				method, c.methods = c.methods[0], c.methods[1:]
 			}
 			out, length := iisOrder(head, method)
-			c.wstate, c.wlen = 2, 0
-			if length > 0 {
+			switch c.wlen = 0; {
+			case length > 0:
 				c.wstate, c.wlen = 1, length
-			} else if length == 0 {
+			case length == 0:
 				c.wstate = 0
+			case length == iisChunked:
+				c.wstate, c.wline = 4, c.wline[:0]
+			default:
+				c.wstate = 2 // 101, or a body to the connection's end
 			}
 			if _, err := c.Conn.Write(out); err != nil {
 				return n, err
@@ -330,14 +458,24 @@ var iisRank = map[string]int{"cache-control": 0, "content-type": 1, "last-modifi
 	"vary": 6, "server": 10, "x-aspnetmvc-version": 11, "x-aspnet-version": 12, "set-cookie": 13, "www-authenticate": 14,
 	"persistent-auth": 15, "x-powered-by": 20, "date": 30, "content-length": 31, "connection": 32}
 
-// iisOrder puts the headers of one response in IIS's order, and says how long its body is: -1 for
-// to the end of the connection (chunked, 101, or no length).
+// iisChunked is iisOrder's length for a chunked body.
+const iisChunked = -2
+
+// iisOrder puts the headers of one response in IIS's order, and says how long its body is:
+// iisChunked for a chunked body, -1 for to the end of the connection (101, or no length).
 func iisOrder(head []byte, method string) ([]byte, int64) {
-	if bytes.Contains(bytes.ToLower(head), []byte("\r\ntransfer-encoding:")) {
-		return head, -1 // chunked: as written, and the rest of the connection with it
-	}
 	lines := bytes.Split(bytes.TrimSuffix(head, []byte("\r\n\r\n")), []byte("\r\n"))
 	status, hs := lines[0], lines[1:]
+	if bytes.Contains(bytes.ToLower(head), []byte("\r\ntransfer-encoding:")) {
+		code := 0
+		if f := bytes.Fields(status); len(f) > 1 {
+			code, _ = strconv.Atoi(string(f[1]))
+		}
+		if method == "HEAD" || code == 204 || code == 304 || code >= 100 && code < 200 {
+			return head, 0
+		}
+		return head, iisChunked // as written; the chunks are followed to the body's end
+	}
 	rank := func(l []byte) int {
 		k, _, _ := bytes.Cut(l, []byte(":"))
 		if r, ok := iisRank[strings.ToLower(string(k))]; ok {

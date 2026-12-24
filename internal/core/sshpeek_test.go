@@ -125,12 +125,46 @@ func TestSSHPeekCap(t *testing.T) {
 	}
 	in = []byte("SSH-2.0-x\r\n")
 	for len(in) < 3*sshPeekMax {
-		in = append(in, sshPacket(append([]byte{2}, make([]byte, 100)...))...) // IGNORE
+		in = append(in, sshPacket(append([]byte{30}, make([]byte, 100)...))...)
 	}
 	in = append(in, sshPacket(clientKexInit("curve25519-sha256", "aes128-ctr", "hmac-sha2-256"))...)
 	p, _, _ = peekAll(in, 1000)
 	if st := p.State(); p.buf != nil || st.KexInit || !p.done.Load() {
 		t.Fatalf("past the cap: %+v", st)
+	}
+	// IGNORE packets are passed over, not kept, up to sshSkipMax
+	in = []byte("SSH-2.0-x\r\n")
+	for len(in) < sshSkipMax+64<<10 {
+		in = append(in, sshPacket(append([]byte{2}, make([]byte, 32<<10)...))...)
+	}
+	in = append(in, sshPacket(clientKexInit("curve25519-sha256", "aes128-ctr", "hmac-sha2-256"))...)
+	p, _, _ = peekAll(in, 4096)
+	if st := p.State(); p.buf != nil || st.KexInit || !p.done.Load() {
+		t.Fatalf("past the IGNORE cap: %+v", st)
+	}
+}
+
+// TestSSHPeekSkipsIgnore: x/crypto passes over IGNORE and DEBUG packets before KEXINIT, so a client
+// that sends more of them than sshPeekMax still gets its HASSH logged.
+func TestSSHPeekSkipsIgnore(t *testing.T) {
+	kex := sshPacket(clientKexInit("curve25519-sha256", "aes128-ctr", "hmac-sha2-256"))
+	want := md5hex("curve25519-sha256;aes128-ctr;hmac-sha2-256;none")
+	for _, c := range []struct {
+		name string
+		pre  []byte
+	}{
+		{"one 9000-byte IGNORE", sshPacket(append([]byte{2}, make([]byte, 9000)...))},
+		{"many small IGNORE and DEBUG", bytes.Repeat(append(sshPacket(append([]byte{2}, make([]byte, 100)...)), sshPacket(append([]byte{4, 0}, make([]byte, 60)...))...), 200)},
+		{"one 200 KiB DEBUG", sshPacket(append([]byte{4, 1}, make([]byte, 200<<10)...))},
+	} {
+		in := append(append([]byte("SSH-2.0-x\r\n"), c.pre...), kex...)
+		in = append(in, sshPacket([]byte{21})...)
+		for _, max := range []int{1, 7, 4096} {
+			p, _, _ := peekAll(in, max)
+			if st := p.State(); !st.KexInit || st.HASSH != want || !st.NewKeys {
+				t.Fatalf("%s, %d bytes a read: %+v", c.name, max, st)
+			}
+		}
 	}
 }
 

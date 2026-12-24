@@ -271,8 +271,14 @@ func (t *Tracker) clusterID(id string) string {
 	return t.ann.clusterOf(id)
 }
 
+// annOpsMax caps ann.ops. Past the live operator adversaries it keeps the IDs of swept and
+// forgotten ones: a connection still open on one logs under its ID, and its events must keep
+// operator: true. IDs are random, so a kept ID never matches an attacker's.
+const annOpsMax = 4096
+
 // rebuildAnnLocked makes ann.join and ann.ops again from the live adversaries, flattened: each
-// adversary, and each member its cluster lists, points straight at its cluster. Caller holds t.mu.
+// adversary, and each member its cluster lists, points straight at its cluster. ann.ops also keeps
+// the operator IDs it had, up to annOpsMax. Caller holds t.mu.
 func (t *Tracker) rebuildAnnLocked() {
 	join, ops := map[string]string{}, map[string]bool{}
 	seen, seenCl := map[*Adversary]bool{}, map[*advCluster]bool{}
@@ -302,6 +308,12 @@ func (t *Tracker) rebuildAnnLocked() {
 		}
 	}
 	t.ann.mu.Lock()
+	for id := range t.ann.ops {
+		if len(ops) >= annOpsMax {
+			break
+		}
+		ops[id] = true
+	}
 	t.ann.join, t.ann.ops = join, ops
 	t.ann.mu.Unlock()
 }

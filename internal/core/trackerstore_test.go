@@ -195,8 +195,8 @@ func TestTrackerStoreSizeCap(t *testing.T) {
 	tr, _, clk := trackTracker(t)
 	path := trackPath(t)
 	var ids []string
-	for i := range 100 {
-		a, _ := tr.Resolve(nil, fmt.Sprintf("ua:bot/%d|198.51.100.%d", i, i+1))
+	for i := range 100 { // lines of one length: a line that does not fit leaves no room for an older one
+		a, _ := tr.Resolve(nil, fmt.Sprintf("ua:bot/%03d|198.51.100.%d", i, i+100))
 		ids = append(ids, a.ID)
 		clk.add(time.Second)
 	}

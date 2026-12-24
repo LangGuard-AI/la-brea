@@ -127,16 +127,19 @@ func (t *Tracker) canaryUsed(owner, a *Adversary, k, secret string) {
 
 // canaryOrphan accepts a sealed canary's secret that no live session holds: the session that read
 // it is gone (a restart, the idle sweep). The secret becomes a's, so a later use links to a, and
-// lure_used logs once with orphan: true. Caller holds t.mu.
+// lure_used logs once with orphan: true. The operator's use takes nothing: the secret stays orphan,
+// so an attacker's later use still logs and flags. Caller holds t.mu.
 func (t *Tracker) canaryOrphan(a *Adversary, k, secret string) bool {
 	c, ok := t.canaries[k]
 	if !ok || c.key == nil || !canaryValid(c.key, c.name, secret) {
 		return false
 	}
-	if _, had := a.issued[k]; !had {
-		a.issued[k] = secret // later views of the account agree with the password that logged on
+	if !a.operator {
+		if _, had := a.issued[k]; !had {
+			a.issued[k] = secret // later views of the account agree with the password that logged on
+		}
+		t.setCred(k, secret, a)
 	}
-	t.setCred(k, secret, a)
 	if a.useCanary(k + "\x00" + secret) {
 		t.gen++
 		realm, user, _ := strings.Cut(k, "\x00")

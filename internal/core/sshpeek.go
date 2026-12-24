@@ -22,9 +22,11 @@ import (
 // NEWKEYS, which hold the client's KEXINIT and so its HASSH.
 
 const (
-	sshPeekMax  = 8 << 10 // client bytes kept after the identification line until NEWKEYS (OpenSSH 9.x sends under 4 KiB)
-	sshAlgsMax  = 2048    // bytes of hassh_algorithms logged; the hash covers the whole string
-	sshIdentMax = 255     // x/crypto's limit for the identification line, CR LF included
+	sshPeekMax   = 8 << 10   // client bytes kept after the identification line until NEWKEYS (OpenSSH 9.x sends under 4 KiB)
+	sshSkipMax   = 1 << 20   // IGNORE and DEBUG bytes passed over before NEWKEYS; they are not kept
+	sshPacketMax = 256 << 10 // x/crypto's longest packet
+	sshAlgsMax   = 2048      // bytes of hassh_algorithms logged; the hash covers the whole string
+	sshIdentMax  = 255       // x/crypto's limit for the identification line, CR LF included
 )
 
 // sshGrace is OpenSSH's LoginGraceTime: a client not logged on after this much waiting is cut. The
@@ -48,13 +50,15 @@ type sshPeek struct {
 	in   atomic.Int64 // bytes read in all
 	done atomic.Bool  // nothing more to record: reads pass through
 
-	mu     sync.Mutex
-	ident  []byte // the identification line so far, without CR LF
-	cr     bool   // the last byte of the line was CR
-	identN int    // bytes of the identification line read, CR LF included
-	buf    []byte // client bytes after the line; nil once recording stops
-	off    int    // parse position in buf
-	st     sshPeekState
+	mu      sync.Mutex
+	ident   []byte // the identification line so far, without CR LF
+	cr      bool   // the last byte of the line was CR
+	identN  int    // bytes of the identification line read, CR LF included
+	buf     []byte // client bytes after the line, IGNORE and DEBUG packets left out; nil once recording stops
+	off     int    // parse position in buf
+	skip    int    // bytes of an IGNORE or DEBUG packet still to pass over
+	skipped int    // IGNORE and DEBUG bytes in all
+	st      sshPeekState
 }
 
 // sshPeekState is what the client sent before it logged on.
@@ -166,30 +170,47 @@ func sshVersion(line []byte) (major, minor int, ok bool) {
 	return major, minor, true
 }
 
-// record adds data to the packets after the identification line and reads each whole one.
+// record adds data to the packets after the identification line and reads each whole one. The
+// bytes of IGNORE and DEBUG packets are not kept (skip).
 func (p *sshPeek) record(data []byte) {
-	full := false
-	if room := sshPeekMax - len(p.buf); len(data) >= room {
-		data, full = data[:room], true
-	}
-	p.buf = append(p.buf, data...)
-	p.parse()
-	if full && !p.done.Load() {
-		p.stop()
+	for len(data) > 0 && !p.done.Load() {
+		if p.skip > 0 {
+			n := min(len(data), p.skip)
+			data, p.skip = data[n:], p.skip-n
+			continue
+		}
+		n := min(len(data), sshPeekMax-len(p.buf))
+		p.buf = append(p.buf, data[:n]...)
+		data = data[n:]
+		p.parse()
+		if len(p.buf) >= sshPeekMax && !p.done.Load() {
+			p.stop()
+		}
 	}
 }
 
-// parse reads the whole packets in buf: before NEWKEYS they are in clear, with no MAC.
+// parse reads the whole packets in buf: before NEWKEYS they are in clear, with no MAC. x/crypto
+// skips IGNORE and DEBUG packets of any number before the key exchange, so parse drops them from buf
+// as soon as their type shows, up to sshSkipMax bytes in all.
 func (p *sshPeek) parse() {
 	for !p.done.Load() {
 		rest := p.buf[p.off:]
-		if len(rest) < 5 {
+		if len(rest) < 6 { // length, padding length and message type
 			return
 		}
 		l := binary.BigEndian.Uint32(rest)
 		pad := uint32(rest[4])
+		if (rest[5] == 2 || rest[5] == 4) && l >= 5 && l <= sshPacketMax && pad+1 < l {
+			n := min(len(rest), int(4+l))
+			p.skip, p.skipped = int(4+l)-n, p.skipped+int(4+l)
+			p.buf = append(p.buf[:p.off], rest[n:]...)
+			if p.skipped > sshSkipMax {
+				p.stop()
+			}
+			continue
+		}
 		if l < 5 || l > sshPeekMax || pad+1 >= l {
-			p.stop() // not a packet x/crypto takes: it fails on it
+			p.stop() // not a packet x/crypto takes (it fails on it), or longer than the peek keeps
 			return
 		}
 		if uint32(len(rest)) < 4+l {
@@ -213,7 +234,7 @@ func (p *sshPeek) parse() {
 }
 
 func (p *sshPeek) stop() {
-	p.buf, p.off = nil, 0
+	p.buf, p.off, p.skip = nil, 0, 0
 	p.done.Store(true)
 }
 

@@ -193,9 +193,10 @@ not logged again. A client's changes to the world (files, shell state, pods) are
 revert, as on a host restored from a snapshot. Adversaries idle for more
 than 6 hours are not loaded. At start La Brea removes the `.tracker-*.tmp` files that a crash in a
 save left. A file La Brea cannot read is renamed `tracker.jsonl.bad-<time>` and La Brea starts
-empty. The tracker holds at most 20000 adversaries. At that cap it forgets the oldest idle ones, and
-new DNS and Kerberos sources (whose UDP source address can be forged) share one adversary for each
-/24.
+empty. The tracker holds at most 20000 adversaries. At that cap it forgets the oldest idle ones,
+those past recon last. Near the cap, new DNS and Kerberos sources (whose UDP source address can be
+forged) share one adversary for each /24. If the file reaches its 32 MiB limit, the adversaries past
+recon are kept first.
 
 Related adversaries share a cluster (`cluster_id`). A cluster joins adversaries that used the same
 address within 24 hours (not over DNS or Kerberos), the same exploit payload from one AS (or /16)
@@ -277,8 +278,11 @@ Add `lure_used` to `-webhook-events` to be alerted.
   check value under the deployment seed (`-seed-file`). So a use after a restart or the idle
   sweep still logs on and logs `lure_used`, with `orphan: true`. A new seed makes old passwords
   fail as wrong passwords. The plug-in also adds the AD account `svc-vcbackup` (rid 1152, in
-  Domain Users and `svc-backup`), as which the backup script's scheduled task runs. Its password
-  is an ordinary issued secret, not a canary.
+  Domain Users and `svc-backup`), as which the backup script's scheduled task runs. The task file
+  `C:\Windows\System32\Tasks\VCSA nightly backup` on BWP-FS01 names the account and the script. Its
+  password is an ordinary issued secret, not a canary. An operator's test of an orphan canary
+  secret logs `lure_used` with `operator: true` and leaves the secret orphan, so a later attacker use
+  still logs and flags it.
 - Vite: an OpenAI key in the project's `.env` and an Anthropic key in `~/.bash_aliases` (and the
   dev server's environment) on bwp-fe-dev01. The keys have the providers' formats, exist nowhere
   and La Brea never calls a provider, so nothing logs their use.
@@ -555,7 +559,8 @@ fuzz targets (`go test -fuzz`).
   client's network, not the resolver's. On UDP, `dns_query` is logged only for replies sent in full.
   `dns_limit` sums, at most once a minute, the UDP queries that got TC=1 or no reply, and why:
   `replies` and `bytes` sent in full, `slipped`, `dropped`, `by_source`, `by_rate`, `by_bytes`,
-  `by_slots`, `by_queue`, `sources`, and `top` (at most 5 addresses, with their counts). Its `top`
+  `by_slots`, `by_queue`, `by_parse` (datagrams that are not a query), `sources`, and `top` (at
+  most 5 addresses, with their counts). Its `top`
   addresses can be spoofed: they are reflection targets, not attackers. It has no `adversary`.
 - **Listener events.** A `listener` event has `service` and `ip`. On the AD protocols, the
   protocol step it records is in `phase`:
@@ -997,8 +1002,11 @@ and installs La Brea; runbook in [deploy/ec2.md](deploy/ec2.md). In short:
   same seed file (`/var/lib/labrea/ssh_host_seed`), and OpenSSH 8.9's algorithm lists. Clients that
   know only RSA or ECDSA host keys can now finish the key exchange; clients that offer only SHA-1 key
   exchange now fail, as on Ubuntu 22.04. A connection that does not log on ends after 120 s of
-  waiting. The first start makes the RSA key (about 1 s of CPU). `/etc/labrea/labrea.conf` does not
-  change.
+  waiting. The RSA keys are not stored: each start derives the listener's RSA key from the seed
+  again (about 0.5 s of CPU), and an `ssh -J` or `-L` hop derives each inner host's key at its first
+  use. La Brea keeps 1024 of them and makes at most 16 new ones for one adversary in 10 minutes and
+  one a second for all (bursts of 16); past that the hop times out. `/etc/labrea/labrea.conf` does
+  not change.
 - **Install variables.** `LABREA_PUBLIC_IP` and `LABREA_ADMIN_IP` name the two interfaces' addresses.
   `LABREA_SSH=1` serves SSH on the tarpit address and moves the host's sshd to the management address.
   `LABREA_DNS_ADDR` is the public address DNS gives the DC: set it to the Elastic IP, or the DNS
@@ -1043,7 +1051,8 @@ The company needs real DNS to be believed. La Brea serves the AD zone; you publi
 
 UDP replies have two limits: 20 queries a second from one source, and 50 replies and 16 KiB a
 second from all sources together. Past them a query gets a TC=1 reply (at most 25 a second) or no
-reply. A real resolver then asks over TCP, which has no global limit. This makes the listener
+reply. After a TC=1 reply a real resolver asks over TCP, which has no global limit; after no reply
+it only retries. A datagram that is not a query spends none of the limits. This makes the listener
 useless for reflection.
 
 On an installed host, run step 2 as [deploy/aws.md](deploy/aws.md) shows, so it uses the installed
@@ -1583,7 +1592,9 @@ Decisions taken while building:
   its connection, so the JA4 store holds at most 2048 entries and never leaks. A listener whose real
   product is not Go does not offer X25519MLKEM768 (on RDP, not P-521 either), and a plug-in's http
   service closes where net/http would answer in Go's words. The Kubernetes listeners keep Go's
-  replies: the real ones are Go.
+  replies: the real ones are Go. Through an `ssh -L` tunnel the same services offer the same key
+  exchanges and replies (the IIS sites give HTTP.sys's pages), but keep no JA4 and log no
+  `tls_failed` or `tls_only`.
 - A failed handshake, a certificate grab and a refused request make no adversary: scanners would
   inflate the counts.
 - Attackers are not users: all passwords are logged in plaintext, outside the feed. This includes

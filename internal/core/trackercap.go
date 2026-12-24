@@ -12,8 +12,9 @@ import (
 
 // advCap bounds the live adversaries the tracker holds. Each new DNS or Kerberos source makes an
 // adversary, and a UDP source can be forged: without a cap a spoofed flood fills memory before the
-// idle sweep. At the cap the oldest idle adversaries are forgotten to make room, and a new DNS or
-// Kerberos source joins one shared adversary for its /24. A variable for the tests.
+// idle sweep. At the cap the oldest idle adversaries are forgotten to make room, and near it
+// (shareNear) a new DNS or Kerberos source joins one shared adversary for its /24. A variable for
+// the tests.
 var advCap = 20000
 
 // spoofable reports whether a fingerprint key is the DNS or Kerberos listener's, whose UDP source
@@ -40,9 +41,17 @@ func (t *Tracker) newAdversaryLocked(id, first, ip string, created time.Time, op
 	return a
 }
 
+// evictBatch is how many adversaries one eviction forgets: a hundredth of advCap.
+func evictBatch() int { return max(advCap/100, 1) }
+
+// shareNear says the tracker is close enough to advCap that a new DNS or Kerberos source shares its
+// /24's adversary: from one eviction batch under the cap, so an eviction does not open room that
+// forged sources fill again one adversary each. Caller holds t.mu.
+func (t *Tracker) shareNear() bool { return t.nlive >= advCap-evictBatch() }
+
 // evictLocked forgets the oldest idle adversaries to make room under advCap, a hundredth of it at a
-// time: first those with nothing held open, among them first those only DNS or Kerberos made that
-// got nowhere, then the longest idle. Caller holds t.mu.
+// time: first those with nothing held open; among them first those only DNS or Kerberos made, then
+// the others still at recon, then those past it; in each, the longest idle first. Caller holds t.mu.
 func (t *Tracker) evictLocked() {
 	var all []*Adversary
 	seen := map[*Adversary]bool{}
@@ -52,7 +61,7 @@ func (t *Tracker) evictLocked() {
 			all = append(all, a)
 		}
 	}
-	n := len(all) - advCap + max(advCap/100, 1)
+	n := len(all) - advCap + evictBatch()
 	if n <= 0 {
 		t.nlive = len(all)
 		return
@@ -60,9 +69,12 @@ func (t *Tracker) evictLocked() {
 	rank := func(a *Adversary) int {
 		r := 0
 		if a.open > 0 {
-			r += 2
+			r += 4
 		}
-		if !spoofable(a.first) || a.Stage > 0 {
+		switch {
+		case a.Stage > 0:
+			r += 2
+		case !spoofable(a.first):
 			r++
 		}
 		return r
@@ -108,7 +120,60 @@ func (t *Tracker) forgetLocked(a *Adversary) {
 		}
 	}
 	a.Overlay.Release() // forgotten: its bytes leave the global overlay cap
-	t.ann.mu.Lock()
-	delete(t.ann.ops, a.ID)
-	t.ann.mu.Unlock()
+	// its ann.ops entry stays (annOpsMax): a connection still open on it logs under its ID
+}
+
+// Per-adversary key caps. Once an address has made PerIP adversaries, each new fingerprint from it
+// joins the last one, and each logon binds a token: without a cap one client grows t.keys and its
+// tracker.jsonl line without bound. Variables for the tests.
+var (
+	advFPMax  = 64  // f: keys
+	advTokMax = 256 // k: keys (session and auth cookies)
+)
+
+// trimKeysLocked drops a's oldest f: keys past advFPMax, and its oldest k: keys past advTokMax,
+// those with no logon behind them (t.auth) first. A dropped fingerprint resolves again through its
+// address; a dropped token is a session that expired. Caller holds t.mu.
+func (t *Tracker) trimKeysLocked(a *Adversary) {
+	logon := func(tok string) bool { _, ok := t.auth[tok]; return ok }
+	nf, nk, plain := 0, 0, 0
+	for _, k := range a.keys {
+		if tok, ok := strings.CutPrefix(k, "k:"); !ok {
+			nf++
+		} else if nk++; !logon(tok) {
+			plain++
+		}
+	}
+	if nf <= advFPMax && nk <= advTokMax {
+		return
+	}
+	dropF, dropK := max(nf-advFPMax, 0), max(nk-advTokMax, 0)
+	dropPlain := min(dropK, plain) // tokens with no logon go first, then the oldest logons
+	dropAuth := dropK - dropPlain
+	kept := a.keys[:0]
+	for _, k := range a.keys {
+		tok, isTok := strings.CutPrefix(k, "k:")
+		drop := false
+		switch {
+		case !isTok && dropF > 0:
+			dropF, drop = dropF-1, true
+		case isTok && !logon(tok) && dropPlain > 0:
+			dropPlain, drop = dropPlain-1, true
+		case isTok && logon(tok) && dropAuth > 0:
+			dropAuth, drop = dropAuth-1, true
+		}
+		if !drop {
+			kept = append(kept, k)
+			continue
+		}
+		if x := t.keys[k]; x != nil && root(x) == a {
+			delete(t.keys, k)
+			if isTok {
+				delete(t.auth, tok)
+			}
+		}
+	}
+	clear(a.keys[len(kept):])
+	a.keys = kept
+	t.gen++
 }
