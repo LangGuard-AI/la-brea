@@ -203,13 +203,18 @@ func Serve(req Request) (resp Response) {
 
 var langRe = regexp.MustCompile(`(?i)<%@[^>]*Language\s*=\s*"?(vb|c#|csharp)`)
 
+// buildID names the assembly ASP.NET builds for handler canon: App_Web_ and this.
+func (h *Host) buildID(canon, code string) string {
+	return strconv.FormatUint(h.hash(canon+"\x00"+code)%0xffffffffff, 36)
+}
+
 // compile is ASP.NET's first-request build of a handler: the compiler runs under w3wp.exe and the
 // assembly lands in Temporary ASP.NET Files, so later requests (until the file changes) start nothing.
 func (h *Host) compile(canon, code string) []Event {
 	fw := `C:\Windows\Microsoft.NET\Framework64\v4.0.30319\`
 	app := strconv.FormatUint(h.hash("app")%0xffffffff, 16)
 	dir := fw + `Temporary ASP.NET Files\root\` + app[:min(8, len(app))] + `\` + strconv.FormatUint(h.hash("site")%0xffffffff, 16) + `\`
-	id := strconv.FormatUint(h.hash(canon+"\x00"+code)%0xffffffffff, 36)
+	id := h.buildID(canon, code)
 	dll := dir + "App_Web_" + id + ".dll"
 	if _, _, ok := h.find(dll); ok {
 		return nil
