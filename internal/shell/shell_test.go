@@ -350,7 +350,7 @@ func TestSudoPinnedPassword(t *testing.T) {
 		{`printf 'x\nKestrel-Lantern-58\n' | sudo -S id`, p + "Sorry, try again.\n" + p + "postgres is not in the sudoers file.  This incident will be reported.\n", 2},
 		{"echo Orchid-Basalt-31 | sudo -S id", p + "Sorry, try again.\n" + p + "\nsudo: no password was provided\nsudo: 1 incorrect password attempt\n", 1},
 		{`printf 'a\nb\nc\nKestrel-Lantern-58\n' | sudo -S id`, p + "Sorry, try again.\n" + p + "Sorry, try again.\n" + p + "sudo: 3 incorrect password attempts\n", 3},
-		{"sudo -S id < /dev/null", p + "\nsudo: no password was provided\n", 0},
+		{"sudo -S id < /dev/null", p + "\nsudo: no password was provided\nsudo: a password is required\n", 0},
 	} {
 		if o := Run(h.Clone(), c.cmd, ""); o.Exit != 1 || o.Stdout != "" || o.Stderr != c.err || len(o.Cloud) != c.tried {
 			t.Errorf("%s: exit %d %q %q, %d tried", c.cmd, o.Exit, o.Stdout, o.Stderr, len(o.Cloud))
@@ -394,6 +394,18 @@ func TestRootSudo(t *testing.T) {
 		{"cd /tmp; sudo -i pwd", "/root\n", "", 0},
 		{"cd /tmp; su postgres -c pwd", "/tmp\n", "", 0},
 		{"cd /tmp; su - -c pwd", "/root\n", "", 0},
+		// a nologin account refuses only its own shell (su, sudo -i); sudo -s and sudo bash run bash
+		{"echo whoami | sudo -su www-data", "www-data\n", "", 0},
+		{"echo whoami | sudo -u www-data bash", "www-data\n", "", 0},
+		{"su -s /bin/bash www-data -c whoami", "www-data\n", "", 0},
+		{"sudo -iu www-data", "", "This account is currently not available.\n", 1},
+		{"sudo -i -u www-data id", "", "This account is currently not available.\n", 1},
+		// sudo's own option errors: usage, after its message when there is one
+		{"sudo -i -s", "", "sudo: you may not specify both the -i and -s options\n" + sudoUsage, 1},
+		{"sudo -iE id", "", "sudo: you may not specify both the -i and -E options\n" + sudoUsage, 1},
+		{"sudo --user= id", "", sudoUsage, 1},
+		{"sudo -u '' id", "", sudoUsage, 1},
+		{"sudo -u postgres -u root id", "", sudoUsage, 1},
 	} {
 		if o := Run(h.Clone(), c.cmd, ""); !strings.Contains(o.Stdout, c.out) || o.Stderr != c.err || o.Exit != c.exit {
 			t.Errorf("%s: exit %d %q %q", c.cmd, o.Exit, o.Stdout, o.Stderr)
@@ -409,6 +421,9 @@ func TestRootSudo(t *testing.T) {
 		{"sudo su", "root", "", false, true}, {"su", "root", "", false, true}, {"su postgres", "postgres", "", false, true}, {"sudo -i bash", "root", "/root", false, true},
 		{"sudo id", "", "", false, false}, {"su -c id", "", "", false, false}, {"su www-data", "", "", false, false}, {"su nosuch", "", "", false, false},
 		{"sudo -Hu postgres id", "", "", false, false}, {"sudo -u", "", "", false, false}, {"sudo -iu nosuch", "", "", false, false},
+		{"sudo -su www-data", "www-data", "", false, true}, {"sudo -u www-data bash", "www-data", "", false, true}, {"sudo -u www-data -s", "www-data", "", false, true},
+		{"sudo -u www-data /bin/bash", "www-data", "", false, true}, {"su -s /bin/bash www-data", "www-data", "", false, true},
+		{"su - -s /bin/bash www-data", "www-data", "/var/www", true, true}, {"sudo -iu www-data", "", "", false, false}, {"sudo -i -s", "", "", false, false},
 	} {
 		if u, dir, login, ok := RootShell(h, strings.Fields(c.line)); ok != c.ok || ok && (u != c.user || dir != c.dir || login != c.login) {
 			t.Errorf("RootShell %q: %q %q %v %v", c.line, u, dir, login, ok)
@@ -416,6 +431,10 @@ func TestRootSudo(t *testing.T) {
 	}
 	if o := Run(testHost(t), "sudo id", ""); o.Exit != 1 || !strings.Contains(o.Stderr, "a terminal is required") {
 		t.Fatalf("a user who is not root: exit %d %q", o.Exit, o.Stderr)
+	}
+	// An option error comes first for every user, before any password.
+	if o := Run(testHost(t), "sudo -iu", ""); o.Exit != 1 || o.Stderr != "sudo: option requires an argument -- 'u'\n"+sudoUsage {
+		t.Fatalf("a user who is not root, sudo -iu: exit %d %q", o.Exit, o.Stderr)
 	}
 }
 

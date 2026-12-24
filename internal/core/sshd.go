@@ -388,8 +388,9 @@ func sshReadLine(ch ssh.Channel, in *bufio.Reader, pty, echo bool) (string, int,
 // as on the real host, and it is never taken (no sudo gives root); each password tried is logged in
 // cred_tried. Root needs no password: sudo -i or -s, sudo su and su [user] open a nested shell as
 // the account, until it exits. A login form (sudo -i, su -) starts it in the account's home; the
-// others keep cwd, the outer shell's directory. ok is false without a terminal, for sudo -n/-S and
-// for a command root runs through sudo or su, which the engine answers.
+// others keep cwd, the outer shell's directory. sudo -S at a terminal reads the password from it, as
+// plain sudo does. ok is false without a terminal, for sudo -n, for an option error and for a
+// command root runs through sudo or su, which the engine answers.
 func (s *Server) sshSudo(ch ssh.Channel, in *bufio.Reader, a *Adversary, host, user, cwd, cmd string, pty bool, depth int) (int, bool) {
 	f := strings.Fields(cmd)
 	if !pty || len(f) == 0 || f[0] != "sudo" && f[0] != "su" || strings.ContainsAny(cmd, "|<>;&`") {
@@ -411,8 +412,11 @@ func (s *Server) sshSudo(ch ssh.Channel, in *bufio.Reader, a *Adversary, host, u
 		}
 		return s.shellLoop(ch, in, a, host, as, "", dir, pty, depth+1), true
 	}
+	if shell.SudoArgError(f) != "" {
+		return 0, false // sudo reports an option error before it asks for a password; the engine has the text
+	}
 	for _, arg := range f[1:] {
-		if f[0] == "sudo" && (arg == "-n" || arg == "-S" || arg == "-h" || arg == "-V" || arg == "--help" || arg == "--version") {
+		if f[0] == "sudo" && (arg == "-n" || arg == "-h" || arg == "-V" || arg == "--help" || arg == "--version") {
 			return 0, false
 		}
 	}
