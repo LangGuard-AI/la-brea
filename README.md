@@ -273,6 +273,11 @@ still capped at Dmax. Each adversary gets at most 2 requests served at once. Pas
   database host). Logins take a password the session was shown, or an uncommon guess for an account
   the host has (see [credentials](#credentials)). `ssh -J`, `-L` and `-D` reach the
   hosts the session has found. Nothing is ever dialed: the tarpit answers as the target.
+  It offers what Ubuntu 22.04's OpenSSH 8.9p1 offers: its key exchange, cipher and MAC lists in its
+  order (less the few that x/crypto does not have) and RSA 3072, ECDSA P-256 and Ed25519 host keys.
+  A first line that is not an SSH identification gets sshd's `Invalid SSH identification string.`,
+  and SSH 1 gets `Protocol major versions differ.`. A client that is not logged on after 120 s of
+  waiting is disconnected, as with LoginGraceTime. The failed-login delays do not count in the 120 s.
 - **Kubernetes.** The k3s API server and kubelet, on their own listeners and from fake hosts. A real
   `kubectl` can discover the API, read tables and exec into pods.
 - **Azure.** IMDS, Entra ID logins, Resource Manager, Key Vault, blob storage and Graph. They answer
@@ -499,6 +504,18 @@ fuzz targets (`go test -fuzz`).
   These three make no adversary, so scanners do not add to the adversary counts. Only an RDP
   `tls_failed` names one: the adversary its `connect` made. Each is logged once per address, service
   and reason in 10 minutes.
+- **SSH connections.** The SSH listener's `listener` events carry more fields. A connection that
+  ends before a logon has `result` `failed` with `reason`, `stage`, `bytes_in` and `dur_ms`, and,
+  when known, `err` (x/crypto's error, cut at 256 bytes), `client` (the identification line),
+  `hassh`, `hassh_algorithms` (cut at 2 KiB) and `tries`. `reason` is `no_data` (no byte),
+  `no_version` (no valid identification line), `bad_version` (SSH 1), `closed_after_version`,
+  `kex_failed` (for example no common algorithm), `closed_in_kex` (a host key scan),
+  `closed_after_kex`, `no_auth` (only the list of methods was asked for), `auth_failed` (passwords or
+  keys refused) or `timeout`. `stage` is the last step the client reached: `connect`, `version`,
+  `kexinit`, `newkeys` or `auth`. `hassh` is the client's HASSH: the MD5 of the key exchange, cipher,
+  MAC and compression lists of its KEXINIT, client to server. `hassh_algorithms` is that string. For
+  SSH, `cred_tried` also has `client` and `hassh`, the `publickey` result has `client` and `hassh`,
+  and the `ok` result has `hassh`.
 - **Export.** `-export-url` sends every event to a collector as batched NDJSON, with the bearer token
   in `LABREA_EXPORT_TOKEN`.
 - **Webhook.** `-webhook-url` posts selected events (`-webhook-events`, default `adversary_detected`)
@@ -858,6 +875,13 @@ and installs La Brea; runbook in [deploy/ec2.md](deploy/ec2.md). In short:
   Running a newer package's `install.sh` upgrades the program and keeps the configuration, the seed
   and the firewall as you left them. An older install's listener flags stay on until you remove them
   ([deploy/ec2.md](deploy/ec2.md), Ports); `install.sh` warns about them.
+- **SSH after an upgrade.** With `LABREA_SSH=1`, the Ed25519 host key does not change, so old
+  known_hosts entries still match. The server also offers RSA 3072 and ECDSA P-256 host keys from the
+  same seed file (`/var/lib/labrea/ssh_host_seed`), and OpenSSH 8.9's algorithm lists. Clients that
+  know only RSA or ECDSA host keys can now finish the key exchange; clients that offer only SHA-1 key
+  exchange now fail, as on Ubuntu 22.04. A connection that does not log on ends after 120 s of
+  waiting. The first start makes the RSA key (about 1 s of CPU). `/etc/labrea/labrea.conf` does not
+  change.
 - **Install variables.** `LABREA_PUBLIC_IP` and `LABREA_ADMIN_IP` name the two interfaces' addresses.
   `LABREA_SSH=1` serves SSH on the tarpit address and moves the host's sshd to the management address.
   `LABREA_DNS_ADDR` is the public address DNS gives the DC: set it to the Elastic IP, or the DNS
@@ -1020,7 +1044,7 @@ All flags, from `labrea -h`:
 | | `-kubelet-listen ADDR` | The self node's kubelet |
 | SSH | `-ssh-listen ADDR` | A real SSH server whose shell is an emulated Linux host |
 | | `-ssh-host NAME` | The world host it poses as (default the database host) |
-| | `-ssh-key FILE` | Seed for every SSH host key, so keys survive restarts |
+| | `-ssh-key FILE` | Seed for every SSH host key (RSA 3072, ECDSA P-256 and Ed25519), so keys survive restarts |
 | Plug-in services | `-plugin-listen NAME=ADDR[,...]` | Serve plug-in services on addresses of their own |
 | | `-plugin-tls NAME=CERT:KEY[,...]` | Serve those services over TLS with your certificate |
 | Telemetry | `-telemetry FILE` | Events file, `-` for stdout (default) |
@@ -1404,6 +1428,9 @@ don't have or kept on purpose, with the reason. The main ones:
 - The IIS, Drupal and vCenter CVE plug-ins stay gated until their replies are all lab recordings.
 - RDP stops after the logon: no desktop is drawn.
 - The SSH listener serves no SFTP subsystem.
+- The SSH listener keeps at most 8 KiB of a client's first bytes, until its NEWKEYS, to find its
+  HASSH. It keeps at most 64 RSA host keys (the least recently used goes first), and makes one at a
+  time.
 - `-kerberos-listen` always serves TCP and UDP. UDP can be used for reflection, up to 2048 replies
   waiting, about 4,000 a second; DNS has a global limit, Kerberos does not. `compose.yaml` and
   `deploy/install.sh` do not serve Kerberos on the internet; if you do, leave 88 UDP unpublished.

@@ -82,7 +82,7 @@ func TestSteadyListenerHTTP(t *testing.T) {
 func TestServeIISAcceptError(t *testing.T) {
 	s := &Server{}
 	ln := newDNSErrListener(t, errEMFILE)
-	go ServeIIS(s.Steady("web", ln), &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { io.WriteString(w, "ok") })}, nil)
+	go s.ServeIIS(s.Steady("web", ln), &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { io.WriteString(w, "ok") })}, nil)
 	resp, err := (&http.Client{Timeout: 5 * time.Second}).Get("http://" + ln.Addr().String() + "/")
 	if err != nil {
 		t.Fatal(err)
