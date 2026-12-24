@@ -456,7 +456,7 @@ func main() {
 		}
 		log.Printf("%s listening on %s", l.name, l.addr)
 		up = append(up, core.Listening{Name: l.name, Addr: l.addr})
-		go func() { log.Fatal(ls.ServeTLS(s.Floor(ln), "", "")) }()
+		go func() { log.Fatal(ls.ServeTLS(s.Floor(s.Steady(l.name, ln)), "", "")) }()
 	}
 	if *smbL+*krbL+*ldapL+*gcL+*dnsL+*rdpL+*winrmL != "" && !s.ADEnabled() {
 		log.Fatal("-smb-listen, -kerberos-listen, -ldap-listen, -gc-listen, -dns-listen, -rdp-listen and -winrm-listen need a world domain, the sandbox and the active-directory plug-in serving")
@@ -471,7 +471,7 @@ func main() {
 		}
 		log.Printf("%s listening on %s", name, addr)
 		up = append(up, core.Listening{Name: name, Addr: addr})
-		go func() { log.Fatal(serveFn(s.Floor(ln))) }()
+		go func() { log.Fatal(serveFn(s.Floor(s.Steady(name, ln)))) }()
 	}
 	svcL, err := core.ParsePairs(*pluginL)
 	if err != nil {
@@ -549,7 +549,7 @@ func main() {
 		}
 		log.Printf("ssh listening on %s as %s", *sshL, h)
 		up = append(up, core.Listening{Name: "ssh as " + h, Addr: *sshL})
-		go func() { log.Fatal(s.ServeSSH(s.Floor(ln), h)) }()
+		go func() { log.Fatal(s.ServeSSH(s.Floor(s.Steady("ssh", ln)), h)) }()
 	}
 	if *winrmL != "" {
 		ws := server(*winrmL, s.Listener("winrm"))
@@ -559,7 +559,7 @@ func main() {
 		}
 		log.Printf("winrm listening on %s", *winrmL)
 		up = append(up, core.Listening{Name: "winrm", Addr: *winrmL})
-		go func() { log.Fatal(ws.Serve(s.Floor(ln))) }()
+		go func() { log.Fatal(ws.Serve(s.Floor(s.Steady("winrm", ln)))) }()
 	}
 	srv := server(*listen, s)
 	var webTLS *tls.Config
@@ -593,13 +593,17 @@ func main() {
 			log.Fatal("$LABREA_FEED_TOKEN must be at least 16 characters")
 		}
 		as := &http.Server{Addr: *adminL, Handler: s.Admin(tok, feedTok, &up), ReadHeaderTimeout: 10 * time.Second}
+		aln, err := net.Listen("tcp", *adminL)
+		if err != nil {
+			log.Fatal(err)
+		}
 		log.Printf("admin status page on http://%s", *adminL)
 		if feedTok != "" {
 			log.Printf("threat intelligence feed: TAXII 2.1 at http://%s/taxii2/, collection %s; STIX bundle at http://%s/stix/bundle.json", *adminL, iocs.CollectionID(), *adminL)
 		}
-		go func() { log.Fatal(as.ListenAndServe()) }()
+		go func() { log.Fatal(as.Serve(s.Steady("admin", aln))) }()
 	} else if os.Getenv("LABREA_FEED_TOKEN") != "" {
 		log.Print("warning: $LABREA_FEED_TOKEN is set but -admin-listen is not: the feed is served on the admin listener only")
 	}
-	log.Fatal(core.ServeIIS(s.Floor(ln), srv, webTLS))
+	log.Fatal(core.ServeIIS(s.Floor(s.Steady("web", ln)), srv, webTLS))
 }
