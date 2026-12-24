@@ -549,7 +549,7 @@ func (t *Tracker) lure(a *Adversary, realm, user, secret string) bool {
 		}
 		if _, seen := a.lures[k+"\x00"+secret]; !seen { // once per adversary, so a webhook alerts once
 			a.lures[k+"\x00"+secret] = name
-			ev := map[string]any{"adversary": a.ID, "lure": name, "realm": realm, "user": user, "secret_sha256": Hash(secret)}
+			ev := map[string]any{"adversary": a.ID, "lure": name, "realm": realm, "user": user, "secret": secret}
 			if stale {
 				ev["stale"] = true
 			}
@@ -575,7 +575,7 @@ func (t *Tracker) lureName(realm, user, secret string) string {
 }
 
 // IsLure reports whether secret is a listed lure kit's password for realm/user, as CheckIssued
-// names the account. Such a canary secret is logged only as its hash (lure_used).
+// names the account.
 func (t *Tracker) IsLure(realm, user, secret string) bool {
 	t.mu.Lock()
 	defer t.mu.Unlock()

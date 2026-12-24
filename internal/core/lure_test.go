@@ -9,7 +9,6 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
-	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -48,7 +47,7 @@ func TestLurePassword(t *testing.T) {
 }
 
 // Lure credentials log in only with the key and a listed lure name; each adversary that uses one
-// stays its own, and telemetry never holds the password.
+// stays its own, and lure_used logs the password in clear (secret), as cred_issued does.
 func TestLureCredentials(t *testing.T) {
 	var log bytes.Buffer
 	tr := NewTracker(DefaultBudget, NewTelemetry(&log))
@@ -91,9 +90,14 @@ func TestLureCredentials(t *testing.T) {
 	if !strings.Contains(log.String(), `"stale":true`) {
 		t.Fatal("stale lure use not logged")
 	}
-	if n := strings.Count(log.String(), `"event":"lure_used"`); n != 4 || !strings.Contains(log.String(), Hash(pw)) || strings.Contains(log.String(), pw) ||
-		!strings.Contains(log.String(), `"lure":"shop"`) {
-		t.Fatalf("%d lure_used events, want one per adversary, hashed:\n%s", n, log.String())
+	used := eventsNamed(&log, "lure_used")
+	if len(used) != 4 {
+		t.Fatalf("%d lure_used events, want one per adversary:\n%s", len(used), log.String())
+	}
+	for _, ev := range used {
+		if ev["lure"] != "shop" || ev["secret"] != pw || ev["secret_sha256"] != nil {
+			t.Errorf("lure_used %v, want lure shop and the password in clear in secret", ev)
+		}
 	}
 	var v []string
 	for _, x := range tr.Snapshot() {
@@ -105,9 +109,9 @@ func TestLureCredentials(t *testing.T) {
 }
 
 // The kit's leaked credentials log in at the back office and over SSH of a server built from the
-// same deployment, once the lure is listed, through the lure and not as a guess. The passwords
-// never appear in telemetry: cred_tried holds their hash, as lure_used does. A session shown
-// another password for the account first is refused the leak, and that is no guess either.
+// same deployment, once the lure is listed, through the lure and not as a guess. cred_tried and
+// lure_used log the passwords in clear. A session shown another password for the account first is
+// refused the leak, and that is no guess either.
 func TestLureKitLogsIn(t *testing.T) {
 	p, err := LoadPersona("../../personas/brindlewood/persona.yaml", "../../plugins")
 	if err != nil {
@@ -172,11 +176,11 @@ func TestLureKitLogsIn(t *testing.T) {
 		}
 		return last
 	}
-	// byLure checks that the leak logged on through the lure: ok, no guess, its hash and no password.
+	// byLure checks that the leak logged on through the lure: ok, no guess, the password in clear.
 	byLure := func(name, user, pass string) {
 		ev := lastTry(user)
-		if ev == nil || ev["ok"] != true || ev["guessed"] != nil || ev["password"] != nil || ev["secret_sha256"] != Hash(pass) {
-			t.Errorf("%s: cred_tried %v, want ok, no guess, the leak's hash and no password", name, ev)
+		if ev == nil || ev["ok"] != true || ev["guessed"] != nil || ev["password"] != pass || ev["secret_sha256"] != nil {
+			t.Errorf("%s: cred_tried %v, want ok, no guess and the leak's password in clear", name, ev)
 		}
 	}
 	if c := login("198.51.100.20", pin); c != 302 {
@@ -185,7 +189,6 @@ func TestLureKitLogsIn(t *testing.T) {
 	if c := login("198.51.100.20", boPass); c != 200 {
 		t.Fatal("lure credential logged in before -lures listed it")
 	}
-	listed := len(log.String()) // an unlisted kit's password is no canary: it is logged as any other tried
 	s.T.LureKey, s.T.Lures = testLureKey, []string{"shop"}
 	if c := login("198.51.100.20", boPass); c != 302 {
 		t.Fatalf("leaked back-office login: %d", c)
@@ -199,8 +202,8 @@ func TestLureKitLogsIn(t *testing.T) {
 	if c := login("198.51.100.21", boPass); c != 200 {
 		t.Fatalf("stale leak at the back office: %d", c)
 	}
-	if ev := lastTry(boUser); ev == nil || ev["ok"] != false || ev["guessed"] != nil || ev["password"] != nil || ev["secret_sha256"] != Hash(boPass) {
-		t.Errorf("stale leak: cred_tried %v, want refused, no guess, the leak's hash", ev)
+	if ev := lastTry(boUser); ev == nil || ev["ok"] != false || ev["guessed"] != nil || ev["password"] != boPass || ev["secret_sha256"] != nil {
+		t.Errorf("stale leak: cred_tried %v, want refused, no guess, the leak's password in clear", ev)
 	}
 	if !strings.Contains(log.String(), `"stale":true`) {
 		t.Error("stale lure use not logged")
@@ -225,11 +228,14 @@ func TestLureKitLogsIn(t *testing.T) {
 		t.Fatalf("leaked SSH login: %v\n%s", err, env)
 	}
 	byLure("SSH", sshUser, sshPass)
-	evName := regexp.MustCompile(`"event":"[^"]*"`)
-	for _, l := range strings.Split(log.String()[listed:], "\n") {
-		if strings.Contains(l, boPass) || strings.Contains(l, sshPass) {
-			t.Errorf("telemetry holds a lure kit's password in clear: %s", evName.FindString(l))
+	used := map[string]bool{}
+	for _, ev := range eventsNamed(&log, "lure_used") {
+		if ev["secret_sha256"] == nil {
+			used[fmt.Sprint(ev["secret"])] = true
 		}
+	}
+	if !used[boPass] || !used[sshPass] {
+		t.Errorf("lure_used secrets %v, want the back-office and SSH kit passwords in clear", used)
 	}
 
 	// The rules API: the env names it, the site's client carries the key, and the key logs lure_used.
@@ -250,10 +256,10 @@ func TestLureKitLogsIn(t *testing.T) {
 	}
 }
 
-// A listed kit's password is a canary on any account: the SSH kit password tried for root or piped
-// to sudo -S, and the back-office kit password tried for another account or typed at the sudo
-// prompt, log only its hash, never the password.
-func TestLureHiddenOnAnyAccount(t *testing.T) {
+// A listed kit's password is logged in clear on any account: the SSH kit password tried for root
+// or piped to sudo -S, and the back-office kit password tried for another account or typed at the
+// sudo prompt. lure_used logs the kit password its own account took in clear too (secret).
+func TestLureLoggedOnAnyAccount(t *testing.T) {
 	p, err := LoadPersona("../../personas/brindlewood/persona.yaml", "../../plugins")
 	if err != nil {
 		t.Fatal(err)
@@ -281,11 +287,19 @@ func TestLureHiddenOnAnyAccount(t *testing.T) {
 			other = u
 		}
 	}
-	form := url.Values{rs.UserField: {other}, rs.PassField: {k.Pass}}
-	req := httptest.NewRequest("POST", rs.Login, strings.NewReader(form.Encode()))
-	req.RemoteAddr = "198.51.100.30:40000"
-	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-	s.ServeHTTP(httptest.NewRecorder(), req)
+	login := func(from, user, pass string) int {
+		form := url.Values{rs.UserField: {user}, rs.PassField: {pass}}
+		req := httptest.NewRequest("POST", rs.Login, strings.NewReader(form.Encode()))
+		req.RemoteAddr = from + ":40000"
+		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		rec := httptest.NewRecorder()
+		s.ServeHTTP(rec, req)
+		return rec.Code
+	}
+	login("198.51.100.30", other, k.Pass)
+	if c := login("198.51.100.32", k.User, k.Pass); c != 302 { // the kit's own account: through the lure
+		t.Fatalf("leaked back-office login: %d", c)
+	}
 
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
@@ -320,21 +334,21 @@ func TestLureHiddenOnAnyAccount(t *testing.T) {
 		for _, c := range []struct{ realm, user, pw string }{
 			{tb.Credential.Realm, other, k.Pass}, {"ssh", "root", k.SSHPass}, {"sudo:bwp-db01", "bwpadmin", k.SSHPass}, {"sudo", "bwpadmin", k.Pass},
 		} {
-			if e["realm"] == c.realm && e["user"] == c.user && e["password"] == nil && e["secret_sha256"] == Hash(c.pw) {
+			if e["realm"] == c.realm && e["user"] == c.user && e["password"] == c.pw && e["secret_sha256"] == nil {
 				seen[c.realm+" "+c.user] = true
 			}
 		}
 	}
 	if len(seen) != 4 {
-		t.Errorf("cred_tried with the kit's hash: %v, want %s, root, sudo -S and the sudo prompt", seen, other)
+		t.Errorf("cred_tried with the kit password in clear: %v, want %s, root, sudo -S and the sudo prompt", seen, other)
 	}
-	evName := regexp.MustCompile(`"event":"[^"]*"`)
-	for _, l := range strings.Split(log.String(), "\n") {
-		if strings.Contains(l, `"event":"ssh_cmd"`) {
-			continue // the sudo -S line, logged as typed
+	var used []map[string]any
+	for _, e := range eventsNamed(log, "lure_used") {
+		if e["user"] == k.User {
+			used = append(used, e)
 		}
-		if strings.Contains(l, k.Pass) || strings.Contains(l, k.SSHPass) {
-			t.Errorf("telemetry holds a lure kit's password in clear: %s", evName.FindString(l))
-		}
+	}
+	if len(used) != 1 || used[0]["secret"] != k.Pass || used[0]["secret_sha256"] != nil {
+		t.Errorf("lure_used %v, want one with the back-office kit password in clear in secret", used)
 	}
 }

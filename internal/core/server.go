@@ -53,9 +53,6 @@ type Server struct {
 	tgtOnce  sync.Once
 	tgtK     []byte   // this process's krbtgt key: TGTs from before a restart fail, as after a key roll
 	sshTries sync.Map // host -> *authTries: the failed ssh logins its listener really received
-	lureMu   sync.Mutex
-	lureIn   string   // the listed kits and SSH host lureSet was derived for (lureSecrets)
-	lureSet  []string // the listed kits' passwords
 
 	// A world inside the maze is served by a server of its own (worlds.go): top is the root
 	// company's, which keeps the state that outlives the world's eviction; nil at the root.

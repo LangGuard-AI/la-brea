@@ -1,7 +1,6 @@
 package core
 
 import (
-	"crypto/subtle"
 	_ "embed"
 	"strings"
 )
@@ -45,23 +44,6 @@ const pinMax = 64
 // intelligence feed, whose observables come from See alone.
 func credEvent(adv, realm, user, pw string, ok bool) map[string]any {
 	return map[string]any{"adversary": adv, "realm": realm, "user": clean(user, credMax), "password": clean(pw, credMax), "ok": ok}
-}
-
-// hideLure keeps a listed lure kit's password out of ev, a cred_tried event: an issued canary
-// secret is logged only as its hash, secret_sha256, as lure_used logs it. Any kit's password
-// counts, whatever account or host it is tried on (a reused password, a gateway's far side).
-func (s *Server) hideLure(ev map[string]any, pw string) {
-	if pw == "" {
-		return
-	}
-	for _, k := range s.root().lureSecrets() {
-		if subtle.ConstantTimeCompare([]byte(pw), []byte(k)) == 1 {
-			delete(ev, "password")
-			delete(ev, "nt_hash") // the same text, typed as an NT hash
-			ev["secret_sha256"] = Hash(pw)
-			return
-		}
-	}
 }
 
 // Guess applies the guess policy's password rules to a guess for an account that exists (the
