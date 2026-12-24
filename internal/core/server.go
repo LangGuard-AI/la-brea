@@ -39,6 +39,9 @@ type Server struct {
 	// the site's .env names; "" when this deployment serves no SSH.
 	SSHHost, SSHPort string
 
+	// track lane
+	Store *TrackerStore // the tracker's state across restarts (tracker.jsonl); nil: off
+
 	enabled  []*Plugin
 	inflight atomic.Int64
 	fps      sync.Map     // remote addr -> TLS client fingerprint
@@ -120,6 +123,9 @@ func NewServer(p *Persona, tel *Telemetry) *Server {
 	s.worlds = newWorlds(s)
 	if p.world != nil {
 		s.T.Cluster = p.world.Cluster
+	}
+	if tel != nil { // every event of an adversary gets its cluster_id, the operator's get operator
+		tel.SetAnnotate(s.T.annotate)
 	}
 	return s
 }
@@ -239,6 +245,7 @@ func (s *Server) handle(w http.ResponseWriter, r *http.Request) *Adversary {
 		cost = max(m.Cost, 1) + (float64(len(resp.Body))/(1<<20)+resp.inMB)*m.CostPerMB
 	}
 	cur, n := s.T.Advance(a, stage)
+	tpl := s.tplSignal(a, ip, r.Method, r.RequestURI, body, stage) // body: the unmatched body only, nil for a matched module
 	// ASP.NET issues its session cookie from pages, never from IIS's static files or error pages.
 	// shortcut: a first contact that is static or a 404 is not cookie-bound; bind on the next page once the tracker can say whether it has a token.
 	if isNew && lis == "" && !resp.own {
@@ -263,6 +270,9 @@ func (s *Server) handle(w http.ResponseWriter, r *http.Request) *Adversary {
 	}
 	if len(tech) > 0 {
 		ev["attack"] = tech
+	}
+	if tpl != "" {
+		ev["tpl"] = tpl
 	}
 	if resp.unmatched {
 		s.unmatched(a, svc, r.URL.RawQuery, body, r.ContentLength, cut, ev)

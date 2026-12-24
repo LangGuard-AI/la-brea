@@ -176,6 +176,27 @@ The first move past recon logs `adversary_detected`. Every secret an adversary s
 alone. When another session uses that secret, the tracker links the two (a `link` event) and merges
 their state. A bot fleet that spreads one attack over many addresses becomes one adversary.
 
+La Brea keeps its adversaries across a restart. With `-seed-file` it saves them to `tracker.jsonl`
+beside it every 2 minutes and at shutdown, and loads them at start. A client keeps its adversary ID,
+stage, issued secrets, path and cluster. Its changes to the world (files, shell state, pods) are not
+kept: they revert, as on a host restored from a snapshot. Adversaries idle for more than 6 hours are
+not loaded. A file La Brea cannot read is renamed `tracker.jsonl.bad-<time>` and La Brea starts
+empty. The tracker holds at most 20000 adversaries. At that cap it forgets the oldest idle ones, and
+new DNS and Kerberos sources (whose UDP source address can be forged) share one adversary for each
+/24.
+
+Related adversaries share a cluster (`cluster_id`). A cluster joins adversaries that used the same
+address within 24 hours (not over DNS or Kerberos), the same exploit payload from one AS (or /16)
+within 24 hours, the same TLS client and User-Agent from one /24 within an hour, the same SSH client
+from one /24 within an hour, or one secret (a link). A value that more than 64 clients share, or an
+address with more than 6 TLS clients, stops joining. A cluster groups adversaries. It does not merge
+them. Its ID is the ID of its first adversary. When two clusters join, the older one keeps its ID (a
+`cluster_link` event).
+
+Traffic from the operator's addresses (`-operator-nets`, by default this host's own addresses) is
+logged with `operator: true`. It is not counted, not sent to the webhook, and not reported in the
+feed. It never joins a cluster, and an operator's request never links to an attacker's adversary.
+
 ### Credentials
 
 La Brea issues a fake secret to a session when the session sees it. An issued secret logs on and
@@ -464,6 +485,17 @@ fuzz targets (`go test -fuzz`).
   that shows techniques (`request`, `vite`, `node`, `mcp`, `vmdir`, `drupal`, `cloud`, `world_enter`) carry
   their IDs in `attack`; the other plug-in events (`webshell`, `k8s`, `sql`...) are side records of
   a `request`, which carries them. Add `ioc` or `attack` to `-webhook-events` to have them posted.
+- **Clusters, operator and saved state.** Every event with `adversary` carries `cluster_id`, the
+  cluster the adversary is in (its own ID when it is in no other). Every event of an operator
+  adversary, and every event of no adversary whose `ip` is an operator address, carries
+  `operator: true`. A `request` (and a `vite` or `node` request) that made a payload template
+  carries it as `tpl` (32 hex characters). `cluster_link` is logged when two clusters join:
+  `adversary` (whose signal or link caused it), `cluster_id` (the cluster that stays), `merged_cluster`
+  (the one that joined it), `rule` (`ip`, `fp`, `tpl`, `ssh` or `cred`) and `size`. `cluster_shared`
+  is logged when a value stops joining: `adversary`, `rule`, `key` (the address for `ip`, a hash for
+  the others), `links` and, for `ip`, `ja4s`. `tracker_load` is logged at start: `path`,
+  `adversaries`, `clusters`, `signals`, `expired`, `skipped`, `truncated`, `bytes`, `saved` and
+  `moved_aside` when the file could not be read.
 - **Export.** `-export-url` sends every event to a collector as batched NDJSON, with the bearer token
   in `LABREA_EXPORT_TOKEN`.
 - **Webhook.** `-webhook-url` posts selected events (`-webhook-events`, default `adversary_detected`)
@@ -482,8 +514,13 @@ fuzz targets (`go test -fuzz`).
   own world, not geography. Each place shows how many adversaries are there now; the table's
   filters apply. Each adversary shows its addresses, stage, where it is (the host or service it
   last touched, and the company inside the maze), the last command it ran and how long La Brea
-  slowed it down. Hide whitelisted, Hide scanners and Group by address are on by default; switch
-  them off to see every adversary. Internet scanning services such as Shodan and Censys are
+  slowed it down. Group by cluster, Hide whitelisted, Hide scanners and Hide operator are on by
+  default; switch them off to see every adversary. Group by address and Group by cluster exclude
+  each other. A Clusters tile counts the clusters. An adversary in a cluster of more than one shows
+  a Cluster chip, and an operator adversary an Operator chip; the operator's events show as one line
+  under the event counts, and its adversaries and events show only when Hide operator is off. Saved
+  state says when the tracker was last saved to `tracker.jsonl` and how many adversaries it holds.
+  Internet scanning services such as Shodan and Censys are
   labelled: by the ranges Censys, Modat, Driftnet and Palo Alto Xpanse publish (`scanners.txt`), by
   reverse DNS that is the service's and resolves back to the address (Shodan, Shadowserver,
   BinaryEdge, ONYPHE, LeakIX and more), or, once an adversary is opened, by SANS ISC's lists. A
@@ -506,14 +543,17 @@ fuzz targets (`go test -fuzz`).
   token, or with a free one, it gives the AS and country. GreyNoise and AbuseIPDB turn away lookups
   from other web pages, so their tabs only link to their own page for the address. The IPinfo, OTX
   and VirusTotal keys you enter stay in the browser and go only to their own service. Paths,
-  last actions and the time totals are kept in memory only, like the rest of the page: they reset
-  when the service restarts, and the page and the API stop showing an adversary's when the idle
-  sweep drops it (the memory its path and last actions use is freed later, once La Brea keeps
+  last actions, the time totals and clusters are saved with the tracker (`tracker.jsonl`); the counts
+  and the recent events restart from zero. The page and the API stop showing an adversary's when the
+  idle sweep drops it (the memory its path and last actions use is freed later, once La Brea keeps
   32768 adversaries' paths). The **whitelist** (a button on each adversary, or any address or
   CIDR) takes addresses out of the threat intelligence feed, which withdraws what it reported from
   them. It is kept in `iocs.json` beside `-seed-file`. The tarpit still serves and logs
   whitelisted addresses as before. `GET /api/status` with
-  `Authorization: Bearer` gives the page's data as JSON (`?adv=ID` adds that adversary's path),
+  `Authorization: Bearer` gives the page's data as JSON (`?adv=ID` adds that adversary's path;
+  `operator_counts`, `operator_nets` and `tracker_store` give the operator's event counts, the
+  operator addresses and the saved state; each adversary has `cluster_id`, `cluster_size`,
+  `cluster_rules` and `operator`),
   `GET /api/world` the map's places, and `POST /api/whitelist` with
   `{"entry": "198.51.100.7", "on": true}` edits the whitelist. It is plain HTTP: keep it on loopback
   or a management address. La Brea refuses an admin IP that a tarpit listener is bound to. It only
@@ -548,8 +588,11 @@ listener, used a lure or dropped a payload):
   and package hosts, public resolvers, address checks) is never reported from a program.
 
 Each is an indicator with a sighting (first seen, last seen, count, this sensor). Indicators expire:
-addresses 30 days after they were last seen, hashes and client strings a year. Each adversary
-gets a grouping of what it used (context `suspicious-activity`). Each MITRE ATT&CK technique a
+addresses 30 days after they were last seen, hashes and client strings a year. Each cluster of
+adversaries gets one grouping (context `suspicious-activity`), which lists what its hostile
+adversaries used; an adversary in no cluster gets its own grouping, as before. When two clusters
+join, the younger cluster's grouping is withdrawn (revoked) and its objects go into the older one's.
+Operator traffic is never reported. Each MITRE ATT&CK technique a
 reported adversary showed (the plug-ins map their triggers to techniques, see Plug-in anatomy) is
 an `attack-pattern` with its ATT&CK ID, link and tactics (`kill_chain_phases`), and each of the
 adversary's indicators `indicates` it (a `relationship`); both are in its grouping. An adversary
@@ -782,8 +825,9 @@ What `compose.yaml` sets up:
   shells' `kubectl` and `curl` the cluster's.
 - **The `state` volume** at `/var/lib/labrea` holds the deployment seed (`deploy_seed`), the SSH host
   key seed (`ssh_host_seed`), the DNS registry (`dns-hosts`), the threat intelligence feed's store
-  (`iocs.json`), the telemetry spool (`spool/`) and crash inputs (`crashes/`). Keep it: it is what makes this deployment the same company after a
-  restart.
+  (`iocs.json`), the tracked adversaries (`tracker.jsonl`), the telemetry spool (`spool/`) and crash inputs (`crashes/`). Keep it: it is what makes this deployment the same company after a
+  restart. In Docker, requests from the Docker host come from the bridge gateway, which the default
+  `-operator-nets=own` does not hold: add it to `-operator-nets` to tag them as the operator's.
 - **Confinement.** Read-only root filesystem, all capabilities dropped, `no-new-privileges`, 512
   processes, 1 GB of memory. `net.ipv4.ip_unprivileged_port_start=0` lets the non-root user bind low
   ports. The parser sandbox works under Docker's default seccomp profile.
@@ -988,6 +1032,7 @@ All flags, from `labrea -h`:
 | | `-admin-listen ADDR` | The operator's status page, and the TAXII feed with `LABREA_FEED_TOKEN` |
 | Threat intelligence feed | `-asn-db FILE` | iptoasn.com's IP-to-ASN table, plain or `.gz`, for AS and hosting provider |
 | | `-feed-ignore LIST` | Never report these: addresses, CIDRs (your own scanners) and domain suffixes |
+| | `-operator-nets LIST` | Operator addresses: `own` (default: this host's addresses, loopback, listen addresses, `-public-ip`, `-dns-dc-addr`), IPs and CIDRs, comma separated; `none` turns it off. Their events get `operator: true` and stay out of the feed, the counts and the webhook |
 | | `-feed-tlp TLP` | `white` (default; `clear` is the same), `green`, `amber`, `amber+strict` or `red` |
 | | `-feed-export FILE` | Write the feed as one STIX 2.1 bundle from the store beside `-seed-file`, and exit |
 | | `-feed-push-url URL` | Push new and changed feed objects to a TAXII 2.1 collection every minute |

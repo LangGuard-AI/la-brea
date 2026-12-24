@@ -1,0 +1,724 @@
+package core
+
+import (
+	"bufio"
+	"cmp"
+	"encoding/json"
+	"errors"
+	"io"
+	"io/fs"
+	"log"
+	"maps"
+	"os"
+	"path/filepath"
+	"regexp"
+	"slices"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+)
+
+// The tracker's state across a restart: tracker.jsonl beside the seed file (and iocs.json). It is
+// saved every trackerSaveEvery when something changed, and at shutdown, and read once at start.
+// It is a convenience: a file La Brea cannot read is moved aside and La Brea starts empty, unlike
+// the feed's store, whose loss would send wrong withdrawals.
+//
+// It holds issued fake secrets, lure passwords used, pinned attacker passwords and auth tokens in
+// clear, as the journal does. It is written 0600; it never goes into the feed.
+//
+// Not kept: each adversary's overlay (its changes to the world: files, shell state, pods, Azure
+// changes, Windows sessions), which has no serializer and spans five packages; open connections and
+// held requests; telemetry counts and recent events; server caches; adversaries merged into another
+// (their state is the root's); configuration, which comes from the flags at each start.
+
+const (
+	trackerFile      = "tracker.jsonl" // beside iocs.json
+	trackerVersion   = 1               // the header's labrea_tracker
+	trackerSaveEvery = 2 * time.Minute // a crash loses at most this much
+	trackerAdvMax    = 20000           // as advMax in ioc.go
+	trackerSigBytes  = 8 << 20         // budget for the sig lines; the rest of the file is for adversaries
+	trackerIPMMax    = 4096            // per-address model spend lines, largest spend first
+	trackerKeyMax    = 2048            // a longer key (a huge User-Agent) is not saved: the client gets a new ID after a restart
+	trackerMapMax    = 4096            // on load: cap of each of keys, auth, issued, creds, pending, crack
+	trackerSmallMax  = 256             // on load: cap of lures and worlds
+	trackerFirstMax  = 1024            // first is cut to this on save
+	trackerTrailer   = 64              // room kept for the trailer under trackerFileMax
+)
+
+// Variables for the tests.
+var (
+	trackerFileMax int64 = 32 << 20 // 20000 adversaries at about 1.5 KB each, with room to spare
+	trackerLineMax       = 4 << 20  // one adversary's line; more means corrupt or pathological
+)
+
+var trackerIDRe = regexp.MustCompile(`^[a-z0-5]{16}$`) // randToken(16) over tokAlpha
+
+type trackerHeader struct {
+	V         *int      `json:"labrea_tracker"`
+	Saved     time.Time `json:"saved"`
+	Day       time.Time `json:"day,omitzero"`
+	DayCalls  int       `json:"day_calls,omitempty"`
+	DayTokens int       `json:"day_tokens,omitempty"`
+}
+
+type advRec struct {
+	T           string            `json:"t"` // "adv"
+	ID          string            `json:"id"`
+	Stage       int               `json:"stage"`
+	Steps       int               `json:"steps"`
+	First       string            `json:"first"`
+	IP          string            `json:"ip"`
+	Created     time.Time         `json:"created"`
+	LastSeen    time.Time         `json:"last_seen"`
+	Keys        []string          `json:"keys"`              // "f:..." and "k:..." keys, each <= trackerKeyMax
+	Auth        map[string]string `json:"auth,omitempty"`    // t.auth entries for its k: tokens
+	Issued      map[string]string `json:"issued,omitempty"`  // realm\x00user -> secret
+	Creds       []string          `json:"creds,omitempty"`   // realm\x00user\x00secret keys of t.cred it owns
+	Pending     map[string]string `json:"pending,omitempty"` // realm\x00user -> secret not yet shown
+	Crack       []string          `json:"crack,omitempty"`   // its keys in t.held (secrets only a crack yields)
+	Lures       map[string]string `json:"lures,omitempty"`
+	Pins        map[string]string `json:"pins,omitempty"`
+	Worlds      []string          `json:"worlds,omitempty"`
+	Depth       int               `json:"depth,omitempty"`
+	Techs       []string          `json:"techs,omitempty"`
+	ModelCalls  int               `json:"model_calls,omitempty"`
+	ModelTokens int               `json:"model_tokens,omitempty"`
+	SlowedMS    int64             `json:"slowed_ms,omitempty"`
+	BusyMS      int64             `json:"busy_ms,omitempty"` // busy, plus the open stretch up to the save
+	Holds       int               `json:"holds,omitempty"`
+	Cluster     string            `json:"cluster,omitempty"` // its cluster's ID when not its own ID
+	Act         *actRec           `json:"act,omitempty"`     // Telemetry.ExportActivity
+}
+
+type clRec struct {
+	T       string         `json:"t"` // "cl"
+	ID      string         `json:"id"`
+	First   time.Time      `json:"first"`
+	Last    time.Time      `json:"last"`
+	N       int            `json:"n"`
+	Members []string       `json:"members,omitempty"`
+	Rules   map[string]int `json:"rules,omitempty"`
+	Joined  string         `json:"joined,omitempty"`
+}
+
+type sigRec struct {
+	T       string    `json:"t"` // "sig"
+	Rule    string    `json:"rule"`
+	Key     string    `json:"key"`
+	Cluster string    `json:"cluster"`
+	Last    time.Time `json:"last"`
+	Links   int       `json:"links"`
+	Shared  bool      `json:"shared,omitempty"`
+	JA4     []string  `json:"ja4,omitempty"`
+}
+
+type ipmRec struct {
+	T      string `json:"t"` // "ipm"
+	IP     string `json:"ip"`
+	Calls  int    `json:"calls"`
+	Tokens int    `json:"tokens"`
+}
+
+type endRec struct {
+	T string `json:"t"` // "end"
+	N int    `json:"n"` // record lines written
+}
+
+// TrackerStore saves the tracker to tracker.jsonl and loads it back.
+type TrackerStore struct {
+	path string
+	t    *Tracker
+	mu   sync.Mutex // one save at a time
+	gen  uint64     // t.gen at the last save or load
+
+	stMu sync.Mutex
+	st   TrackerStoreStats
+}
+
+// TrackerStoreStats is what the status page shows of the saved state.
+type TrackerStoreStats struct {
+	Path        string           `json:"path"`
+	Saved       time.Time        `json:"saved,omitzero"` // the last save that worked
+	Adversaries int              `json:"adversaries"`    // in it
+	Bytes       int64            `json:"bytes"`
+	Skipped     int              `json:"skipped,omitempty"`   // adversaries too large to save
+	Truncated   bool             `json:"truncated,omitempty"` // cut at the size cap
+	Error       string           `json:"error,omitempty"`     // the last save's, cleared when one works
+	Load        TrackerLoadStats `json:"load"`
+}
+
+// TrackerLoadStats is what Load read.
+type TrackerLoadStats struct {
+	Adversaries int       `json:"adversaries"`
+	Clusters    int       `json:"clusters"`
+	Signals     int       `json:"signals"`
+	Expired     int       `json:"expired,omitempty"`
+	Skipped     int       `json:"skipped,omitempty"`
+	Truncated   bool      `json:"truncated,omitempty"`
+	MovedAside  string    `json:"moved_aside,omitempty"` // the new name of a file that could not be read, "" if none
+	Bytes       int64     `json:"bytes"`
+	Saved       time.Time `json:"saved,omitzero"` // the header's saved time
+}
+
+func NewTrackerStore(path string, t *Tracker) *TrackerStore {
+	return &TrackerStore{path: path, t: t, st: TrackerStoreStats{Path: path}}
+}
+
+// Stats is the last save's and the load's outcome.
+func (s *TrackerStore) Stats() TrackerStoreStats {
+	s.stMu.Lock()
+	defer s.stMu.Unlock()
+	return s.st
+}
+
+// Run saves every trackerSaveEvery until stop is closed (nil: never).
+func (s *TrackerStore) Run(stop <-chan struct{}) {
+	tk := time.NewTicker(trackerSaveEvery)
+	defer tk.Stop()
+	for {
+		select {
+		case <-tk.C:
+			s.Save()
+		case <-stop:
+			return
+		}
+	}
+}
+
+// trackerSnap is a copy of what a save writes, made under t.mu.
+type trackerSnap struct {
+	hdr   trackerHeader
+	cls   map[string]*clRec // every root cluster a kept adversary or signal points to
+	advCl map[string]bool   // those a kept adversary needs (not a singleton of its own)
+	sigs  []*sigRec
+	ipm   []*ipmRec
+	advs  []*advRec // newest first
+}
+
+// Save writes the tracker to the file (a new file renamed over the old), unless nothing changed
+// since the last save. On an error the old file stays.
+func (s *TrackerStore) Save() error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	t := s.t
+	t.mu.Lock()
+	if t.gen == s.gen {
+		t.mu.Unlock()
+		return nil
+	}
+	gen, now := t.gen, t.now()
+	snap := t.saveSnapLocked(now)
+	t.mu.Unlock()
+	ids := make([]string, len(snap.advs))
+	for i, r := range snap.advs {
+		ids[i] = r.ID
+	}
+	acts := t.tel.ExportActivity(ids) // takes only Telemetry.mu
+	for _, r := range snap.advs {
+		r.Act = acts[r.ID]
+	}
+	n, size, skipped, truncated, err := s.write(snap)
+	s.stMu.Lock()
+	defer s.stMu.Unlock()
+	if err != nil {
+		s.st.Error = err.Error()
+		log.Printf("tracker state: save: %v", err) // the OS's text, never an attacker's
+		return err
+	}
+	s.gen = gen
+	s.st.Saved, s.st.Adversaries, s.st.Bytes, s.st.Skipped, s.st.Truncated, s.st.Error = now, n, size, skipped, truncated, ""
+	return nil
+}
+
+// saveSnapLocked copies every live root adversary (newest first, at most trackerAdvMax), the
+// clusters and signals they and the live signals need, and the day's model spend. Maps are copied:
+// nothing points into live state. Caller holds t.mu.
+func (t *Tracker) saveSnapLocked(now time.Time) *trackerSnap {
+	snap := &trackerSnap{cls: map[string]*clRec{}, advCl: map[string]bool{}}
+	v := trackerVersion
+	snap.hdr = trackerHeader{V: &v, Saved: now.UTC()}
+	cut := now.Add(-IdleTTL)
+	var roots []*Adversary
+	seen := map[*Adversary]bool{}
+	for _, a := range t.keys {
+		if a = root(a); !seen[a] && a.LastSeen.After(cut) {
+			seen[a] = true
+			roots = append(roots, a)
+		}
+	}
+	slices.SortFunc(roots, func(x, y *Adversary) int { return cmp.Or(y.LastSeen.Compare(x.LastSeen), cmp.Compare(x.ID, y.ID)) })
+	roots = roots[:min(len(roots), trackerAdvMax)]
+	crack := map[*Adversary][]string{}
+	for k := range t.held {
+		if o := t.cred[k]; o != nil {
+			crack[root(o)] = append(crack[root(o)], k)
+		}
+	}
+	addCl := func(c *advCluster) {
+		if snap.cls[c.ID] == nil {
+			snap.cls[c.ID] = &clRec{T: "cl", ID: c.ID, First: c.First, Last: c.Last, N: c.N, Members: slices.Clone(c.Members), Rules: maps.Clone(c.Rules)}
+		}
+	}
+	for _, a := range roots {
+		r := &advRec{T: "adv", ID: a.ID, Stage: a.Stage, Steps: a.Steps, First: truncate(a.first, trackerFirstMax), IP: a.ip, Created: a.created, LastSeen: a.LastSeen,
+			Issued: maps.Clone(a.issued), Creds: slices.Sorted(maps.Keys(a.creds)), Pending: maps.Clone(a.pending), Crack: slices.Sorted(slices.Values(crack[a])),
+			Lures: maps.Clone(a.lures), Pins: maps.Clone(a.pins), Worlds: slices.Sorted(maps.Keys(a.worlds)), Depth: a.Depth, Techs: slices.Clone(a.techs),
+			ModelCalls: a.modelCalls, ModelTokens: a.modelTokens, SlowedMS: a.slowed.Milliseconds(), Holds: a.holds}
+		for _, k := range a.keys {
+			if len(k) <= trackerKeyMax {
+				r.Keys = append(r.Keys, k)
+			}
+			if tok, ok := strings.CutPrefix(k, "k:"); ok {
+				if u, ok := t.auth[tok]; ok {
+					if r.Auth == nil {
+						r.Auth = map[string]string{}
+					}
+					r.Auth[tok] = u
+				}
+			}
+		}
+		busy := a.busy
+		if a.open > 0 {
+			busy += now.Sub(a.busyFrom)
+		}
+		r.BusyMS = busy.Milliseconds()
+		if c := clusterRoot(a.cl); c != nil {
+			if c.ID != a.ID {
+				r.Cluster = c.ID
+			}
+			if c.ID != a.ID || c.N > 1 {
+				addCl(c)
+				snap.advCl[c.ID] = true
+				snap.cls[c.ID].Last = maxTime(snap.cls[c.ID].Last, a.LastSeen) // member activity, as the record shows it
+			}
+		}
+		snap.advs = append(snap.advs, r)
+	}
+	for _, sg := range t.sigs {
+		if now.Sub(sg.last) > sigWindow(sg.rule) {
+			continue
+		}
+		c := clusterRoot(sg.cl)
+		addCl(c)
+		snap.sigs = append(snap.sigs, &sigRec{T: "sig", Rule: sg.rule, Key: sg.key, Cluster: c.ID, Last: sg.last, Links: sg.links, Shared: sg.shared, JA4: slices.Clone(sg.ja4)})
+	}
+	if !t.day.IsZero() {
+		snap.hdr.Day, snap.hdr.DayCalls, snap.hdr.DayTokens = t.day, t.dayCalls, t.dayTokens
+		ips := map[string]bool{}
+		for ip := range t.ipCalls {
+			ips[ip] = true
+		}
+		for ip := range t.ipTokens {
+			ips[ip] = true
+		}
+		for ip := range ips {
+			snap.ipm = append(snap.ipm, &ipmRec{T: "ipm", IP: ip, Calls: t.ipCalls[ip], Tokens: t.ipTokens[ip]})
+		}
+		slices.SortFunc(snap.ipm, func(x, y *ipmRec) int {
+			return cmp.Or(cmp.Compare(y.Tokens, x.Tokens), cmp.Compare(y.Calls, x.Calls), cmp.Compare(x.IP, y.IP))
+		})
+		snap.ipm = snap.ipm[:min(len(snap.ipm), trackerIPMMax)]
+	}
+	return snap
+}
+
+// write writes snap to a temporary file in the folder and renames it over the file: the header,
+// then the clusters and signals (newest first, up to trackerSigBytes or a quarter of
+// trackerFileMax), the model spend and the adversaries (newest first), then the trailer. The file
+// never passes trackerFileMax. Load reads every line before it uses any, so the order is free.
+func (s *TrackerStore) write(snap *trackerSnap) (advs int, size int64, skipped int, truncated bool, err error) {
+	f, err := os.CreateTemp(filepath.Dir(s.path), ".tracker-*.tmp")
+	if err != nil {
+		return 0, 0, 0, false, err
+	}
+	tmp := f.Name()
+	defer func() {
+		if err != nil {
+			f.Close()
+			os.Remove(tmp)
+		}
+	}()
+	if err = f.Chmod(0o600); err != nil {
+		return 0, 0, 0, false, err
+	}
+	bw := bufio.NewWriterSize(f, 64<<10)
+	n := 0
+	put := func(line []byte) {
+		size += int64(len(line)) + 1
+		bw.Write(line)
+		bw.WriteByte('\n')
+	}
+	mustJSON := func(v any) []byte {
+		b, _ := json.Marshal(v) // plain data: it cannot fail
+		return b
+	}
+	fits := func(b []byte) bool { // the trailer always fits after it
+		if size+int64(len(b))+1+trackerTrailer > trackerFileMax {
+			truncated = true
+			return false
+		}
+		return true
+	}
+	put(mustJSON(snap.hdr))
+	slices.SortFunc(snap.sigs, func(x, y *sigRec) int { return cmp.Or(y.Last.Compare(x.Last), cmp.Compare(x.Rule+x.Key, y.Rule+y.Key)) })
+	saved := map[string]bool{}
+	for _, r := range snap.advs {
+		saved[r.ID] = true
+	}
+	var sigLines [][]byte
+	need := maps.Clone(snap.advCl)
+	sigB, sigMaxB := 0, min(trackerSigBytes, int(trackerFileMax/4))
+	for _, r := range snap.sigs {
+		b := mustJSON(r)
+		if sigB += len(b) + 1; sigB > sigMaxB {
+			break
+		}
+		sigLines = append(sigLines, b)
+		// a singleton cluster comes back from its adversary's line; only another one needs its own
+		if c := snap.cls[r.Cluster]; c != nil && (c.N > 1 || !saved[c.ID]) {
+			need[r.Cluster] = true
+		}
+	}
+	for _, id := range slices.Sorted(maps.Keys(need)) {
+		if c := snap.cls[id]; c != nil {
+			if b := mustJSON(c); fits(b) {
+				put(b)
+				n++
+			}
+		}
+	}
+	for _, b := range sigLines {
+		if fits(b) {
+			put(b)
+			n++
+		}
+	}
+	for _, r := range snap.ipm {
+		if b := mustJSON(r); fits(b) {
+			put(b)
+			n++
+		}
+	}
+	for _, r := range snap.advs {
+		b := mustJSON(r)
+		if len(b) > trackerLineMax { // without what can grow large: the adversary still keeps its ID, keys and secrets
+			r.Pending, r.Act, r.Crack = nil, nil, nil
+			if b = mustJSON(r); len(b) > trackerLineMax {
+				skipped++
+				continue
+			}
+		}
+		if !fits(b) {
+			break
+		}
+		put(b)
+		n++
+		advs++
+	}
+	put(mustJSON(endRec{T: "end", N: n}))
+	if err = bw.Flush(); err != nil {
+		return 0, 0, 0, false, err
+	}
+	if err = f.Sync(); err != nil {
+		return 0, 0, 0, false, err
+	}
+	if err = f.Close(); err != nil {
+		return 0, 0, 0, false, err
+	}
+	if err = os.Rename(tmp, s.path); err != nil {
+		return 0, 0, 0, false, err
+	}
+	return advs, size, skipped, truncated, nil
+}
+
+// trackerRead is what a file held, checked line by line.
+type trackerRead struct {
+	hdr   trackerHeader
+	cls   []clRec
+	sigs  []sigRec
+	ipm   []ipmRec
+	advs  []advRec
+	ended bool
+}
+
+// read reads the file: ok false when its header is missing, broken or of another version, or the
+// read failed. A bad record line counts in skipped; a line over trackerLineMax or the read limit
+// ends the read (truncated).
+func readTracker(r io.Reader) (out trackerRead, skipped int, truncated, ok bool) {
+	sc := bufio.NewScanner(io.LimitReader(r, trackerFileMax+int64(trackerLineMax)))
+	sc.Buffer(make([]byte, 64<<10), trackerLineMax)
+	if !sc.Scan() || json.Unmarshal(sc.Bytes(), &out.hdr) != nil || out.hdr.V == nil || *out.hdr.V != trackerVersion {
+		return out, 0, false, false
+	}
+	for !out.ended && sc.Scan() {
+		line := sc.Bytes()
+		var k struct {
+			T string `json:"t"`
+		}
+		if json.Unmarshal(line, &k) != nil {
+			skipped++
+			continue
+		}
+		var err error
+		switch k.T {
+		case "adv":
+			var x advRec
+			if err = json.Unmarshal(line, &x); err == nil {
+				out.advs = append(out.advs, x)
+			}
+		case "cl":
+			var x clRec
+			if err = json.Unmarshal(line, &x); err == nil {
+				out.cls = append(out.cls, x)
+			}
+		case "sig":
+			var x sigRec
+			if err = json.Unmarshal(line, &x); err == nil {
+				out.sigs = append(out.sigs, x)
+			}
+		case "ipm":
+			var x ipmRec
+			if err = json.Unmarshal(line, &x); err == nil {
+				out.ipm = append(out.ipm, x)
+			}
+		case "end":
+			out.ended = true
+		default: // a record type a later 1.x writer added
+		}
+		if err != nil {
+			skipped++
+		}
+	}
+	if err := sc.Err(); err != nil {
+		if !errors.Is(err, bufio.ErrTooLong) {
+			return out, skipped, false, false
+		}
+		truncated = true
+	}
+	return out, skipped, truncated || !out.ended, true
+}
+
+// Load reads the file into the tracker, before any listener starts. It never fails the start: a
+// missing file leaves the tracker empty; one it cannot read is moved aside. It refuses a tracker
+// that already holds adversaries.
+func (s *TrackerStore) Load() (st TrackerLoadStats) {
+	t := s.t
+	now := t.now()
+	f, err := os.Open(s.path)
+	if errors.Is(err, fs.ErrNotExist) {
+		return st
+	}
+	var rd trackerRead
+	ok := false
+	if err == nil {
+		if fi, err := f.Stat(); err == nil {
+			st.Bytes = fi.Size()
+		}
+		rd, st.Skipped, st.Truncated, ok = readTracker(f)
+		f.Close()
+	}
+	if !ok {
+		st = TrackerLoadStats{Bytes: st.Bytes, MovedAside: s.moveAside(now)}
+		s.loaded(st)
+		return st
+	}
+	st.Saved = rd.hdr.Saved
+	t.mu.Lock()
+	if len(t.keys) > 0 {
+		t.mu.Unlock()
+		st.Skipped += len(rd.advs)
+		log.Printf("tracker state: %s not loaded: the tracker already holds adversaries", s.path)
+		s.loaded(st)
+		return st
+	}
+	acts := t.loadLocked(&rd, now, &st)
+	s.gen = t.gen
+	t.mu.Unlock()
+	for id, r := range acts {
+		t.tel.ImportActivity(id, r)
+	}
+	s.loaded(st)
+	return st
+}
+
+// loaded keeps st for the status page and logs it.
+func (s *TrackerStore) loaded(st TrackerLoadStats) {
+	s.stMu.Lock()
+	s.st.Load = st
+	s.stMu.Unlock()
+	ev := map[string]any{"path": s.path, "adversaries": st.Adversaries, "clusters": st.Clusters, "signals": st.Signals, "expired": st.Expired,
+		"skipped": st.Skipped, "truncated": st.Truncated, "bytes": st.Bytes, "saved": st.Saved.UTC().Format(time.RFC3339)}
+	if st.MovedAside != "" {
+		ev["moved_aside"] = st.MovedAside
+	}
+	s.t.tel.Log("tracker_load", ev)
+	log.Printf("tracker state: loaded %d adversaries, %d clusters, %d signals from %s (%d expired, %d skipped, truncated %v)",
+		st.Adversaries, st.Clusters, st.Signals, s.path, st.Expired, st.Skipped, st.Truncated)
+}
+
+// moveAside renames a file that could not be read, so that the next save does not overwrite it.
+func (s *TrackerStore) moveAside(now time.Time) string {
+	to := s.path + ".bad-" + strconv.FormatInt(now.Unix(), 10)
+	if err := os.Rename(s.path, to); err != nil {
+		log.Printf("tracker state: %s could not be read nor moved aside: %v", s.path, err)
+		return ""
+	}
+	log.Printf("tracker state: %s could not be read: moved to %s, starting empty", s.path, to)
+	return to
+}
+
+// capMap is m with at most n entries, nil when empty.
+func capMap[V any](m map[string]V, n int) map[string]V {
+	if len(m) == 0 {
+		return nil
+	}
+	out := make(map[string]V, min(len(m), n))
+	for k, v := range m {
+		if len(out) >= n {
+			break
+		}
+		out[k] = v
+	}
+	return out
+}
+
+// loadLocked rebuilds the tracker from rd: clusters, then adversaries (the first, newest, record of
+// a key wins), then signals and the day's model spend. It returns each adversary's activity for the
+// caller to import outside t.mu. Caller holds t.mu.
+func (t *Tracker) loadLocked(rd *trackerRead, now time.Time, st *TrackerLoadStats) map[string]*actRec {
+	clusters := map[string]*advCluster{}
+	joined := map[*advCluster]string{}
+	for _, r := range rd.cls {
+		if !trackerIDRe.MatchString(r.ID) || clusters[r.ID] != nil || r.N < 1 {
+			st.Skipped++
+			continue
+		}
+		c := &advCluster{ID: r.ID, First: r.First, Last: r.Last, N: r.N, Members: r.Members[:min(len(r.Members), clusterMembersMax)], Rules: capMap(r.Rules, trackerSmallMax)}
+		clusters[r.ID] = c
+		if r.Joined != "" && r.Joined != r.ID {
+			joined[c] = r.Joined
+		}
+	}
+	for c, id := range joined {
+		c.joined = clusters[id]
+	}
+	for _, c := range clusters { // a loop, or a chain past clusterHops, is cut where it closes
+		seen := map[*advCluster]bool{}
+		for x := c; x.joined != nil; x = x.joined {
+			if seen[x.joined] || len(seen) >= clusterHops {
+				x.joined = nil
+				break
+			}
+			seen[x] = true
+		}
+	}
+	st.Clusters = len(clusters)
+
+	cut := now.Add(-IdleTTL)
+	acts := map[string]*actRec{}
+	byID := map[string]*Adversary{}
+	for i := range rd.advs {
+		r := &rd.advs[i]
+		switch {
+		case !trackerIDRe.MatchString(r.ID) || byID[r.ID] != nil || r.LastSeen.After(now.Add(time.Hour)):
+			st.Skipped++
+			continue
+		case !r.LastSeen.After(cut):
+			st.Expired++
+			continue
+		}
+		var keys []string
+		for _, k := range r.Keys[:min(len(r.Keys), trackerMapMax)] {
+			if (strings.HasPrefix(k, "f:") || strings.HasPrefix(k, "k:")) && len(k) <= trackerKeyMax && t.keys[k] == nil && !slices.Contains(keys, k) {
+				keys = append(keys, k)
+			}
+		}
+		if len(keys) == 0 {
+			st.Skipped++
+			continue
+		}
+		a := t.newAdversaryLocked(r.ID, truncate(r.First, trackerFirstMax), r.IP, r.Created, t.isOpAddr(r.IP))
+		a.Stage, a.Steps, a.LastSeen = min(max(r.Stage, 0), 5), max(r.Steps, 0), r.LastSeen
+		if r.Issued != nil {
+			a.issued = capMap(r.Issued, trackerMapMax)
+		}
+		if a.issued == nil {
+			a.issued = map[string]string{}
+		}
+		a.pending, a.lures, a.pins = capMap(r.Pending, trackerMapMax), capMap(r.Lures, trackerSmallMax), capMap(r.Pins, pinMax)
+		for _, w := range r.Worlds[:min(len(r.Worlds), trackerSmallMax)] {
+			if a.worlds == nil {
+				a.worlds = map[string]bool{}
+			}
+			a.worlds[w] = true
+		}
+		a.Depth, a.techs = max(r.Depth, 0), slices.Clone(r.Techs[:min(len(r.Techs), attackMax)])
+		a.modelCalls, a.modelTokens, a.holds = max(r.ModelCalls, 0), max(r.ModelTokens, 0), max(r.Holds, 0)
+		a.slowed, a.busy = time.Duration(max(r.SlowedMS, 0))*time.Millisecond, time.Duration(max(r.BusyMS, 0))*time.Millisecond
+		ips := []string{a.ip}
+		for _, k := range keys {
+			t.bind(a, k)
+			if tok, ok := strings.CutPrefix(k, "k:"); ok {
+				if u, ok := r.Auth[tok]; ok {
+					t.auth[tok] = u
+				}
+			} else if ip := k[strings.LastIndexByte(k, '|')+1:]; !slices.Contains(ips, ip) {
+				ips = append(ips, ip)
+			}
+		}
+		for _, ip := range ips {
+			t.perIP[ip] = append(t.perIP[ip], a)
+		}
+		for _, c := range r.Creds[:min(len(r.Creds), trackerMapMax)] {
+			if i := strings.LastIndexByte(c, 0); i > 0 && strings.Count(c, "\x00") == 2 && t.cred[c] == nil {
+				t.setCred(c[:i], c[i+1:], a)
+			}
+		}
+		for _, k := range r.Crack[:min(len(r.Crack), trackerMapMax)] {
+			if t.held == nil {
+				t.held = map[string]bool{}
+			}
+			t.held[k] = true
+		}
+		cid := cmp.Or(r.Cluster, r.ID)
+		if c := clusters[cid]; c != nil && !a.operator { // the operator never clusters, whatever an older file says
+			a.cl = clusterRoot(c)
+		} else if clusters[r.ID] == nil {
+			clusters[r.ID] = a.cl // a signal may point to its own cluster
+		}
+		byID[r.ID] = a
+		if r.Act != nil {
+			acts[r.ID] = r.Act
+		}
+	}
+	for _, l := range t.perIP {
+		slices.SortStableFunc(l, func(x, y *Adversary) int { return x.created.Compare(y.created) })
+	}
+	st.Adversaries = len(byID)
+
+	for _, r := range rd.sigs {
+		c := clusters[r.Cluster]
+		switch {
+		case c == nil || r.Rule == "" || r.Key == "" || len(t.sigs) >= sigMax:
+			continue
+		case now.Sub(r.Last) > sigWindow(r.Rule) || r.Last.After(now.Add(time.Hour)):
+			st.Expired++
+			continue
+		}
+		t.sigs[r.Rule+"\x00"+r.Key] = &signal{rule: r.Rule, key: r.Key, cl: clusterRoot(c), last: r.Last, links: min(max(r.Links, 1), sigLinkMax),
+			shared: r.Shared, ja4: slices.Clone(r.JA4[:min(len(r.JA4), ipSharedJA4+1)])}
+		st.Signals++
+	}
+
+	if day := now.UTC().Truncate(24 * time.Hour); rd.hdr.Day.Equal(day) { // a restart within the day keeps the day's model budget spent
+		t.day, t.dayCalls, t.dayTokens = day, max(rd.hdr.DayCalls, 0), max(rd.hdr.DayTokens, 0)
+		for _, r := range rd.ipm[:min(len(rd.ipm), trackerIPMMax)] {
+			if r.IP != "" {
+				t.ipCalls[r.IP], t.ipTokens[r.IP] = max(r.Calls, 0), max(r.Tokens, 0)
+			}
+		}
+	}
+	t.rebuildAnnLocked()
+	return acts
+}

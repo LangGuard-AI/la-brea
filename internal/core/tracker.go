@@ -9,7 +9,7 @@ import (
 	"fmt"
 	"maps"
 	"math/big"
-	"runtime"
+	"net/netip"
 	"slices"
 	"strings"
 	"sync"
@@ -56,6 +56,10 @@ type Adversary struct {
 	busyFrom time.Time     // when the current stretch began, while open > 0
 	open     int           // holds open now, on it and on the adversaries merged into it (their held lists stay theirs)
 	holds    int           // requests and messages held (Admit), open ones included
+
+	// track lane: clusters (cluster.go) and operator traffic (operator.go)
+	cl       *advCluster // the cluster it founded or joined; clusterRoot gives the one it is in now
+	operator bool        // its first contact came from an operator address (-operator-nets)
 }
 
 type held struct {
@@ -121,11 +125,19 @@ type trackerState struct {
 	LureKey []byte   // $LABREA_LURE_KEY: lure kits' credentials are derived from it; nil: lures off
 	Lures   []string // the lure kits whose credentials log in (-lures)
 	IOC     *IOCs    // the threat intelligence feed's store; nil (self-tests, replays): nothing recorded
+
+	// track lane: persistence (trackerstore.go), clusters (cluster.go), operator traffic (operator.go)
+	gen    uint64             // bumped under mu at each change to saved state; TrackerStore.Save skips when unchanged
+	nlive  int                // root adversaries held, for advCap (trackercap.go)
+	sigs   map[string]*signal // rule\x00key -> the cluster that last showed it
+	ann    annState           // what the telemetry hook reads without mu
+	opNets []netip.Prefix     // operator networks; set before serving, read without a lock
 }
 
 func NewTracker(b Budget, tel *Telemetry) *Tracker {
 	return &Tracker{trackerState: &trackerState{keys: map[string]*Adversary{}, cred: map[string]*Adversary{}, byUser: map[string]map[string]bool{}, auth: map[string]string{}, budget: b, now: time.Now,
-		perIP: map[string][]*Adversary{}, ipCalls: map[string]int{}, ipTokens: map[string]int{}}, tel: tel}
+		perIP: map[string][]*Adversary{}, ipCalls: map[string]int{}, ipTokens: map[string]int{},
+		sigs: map[string]*signal{}, ann: annState{join: map[string]string{}, ops: map[string]bool{}}}, tel: tel}
 }
 
 // For is the view of the world labelled id: the same adversaries and secrets, its own realms.
@@ -145,6 +157,7 @@ func (t *Tracker) Enter(a *Adversary, id string, depth int) bool {
 		a.worlds = map[string]bool{}
 	}
 	a.worlds[id], a.Depth = true, max(a.Depth, depth)
+	t.gen++
 	return true
 }
 
@@ -164,29 +177,43 @@ func root(a *Adversary) *Adversary {
 // Resolve finds the adversary for a request from its tokens (cookies the tarpit set or issued)
 // and then from client fingerprint plus IP. A URL path alone never identifies an adversary.
 // It returns isNew so the caller can set the session cookie at first contact.
+// Each call also shows the address (ip rule) and, for a TLS client, its JA4 and User-Agent (fp
+// rule) to the clusters (cluster.go); a DNS or Kerberos source, which can be forged, shows neither.
 func (t *Tracker) Resolve(tokens []string, fpIP string) (a *Adversary, isNew bool) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
+	ip := fpIP[strings.LastIndexByte(fpIP, '|')+1:]
+	op := t.isOpAddr(ip)
 	cand := []string{}
 	for _, tok := range tokens {
 		cand = append(cand, "k:"+tok)
 	}
 	cand = append(cand, "f:"+fpIP)
 	for _, k := range cand {
+		// A token never crosses between the operator and an attacker: an operator who replays an
+		// attacker's cookie gets its own adversary, and the attacker's record stays clean.
 		if x, ok := t.keys[k]; ok {
-			a = root(x)
-			break
+			if x = root(x); x.operator == op || !strings.HasPrefix(k, "k:") {
+				a = x
+				break
+			}
 		}
 	}
-	ip := fpIP[strings.LastIndexByte(fpIP, '|')+1:]
 	if a == nil {
 		a = t.atIPCap(ip)
 	}
+	if a == nil && !op && t.nlive >= advCap && spoofable(fpIP) { // past the cap a source that can be forged shares one adversary per /24
+		fpIP = fpIP[:strings.IndexByte(fpIP, '|')+1] + clientNet(ip)
+		if x, ok := t.keys["f:"+fpIP]; ok {
+			a = root(x)
+		}
+	}
 	if a == nil {
-		a = &Adversary{ID: randToken(16), Overlay: &world.Overlay{}, issued: map[string]string{}, sem: make(chan struct{}, t.budget.Concurrent), first: fpIP, ip: ip, created: t.now()}
+		if t.nlive >= advCap {
+			t.evictLocked()
+		}
+		a = t.newAdversaryLocked(randToken(16), fpIP, ip, t.now(), op)
 		isNew = true
-		// an adversary dropped without Sweep (a self-test's, a replay's) still leaves the global overlay count
-		runtime.AddCleanup(a, (*world.Overlay).Release, a.Overlay)
 		t.perIP[ip] = append(t.perIP[ip], a)
 		t.tel.Log("adversary_new", map[string]any{"adversary": a.ID, "fp_ip": fpIP})
 	}
@@ -195,6 +222,14 @@ func (t *Tracker) Resolve(tokens []string, fpIP string) (a *Adversary, isNew boo
 		t.bind(a, "f:"+fpIP)
 	}
 	a.LastSeen = t.now()
+	t.gen++
+	if !spoofable(fpIP) {
+		key, ja4 := fpKey(fpIP, ip)
+		if c, err := netip.ParseAddr(ip); err == nil {
+			t.signalLocked(a, "ip", c.Unmap().WithZone("").String(), ja4)
+		}
+		t.signalLocked(a, "fp", key, "")
+	}
 	return a, isNew
 }
 
@@ -228,6 +263,7 @@ func (t *Tracker) atIPCap(ip string) *Adversary {
 func (t *Tracker) bind(a *Adversary, k string) {
 	t.keys[k] = a
 	a.keys = append(a.keys, k)
+	t.gen++
 }
 
 // BindToken links a token the tarpit issued (session cookie, auth cookie) to the adversary.
@@ -264,10 +300,16 @@ func (t *Tracker) Advance(a *Adversary, stage int) (cur, n int) {
 			t.tel.Log("adversary_detected", map[string]any{"adversary": a.ID, "stage": stage, "fp_ip": a.first, "first_seen": a.created.UTC().Format(time.RFC3339)})
 		}
 		t.tel.Log("stage", map[string]any{"adversary": a.ID, "from": a.Stage, "to": stage})
-		t.IOC.stage(a.ID, stage)
+		if !a.operator { // the operator's tests never reach the feed's store
+			t.IOC.stage(a.ID, stage)
+			if c := clusterRoot(a.cl); c != nil {
+				t.IOC.setCluster(a.ID, c.ID)
+			}
+		}
 		a.Stage, a.Steps = stage, 0
 	}
 	a.Steps++
+	t.gen++
 	return a.Stage, a.Steps
 }
 
@@ -284,16 +326,26 @@ func (t *Tracker) Attack(a *Adversary, ids []string) (string, []string) {
 			fresh = append(fresh, id)
 		}
 	}
-	t.IOC.attack(a.ID, fresh)
+	if len(fresh) > 0 {
+		t.gen++
+	}
+	if !a.operator {
+		t.IOC.attack(a.ID, fresh)
+	}
 	return a.ID, fresh
 }
 
 // See records an observable in the feed's store (IOCs.See) and logs its "ioc" event the first time
-// it is recorded for adv, tagged with this view's world.
+// it is recorded for adv, tagged with this view's world. The operator's traffic (its address or its
+// adversary) records nothing, so its tests never clear a value's "only hostile clients sent it".
 func (t *Tracker) See(kind, value, service, adv, from, why, note string) {
+	if t.IOC == nil || t.isOpAddr(from) || t.isOpID(adv) {
+		return
+	}
 	if ev := t.IOC.See(kind, value, service, adv, from, why, note); ev != nil {
 		t.tel.Log("ioc", ev)
 	}
+	t.IOC.setCluster(adv, t.clusterID(adv))
 }
 
 // Issue returns the fake secret for realm/user in this adversary's world, creating it on first use.
@@ -318,6 +370,7 @@ func (t *Tracker) issue(a *Adversary, k string, how map[string]any) string {
 		t.setCred(k, s, a)
 	}
 	a.issued[k] = s
+	t.gen++
 	realm, wid := realmWorld(realm)
 	ev := map[string]any{"adversary": a.ID, "realm": realm, "user": user, "secret": s}
 	if wid != "" { // a secret of another world, shown here
@@ -369,6 +422,7 @@ func (t *Tracker) Hold(realm, user, secret string) {
 		t.held = map[string]bool{}
 	}
 	t.held[realm+t.suffix+"\x00"+user+"\x00"+secret] = true
+	t.gen++
 }
 
 // Release lets a held secret log on.
@@ -376,6 +430,7 @@ func (t *Tracker) Release(realm, user, secret string) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	delete(t.held, realm+t.suffix+"\x00"+user+"\x00"+secret)
+	t.gen++
 }
 
 // Reveal issues each of a's pending secrets that appears in any part of a reply, as is or base64
@@ -523,10 +578,15 @@ func (t *Tracker) CheckIssued(a *Adversary, realm, user, secret string) bool {
 	if k := realm + "\x00" + user; t.held[k+"\x00"+secret] && owner.pending[k] == secret {
 		return false // a weak secret no one has cracked or been shown: it opens once cracked (Guess refuses it too)
 	}
+	if a = root(a); owner.operator != a.operator {
+		// the logon works, so the world stays consistent, but the operator's test and the attacker
+		// never link, and the attacker's secret is not issued by it
+		return true
+	}
 	if k := realm + "\x00" + user; owner.pending[k] == secret {
 		t.issue(owner, k, map[string]any{"via": "use"})
 	}
-	if a = root(a); a != owner {
+	if a != owner {
 		t.merge(owner, a)
 	}
 	return true
@@ -543,18 +603,22 @@ func (t *Tracker) lure(a *Adversary, realm, user, secret string) bool {
 		stale := had && s != secret
 		if !had {
 			a.issued[k] = secret // later views of the account (a dump, the Users page) agree with the leak
+			t.gen++
 		}
 		if a.lures == nil {
 			a.lures = map[string]string{}
 		}
 		if _, seen := a.lures[k+"\x00"+secret]; !seen { // once per adversary, so a webhook alerts once
 			a.lures[k+"\x00"+secret] = name
+			t.gen++
 			ev := map[string]any{"adversary": a.ID, "lure": name, "realm": realm, "user": user, "secret": secret}
 			if stale {
 				ev["stale"] = true
 			}
 			t.tel.Log("lure_used", ev)
-			t.IOC.flag(a.ID, "lure")
+			if !a.operator {
+				t.IOC.flag(a.ID, "lure")
+			}
 		}
 		return !stale
 	}
@@ -601,10 +665,19 @@ func (t *Tracker) setCred(k, secret string, a *Adversary) {
 		t.byUser[k] = map[string]bool{}
 	}
 	t.byUser[k][secret] = true
+	t.gen++
 }
 
-// merge folds b into a.
+// merge folds b into a, and joins their clusters (rule cred). The operator's adversaries and an
+// attacker's never merge.
 func (t *Tracker) merge(a, b *Adversary) {
+	if a.operator != b.operator {
+		return
+	}
+	if len(b.keys) > 0 {
+		t.nlive--
+	}
+	t.gen++
 	t.tel.Log("link", map[string]any{"adversary": a.ID, "merged": b.ID})
 	t.IOC.merge(b.ID, a.ID)
 	if b.Stage > a.Stage {
@@ -707,6 +780,9 @@ func (t *Tracker) merge(a, b *Adversary) {
 	a.keys = append(a.keys, b.keys...)
 	b.keys = nil
 	b.merged = a
+	if x, y := clusterRoot(a.cl), clusterRoot(b.cl); x != nil && y != nil && x != y && !a.operator {
+		t.joinClusters(x, y, "cred", a)
+	}
 }
 
 // ModelCall reserves one model call for a, or reports a budget spent: the adversary's, its
@@ -726,6 +802,7 @@ func (t *Tracker) ModelCall(a *Adversary) bool {
 	a.modelCalls++
 	t.ipCalls[a.ip]++
 	t.dayCalls++
+	t.gen++
 	return true
 }
 
@@ -738,6 +815,7 @@ func (t *Tracker) ModelTokens(a *Adversary, n int) {
 	a.modelTokens += n
 	t.ipTokens[a.ip] += n
 	t.dayTokens += n
+	t.gen++
 }
 
 // rollDay starts a new day's model spend at UTC midnight. Caller holds t.mu.
@@ -806,6 +884,7 @@ func (t *Tracker) drop(a *Adversary, h *held) {
 			if r := root(a); r.open > 0 {
 				r.open--
 				if r.open == 0 { // the stretch ends with the last open hold: overlapping holds count once
+					t.gen++
 					r.busy += t.now().Sub(r.busyFrom)
 					r.spans = append(r.spans, span{r.busyFrom, t.now()})
 					if n := len(r.spans) - spansMax; n > 0 {
@@ -860,6 +939,7 @@ func (t *Tracker) Slowed(a *Adversary, d time.Duration) {
 	a = root(a)
 	a.slowed += d
 	a.LastSeen = t.now()
+	t.gen++
 }
 
 // SlowedIP is Slowed for a wait no request is accounted to (the floor on a connection's replies):
@@ -880,6 +960,7 @@ func (t *Tracker) SlowedIP(ip string, d time.Duration) {
 	if last != nil {
 		last.slowed += d
 		last.LastSeen = t.now()
+		t.gen++
 	}
 }
 
@@ -906,6 +987,12 @@ type AdversaryView struct {
 	At          *Place    `json:"at,omitempty"`    // where it is now on the status page's map
 	Whitelisted bool      `json:"whitelisted,omitempty"`
 	Scanner     string    `json:"scanner,omitempty"` // the scanning service whose published ranges hold an address
+
+	// track lane
+	ClusterID    string   `json:"cluster_id"`
+	ClusterSize  int      `json:"cluster_size"`            // members ever (advCluster.N)
+	ClusterRules []string `json:"cluster_rules,omitempty"` // the rules that joined it, sorted
+	Operator     bool     `json:"operator,omitempty"`
 }
 
 const ipsMax = 32
@@ -937,25 +1024,41 @@ func (t *Tracker) Snapshot() []AdversaryView {
 		busy = min(busy, t.now().Sub(a.created)) // a link's overlap older than its spans: never more than the time since first contact
 		v = append(v, AdversaryView{ID: a.ID, Stage: a.Stage, Steps: a.Steps, First: a.first, Created: a.created, LastSeen: a.LastSeen, Held: len(a.held),
 			Issued: len(a.issued), ModelCalls: a.modelCalls, ModelTokens: a.modelTokens, Lures: slices.Compact(lures), Depth: a.Depth, IPs: ips[:min(n, ipsMax)], NIPs: n,
-			SlowedMS: a.slowed.Milliseconds(), HeldMS: busy.Milliseconds(), Holds: a.holds})
+			SlowedMS: a.slowed.Milliseconds(), HeldMS: busy.Milliseconds(), Holds: a.holds, ClusterID: a.ID, ClusterSize: 1, Operator: a.operator})
+		if c := clusterRoot(a.cl); c != nil {
+			v[len(v)-1].ClusterID, v[len(v)-1].ClusterSize, v[len(v)-1].ClusterRules = c.ID, c.N, clusterRules(c)
+		}
 	}
 	slices.SortFunc(v, func(x, y AdversaryView) int { return y.LastSeen.Compare(x.LastSeen) })
 	return v
 }
 
-// Sweep forgets adversaries idle past IdleTTL.
+// Sweep forgets adversaries idle past IdleTTL and signals past their window. A cluster lives on
+// while a signal still points to it.
 func (t *Tracker) Sweep() {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	cut := t.now().Add(-IdleTTL)
+	live := map[*Adversary]bool{}
 	for k, a := range t.keys {
 		if a = root(a); a.LastSeen.Before(cut) {
 			delete(t.keys, k)
 			delete(t.auth, k[2:])
 			a.keys = nil
 			a.Overlay.Release() // forgotten: its bytes leave the global overlay cap
+			t.gen++
+		} else {
+			live[a] = true
 		}
 	}
+	t.nlive = len(live)
+	for k, s := range t.sigs {
+		if t.now().Sub(s.last) > sigWindow(s.rule) {
+			delete(t.sigs, k)
+			t.gen++
+		}
+	}
+	t.rebuildAnnLocked()
 	for ip, as := range t.perIP {
 		as = slices.DeleteFunc(as, func(x *Adversary) bool { return root(x).LastSeen.Before(cut) })
 		if len(as) == 0 {
