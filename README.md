@@ -447,9 +447,10 @@ fuzz targets (`go test -fuzz`).
   become IOCs, also those of every POST to the MCP server. The stage does not change. Credentials an attacker tries are logged
   in plaintext, in `cred_tried` and the protocol events (`vcenter_logon`, `listener`), as
   `user` and `password`, cleaned of control characters and cut at 256 bytes. A logon that a guess
-  passed has `guessed: true`. An NT hash an attacker passes is logged as `nt_hash`. These values never
-  go into the threat intelligence feed. The fake secrets La Brea issued are logged as issued, so you
-  can follow them. A listed lure kit's password is logged only as its hash, `secret_sha256`.
+  passed has `guessed: true`. An NT hash an attacker passes is logged as `nt_hash`. All passwords
+  are logged in clear: guesses, the fake secrets La Brea issued (`cred_issued`, `secret`) and lure
+  kit passwords (`lure_used`, `secret`, and `cred_tried`). This helps you make IOCs. These user
+  names, passwords and secrets never go into the threat intelligence feed (STIX/TAXII).
 - **Feed records.** What the threat intelligence feed records is logged too. `ioc` is logged the
   first time an observable is recorded for an adversary: `adversary`, `kind` (`ip`, `ua`, `ssh`,
   `file`, `url`, `domain`, `addr`), `value` (cut at 512 bytes), `service`, and `feed`, whether the
@@ -918,10 +919,11 @@ to different hosts.
 5. Add the snippet and the robots line to your site. Tell your own scanners and bug bounty programme
    about the paths.
 
-Each use logs `lure_used` with the adversary, lure, realm, user and `secret_sha256`. Add it to
-`-webhook-events` to be alerted. The status page shows "via lure NAME". The `cred_tried` event of
-that logon also holds `secret_sha256` and no `password`: a listed kit's password is never logged in
-clear. A session that was shown another password for the account first is refused the kit
+Each use logs `lure_used` with the adversary, lure, realm, user and `secret`, the kit password in
+clear. Add it to `-webhook-events` to be alerted. The status page shows "via lure NAME". The
+`cred_tried` event of that logon holds the same password in clear, in `password`. A kit password
+tried on any other account is logged in clear too. Kit passwords stay out of the threat
+intelligence feed. A session that was shown another password for the account first is refused the kit
 password, and `lure_used` then has `stale: true`. Remove a name from `-lures` to retire that kit.
 A kit password that `-lures` does not list logs no `lure_used`; it logs on only where a guess
 would, and it is logged as any password tried. The SSH credentials log in, but SFTP is not served.
@@ -1374,7 +1376,8 @@ Decisions taken while building:
 - Uploaded binaries keep only their size, hash and matched tool, and are served as zero bytes: the
   tarpit never hosts a payload.
 - Guessed AD passwords do not count against lockout: locking a bot out would end its stay.
-- Attackers are not users: the passwords they try are logged in plaintext, outside the feed.
+- Attackers are not users: all passwords are logged in plaintext, outside the feed. This includes
+  the passwords they try, the secrets La Brea issued and lure kit passwords.
 - An uncommon guessed password logs on where La Brea sees it in clear, so a dictionary bot gets in
   after its common entries fail (see [credentials](#credentials)). NTLM, Kerberos and RDP keep issued credentials.
 - The shipped persona is original. A real attack run's recording stays outside the repository

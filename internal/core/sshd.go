@@ -68,7 +68,6 @@ func (s *Server) sshConn(c net.Conn, host string, signer ssh.Signer) {
 			s.tried(hostKey, shell.AuthTry{At: time.Now().Unix(), IP: ip, Port: p, User: user})
 		}
 		ev := credEvent(s.T.Root(a).ID, "ssh", user, pw, ok)
-		s.hideLure(ev, pw)
 		ev["host"] = hostKey
 		if guessed {
 			ev["guessed"] = true
@@ -442,7 +441,6 @@ func (s *Server) sshSudo(ch ssh.Channel, in *bufio.Reader, a *Adversary, host, u
 		}
 		ev := credEvent(a.ID, f[0], user, pw, false)
 		ev["host"] = strings.ToLower(host)
-		s.hideLure(ev, pw)
 		s.Tel.Log("cred_tried", ev)
 		if v := s.baseView(a, host); f[0] == "sudo" && v != nil && pw != "" && (pw == v.SSHLogin[user] || s.T.Pinned(a, "ssh", user+"@"+strings.ToLower(host), pw)) {
 			if u := v.Account(user); u != nil && !slices.Contains(u.Groups, "sudo") && !slices.Contains(u.Groups, "admin") {
@@ -705,7 +703,6 @@ func (s *Server) sshHop(ch ssh.Channel, in *bufio.Reader, a *Adversary, from, fr
 		// with: no guess policy here (README, Credentials).
 		auth = pw != "" && (t.T.CheckIssued(a, "ssh", user+"@"+hk, pw) || t.T.Pinned(a, "ssh", user+"@"+hk, pw))
 		ev := credEvent(a.ID, "ssh", user, pw, auth)
-		t.hideLure(ev, pw)
 		ev["host"] = hk
 		t.Tel.Log("cred_tried", ev)
 		if !auth {
