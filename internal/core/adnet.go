@@ -5,11 +5,9 @@ import (
 	"cmp"
 	"crypto/hmac"
 	"crypto/rand"
-	"crypto/rsa"
 	"crypto/sha256"
 	"crypto/tls"
 	"crypto/x509"
-	"crypto/x509/pkix"
 	"encoding/asn1"
 	"encoding/base64"
 	"encoding/binary"
@@ -19,7 +17,6 @@ import (
 	"hash/fnv"
 	"io"
 	"maps"
-	"math/big"
 	mrand "math/rand/v2"
 	"net"
 	"net/http"
@@ -331,24 +328,33 @@ type udpLimit struct {
 
 const udpPerSec = 5
 
+// udpLimitSources caps the sources udpLimit counts in one window (about 1 MB): past it a new
+// source is refused until the next window. Spoofed sources rotate, so without it the map grows
+// with the flood.
+const udpLimitSources = 16384
+
 func (u *udpLimit) allow(ip string, now time.Time) bool {
 	u.mu.Lock()
 	defer u.mu.Unlock()
 	if now.Sub(u.since) >= time.Second || u.n == nil {
 		u.since, u.n = now, map[string]int{} // fixed window; the map never outgrows one second of sources
 	}
-	u.n[ip]++
-	return u.n[ip] <= cmp.Or(u.per, udpPerSec)
+	n, ok := u.n[ip]
+	if !ok && len(u.n) >= udpLimitSources {
+		return false
+	}
+	u.n[ip] = n + 1
+	return n+1 <= cmp.Or(u.per, udpPerSec)
 }
 
+// serve accepts connections on ln until it is closed, and returns nil then. Other accept errors
+// are retried (acceptNext).
 func serve(ln net.Listener, handle func(net.Conn)) error {
+	al := &acceptLog{}
 	for {
-		c, err := ln.Accept()
+		c, err := acceptNext(ln, al)
 		if err != nil {
-			if errors.Is(err, net.ErrClosed) {
-				return nil
-			}
-			return err
+			return nil // net.ErrClosed: the only error acceptNext returns
 		}
 		ip := remoteIP(c)
 		if !takeFor(ip) {
@@ -518,8 +524,9 @@ func (s *Server) ServeKerberos(ln net.Listener, pc net.PacketConn) error {
 		go func() {
 			buf := make([]byte, proto.MaxMsg)
 			var lim udpLimit
+			al := &acceptLog{tel: s.Tel, name: "kerberos/udp"}
 			for {
-				n, addr, err := pc.ReadFrom(buf)
+				n, addr, err := readNext(pc, buf, al)
 				if err != nil {
 					return
 				}
@@ -987,13 +994,24 @@ func (s *Server) krbKey(etype int, pw, salt string) []byte {
 // ---- RDP ----
 
 // ServeRDP answers the X.224 negotiation, requires network level authentication, and checks the
-// CredSSP NTLM logon. The session ends after the logon either way (decision: login only).
-func (s *Server) ServeRDP(ln net.Listener, cert tls.Certificate) error {
-	cfg := &tls.Config{Certificates: []tls.Certificate{cert}, MaxVersion: tls.VersionTLS12}
-	return serve(ln, func(c net.Conn) { s.rdpConn(c, cfg) })
+// CredSSP NTLM logon. The session ends after the logon either way (decision: login only). cert gives
+// the host's certificate per connection, so a renewal (rdpcert.go) takes effect without a restart.
+func (s *Server) ServeRDP(ln net.Listener, cert func() (tls.Certificate, error)) error {
+	return serve(ln, func(c net.Conn) {
+		kp, err := cert()
+		if err != nil {
+			return
+		}
+		s.rdpConn(c, &tls.Config{Certificates: []tls.Certificate{kp}, MaxVersion: tls.VersionTLS12})
+	})
 }
 
 func (s *Server) rdpConn(c net.Conn, cfg *tls.Config) {
+	cfg = cfg.Clone() // every caller's (the listener, ssh tunnels, the self-test) keeps the hello and answers as Schannel
+	cfg.GetConfigForClient = s.helloCapture
+	if cfg.CurvePreferences == nil {
+		cfg.CurvePreferences = notGoCurves
+	}
 	ip := remoteIP(c)
 	a, _ := s.T.Resolve(nil, "rdp|"+ip)
 	c.SetDeadline(time.Now().Add(rawIdle))
@@ -1021,10 +1039,19 @@ func (s *Server) rdpConn(c net.Conn, cfg *tls.Config) {
 	if _, err := c.Write(out); err != nil || !nla {
 		return
 	}
-	tc := tls.Server(c, cfg)
-	if err := tc.Handshake(); err != nil {
+	tc, hc, err := s.tlsHandshake(c, cfg, "rdp", 0) // c's deadline (rawIdle) bounds it
+	if err != nil {
+		s.tlsFailed("rdp", hc, err, a)
 		return
 	}
+	ja4 := hc.ja4()
+	st := tc.ConnectionState()
+	tev := map[string]any{"adversary": s.T.Root(a).ID, "service": "rdp", "ip": ip, "event": "tls",
+		"tls_version": fmt.Sprintf("%04x", st.Version), "cipher": tls.CipherSuiteName(st.CipherSuite)}
+	if h := hc.hello.Load(); h != nil {
+		h.fields(tev)
+	}
+	s.Tel.Log("listener", tev) // not logon: no cloud record, no stage change
 	var ch [8]byte
 	for i := 0; i < 8; i++ {
 		tc.SetDeadline(time.Now().Add(rawIdle))
@@ -1059,7 +1086,7 @@ func (s *Server) rdpConn(c net.Conn, cfg *tls.Config) {
 			if !s.pause(a) {
 				return
 			}
-			s.logon(a, "rdp", ip, map[string]any{"event": "logon", "user": ts.NTLM.User, "domain": ts.NTLM.Domain, "workstation": ts.NTLM.Workstation}, &res)
+			s.logon(a, "rdp", ip, map[string]any{"event": "logon", "user": ts.NTLM.User, "domain": ts.NTLM.Domain, "workstation": ts.NTLM.Workstation, "ja4": ja4}, &res)
 			if !res.ok {
 				if ts.Version >= 3 {
 					// Older clients get a TLS access_denied alert from Windows; Go's TLS cannot
@@ -1097,7 +1124,7 @@ func (s *Server) rdpKerberos(a *Adversary, ip string, tc *tls.Conn, ts *proto.TS
 	if !s.pause(a) {
 		return
 	}
-	s.logon(a, "rdp", ip, map[string]any{"event": "logon", "mech": "kerberos", "spn": strings.Join(ts.KDC.TicketSName, "/")}, &k.res)
+	s.logon(a, "rdp", ip, map[string]any{"event": "logon", "mech": "kerberos", "spn": strings.Join(ts.KDC.TicketSName, "/"), "ja4": connJA4(tc)}, &k.res)
 	if !k.res.ok {
 		if ts.Version >= 3 {
 			tc.Write(proto.TSError(ts.Version, proto.StatusLogonFailure))
@@ -1146,7 +1173,7 @@ func (s *Server) rdpSession(a *Adversary, ip string, tc *tls.Conn, ts *proto.TSR
 		want, reply = bind("CredSSP Client-To-Server"), bind("CredSSP Server-To-Client")
 	}
 	if !ok || !bytes.Equal(plain, want) { // another TLS key: a relay or interception in between
-		s.Tel.Log("listener", map[string]any{"adversary": s.T.Root(a).ID, "service": "rdp", "ip": ip, "event": "credssp_binding_mismatch", "user": res.user.Name})
+		s.Tel.Log("listener", map[string]any{"adversary": s.T.Root(a).ID, "service": "rdp", "ip": ip, "event": "credssp_binding_mismatch", "user": res.user.Name, "ja4": connJA4(tc)})
 		return
 	}
 	tc.Write(proto.TSPubKey(ts.Version, seal.wrap(reply)))
@@ -1166,7 +1193,8 @@ func (s *Server) rdpSession(a *Adversary, ip string, tc *tls.Conn, ts *proto.TSR
 	if !ok || cp.TSCreds == nil {
 		return
 	}
-	s.rdpCreds(a, ip, "credssp_creds", cp.TSCreds.Type, cp.TSCreds.Domain, cp.TSCreds.User, cp.TSCreds.Password)
+	ja4 := connJA4(tc)
+	s.rdpCreds(a, ip, "credssp_creds", ja4, cp.TSCreds.Type, cp.TSCreds.Domain, cp.TSCreds.User, cp.TSCreds.Password)
 	_, _, admin, e := s.winRunView(s.T.Root(a), s.P.world.Web.Host).Share("ADMIN$", res.user.Logon())
 	if x.Protocols&8 != 0 { // Early User Authorization Result: Administrators and Remote Desktop Users only
 		if !s.pause(a) {
@@ -1197,7 +1225,7 @@ func (s *Server) rdpSession(a *Adversary, ip string, tc *tls.Conn, ts *proto.TSR
 		case "join":
 			tc.Write(proto.MCSChannelJoinConfirm(m.Channel))
 		case "info":
-			s.rdpCreds(a, ip, "client_info", 1, m.Domain, m.User, m.Password)
+			s.rdpCreds(a, ip, "client_info", ja4, 1, m.Domain, m.User, m.Password)
 			s.cloudResults(s.T.Root(a), []shell.Cloud{{Service: "ad", Class: "lateral", Principal: res.user.Name, Call: "rdp session"}}, nil)
 			if !s.pause(a) {
 				return
@@ -1216,9 +1244,13 @@ func (s *Server) rdpSession(a *Adversary, ip string, tc *tls.Conn, ts *proto.TSR
 
 // rdpCreds logs credentials an RDP client sent after logging on (CredSSP's TSCredentials or the
 // Client Info PDU): names and the password as sent, the password checked against issued passwords.
-func (s *Server) rdpCreds(a *Adversary, ip, event string, typ int64, domain, user, pw string) {
+// ja4 is the TLS connection's client fingerprint.
+func (s *Server) rdpCreds(a *Adversary, ip, event, ja4 string, typ int64, domain, user, pw string) {
 	ev := map[string]any{"adversary": s.T.Root(a).ID, "service": "rdp", "ip": ip, "event": event, "cred_type": typ,
 		"user": truncate(user, 256), "domain": truncate(domain, 256)}
+	if ja4 != "" {
+		ev["ja4"] = ja4
+	}
 	if pw != "" {
 		ev["password"], ev["ok"] = clean(pw, credMax), s.check(a, user, func(p string) bool { return p == pw }).ok
 	} else if typ == 1 {
@@ -1273,33 +1305,6 @@ func readDER(r io.Reader) ([]byte, error) {
 		return nil, err
 	}
 	return append(head, body...), nil
-}
-
-// RDPTLS is the self-signed certificate an RDP server makes for itself, named after the host.
-func (p *Persona) RDPTLS() (tls.Certificate, error) { return p.rdpCert(p.world.Web.Host) }
-
-var rdpCerts sync.Map // host -> tls.Certificate: one per host for the process's life, as each server keeps its own
-
-// rdpCert is host's own RDP certificate, made on first use.
-func (p *Persona) rdpCert(host string) (tls.Certificate, error) {
-	name := strings.ToLower(host) + "." + p.world.AD.DNS
-	if c, ok := rdpCerts.Load(name); ok {
-		return c.(tls.Certificate), nil
-	}
-	key, err := rsa.GenerateKey(rand.Reader, 2048)
-	if err != nil {
-		return tls.Certificate{}, err
-	}
-	serial, _ := rand.Int(rand.Reader, new(big.Int).Lsh(big.NewInt(1), 127))
-	start := time.Now().AddDate(0, 0, -mrand.IntN(150)).Truncate(time.Hour)
-	tmpl := &x509.Certificate{SerialNumber: serial, Subject: pkix.Name{CommonName: name}, NotBefore: start, NotAfter: start.AddDate(0, 6, 0),
-		KeyUsage: x509.KeyUsageKeyEncipherment | x509.KeyUsageDataEncipherment, ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth}}
-	der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, &key.PublicKey, key)
-	if err != nil {
-		return tls.Certificate{}, err
-	}
-	c, _ := rdpCerts.LoadOrStore(name, tls.Certificate{Certificate: [][]byte{der}, PrivateKey: key})
-	return c.(tls.Certificate), nil
 }
 
 // ---- WinRM (HTTP pipeline) ----
@@ -1760,6 +1765,7 @@ func (s *Server) winrmExec(r *http.Request, a *Adversary, sess *winrmSess, line,
 			"cmdline": truncate(e.Cmdline, 4096), "threat": e.Threat, "path": e.Path})
 	}
 	sess.took += res.Sleep
+	s.T.Reveal(a, []byte(res.Stdout), []byte(res.Stderr)) // the reply is sealed and base64: its secrets show only here
 	return res.Out
 }
 

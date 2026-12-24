@@ -30,12 +30,22 @@ func (s *Server) ServeSSH(ln net.Listener, host string) error {
 	if s.P.world.Host(host) == nil && s.P.world.MazeLinux(host) == nil {
 		return fmt.Errorf("ssh: no Linux host %q in the world", host)
 	}
-	signer, err := s.sshSigner(host)
+	keys, err := s.sshHostKeys(host)
 	if err != nil {
 		return err
 	}
-	return serve(ln, func(c net.Conn) { s.sshConn(&idleConn{c}, host, signer) })
+	return serve(ln, func(c net.Conn) { s.sshConn(&idleConn{c}, host, keys) })
 }
+
+// What OpenSSH 8.9p1 (Ubuntu 22.04) offers, in its order, less what x/crypto lacks
+// (sntrup761x25519-sha512@openssh.com, diffie-hellman-group18-sha512, the umac MACs,
+// hmac-sha1-etm@openssh.com, zlib@openssh.com). x/crypto adds kex-strict-s-v00@openssh.com itself.
+var (
+	sshKex = []string{"curve25519-sha256", "curve25519-sha256@libssh.org", "ecdh-sha2-nistp256", "ecdh-sha2-nistp384",
+		"ecdh-sha2-nistp521", "diffie-hellman-group-exchange-sha256", "diffie-hellman-group16-sha512", "diffie-hellman-group14-sha256"}
+	sshCiphers = []string{"chacha20-poly1305@openssh.com", "aes128-ctr", "aes192-ctr", "aes256-ctr", "aes128-gcm@openssh.com", "aes256-gcm@openssh.com"}
+	sshMACs    = []string{"hmac-sha2-256-etm@openssh.com", "hmac-sha2-512-etm@openssh.com", "hmac-sha2-256", "hmac-sha2-512", "hmac-sha1"}
+)
 
 // idleConn pushes the deadline back on every read: an idle session ends, a busy one does not.
 type idleConn struct{ net.Conn }
@@ -45,7 +55,8 @@ func (c *idleConn) Read(b []byte) (int, error) {
 	return c.Conn.Read(b)
 }
 
-func (s *Server) sshConn(c net.Conn, host string, signer ssh.Signer) {
+func (s *Server) sshConn(c net.Conn, host string, keys []ssh.Signer) {
+	start := time.Now()
 	c.SetDeadline(time.Now().Add(sshIdle))
 	ip := remoteIP(c)
 	a, _ := s.T.Resolve(nil, "ssh|"+ip)
@@ -54,7 +65,14 @@ func (s *Server) sshConn(c net.Conn, host string, signer ssh.Signer) {
 	p, _ := strconv.Atoi(port)
 	authed := false
 	_, hop := c.(*fwdConn) // a connection through a forward (ssh -J, -L): a hop inside, not the front door
-	check := func(user, pw string) bool {
+	// x/crypto reads the client through rec (sshpeek.go); hop and slots look at c itself.
+	rec := &sshPeek{Conn: c}
+	// LoginGraceTime: the clock runs while the connection waits for its client, and stops for the
+	// tarpit's own holds (each auth callback below), so a slow failed-login delay costs no captures.
+	grace := newGraceClock(sshGrace, func() { c.Close() })
+	noneSeen, tries := false, 0
+	check := func(m ssh.ConnMetadata, pw string) bool {
+		user := m.User()
 		authed = true
 		key := user + "@" + hostKey
 		issued := func() bool { return s.T.CheckIssued(a, "ssh", key, pw) }
@@ -72,6 +90,10 @@ func (s *Server) sshConn(c net.Conn, host string, signer ssh.Signer) {
 		if guessed {
 			ev["guessed"] = true
 		}
+		ev["client"] = clean(string(m.ClientVersion()), sshIdentMax)
+		if h := rec.State().HASSH; h != "" {
+			ev["hassh"] = h
+		}
 		s.Tel.Log("cred_tried", ev)
 		switch {
 		case guessed:
@@ -85,36 +107,65 @@ func (s *Server) sshConn(c net.Conn, host string, signer ssh.Signer) {
 		id := s.T.Root(a).ID
 		s.T.See("ip", ip, "ssh", id, ip, "login", "")
 		s.T.See("ssh", string(m.ClientVersion()), "ssh", id, ip, "login", "")
+		if !hop { // the ssh cluster rule: the client's HASSH (its KEXINIT came before any auth), else its version
+			s.sshSignal(a, ip, string(m.ClientVersion()), rec.State().HASSH)
+		}
 	}
 	cfg := &ssh.ServerConfig{
 		ServerVersion: "SSH-2.0-OpenSSH_8.9p1 Ubuntu-3ubuntu0.10",
 		MaxAuthTries:  6,
 		PasswordCallback: func(m ssh.ConnMetadata, pw []byte) (*ssh.Permissions, error) {
+			grace.pause()
+			defer grace.resume()
 			attempt(m)
-			if check(m.User(), string(pw)) {
+			if check(m, string(pw)) {
 				return nil, nil
 			}
 			return nil, errors.New("denied")
 		},
+		// Ubuntu's sshd asks PAM's "Password: " through keyboard-interactive too (the lure
+		// sshd_config says KbdInteractiveAuthentication yes).
 		KeyboardInteractiveCallback: func(m ssh.ConnMetadata, ask ssh.KeyboardInteractiveChallenge) (*ssh.Permissions, error) {
+			grace.pause()
+			defer grace.resume()
 			attempt(m)
+			grace.resume() // the answer is the client's time
 			ans, err := ask("", "", []string{"Password: "}, []bool{false})
-			if err == nil && len(ans) == 1 && check(m.User(), ans[0]) {
+			grace.pause()
+			if err == nil && len(ans) == 1 && check(m, ans[0]) {
 				return nil, nil
 			}
 			return nil, errors.New("denied")
 		},
 		// Keys are offered and refused: the world's keys are not real ones.
 		PublicKeyCallback: func(m ssh.ConnMetadata, k ssh.PublicKey) (*ssh.Permissions, error) {
+			grace.pause()
+			defer grace.resume()
 			attempt(m)
-			s.Tel.Log("listener", map[string]any{"adversary": s.T.Root(a).ID, "service": "ssh", "ip": ip, "user": m.User(), "key": ssh.FingerprintSHA256(k), "result": "publickey"})
+			ev := map[string]any{"adversary": s.T.Root(a).ID, "service": "ssh", "ip": ip, "user": m.User(), "key": ssh.FingerprintSHA256(k), "result": "publickey",
+				"client": clean(string(m.ClientVersion()), sshIdentMax)}
+			if h := rec.State().HASSH; h != "" {
+				ev["hassh"] = h
+			}
+			s.Tel.Log("listener", ev)
 			return nil, errors.New("denied")
 		},
+		AuthLogCallback: func(m ssh.ConnMetadata, method string, err error) { // on NewServerConn's goroutine
+			if method == "none" {
+				noneSeen = true
+			} else {
+				tries++
+			}
+		},
 	}
-	cfg.AddHostKey(signer)
-	conn, chans, reqs, err := ssh.NewServerConn(c, cfg)
+	cfg.KeyExchanges, cfg.Ciphers, cfg.MACs = sshKex, sshCiphers, sshMACs
+	for _, k := range keys {
+		cfg.AddHostKey(k)
+	}
+	conn, chans, reqs, err := ssh.NewServerConn(rec, cfg)
+	grace.stop()
 	if err != nil {
-		s.Tel.Log("listener", map[string]any{"adversary": s.T.Root(a).ID, "service": "ssh", "ip": ip, "result": "failed"})
+		s.sshFailed(a, ip, rec.State(), noneSeen, tries, grace.fired.Load(), err, start)
 		if !authed { // gone before a login was tried, as scanners do: auth.log's "Connection closed ... [preauth]"
 			s.tried(hostKey, shell.AuthTry{At: time.Now().Unix(), IP: ip, Port: p})
 		}
@@ -123,7 +174,11 @@ func (s *Server) sshConn(c net.Conn, host string, signer ssh.Signer) {
 	defer conn.Close()
 	a = s.T.Root(a)
 	user := conn.User()
-	s.Tel.Log("listener", map[string]any{"adversary": a.ID, "service": "ssh", "ip": ip, "user": user, "host": hostKey, "client": string(conn.ClientVersion()), "result": "ok"})
+	logon := map[string]any{"adversary": a.ID, "service": "ssh", "ip": ip, "user": user, "host": hostKey, "client": string(conn.ClientVersion()), "result": "ok"}
+	if h := rec.State().HASSH; h != "" {
+		logon["hassh"] = h
+	}
+	s.Tel.Log("listener", logon)
 	if s.P.world.MazeLinux(host) != nil { // a jump to a generated host: it is reached
 		s.linuxResults(a, "", nil, []string{hostKey}) // the listener event placed it
 	}

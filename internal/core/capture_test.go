@@ -52,7 +52,7 @@ func capture(t *testing.T, seed string) string {
 		t.Fatal(err)
 	}
 	defer ln.Close()
-	go ServeIIS(ln, &http.Server{Handler: s, ConnState: s.ConnState}, nil)
+	go s.ServeIIS(ln, &http.Server{Handler: s, ConnState: s.ConnState}, nil)
 	host := "www." + p.world.Domain
 	var b strings.Builder
 	get := func(u string) (string, *http.Response) {

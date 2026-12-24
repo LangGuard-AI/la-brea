@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"labrea/internal/dnsz"
+	"labrea/internal/proto"
 )
 
 // DNS on the DC's address: the world's zones (internal/world/dns.go) as a Windows Server DC serves
@@ -30,26 +31,77 @@ func (s *Server) ServeDNS(ln net.Listener, pc net.PacketConn, dcAddr string) err
 		return addr
 	}
 	if pc != nil {
+		dl := s.dnsLim
+		if dl == nil {
+			dl = newDNSLimit()
+		}
 		go func() {
+			done := make(chan struct{})
+			defer close(done)
+			go s.dnsLimitLog(dl, done)
 			buf := make([]byte, 512)
 			// Big public resolvers send many queries from few addresses; 20 a second each keeps them
 			// served, while a spoofed source gets at most 20 replies of at most 512 bytes a second.
 			lim := udpLimit{per: 20}
+			al := &acceptLog{tel: s.Tel, name: "dns/udp"}
 			for {
-				n, addr, err := pc.ReadFrom(buf)
+				n, addr, err := readNext(pc, buf, al)
 				if err != nil {
 					return
 				}
 				ip, _, _ := net.SplitHostPort(addr.String())
-				if !lim.allow(ip, time.Now()) || !take() {
+				now := time.Now()
+				// what cannot be a query spends no budget: not a source's, not the global one
+				if !dnsQueryShape(buf[:n]) {
+					dl.drop(ip, "parse")
 					continue
 				}
-				msg, t0 := append([]byte(nil), buf[:n]...), time.Now()
+				// per source first, so one flooding address cannot spend the global budget; the global
+				// limit before a slot and the sandbox, so a flood past it costs no goroutine, no parse
+				// and no adversary
+				if !lim.allow(ip, now) {
+					dl.drop(ip, "source")
+					continue
+				}
+				mode := dl.admit(ip, now)
+				if mode == dnsDrop {
+					continue
+				}
+				if !take() {
+					dl.drop(ip, "slots")
+					continue
+				}
+				msg, t0 := append([]byte(nil), buf[:n]...), now
 				go func() {
 					defer give()
 					defer func() { recover() }()
-					if out := s.dnsAnswer(ip, msg, local(pc.LocalAddr()), true); out != nil && len(out) <= 512 {
-						s.sendLater(pc, out, addr, ip, t0) // like any reply: resolvers that time out sooner ask again
+					d := s.dnsBuild(msg, local(pc.LocalAddr()), true)
+					if d == nil {
+						dl.unparsed(ip, mode, time.Now()) // its token goes back, and the summary counts it
+						return
+					}
+					out := dnsz.Encode(d.dq, d.r)
+					if mode == dnsFull {
+						mode = dl.size(ip, len(out), time.Now())
+					}
+					switch mode {
+					case dnsDrop:
+						return
+					case dnsSlip:
+						d.r.Max = 1 // header, question and OPT with TC=1: never bigger than the query
+						out = dnsz.Encode(d.dq, d.r)
+					}
+					if len(out) > 512 {
+						return
+					}
+					// like any reply, slips too: resolvers that time out sooner ask again
+					if !s.sendLater(pc, out, addr, ip, t0) {
+						dl.drop(ip, "queue")
+						return
+					}
+					dl.done(ip, mode, len(out))
+					if mode == dnsFull {
+						s.dnsLog(ip, d, msg, out, "udp")
 					}
 				}()
 			}
@@ -78,15 +130,43 @@ func (s *Server) ServeDNS(ln net.Listener, pc net.PacketConn, dcAddr string) err
 	})
 }
 
-// dnsAnswer answers one query; nil drops it. udp bounds the reply to 512 bytes (TC past it).
+// dnsQueryShape is the header check the parser starts with: room for a question, a query (QR 0)
+// and one question. A datagram that fails it is dropped before any limit is spent on it.
+func dnsQueryShape(b []byte) bool {
+	return len(b) >= 17 && b[2]&0x80 == 0 && binary.BigEndian.Uint16(b[4:]) == 1
+}
+
+// dnsAnswer answers one query and logs it; nil drops it. udp bounds the reply to 512 bytes (TC
+// past it).
 func (s *Server) dnsAnswer(ip string, msg []byte, dc netip.Addr, udp bool) []byte {
+	d := s.dnsBuild(msg, dc, udp)
+	if d == nil {
+		return nil
+	}
+	out := dnsz.Encode(d.dq, d.r)
+	transport := "tcp"
+	if udp {
+		transport = "udp"
+	}
+	s.dnsLog(ip, d, msg, out, transport)
+	return out
+}
+
+// dnsReq is one parsed query and the reply built for it.
+type dnsReq struct {
+	q  *proto.DNSQuery
+	dq *dnsz.Question
+	r  dnsz.Reply
+}
+
+// dnsBuild parses msg in the sandbox and builds its reply; nil drops it. It logs nothing and
+// resolves no adversary.
+func (s *Server) dnsBuild(msg []byte, dc netip.Addr, udp bool) *dnsReq {
 	p, ok := s.parse("dns", msg)
 	if !ok || p.DNS == nil || p.DNS.End > len(msg) || p.DNS.End < 12 {
 		return nil
 	}
 	q, w := p.DNS, s.P.world
-	a, _ := s.T.Resolve(nil, "dns|"+ip)
-	s.Tel.Log("dns_query", map[string]any{"adversary": s.T.Root(a).ID, "ip": ip, "name": truncate(q.Name, 256), "type": q.Type})
 	dq := &dnsz.Question{ID: q.ID, Flags: q.Flags, Raw: msg[12:q.End], Name: q.Name, EDNS: q.EDNS, DO: q.DO}
 	for _, l := range q.Labels {
 		if l >= 0 && l < q.End-12 {
@@ -121,5 +201,45 @@ func (s *Server) dnsAnswer(ip string, msg []byte, dc netip.Addr, udp bool) []byt
 			r.Max = 1 // ANY over UDP: TC, so an ANY flood reflects nothing larger than the query
 		}
 	}
-	return dnsz.Encode(dq, r)
+	return &dnsReq{q: q, dq: dq, r: r}
 }
+
+// dnsLog logs a reply that was sent or queued: the query's fields as the sandbox read them, and the
+// reply's from its own bytes. The sandbox's output is not trusted, so its lists are capped again.
+func (s *Server) dnsLog(ip string, d *dnsReq, msg, out []byte, transport string) {
+	q := d.q
+	a, _ := s.T.Resolve(nil, "dns|"+ip)
+	f := map[string]any{"adversary": s.T.Root(a).ID, "ip": ip, "name": truncate(q.Name, 256), "type": q.Type,
+		"id": int(q.ID), "class": int(q.Class), "opcode": int(q.Flags >> 11 & 0xf), "rd": q.Flags&0x0100 != 0, "cd": q.Flags&0x0010 != 0,
+		"ad": q.Flags&0x0020 != 0, "edns": q.EDNS, "transport": transport, "qsize": len(msg)}
+	if q.EDNS {
+		f["edns_ver"], f["udp_size"], f["do"] = int(q.EDNSVer), int(q.UDPSize), q.DO
+	}
+	if q.ECS != "" {
+		f["ecs"] = truncate(q.ECS, 64)
+	}
+	if q.Cookie {
+		f["cookie"] = true
+	}
+	if q.NSID {
+		f["nsid"] = true
+	}
+	if len(q.Opts) > 0 {
+		opts := make([]int, 0, min(len(q.Opts), dnsOptsLogged))
+		for _, o := range q.Opts[:min(len(q.Opts), dnsOptsLogged)] {
+			opts = append(opts, int(o))
+		}
+		f["edns_opts"] = opts
+	}
+	if len(out) >= 12 {
+		rcode := int(out[3] & 0x0f)
+		if d.r.BadVers {
+			rcode = 16 // BADVERS: 0 in the header, 1 in the OPT record's extended rcode
+		}
+		f["rcode"], f["answers"], f["rsize"], f["tc"] = rcode, int(binary.BigEndian.Uint16(out[6:])), len(out), out[2]&0x02 != 0
+	}
+	s.Tel.Log("dns_query", f)
+}
+
+// dnsOptsLogged is how many EDNS option codes dns_query carries.
+const dnsOptsLogged = 16

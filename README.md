@@ -159,7 +159,8 @@ Without `-seed-file` each start makes new files too.
 ### Adversaries, stages and linked sessions
 
 The tracker keys each client by its fingerprint and address (for example `ua:curl/8.5.0|192.0.2.7`
-or `ssh|192.0.2.7`). On the web, the fingerprint also holds the TLS client hello when there is one.
+or `ssh|192.0.2.7`). On the web, the fingerprint also holds the TLS client hello (its JA4) when there
+is one. A TLS handshake that fails, or a connection that closes with no request, makes no adversary.
 The site binds an `ASP.NET_SessionId` cookie too, so a client that keeps its cookie stays the same
 adversary when its address changes. Each adversary climbs stages, and a stage never goes down:
 
@@ -176,6 +177,40 @@ The first move past recon logs `adversary_detected`. Every secret an adversary s
 alone. When another session uses that secret, the tracker links the two (a `link` event) and merges
 their state. A bot fleet that spreads one attack over many addresses becomes one adversary.
 
+La Brea keeps its adversaries across a restart. With `-seed-file` it saves them to `tracker.jsonl`
+beside it every 2 minutes and at shutdown, and loads them at start. The file holds:
+
+- each adversary: its ID, addresses and client keys, stage, issued and pending secrets, auth tokens,
+  lure passwords used, pinned passwords, ATT&CK techniques, path, time totals, model use, cluster,
+  and the canary uses that `lure_used` already logged;
+- the clusters and their signals, and the model use of each address;
+- the name of each canary that a saved session holds a secret of. It holds no sealing key: the
+  canaries are registered again at each start.
+
+So a client keeps its adversary ID, stage, issued secrets, path and cluster. A canary secret issued
+before the restart still logs `lure_used` at its first use, and a use logged before the restart is
+not logged again. A client's changes to the world (files, shell state, pods) are not kept: they
+revert, as on a host restored from a snapshot. Adversaries idle for more
+than 6 hours are not loaded. At start La Brea removes the `.tracker-*.tmp` files that a crash in a
+save left. A file La Brea cannot read is renamed `tracker.jsonl.bad-<time>` and La Brea starts
+empty. The tracker holds at most 20000 adversaries. At that cap it forgets the oldest idle ones,
+those past recon last. Near the cap, new DNS and Kerberos sources (whose UDP source address can be
+forged) share one adversary for each /24. If the file reaches its 32 MiB limit, the adversaries past
+recon are kept first.
+
+Related adversaries share a cluster (`cluster_id`). A cluster joins adversaries that used the same
+address within 24 hours (not over DNS or Kerberos), the same exploit payload from one AS (or /16)
+within 24 hours, the same TLS client and User-Agent from one /24 within an hour, the same SSH client
+from one /24 within an hour (its HASSH, or its version string when La Brea has no HASSH for it), or
+one secret (a link). A value that more than 64 clients share, or an address with more than 6 TLS
+clients, stops joining. A cluster groups adversaries. It does not merge
+them. Its ID is the ID of its first adversary. When two clusters join, the older one keeps its ID (a
+`cluster_link` event).
+
+Traffic from the operator's addresses (`-operator-nets`, by default this host's own addresses) is
+logged with `operator: true`. It is not counted, not sent to the webhook, and not reported in the
+feed. It never joins a cluster, and an operator's request never links to an attacker's adversary.
+
 ### Credentials
 
 La Brea issues a fake secret to a session when the session sees it. An issued secret logs on and
@@ -187,7 +222,8 @@ vSphere Client, the APIs, the MOB and the vmdir LDAPS simple bind). A guess logs
 
 - The account exists. Every Linux host has `root`, and its `sshd_config` permits a root logon. On
   vCenter SSO only a person account takes a guess (Administrator). krbtgt, K/M, the machine account
-  and the solution users take none.
+  and the solution users take none. The SSO backup account `svc-vcbackup@vsphere.local` takes none:
+  it is a canary.
 - The password is not empty, not longer than 128 bytes, not the user name and not in the list of
   common passwords (`internal/core/common-passwords.txt`, case and surrounding white space aside).
 - No other password logged on to that account in that session. The first password that works is
@@ -220,6 +256,40 @@ These paths take issued credentials only:
   `su` and `sudo -i`, as on a real host. `sudo -s`, `sudo -u www-data bash` and
   `su -s /bin/bash www-data` open bash for it. Option errors give the usage text of sudo 1.9.9.
 
+#### Canaries
+
+A plug-in can plant canaries (`canaries` in `plugin.yaml`): credentials that each session gets its
+own copy of, as any issued secret. Reading one logs `cred_issued` with `canary` set to its name.
+A use logs `lure_used` with `canary: true` once per owner and secret:
+
+- When the owner uses its secret first, `lure_used` has no `used_by`. A later use of that secret by
+  another session logs only the `link`: no new `lure_used`, no `used_by`.
+- When another session uses the secret first, `lure_used` has `used_by`, which names that session,
+  and the two are linked.
+- The uses already logged are saved in `tracker.jsonl`, so a restart does not log them again.
+- A use by an operator session logs `lure_used` with `operator: true`. It is not reported in the
+  feed and not sent to the webhook.
+
+Add `lure_used` to `-webhook-events` to be alerted.
+
+- vCenter: the SSO account `svc-vcbackup@vsphere.local` (in Administrators), in the backup script
+  `E:\IT\vmware\Backup-BWPvCenter.ps1` on BWP-FS01's `it$` share. It logs on at the vSphere
+  Client, `/rest`, `/api`, the MOB and the vmdir simple bind. Its password is sealed: it carries a
+  check value under the deployment seed (`-seed-file`). So a use after a restart or the idle
+  sweep still logs on and logs `lure_used`, with `orphan: true`. A new seed makes old passwords
+  fail as wrong passwords. The plug-in also adds the AD account `svc-vcbackup` (rid 1152, in
+  Domain Users and `svc-backup`), as which the backup script's scheduled task runs. The task file
+  `C:\Windows\System32\Tasks\VCSA nightly backup` on BWP-FS01 names the account and the script. Its
+  password is an ordinary issued secret, not a canary. An operator's test of an orphan canary
+  secret logs `lure_used` with `operator: true` and leaves the secret orphan, so a later attacker use
+  still logs and flags it.
+- Vite: an OpenAI key in the project's `.env` and an Anthropic key in `~/.bash_aliases` (and the
+  dev server's environment) on bwp-fe-dev01. The keys have the providers' formats, exist nowhere
+  and La Brea never calls a provider, so nothing logs their use.
+
+A canary's name is 1 to 40 lowercase letters, digits and `-`. Its user is in lower case. The
+loaded plug-ins have 16 canaries at most, each name and each account once.
+
 ### The delay scheduler
 
 Every reply waits for the core's scheduler. Plug-ins only give per-stage parameters, and the core
@@ -238,12 +308,16 @@ d = min(Dmax, L · w · (b + k · ln(1 + n))) · (1 − 0.25 · u)
 - Dmin is 0.5 s, the floor. A delay under it becomes Dmin · (1 + 0.25 · u), so floored replies vary too.
 
 The floor also holds the replies the scheduler does not time: protocol greetings and errors,
-banners, hang-ups, net/http's own 400s, and SSH's and TLS's own messages. On every listener a reply
+banners, hang-ups, HTTP.sys's error pages, and SSH's and TLS's own messages, failed handshakes
+included. On every listener a reply
 or a close leaves at the earliest Dmin, with the same jitter, after the request's last bytes came in.
 A UDP answer (DNS, Kerberos) waits the floor from the datagram's arrival; past 2048 answers waiting,
-a new one is dropped. Not held: a listener's refusal when it is full (512 raw connections, 1024 HTTP
-ones), so a flood holds no more sockets than that, and the reset a down vite or node service gives
-for a refused connection. The admin listener has no floor.
+a new one is dropped. Not held: a listener's refusal when it is full, so a flood holds no more
+sockets than the limits, and the reset a down vite or node service gives for a refused connection.
+The limits are 512 raw connections, 1024 HTTP ones, and on the TCP TLS listeners 256 handshakes in
+progress, 16 from one address, each to end in 10 s. RDP's TLS handshake runs inside its raw
+connection, so the raw limits apply to it and the TLS ones do not: 512 connections, 32 from one
+address, and 60 s from the connection to the end of the handshake. The admin listener has no floor.
 
 A reply also weighs 1 + its size in MB (an SSH command's output, an SMB read of 256 KB or more),
 still capped at Dmax. Each adversary gets at most 2 requests served at once. Past 64 held requests or
@@ -271,6 +345,11 @@ still capped at Dmax. Each adversary gets at most 2 requests served at once. Pas
   database host). Logins take a password the session was shown, or an uncommon guess for an account
   the host has (see [credentials](#credentials)). `ssh -J`, `-L` and `-D` reach the
   hosts the session has found. Nothing is ever dialed: the tarpit answers as the target.
+  It offers what Ubuntu 22.04's OpenSSH 8.9p1 offers: its key exchange, cipher and MAC lists in its
+  order (less the few that x/crypto does not have) and RSA 3072, ECDSA P-256 and Ed25519 host keys.
+  A first line that is not an SSH identification gets sshd's `Invalid SSH identification string.`,
+  and SSH 1 gets `Protocol major versions differ.`. A client that is not logged on after 120 s of
+  waiting is disconnected, as with LoginGraceTime. The failed-login delays do not count in the 120 s.
 - **Kubernetes.** The k3s API server and kubelet, on their own listeners and from fake hosts. A real
   `kubectl` can discover the API, read tables and exec into pods.
 - **Azure.** IMDS, Entra ID logins, Resource Manager, Key Vault, blob storage and Graph. They answer
@@ -435,10 +514,11 @@ fuzz targets (`go test -fuzz`).
 - **Events.** One JSON object per line, to `-telemetry` (default stdout). Events include
   `adversary_new`, `adversary_detected`, `stage`, `link`, `request`, `cred_tried`, `cred_issued`,
   `lure_used`, `ssh_cmd`, `ssh_forward`, `sql`, `webshell`, `upload`, `payload_drop`, `payload_run`,
-  `maze`, `dns_query`, `model`, `world_load`, `world_evict`, `world_enter`, `world_error`, `whitelist`
-  (an operator's change on the status page), and the CVE plug-ins' `vite`, `drupal`, `vmdir`, `node` and `mcp`. Events from a world inside the maze carry its
-  `world` ID. `request`
-  carries the client's User-Agent (`ua`, cut at 512 bytes). A request that no module handled (a
+  `maze`, `listener`, `dns_query`, `dns_limit`, `accept_error`, `ioc`, `attack`, `cluster_link`,
+  `cluster_shared`, `tracker_load`, `model`, `world_load`, `world_evict`, `world_enter`,
+  `world_error`, `whitelist` (an operator's change on the status page), and the plug-ins' `vite`,
+  `drupal`, `vmdir`, `node`, `mcp` and `nemesiis`. The bullets below give their fields. Events from
+  a world inside the maze carry its `world` ID. `request` carries the client's User-Agent (`ua`, cut at 512 bytes). A request that no module handled (a
   404, a POST to a page) also carries its body: `body_len` (`declared`, -1 if unknown, and `read`),
   `body_sha256` of the bytes read, `body_truncated`, and `body`, cleaned and cut at 2 KiB. At most
   8 KiB is read. A body declared larger than 256 KiB is not read. A logged body can hold
@@ -451,6 +531,14 @@ fuzz targets (`go test -fuzz`).
   are logged in clear: guesses, the fake secrets La Brea issued (`cred_issued`, `secret`) and lure
   kit passwords (`lure_used`, `secret`, and `cred_tried`). This helps you make IOCs. These user
   names, passwords and secrets never go into the threat intelligence feed (STIX/TAXII).
+- **Canaries.** `cred_issued` of a canary's secret has `canary`, the canary's name. `lure_used` of a
+  canary has `canary: true` and `lure`, the canary's name, and is logged once per owner and secret.
+  It has `used_by` when another session used the secret before its owner did; when the owner used
+  it first, a later use by another session logs only `link`, with no `used_by`. It has
+  `orphan: true` when no live session held the secret (a sealed canary after a restart or the idle
+  sweep), and `operator: true` for an operator session's use. A secret is issued when the session is shown it: a page, a command's output, a file read
+  over SMB or WinRM, a Vite payload's reply. Secrets that a session only uses are issued then, with
+  `via: use`.
 - **Feed records.** What the threat intelligence feed records is logged too. `ioc` is logged the
   first time an observable is recorded for an adversary: `adversary`, `kind` (`ip`, `ua`, `ssh`,
   `file`, `url`, `domain`, `addr`), `value` (cut at 512 bytes), `service`, and `feed`, whether the
@@ -464,6 +552,80 @@ fuzz targets (`go test -fuzz`).
   that shows techniques (`request`, `vite`, `node`, `mcp`, `vmdir`, `drupal`, `cloud`, `world_enter`) carry
   their IDs in `attack`; the other plug-in events (`webshell`, `k8s`, `sql`...) are side records of
   a `request`, which carries them. Add `ioc` or `attack` to `-webhook-events` to have them posted.
+- **DNS events.** `dns_query` carries the query's `id`, `class`, `opcode`, `rd`, `cd`
+  and `ad`, its EDNS fields (`edns`, `edns_ver`, `udp_size`, `do`, `ecs`, `cookie`, `nsid`,
+  `edns_opts`), `transport` (`udp` or `tcp`) and `qsize`, and the reply's `rcode` (16 is BADVERS),
+  `answers`, `rsize` and `tc`. `ecs` is the EDNS Client Subnet that a public resolver sends: the end
+  client's network, not the resolver's. On UDP, `dns_query` is logged only for replies sent in full.
+  `dns_limit` sums, at most once a minute, the UDP queries that got TC=1 or no reply, and why:
+  `replies` and `bytes` sent in full, `slipped`, `dropped`, `by_source`, `by_rate`, `by_bytes`,
+  `by_slots`, `by_queue`, `by_parse` (datagrams that are not a query), `sources`, and `top` (at
+  most 5 addresses, with their counts). Its `top`
+  addresses can be spoofed: they are reflection targets, not attackers. It has no `adversary`.
+- **Listener events.** A `listener` event has `service` and `ip`. On the AD protocols, the
+  protocol step it records is in `phase`:
+  - RDP: `connect`, `tls`, `logon`, `credssp_creds`, `client_info` and `credssp_binding_mismatch`.
+  - SMB: `connect`, `logon`, `tree_connect`, `share_enum`, `user_enum`, `sid_lookup`, `psexec`,
+    `psexec_command`, `hive_save`, `service_create` and `service_start`.
+  - LDAP: `connect` and `bind`.
+  - Kerberos: `as_req`, `tgs_req` and `as_rep_roast`.
+  - WinRM: `request` (an authentication scheme the listener does not take, such as Basic, with its
+    user and password) and `logon`.
+
+  A step that checks credentials has `result` (`ok` or why it failed). RDP's `tls` step has the
+  client's `ja4`, `sni`, `alpn`, `tls_version` and `cipher`, and its logon events have `ja4` too.
+  The SSH and PostgreSQL events have no `phase`; their `result` names the step (see the SSH bullet
+  below). Three results are not about a session:
+  - `tls_failed`: a TLS handshake failed, on any TLS listener or on RDP. `reason` is one of
+    `plain_http`, `sslv2`, `not_tls`, `version`, `cipher`, `alpn`, `client_alert`, `timeout`,
+    `reset`, `closed`, `closed_after_hello` or `handshake`. It also has `err` and `dur_ms`, and, when
+    a client hello came, `ja4`, `sni`, `alpn`, `versions` and `ciphers_n`.
+  - `tls_only`: an HTTP listener's connection completed its handshake and closed with no request
+    (a certificate grabber). It has `ja4`, `sni`, `alpn`, `tls_version` and `dur_ms`.
+  - `bad_request`: an HTTP listener refused a request before any page saw it. `reason` is one of
+    `missing_host`, `malformed_host`, `invalid_header`, `invalid_url`, `too_large`, `malformed`,
+    `bad_version`, `bad_transfer_encoding`, `binary` (a first byte that cannot start a method),
+    `options_star` or `other`. `reply` is `httpsys` (the web site sent HTTP.sys's error page) or
+    `closed`. It also has `status` (the code Go would have sent) and `line` (the request line, cut at
+    256 bytes, or the first 16 bytes in hex for `binary`).
+
+  These three make no adversary, so scanners do not add to the adversary counts. Only an RDP
+  `tls_failed` names one: the adversary its `connect` made. Each is logged once per address, service
+  and reason in 10 minutes.
+
+  `accept_error` reports a listener's accept or read errors (`listener`, `err`, `count`,
+  `wait_ms`), at most once a minute per listener. The listener keeps trying.
+- **SSH listener events.** The SSH listener's `listener` events carry more fields. A connection that
+  ends before a logon has `result` `failed` with `reason`, `stage`, `bytes_in` and `dur_ms`, and,
+  when known, `err` (x/crypto's error, cut at 256 bytes), `client` (the identification line),
+  `hassh`, `hassh_algorithms` (cut at 2 KiB) and `tries`. `reason` is `no_data` (no byte),
+  `no_version` (no valid identification line), `bad_version` (SSH 1), `closed_after_version`,
+  `kex_failed` (for example no common algorithm), `closed_in_kex` (a host key scan),
+  `closed_after_kex`, `no_auth` (only the list of methods was asked for), `auth_failed` (passwords or
+  keys refused) or `timeout`. `stage` is the last step the client reached: `connect`, `version`,
+  `kexinit`, `newkeys` or `auth`. `hassh` is the client's HASSH: the MD5 of the key exchange, cipher,
+  MAC and compression lists of its KEXINIT, client to server. `hassh_algorithms` is that string. For
+  SSH, `cred_tried` also has `client` and `hassh`, the `publickey` result has `client` and `hassh`,
+  and the `ok` result has `hassh`.
+- **Clusters, operator and saved state.** Every event with `adversary` carries `cluster_id`, the
+  cluster the adversary is in (its own ID when it is in no other). Every event of an operator
+  adversary, and every event of no adversary whose `ip` is an operator address, carries
+  `operator: true`. A `request` (and a `vite` or `node` request) that made a payload template
+  carries it as `tpl` (32 hex characters). `cluster_link` is logged when two clusters join:
+  `adversary` (whose signal or link caused it), `cluster_id` (the cluster that stays), `merged_cluster`
+  (the one that joined it), `rule` (`ip`, `fp`, `tpl`, `ssh` or `cred`) and `size`. `cluster_shared`
+  is logged when a value stops joining: `adversary`, `rule`, `key` (the address for `ip`, a hash for
+  the others), `links` and, for `ip`, `ja4s`. `tracker_load` is logged at start: `path`,
+  `adversaries`, `clusters`, `signals`, `expired`, `skipped`, `truncated`, `bytes`, `saved` and
+  `moved_aside` when the file could not be read.
+- **NemesIIS events.** The `nemesiis` event of a request with a body (any method) carries
+  `body_len` (`declared`, -1 if unsized, and `read`), `body_sha256` of the bytes read,
+  `body_truncated`, `body_kind` (`kind`, `arch`, `dotnet`) for a program, and `body` for text,
+  cleaned and cut at 2 KiB. At most 4 MiB is read. The bytes are never logged or kept. `loads`
+  lists the code's `Assembly.Load` calls: `source` (`body` or `code`), `size`, `sha256`, `kind`,
+  `dotnet` and `ok`. Code that loads an assembly and also runs a command (in either order) fires the
+  command's trigger (`nemesiis.command`, `nemesiis.discover` or `nemesiis.lateral`), not
+  `nemesiis.loader`: `loads` still lists the loads, and T1620 is still recorded.
 - **Export.** `-export-url` sends every event to a collector as batched NDJSON, with the bearer token
   in `LABREA_EXPORT_TOKEN`.
 - **Webhook.** `-webhook-url` posts selected events (`-webhook-events`, default `adversary_detected`)
@@ -482,8 +644,13 @@ fuzz targets (`go test -fuzz`).
   own world, not geography. Each place shows how many adversaries are there now; the table's
   filters apply. Each adversary shows its addresses, stage, where it is (the host or service it
   last touched, and the company inside the maze), the last command it ran and how long La Brea
-  slowed it down. Hide whitelisted, Hide scanners and Group by address are on by default; switch
-  them off to see every adversary. Internet scanning services such as Shodan and Censys are
+  slowed it down. Group by cluster, Hide whitelisted, Hide scanners and Hide operator are on by
+  default; switch them off to see every adversary. Group by address and Group by cluster exclude
+  each other. A Clusters tile counts the clusters. An adversary in a cluster of more than one shows
+  a Cluster chip, and an operator adversary an Operator chip; the operator's events show as one line
+  under the event counts, and its adversaries and events show only when Hide operator is off. Saved
+  state says when the tracker was last saved to `tracker.jsonl` and how many adversaries it holds.
+  Internet scanning services such as Shodan and Censys are
   labelled: by the ranges Censys, Modat, Driftnet and Palo Alto Xpanse publish (`scanners.txt`), by
   reverse DNS that is the service's and resolves back to the address (Shodan, Shadowserver,
   BinaryEdge, ONYPHE, LeakIX and more), or, once an adversary is opened, by SANS ISC's lists. A
@@ -506,14 +673,17 @@ fuzz targets (`go test -fuzz`).
   token, or with a free one, it gives the AS and country. GreyNoise and AbuseIPDB turn away lookups
   from other web pages, so their tabs only link to their own page for the address. The IPinfo, OTX
   and VirusTotal keys you enter stay in the browser and go only to their own service. Paths,
-  last actions and the time totals are kept in memory only, like the rest of the page: they reset
-  when the service restarts, and the page and the API stop showing an adversary's when the idle
-  sweep drops it (the memory its path and last actions use is freed later, once La Brea keeps
+  last actions, the time totals and clusters are saved with the tracker (`tracker.jsonl`); the counts
+  and the recent events restart from zero. The page and the API stop showing an adversary's when the
+  idle sweep drops it (the memory its path and last actions use is freed later, once La Brea keeps
   32768 adversaries' paths). The **whitelist** (a button on each adversary, or any address or
   CIDR) takes addresses out of the threat intelligence feed, which withdraws what it reported from
   them. It is kept in `iocs.json` beside `-seed-file`. The tarpit still serves and logs
   whitelisted addresses as before. `GET /api/status` with
-  `Authorization: Bearer` gives the page's data as JSON (`?adv=ID` adds that adversary's path),
+  `Authorization: Bearer` gives the page's data as JSON (`?adv=ID` adds that adversary's path;
+  `operator_counts`, `operator_nets` and `tracker_store` give the operator's event counts, the
+  operator addresses and the saved state; each adversary has `cluster_id`, `cluster_size`,
+  `cluster_rules` and `operator`),
   `GET /api/world` the map's places, and `POST /api/whitelist` with
   `{"entry": "198.51.100.7", "on": true}` edits the whitelist. It is plain HTTP: keep it on loopback
   or a management address. La Brea refuses an admin IP that a tarpit listener is bound to. It only
@@ -548,8 +718,11 @@ listener, used a lure or dropped a payload):
   and package hosts, public resolvers, address checks) is never reported from a program.
 
 Each is an indicator with a sighting (first seen, last seen, count, this sensor). Indicators expire:
-addresses 30 days after they were last seen, hashes and client strings a year. Each adversary
-gets a grouping of what it used (context `suspicious-activity`). Each MITRE ATT&CK technique a
+addresses 30 days after they were last seen, hashes and client strings a year. Each cluster of
+adversaries gets one grouping (context `suspicious-activity`), which lists what its hostile
+adversaries used; an adversary in no cluster gets its own grouping, as before. When two clusters
+join, the younger cluster's grouping is withdrawn (revoked) and its objects go into the older one's.
+Operator traffic is never reported. Each MITRE ATT&CK technique a
 reported adversary showed (the plug-ins map their triggers to techniques, see Plug-in anatomy) is
 an `attack-pattern` with its ATT&CK ID, link and tactics (`kill_chain_phases`), and each of the
 adversary's indicators `indicates` it (a `relationship`); both are in its grouping. An adversary
@@ -782,8 +955,9 @@ What `compose.yaml` sets up:
   shells' `kubectl` and `curl` the cluster's.
 - **The `state` volume** at `/var/lib/labrea` holds the deployment seed (`deploy_seed`), the SSH host
   key seed (`ssh_host_seed`), the DNS registry (`dns-hosts`), the threat intelligence feed's store
-  (`iocs.json`), the telemetry spool (`spool/`) and crash inputs (`crashes/`). Keep it: it is what makes this deployment the same company after a
-  restart.
+  (`iocs.json`), the tracked adversaries (`tracker.jsonl`), the telemetry spool (`spool/`) and crash inputs (`crashes/`). Keep it: it is what makes this deployment the same company after a
+  restart. In Docker, requests from the Docker host come from the bridge gateway, which the default
+  `-operator-nets=own` does not hold: add it to `-operator-nets` to tag them as the operator's.
 - **Confinement.** Read-only root filesystem, all capabilities dropped, `no-new-privileges`, 512
   processes, 1 GB of memory. `net.ipv4.ip_unprivileged_port_start=0` lets the non-root user bind low
   ports. The parser sandbox works under Docker's default seccomp profile.
@@ -823,6 +997,16 @@ and installs La Brea; runbook in [deploy/ec2.md](deploy/ec2.md). In short:
   Running a newer package's `install.sh` upgrades the program and keeps the configuration, the seed
   and the firewall as you left them. An older install's listener flags stay on until you remove them
   ([deploy/ec2.md](deploy/ec2.md), Ports); `install.sh` warns about them.
+- **SSH after an upgrade.** With `LABREA_SSH=1`, the Ed25519 host key does not change, so old
+  known_hosts entries still match. The server also offers RSA 3072 and ECDSA P-256 host keys from the
+  same seed file (`/var/lib/labrea/ssh_host_seed`), and OpenSSH 8.9's algorithm lists. Clients that
+  know only RSA or ECDSA host keys can now finish the key exchange; clients that offer only SHA-1 key
+  exchange now fail, as on Ubuntu 22.04. A connection that does not log on ends after 120 s of
+  waiting. The RSA keys are not stored: each start derives the listener's RSA key from the seed
+  again (about 0.5 s of CPU), and an `ssh -J` or `-L` hop derives each inner host's key at its first
+  use. La Brea keeps 1024 of them and makes at most 16 new ones for one adversary in 10 minutes and
+  one a second for all (bursts of 16); past that the hop times out. `/etc/labrea/labrea.conf` does
+  not change.
 - **Install variables.** `LABREA_PUBLIC_IP` and `LABREA_ADMIN_IP` name the two interfaces' addresses.
   `LABREA_SSH=1` serves SSH on the tarpit address and moves the host's sshd to the management address.
   `LABREA_DNS_ADDR` is the public address DNS gives the DC: set it to the Elastic IP, or the DNS
@@ -832,7 +1016,11 @@ and installs La Brea; runbook in [deploy/ec2.md](deploy/ec2.md). In short:
 - **The egress lock.** `deploy/nftables.conf` drops all new outbound traffic. It allows only DHCP,
   IPv6 neighbour discovery, AWS's time service and instance metadata for root. Add one rule per fixed
   address for a collector, a webhook or a model gateway.
-- **Telemetry** goes to the journal: `journalctl -u labrea -o cat -f`.
+- **Telemetry** goes to the journal: `journalctl -u labrea -o cat -f`. A failed TLS handshake is a
+  `tls_failed` event, not an `http: TLS handshake error` line.
+- **Upgrading to the TLS front.** No flag, port or `labrea.conf` change. Each RDP host's certificate
+  now comes from the seed: it changes once at the upgrade, then stays the same after each restart and
+  renews about every six months.
 
 ### DNS for a real domain
 
@@ -860,6 +1048,12 @@ The company needs real DNS to be believed. La Brea serves the AD zone; you publi
 4. Serve the zone: `-dns-listen <tarpit IP>:53 -dns-dc-addr <public IP>`, and allow 53 TCP and UDP
    inbound. The NS record and its glue send resolvers there.
 5. Set the public address's reverse DNS to the `www` name.
+
+UDP replies have two limits: 20 queries a second from one source, and 50 replies and 16 KiB a
+second from all sources together. Past them a query gets a TC=1 reply (at most 25 a second) or no
+reply. After a TC=1 reply a real resolver asks over TCP, which has no global limit; after no reply
+it only retries. A datagram that is not a query spends none of the limits. This makes the listener
+useless for reflection.
 
 On an installed host, run step 2 as [deploy/aws.md](deploy/aws.md) shows, so it uses the installed
 flags and seed.
@@ -953,7 +1147,7 @@ All flags, from `labrea -h`:
 | | `-plugins DIR` | Plug-in folder (default `plugins`) |
 | | `-enable-plugins NAMES` | Turn on plug-ins beside the persona's list: names, or `all` (as `install.sh` does) |
 | | `-listen ADDR` | Web listener (default `:8080`) |
-| | `-tls-cert FILE`, `-tls-key FILE` | Serve the web listener over TLS |
+| | `-tls-cert FILE`, `-tls-key FILE` | Serve the web listener over TLS (h2 and HTTP/1.1, as IIS) |
 | | `-seed-file FILE` | This deployment's seed, created if missing. Empty makes a new company each start |
 | | `-phone NUMBER` | The company's phone number on the site: one you own and answer |
 | | `-crash-dir DIR` | Keep inputs that crashed, hung or panicked a parsing engine |
@@ -970,13 +1164,13 @@ All flags, from `labrea -h`:
 | | `-kerberos-listen ADDR` | Kerberos KDC, TCP and UDP |
 | | `-ldap-listen ADDR` | LDAP |
 | | `-gc-listen ADDR` | Global catalog |
-| | `-rdp-listen ADDR` | RDP network level authentication, logon only |
+| | `-rdp-listen ADDR` | RDP network level authentication, logon only. Its certificate comes from the seed |
 | | `-winrm-listen ADDR` | WinRM |
 | Kubernetes | `-k8s-api-listen ADDR` | The cluster's API server |
 | | `-kubelet-listen ADDR` | The self node's kubelet |
 | SSH | `-ssh-listen ADDR` | A real SSH server whose shell is an emulated Linux host |
 | | `-ssh-host NAME` | The world host it poses as (default the database host) |
-| | `-ssh-key FILE` | Seed for every SSH host key, so keys survive restarts |
+| | `-ssh-key FILE` | Seed for every SSH host key (RSA 3072, ECDSA P-256 and Ed25519), so keys survive restarts |
 | Plug-in services | `-plugin-listen NAME=ADDR[,...]` | Serve plug-in services on addresses of their own |
 | | `-plugin-tls NAME=CERT:KEY[,...]` | Serve those services over TLS with your certificate |
 | Telemetry | `-telemetry FILE` | Events file, `-` for stdout (default) |
@@ -988,6 +1182,7 @@ All flags, from `labrea -h`:
 | | `-admin-listen ADDR` | The operator's status page, and the TAXII feed with `LABREA_FEED_TOKEN` |
 | Threat intelligence feed | `-asn-db FILE` | iptoasn.com's IP-to-ASN table, plain or `.gz`, for AS and hosting provider |
 | | `-feed-ignore LIST` | Never report these: addresses, CIDRs (your own scanners) and domain suffixes |
+| | `-operator-nets LIST` | Operator addresses: `own` (default: this host's addresses, loopback, listen addresses, `-public-ip`, `-dns-dc-addr`), IPs and CIDRs, comma separated; `none` turns it off. Their events get `operator: true` and stay out of the feed, the counts and the webhook |
 | | `-feed-tlp TLP` | `white` (default; `clear` is the same), `green`, `amber`, `amber+strict` or `red` |
 | | `-feed-export FILE` | Write the feed as one STIX 2.1 bundle from the store beside `-seed-file`, and exit |
 | | `-feed-push-url URL` | Push new and changed feed objects to a TAXII 2.1 collection every minute |
@@ -1329,19 +1524,31 @@ source: the CVE's `import.meta.glob` and `import(...)` sinks, Range requests, `?
 and JSON imports, `import.meta.env`, HMR clients that get errors pushed to them, and the restart a
 write to `vite.config.js` or an `.env` file causes. Its replay test checks it against four lab runs
 of the real server; the few replies that still differ are listed there with the reason. Serve it
-with `-plugin-listen vite=ADDR`, or reach it with `ssh -L` to the dev host's port 5173.
+with `-plugin-listen vite=ADDR`, or reach it with `ssh -L` to the dev host's port 5173. The dev
+host holds bait for key harvesters: an OpenAI key in the project's `.env` and an Anthropic key in
+`~/.bash_aliases` and the dev server's environment. They are [canaries](#canaries): each session
+reads its own key, and `cred_issued` names the canary.
 
 Gated means built and tested, but not in the persona's `plugins:` list. To enable one, add its name
 to that list, or name it in `-enable-plugins` (`all` turns on every plug-in, as `deploy/install.sh`
 and so `deploy/ec2.sh` do). Enabling one means some of its replies are not lab recordings yet, so a careful
 attacker may tell it from the real product:
 
-- `iis-nemesiis`: its replies are hand-made.
+- `iis-nemesiis`: its replies are hand-made. It reads a request body of any method (also one sent
+  with `Expect: 100-continue`) up to 4 MiB, hashes it and inspects it in the sandbox. A program in
+  it gives a `file` IOC and the addresses in its strings. Text gives the addresses in it and in the
+  layers it carries encoded. The injected code reads the body through `HttpContext.Current`,
+  `Items`, `Request.BinaryRead`, `InputStream`, `ContentLength` and `TotalBytes`. `Assembly.Load` of
+  the body, or of bytes the code decoded, answers as .NET does: a .NET assembly loads and its code
+  does not run; anything else raises `BadImageFormatException` (the 500 page). Such a request fires
+  `nemesiis.loader` (stage 2, T1190 and T1620). When the code also runs a command, the command's
+  trigger fires instead, and the loads are still logged.
 - `drupal-newsroom`: pages are recordings, but filtered JSON:API documents are composed from
   recorded objects. It answers on its vhost, `ssh -L` to port 80 of its host, or `-plugin-listen cms=ADDR`.
 - `vcenter-vmdir`: the SRP exchange replays lab recordings; the HTTPS and VAMI replies are not
   captured from an appliance yet. Its services are `vmdir`, `vmdir-ldaps`, `vcenter` and
   `vcenter-vami` (`-plugin-listen vmdir=:389,vmdir-ldaps=:636,vcenter=:443,vcenter-vami=:5480`).
+  Its backup script on BWP-FS01 holds the [canary](#canaries) `svc-vcbackup@vsphere.local`.
 
 `worlds` is off, not gated: it emulates no product, but its far sides have not had a realism round
 yet (do they read as two companies, side by side?). Enable it the same way, with `-seed-file`; see
@@ -1354,13 +1561,18 @@ and tested. [IMPROVEMENTS.md](IMPROVEMENTS.md) lists every known limit, either b
 don't have or kept on purpose, with the reason. The main ones:
 
 - The IIS error and login pages are hand-written approximations, and HTTP.sys's URL limit is not
-  measured. They must be replaced by lab recordings before a serious deployment.
+  measured. They must be replaced by lab recordings before a serious deployment. HTTP.sys's error
+  pages follow the recorded 414 page; a refusal whose HTTP.sys reply is not recorded closes the
+  connection with no reply.
 - The IIS, Drupal and vCenter CVE plug-ins stay gated until their replies are all lab recordings.
 - RDP stops after the logon: no desktop is drawn.
 - The SSH listener serves no SFTP subsystem.
-- `-kerberos-listen` always serves TCP and UDP. UDP can be used for reflection, up to the shared cap
-  of 512 connections and datagrams. `compose.yaml` and `deploy/install.sh` do not serve Kerberos on
-  the internet; if you do, leave 88 UDP unpublished.
+- The SSH listener keeps at most 8 KiB of a client's first bytes, until its NEWKEYS, to find its
+  HASSH. It keeps at most 64 RSA host keys (the least recently used goes first), and makes one at a
+  time.
+- `-kerberos-listen` always serves TCP and UDP. UDP can be used for reflection, up to 2048 replies
+  waiting, about 4,000 a second; DNS has a global limit, Kerberos does not. `compose.yaml` and
+  `deploy/install.sh` do not serve Kerberos on the internet; if you do, leave 88 UDP unpublished.
 
 Decisions taken while building:
 
@@ -1376,6 +1588,15 @@ Decisions taken while building:
 - Uploaded binaries keep only their size, hash and matched tool, and are served as zero bytes: the
   tarpit never hosts a payload.
 - Guessed AD passwords do not count against lockout: locking a bot out would end its stay.
+- One TLS front does the handshake on every TLS listener and on RDP. It keeps the client hello on
+  its connection, so the JA4 store holds at most 2048 entries and never leaks. A listener whose real
+  product is not Go does not offer X25519MLKEM768 (on RDP, not P-521 either), and a plug-in's http
+  service closes where net/http would answer in Go's words. The Kubernetes listeners keep Go's
+  replies: the real ones are Go. Through an `ssh -L` tunnel the same services offer the same key
+  exchanges and replies (the IIS sites give HTTP.sys's pages), but keep no JA4 and log no
+  `tls_failed` or `tls_only`.
+- A failed handshake, a certificate grab and a refused request make no adversary: scanners would
+  inflate the counts.
 - Attackers are not users: all passwords are logged in plaintext, outside the feed. This includes
   the passwords they try, the secrets La Brea issued and lure kit passwords.
 - An uncommon guessed password logs on where La Brea sees it in clear, so a dictionary bot gets in
