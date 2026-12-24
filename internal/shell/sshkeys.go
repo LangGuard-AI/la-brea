@@ -2,8 +2,11 @@ package shell
 
 import (
 	"bytes"
+	clist "container/list"
 	"crypto/ecdh"
+	"crypto/ecdsa"
 	"crypto/ed25519"
+	"crypto/elliptic"
 	"crypto/hmac"
 	"crypto/rand"
 	"crypto/rsa"
@@ -57,10 +60,9 @@ var hostKeys struct {
 // SetHostKeySeed makes every host key come from seed; call it before any key is made.
 func SetHostKeySeed(seed [32]byte) { hostKeys.once.Do(func() { hostKeys.seed = seed }) }
 
-// HostKey is a world host's ssh host key, the same wherever it is shown (the nested server, an
-// admin's known_hosts): from SetHostKeySeed's seed, else the deployment's, else one for this process.
-// world is the host's (Host.World): a host of another company by the same name has its own key.
-func HostKey(world, host string) ed25519.PrivateKey {
+// hostKeyName is host's name in the host key seeds: world is the host's (Host.World), so a host of
+// another company by the same name has keys of its own.
+func hostKeyName(world, host string) string {
 	hostKeys.once.Do(func() {
 		if hostKeys.seed = salt.Key("ssh host key"); !salt.Active() {
 			rand.Read(hostKeys.seed[:])
@@ -70,8 +72,102 @@ func HostKey(world, host string) ed25519.PrivateKey {
 	if world != "" {
 		name = "world\x00" + world + "\x00" + name
 	}
+	return name
+}
+
+// HostKey is a world host's ssh host key, the same wherever it is shown (the nested server, an
+// admin's known_hosts): from SetHostKeySeed's seed, else the deployment's, else one for this process.
+// world is the host's (Host.World): a host of another company by the same name has its own key.
+func HostKey(world, host string) ed25519.PrivateKey {
+	name := hostKeyName(world, host)
 	seed := sha256.Sum256(append(hostKeys.seed[:], name...))
 	return ed25519.NewKeyFromSeed(seed[:])
+}
+
+// HostKeyRSA is host's RSA host key (3072 bits, as Ubuntu 22.04's ssh-keygen makes it), from the
+// same seed as HostKey. Kept once made, as the search takes 0.3 to 1 s of CPU.
+func HostKeyRSA(world, host string) *rsa.PrivateKey {
+	name := hostKeyName(world, host)
+	seed := sha256.Sum256(append(hostKeys.seed[:], name...))
+	if k := hostRSA.get(seed); k != nil {
+		return k
+	}
+	hostRSAMake.Lock() // one search at a time: a burst of new hosts costs one CPU, not all
+	defer hostRSAMake.Unlock()
+	if k := hostRSA.get(seed); k != nil {
+		return k
+	}
+	k := seededRSA("labrea rsa host\x00", seed)
+	hostRSA.put(seed, k)
+	return k
+}
+
+// HostKeyECDSA is host's ECDSA P-256 host key, from the same seed as HostKey.
+func HostKeyECDSA(world, host string) *ecdsa.PrivateKey {
+	name := hostKeyName(world, host)
+	s := sha256.Sum256(append(append(hostKeys.seed[:], "ecdsa\x00"...), name...))
+	k, err := ecdh.P256().NewPrivateKey(s[:])
+	for err != nil { // a seed past the curve's order: practically never
+		s = sha256.Sum256(s[:])
+		k, err = ecdh.P256().NewPrivateKey(s[:])
+	}
+	q := k.PublicKey().Bytes() // 0x04, X, Y
+	return &ecdsa.PrivateKey{
+		PublicKey: ecdsa.PublicKey{Curve: elliptic.P256(), X: new(big.Int).SetBytes(q[1:33]), Y: new(big.Int).SetBytes(q[33:])},
+		D:         new(big.Int).SetBytes(k.Bytes()),
+	}
+}
+
+// hostRSAMax caps the RSA host keys kept. Past it the least recently used goes: the maze has many
+// hosts, and a key made again costs a search.
+const hostRSAMax = 64
+
+var (
+	hostRSA     = &keyLRU{max: hostRSAMax}
+	hostRSAMake sync.Mutex
+)
+
+// keyLRU keeps up to max keys by seed, dropping the least recently used.
+type keyLRU struct {
+	mu  sync.Mutex
+	max int
+	m   map[[32]byte]*clist.Element
+	l   clist.List // front: most recently used; values are *keyEntry
+}
+
+type keyEntry struct {
+	seed [32]byte
+	k    *rsa.PrivateKey
+}
+
+func (c *keyLRU) get(seed [32]byte) *rsa.PrivateKey {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	e := c.m[seed]
+	if e == nil {
+		return nil
+	}
+	c.l.MoveToFront(e)
+	return e.Value.(*keyEntry).k
+}
+
+func (c *keyLRU) put(seed [32]byte, k *rsa.PrivateKey) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.m == nil {
+		c.m = map[[32]byte]*clist.Element{}
+	}
+	if e := c.m[seed]; e != nil {
+		e.Value.(*keyEntry).k = k
+		c.l.MoveToFront(e)
+		return
+	}
+	c.m[seed] = c.l.PushFront(&keyEntry{seed, k})
+	for c.l.Len() > c.max {
+		old := c.l.Back()
+		c.l.Remove(old)
+		delete(c.m, old.Value.(*keyEntry).seed)
+	}
 }
 
 // KnownHost reports whether a known_hosts file has an entry for any of names: in clear (name or
@@ -223,12 +319,22 @@ func rsaLoginKey(secret string) *rsa.PrivateKey {
 	if k := rsaKeys.m[secret]; k != nil {
 		return k
 	}
-	seed := KeySeed(secret)
+	k := seededRSA("labrea rsa\x00", KeySeed(secret))
+	if rsaKeys.m == nil || len(rsaKeys.m) > 64 {
+		rsaKeys.m = map[string]*rsa.PrivateKey{}
+	}
+	rsaKeys.m[secret] = k
+	return k
+}
+
+// seededRSA is a 3072-bit RSA key whose primes are searched for from a stream of label and seed, so
+// the same pair gives the same key.
+func seededRSA(label string, seed [32]byte) *rsa.PrivateKey {
 	ctr := uint32(0)
 	prime := func() *big.Int {
 		b := make([]byte, 0, 192)
 		for len(b) < 192 { // 1536 bits
-			x := sha256.Sum256(binary.BigEndian.AppendUint32(append([]byte("labrea rsa\x00"), seed[:]...), ctr))
+			x := sha256.Sum256(binary.BigEndian.AppendUint32(append([]byte(label), seed[:]...), ctr))
 			b, ctr = append(b, x[:]...), ctr+1
 		}
 		b[0] |= 0xc0 // the product has all 3072 bits
@@ -248,9 +354,5 @@ func rsaLoginKey(secret string) *rsa.PrivateKey {
 	k := &rsa.PrivateKey{PublicKey: rsa.PublicKey{N: new(big.Int).Mul(p, q), E: 65537}, Primes: []*big.Int{p, q}}
 	k.D = new(big.Int).ModInverse(big.NewInt(65537), phi)
 	k.Precompute()
-	if rsaKeys.m == nil || len(rsaKeys.m) > 64 {
-		rsaKeys.m = map[string]*rsa.PrivateKey{}
-	}
-	rsaKeys.m[secret] = k
 	return k
 }
