@@ -39,6 +39,8 @@ type Adversary struct {
 	sem     chan struct{}
 	merged  *Adversary
 
+	canaryUses map[string]bool // canary uses already logged as lure_used: realm\x00user\x00secret (canary.go)
+
 	worlds map[string]bool // the worlds inside the maze it entered
 	Depth  int             // the deepest of them
 	techs  []string        // the ATT&CK techniques it showed, the first attackMax
@@ -132,6 +134,8 @@ type trackerState struct {
 	sigs   map[string]*signal // rule\x00key -> the cluster that last showed it
 	ann    annState           // what the telemetry hook reads without mu
 	opNets []netip.Prefix     // operator networks; set before serving, read without a lock
+	// plug-ins' canaries: root realm\x00user -> canary (canary.go)
+	canaries map[string]canary
 }
 
 func NewTracker(b Budget, tel *Telemetry) *Tracker {
@@ -376,6 +380,9 @@ func (t *Tracker) issue(a *Adversary, k string, how map[string]any) string {
 	if wid != "" { // a secret of another world, shown here
 		ev["world"] = wid
 	}
+	if c, ok := t.canaries[k]; ok {
+		ev["canary"] = c.name
+	}
 	maps.Copy(ev, how)
 	t.tel.Log("cred_issued", ev)
 	return s
@@ -572,6 +579,9 @@ func (t *Tracker) CheckIssued(a *Adversary, realm, user, secret string) bool {
 	realm += t.suffix // a lure kit's credential is derived for the root's realm: it never matches here
 	owner, ok := t.cred[realm+"\x00"+user+"\x00"+secret]
 	if !ok {
+		if t.canaryOrphan(root(a), realm+"\x00"+user, secret) {
+			return true
+		}
 		return t.lure(root(a), realm, user, secret)
 	}
 	owner = root(owner)
@@ -586,6 +596,7 @@ func (t *Tracker) CheckIssued(a *Adversary, realm, user, secret string) bool {
 	if k := realm + "\x00" + user; owner.pending[k] == secret {
 		t.issue(owner, k, map[string]any{"via": "use"})
 	}
+	t.canaryUsed(owner, a, realm+"\x00"+user, secret)
 	if a != owner {
 		t.merge(owner, a)
 	}
@@ -697,6 +708,7 @@ func (t *Tracker) merge(a, b *Adversary) {
 		}
 		a.lures[k] = n
 	}
+	mergeCanaryUses(a, b)
 	for k, p := range b.pins { // an account keeps the password a logged on with first; pinMax at most
 		if _, ok := a.pins[k]; !ok && len(a.pins) < pinMax {
 			if a.pins == nil {
@@ -1283,9 +1295,24 @@ func secretFor(cl *k8s.Cluster, seed salt.S, realm, user string) string {
 			return randFrom("0123456789ABCDEF", 64)
 		}
 		return randFrom("0123456789ABCDEF", 128)
+	// LLM providers' API keys in their public formats, so harvesters' regexes and key checkers keep
+	// them. The keys exist nowhere, and La Brea never calls a provider.
+	case "openai": // a project key, with the marker key checkers look for
+		return "sk-proj-" + randFrom(b64url, 74) + "T3BlbkFJ" + randFrom(b64url, 74)
+	case "anthropic":
+		return "sk-ant-api03-" + randFrom(b64url, 93) + "AA"
+	case "openrouter":
+		return "sk-or-v1-" + randFrom("0123456789abcdef", 64)
+	case "gemini": // a Google API key
+		return "AIzaSy" + randFrom(b64url, 33)
+	case "xai":
+		return "xai-" + randFrom(alnum, 80)
 	}
 	return randPassword(seed, realm, user)
 }
+
+// b64url is the base64url alphabet, which provider API keys use.
+const b64url = alnum + "-_"
 
 // mint makes a secret for k (realm\x00user) that no session holds yet, so a use of it names one
 // session. Caller holds t.mu.
@@ -1293,7 +1320,11 @@ func (t *Tracker) mint(k string) string {
 	realm, user, _ := strings.Cut(k, "\x00")
 	realm, _ = realmWorld(realm) // shaped as the realm's own, by this view's seed and cluster
 	for {
-		if s := secretFor(t.Cluster, t.salt, realm, user); !t.byUser[k][s] {
+		s := t.sealedMint(k) // a sealed canary's secret carries its check value
+		if s == "" {
+			s = secretFor(t.Cluster, t.salt, realm, user)
+		}
+		if !t.byUser[k][s] {
 			return s
 		}
 	}

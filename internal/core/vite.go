@@ -347,6 +347,7 @@ func (s *Server) viteServe(a *Adversary, v *ViteSpec, req vite.Request) (vite.Sh
 
 // viteResults keeps what the request's commands did, as an ssh command's are kept, and says how far it went.
 func (s *Server) viteResults(a *Adversary, v *ViteSpec, res *vite.Response, out vite.ShellResult) string {
+	s.T.Reveal(a, []byte(res.Body), []byte(res.Error)) // a payload's reply: process.env or a file it read
 	class := res.Class
 	if class == "" {
 		class = "probe"
