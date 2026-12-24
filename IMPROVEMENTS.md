@@ -58,7 +58,7 @@ Every known limit is listed here as blocked on data we don't have, or kept on pu
 - Model answers create the files they name, empty: the model's text never becomes file content or a process.
 - Container shells answer uncovered commands with "not found" rather than asking the model, as the slim images pods run would.
 - Root-only answers (dmidecode tables and the like) go to the model: the world holds no root-only data, and only an SSH logon as root gets a root shell.
-- Root's `sudo` and `su` cover the common forms only: `sudo -l`, `sudo` with nothing to run and `sudo VAR=value cmd` go to the model, and every host's root has a password hash and `PermitRootLogin yes`, since any host can have an SSH front door.
+- Root's `sudo` and `su` cover the common forms only: `sudo -l`, `sudo` with nothing to run and `sudo VAR=value cmd` go to the model, `sudo -C`, `-D` and `-T` are read but not checked against sudoers, `su -s` runs bash for any shell it names, and every host's root has a password hash and `PermitRootLogin yes`, since any host can have an SSH front door.
 - `top` on an ssh terminal shows one frame and returns; `systemctl status` shows no journal lines, as for a user outside systemd-journal; `&` runs a command in place, so there are no jobs to keep.
 - Internal ports with no modelled service time out, as a filtered port does; ssh from a shell without a terminal never logs on to a world host by password (there is nothing to type it into), and world hosts with no issued ssh secret refuse every login.
 - A page fetched while serving a fetch is not served (curl: (52)): nothing loops through the site.
