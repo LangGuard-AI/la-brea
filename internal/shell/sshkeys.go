@@ -102,6 +102,13 @@ func HostKeyRSA(world, host string) *rsa.PrivateKey {
 	return k
 }
 
+// HostKeyRSACached reports whether host's RSA host key is made and kept, so HostKeyRSA returns at
+// once.
+func HostKeyRSACached(world, host string) bool {
+	name := hostKeyName(world, host)
+	return hostRSA.has(sha256.Sum256(append(hostKeys.seed[:], name...)))
+}
+
 // HostKeyECDSA is host's ECDSA P-256 host key, from the same seed as HostKey.
 func HostKeyECDSA(world, host string) *ecdsa.PrivateKey {
 	name := hostKeyName(world, host)
@@ -118,9 +125,9 @@ func HostKeyECDSA(world, host string) *ecdsa.PrivateKey {
 	}
 }
 
-// hostRSAMax caps the RSA host keys kept. Past it the least recently used goes: the maze has many
-// hosts, and a key made again costs a search.
-const hostRSAMax = 64
+// hostRSAMax caps the RSA host keys kept (about 2 KB each, so 2 MB). Past it the least recently used
+// goes: the maze has hundreds of Linux host names in each world, and a key made again costs a search.
+const hostRSAMax = 1024
 
 var (
 	hostRSA     = &keyLRU{max: hostRSAMax}
@@ -149,6 +156,13 @@ func (c *keyLRU) get(seed [32]byte) *rsa.PrivateKey {
 	}
 	c.l.MoveToFront(e)
 	return e.Value.(*keyEntry).k
+}
+
+// has reports whether seed's key is kept, without marking it used.
+func (c *keyLRU) has(seed [32]byte) bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.m[seed] != nil
 }
 
 func (c *keyLRU) put(seed [32]byte, k *rsa.PrivateKey) {

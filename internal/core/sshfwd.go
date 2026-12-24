@@ -199,7 +199,7 @@ func (s *Server) sshForward(nc ssh.NewChannel, a *Adversary, from string, remote
 	refuse := func(why string) {
 		ev["result"] = why
 		s.Tel.Log("ssh_forward", ev)
-		if why == "timeout" {
+		if why == "timeout" || why == "busy" {
 			s.pause(a) // the internet: no answer, then the client gives up
 			nc.Reject(ssh.ConnectionFailed, "Connection timed out")
 			return
@@ -243,6 +243,10 @@ func (s *Server) serveFwd(nc ssh.NewChannel, a *Adversary, from, host string, wi
 			refuse("depth")
 			return
 		}
+		if !shell.HostKeyRSACached(s.P.world.ID, host) && !hostRSAGate.allow(s.T.Root(a).ID, time.Now()) {
+			refuse("busy") // a new RSA key costs a prime search: past the cap the hop times out, as a loaded host does
+			return
+		}
 		keys, err := s.sshHostKeys(host)
 		if err != nil {
 			refuse("refused")
@@ -275,15 +279,17 @@ func (s *Server) serveFwd(nc ssh.NewChannel, a *Adversary, from, host string, wi
 	case win && port == 445 && s.ADEnabled():
 		serve = func(c *fwdConn) { s.smbConn(c) }
 	case win && port == 5985 && s.ADEnabled():
-		serve = func(c *fwdConn) { s.serveOne(c, s.Listener("winrm"), host) }
+		serve = func(c *fwdConn) { s.serveOne(c, s.Listener("winrm"), host, "") }
 	case s.serviceAt(host, port) != nil: // a plug-in's service, reached through the tunnel
 		sv := s.serviceAt(host, port)
 		wrap := func(c *fwdConn) net.Conn { return c }
 		if cfg := s.serviceTLS(sv); sv.TLS && cfg != nil {
+			cfg = cfg.Clone()
+			cfg.CurvePreferences = notGoCurves // as the TLS front: no plug-in's product is Go
 			wrap = func(c *fwdConn) net.Conn { return tls.Server(c, cfg) }
 		}
 		if sv.Engine == "http" {
-			serve = func(c *fwdConn) { s.serveOne(wrap(c), s.Listener(sv.Name), host) }
+			serve = func(c *fwdConn) { s.serveOne(wrap(c), s.Listener(sv.Name), host, sv.Name) }
 			break
 		}
 		src := strings.ToLower(from) // the tunnel's far end: the host it leaves from
@@ -299,9 +305,11 @@ func (s *Server) serveFwd(nc ssh.NewChannel, a *Adversary, from, host string, wi
 				refuse("refused")
 				return
 			}
-			wrap = func(c *fwdConn) net.Conn { return tls.Server(c, &tls.Config{Certificates: []tls.Certificate{cert}}) }
+			wrap = func(c *fwdConn) net.Conn {
+				return tls.Server(c, &tls.Config{Certificates: []tls.Certificate{cert}, CurvePreferences: notGoCurves}) // Schannel's key exchanges
+			}
 		}
-		serve = func(c *fwdConn) { s.serveOne(wrap(c), s, host) }
+		serve = func(c *fwdConn) { s.serveOne(wrap(c), s, host, "web") }
 	case win && port == 80:
 		if _, site := s.P.world.MazeSite(host); site {
 			serve = func(c *fwdConn) {
@@ -315,7 +323,7 @@ func (s *Server) serveFwd(nc ssh.NewChannel, a *Adversary, from, host string, wi
 					}
 					rw.WriteHeader(resp.Status)
 					rw.Write(resp.Body)
-				}), host)
+				}), host, "web")
 			}
 		}
 	}
@@ -368,16 +376,92 @@ func (s *Server) listens(a *Adversary, host string, win bool, port int) bool {
 	return false
 }
 
-// serveOne serves HTTP on one forwarded connection, as host (the WinRM logon takes it from the request).
-func (s *Server) serveOne(c net.Conn, h http.Handler, host string) {
+// serveOne serves HTTP on one forwarded connection, as host (the WinRM logon takes it from the
+// request). front gives net/http's own replies as the product's listener at the front door does:
+// "web" for an IIS site (HTTP.sys's pages, iisConn), a plug-in http service's name (they close,
+// goErrConn), "" to keep them (WinRM, as its own listener does). `OPTIONS *` closes but for "".
+func (s *Server) serveOne(c net.Conn, h http.Handler, host, front string) {
+	var st *tls.ConnectionState // the wrappers hide the TLS from net/http: the handler gets it back
+	if tc, ok := c.(*tls.Conn); ok {
+		if tc.Handshake() != nil { // closed, as the front door's TLS front does, and no journal line
+			c.Close()
+			return
+		}
+		cs := tc.ConnectionState()
+		st = &cs
+	}
+	switch front {
+	case "":
+	case "web":
+		c = &iisConn{Conn: c, s: s}
+	default:
+		c = &goErrConn{Conn: c, s: s, service: front}
+	}
+	if front != "" {
+		h = s.HTTPFront(front, h)
+	}
 	ln := &oneListener{c: make(chan net.Conn, 1), done: make(chan struct{})}
-	ln.c <- &closeNotify{Conn: c, done: ln.done}
+	cn := &closeNotify{Conn: c, done: ln.done}
+	ln.c <- cn
 	srv := &http.Server{Handler: http.HandlerFunc(func(rw http.ResponseWriter, r *http.Request) {
-		h.ServeHTTP(rw, r.WithContext(context.WithValue(r.Context(), fwdHostKey{}, host)))
-	}), ReadHeaderTimeout: sshIdle}
+		r = r.WithContext(context.WithValue(r.Context(), fwdHostKey{}, host))
+		if r.TLS == nil {
+			r.TLS = st
+		}
+		defer func() {
+			if p := recover(); p != nil {
+				// a handler that aborts (OPTIONS *, http.ErrAbortHandler) closes the connection: net/http
+				// first ends its background read with a read deadline, which a channel does not have,
+				// so the close comes first here, or that wait lasts until the client sends or leaves
+				cn.Close()
+				panic(p)
+			}
+		}()
+		h.ServeHTTP(rw, r)
+	}), ReadHeaderTimeout: sshIdle, MaxHeaderBytes: 64 << 10, DisableGeneralOptionsHandler: front != ""}
 	go srv.Serve(ln)
 	<-ln.done
 	srv.Close()
+}
+
+// Limits on the new RSA host keys that forwards to port 22 make. Each is a prime search of about
+// 0.4 s of one CPU, and the maze has more Linux hosts than the key cache keeps. Past either limit
+// the hop times out. Variables for the tests.
+var (
+	rsaNewPerSec, rsaNewBurst = 1.0, 16.0        // new keys a second, all adversaries together
+	rsaAdvPerSec, rsaAdvBurst = 16.0 / 600, 16.0 // new keys one adversary causes: 16 in 10 minutes
+	rsaGateAdvs               = 4096             // adversaries the gate counts; it starts over when full
+	hostRSAGate               = &rsaGate{}       // one for the process, as the CPU is
+)
+
+// rsaGate is a token bucket for all adversaries and one for each.
+type rsaGate struct {
+	mu  sync.Mutex
+	all bucket
+	adv map[string]*bucket
+}
+
+// allow takes a token from adv's bucket and from the shared one, or from neither.
+func (g *rsaGate) allow(adv string, now time.Time) bool {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if g.adv == nil || len(g.adv) >= rsaGateAdvs {
+		g.adv = map[string]*bucket{}
+	}
+	g.all.rate, g.all.burst = rsaNewPerSec, rsaNewBurst
+	b := g.adv[adv]
+	if b == nil {
+		b = &bucket{rate: rsaAdvPerSec, burst: rsaAdvBurst}
+		g.adv[adv] = b
+	}
+	if !b.take(1, now) {
+		return false
+	}
+	if !g.all.take(1, now) {
+		b.tokens++ // not spent
+		return false
+	}
+	return true
 }
 
 type fwdHostKey struct{}

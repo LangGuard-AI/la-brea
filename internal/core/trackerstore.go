@@ -287,10 +287,8 @@ func (t *Tracker) saveSnapLocked(now time.Time) *trackerSnap {
 				held[k[:i]] = true
 			}
 		}
+		r.Keys = savedKeys(a.keys)
 		for _, k := range a.keys {
-			if len(k) <= trackerKeyMax {
-				r.Keys = append(r.Keys, k)
-			}
 			if tok, ok := strings.CutPrefix(k, "k:"); ok {
 				if u, ok := t.auth[tok]; ok {
 					if r.Auth == nil {
@@ -315,6 +313,7 @@ func (t *Tracker) saveSnapLocked(now time.Time) *trackerSnap {
 				snap.cls[c.ID].Last = maxTime(snap.cls[c.ID].Last, a.LastSeen) // member activity, as the record shows it
 			}
 		}
+		r.encode()
 		snap.advs = append(snap.advs, r)
 	}
 	for _, k := range slices.Sorted(maps.Keys(held)) {
@@ -327,7 +326,7 @@ func (t *Tracker) saveSnapLocked(now time.Time) *trackerSnap {
 		}
 		c := clusterRoot(sg.cl)
 		addCl(c)
-		snap.sigs = append(snap.sigs, &sigRec{T: "sig", Rule: sg.rule, Key: sg.key, Cluster: c.ID, Last: sg.last, Links: sg.links, Shared: sg.shared, JA4: slices.Clone(sg.ja4)})
+		snap.sigs = append(snap.sigs, &sigRec{T: "sig", Rule: sg.rule, Key: encStr(sg.key), Cluster: c.ID, Last: sg.last, Links: sg.links, Shared: sg.shared, JA4: slices.Clone(sg.ja4)})
 	}
 	if !t.day.IsZero() {
 		snap.hdr.Day, snap.hdr.DayCalls, snap.hdr.DayTokens = t.day, t.dayCalls, t.dayTokens
@@ -351,8 +350,9 @@ func (t *Tracker) saveSnapLocked(now time.Time) *trackerSnap {
 
 // write writes snap to a temporary file in the folder and renames it over the file: the header,
 // then the clusters and signals (newest first, up to trackerSigBytes or a quarter of
-// trackerFileMax), the canaries, the model spend and the adversaries (newest first), then the trailer. The file
-// never passes trackerFileMax. Load reads every line before it uses any, so the order is free.
+// trackerFileMax), the canaries, the model spend and the adversaries (those past recon first, newest
+// first in each), then the trailer. The file never passes trackerFileMax: a line that does not fit
+// is left out, and the next one tried. Load reads every line before it uses any, so the order is free.
 func (s *TrackerStore) write(snap *trackerSnap) (advs int, size int64, skipped int, truncated bool, err error) {
 	f, err := os.CreateTemp(filepath.Dir(s.path), ".tracker-*.tmp")
 	if err != nil {
@@ -432,6 +432,9 @@ func (s *TrackerStore) write(snap *trackerSnap) (advs int, size int64, skipped i
 			n++
 		}
 	}
+	// those past recon first, as eviction keeps them longer: a flood of new sources must not push
+	// out the adversaries that matter; newest first in each
+	slices.SortStableFunc(snap.advs, func(x, y *advRec) int { return cmp.Compare(min(y.Stage, 1), min(x.Stage, 1)) })
 	for _, r := range snap.advs {
 		b := mustJSON(r)
 		if len(b) > trackerLineMax { // without what can grow large: the adversary still keeps its ID, keys and secrets
@@ -442,7 +445,7 @@ func (s *TrackerStore) write(snap *trackerSnap) (advs int, size int64, skipped i
 			}
 		}
 		if !fits(b) {
-			break
+			continue // a smaller line after it may still fit
 		}
 		put(b)
 		n++
@@ -676,6 +679,7 @@ func (t *Tracker) loadLocked(rd *trackerRead, now time.Time, st *TrackerLoadStat
 	byID := map[string]*Adversary{}
 	for i := range rd.advs {
 		r := &rd.advs[i]
+		r.decode()
 		switch {
 		case !trackerIDRe.MatchString(r.ID) || byID[r.ID] != nil || r.LastSeen.After(now.Add(time.Hour)):
 			st.Skipped++
@@ -685,7 +689,7 @@ func (t *Tracker) loadLocked(rd *trackerRead, now time.Time, st *TrackerLoadStat
 			continue
 		}
 		var keys []string
-		for _, k := range r.Keys[:min(len(r.Keys), trackerMapMax)] {
+		for _, k := range r.Keys[max(len(r.Keys)-trackerMapMax, 0):] { // the newest: the file lists them oldest first
 			if (strings.HasPrefix(k, "f:") || strings.HasPrefix(k, "k:")) && len(k) <= trackerKeyMax && t.keys[k] == nil && !slices.Contains(keys, k) {
 				keys = append(keys, k)
 			}
@@ -714,14 +718,14 @@ func (t *Tracker) loadLocked(rd *trackerRead, now time.Time, st *TrackerLoadStat
 		a.slowed, a.busy = time.Duration(max(r.SlowedMS, 0))*time.Millisecond, time.Duration(max(r.BusyMS, 0))*time.Millisecond
 		ips := []string{a.ip}
 		for _, k := range keys {
-			t.bind(a, k)
 			if tok, ok := strings.CutPrefix(k, "k:"); ok {
 				if u, ok := r.Auth[tok]; ok {
-					t.auth[tok] = u
+					t.auth[tok] = u // before bind: the key cap keeps logons before plain tokens
 				}
 			} else if ip := k[strings.LastIndexByte(k, '|')+1:]; !slices.Contains(ips, ip) {
 				ips = append(ips, ip)
 			}
+			t.bind(a, k)
 		}
 		for _, ip := range ips {
 			t.perIP[ip] = append(t.perIP[ip], a)
@@ -759,6 +763,7 @@ func (t *Tracker) loadLocked(rd *trackerRead, now time.Time, st *TrackerLoadStat
 	st.Adversaries = len(byID)
 
 	for _, r := range rd.sigs {
+		r.Key = decStr(r.Key)
 		c := clusters[r.Cluster]
 		switch {
 		case c == nil || r.Rule == "" || r.Key == "" || len(t.sigs) >= sigMax:

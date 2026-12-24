@@ -82,6 +82,28 @@ func TestHostKeyLRU(t *testing.T) {
 	}
 }
 
+// TestHostKeyRSACached: the cache says whether a host's RSA key is kept, without making one, and it
+// keeps a world's worth of maze hosts.
+func TestHostKeyRSACached(t *testing.T) {
+	if hostRSAMax < 1024 {
+		t.Fatalf("the RSA key cache keeps %d keys", hostRSAMax)
+	}
+	const world, host = "cache-test", "fix1-host"
+	if HostKeyRSACached(world, host) {
+		t.Fatal("a key never made is cached")
+	}
+	if HostKeyRSACached(world, host) {
+		t.Fatal("asking made the key")
+	}
+	k := HostKeyRSA(world, host)
+	if !HostKeyRSACached(world, host) || HostKeyRSACached(world, host+"x") {
+		t.Fatal("the cache does not say which key is kept")
+	}
+	if HostKeyRSA(world, host) != k {
+		t.Fatal("the kept key was made again")
+	}
+}
+
 // TestSSHDConfigKeyboardInteractive: the lure sshd_config allows keyboard-interactive, as the SSH
 // listener offers it (it takes passwords from bots that use only that method).
 func TestSSHDConfigKeyboardInteractive(t *testing.T) {

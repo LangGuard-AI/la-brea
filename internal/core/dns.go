@@ -51,6 +51,11 @@ func (s *Server) ServeDNS(ln net.Listener, pc net.PacketConn, dcAddr string) err
 				}
 				ip, _, _ := net.SplitHostPort(addr.String())
 				now := time.Now()
+				// what cannot be a query spends no budget: not a source's, not the global one
+				if !dnsQueryShape(buf[:n]) {
+					dl.drop(ip, "parse")
+					continue
+				}
 				// per source first, so one flooding address cannot spend the global budget; the global
 				// limit before a slot and the sandbox, so a flood past it costs no goroutine, no parse
 				// and no adversary
@@ -72,6 +77,7 @@ func (s *Server) ServeDNS(ln net.Listener, pc net.PacketConn, dcAddr string) err
 					defer func() { recover() }()
 					d := s.dnsBuild(msg, local(pc.LocalAddr()), true)
 					if d == nil {
+						dl.unparsed(ip, mode, time.Now()) // its token goes back, and the summary counts it
 						return
 					}
 					out := dnsz.Encode(d.dq, d.r)
@@ -122,6 +128,12 @@ func (s *Server) ServeDNS(ln net.Listener, pc net.PacketConn, dcAddr string) err
 			}
 		}
 	})
+}
+
+// dnsQueryShape is the header check the parser starts with: room for a question, a query (QR 0)
+// and one question. A datagram that fails it is dropped before any limit is spent on it.
+func dnsQueryShape(b []byte) bool {
+	return len(b) >= 17 && b[2]&0x80 == 0 && binary.BigEndian.Uint16(b[4:]) == 1
 }
 
 // dnsAnswer answers one query and logs it; nil drops it. udp bounds the reply to 512 bytes (TC

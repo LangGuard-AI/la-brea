@@ -47,6 +47,15 @@ func (b *bucket) take(n float64, now time.Time) bool {
 	return true
 }
 
+// give puts n tokens back, never past the burst.
+func (b *bucket) give(n float64, now time.Time) {
+	if b.last.IsZero() {
+		return // never taken from: full
+	}
+	b.take(0, now) // refill to now first
+	b.tokens = min(b.burst, b.tokens+n)
+}
+
 type dnsMode int8
 
 const (
@@ -63,6 +72,7 @@ type dnsLimit struct {
 	since                                       time.Time // start of the interval
 	sent, sentBytes, slipped                    int
 	bySource, byRate, byBytes, bySlots, byQueue int
+	byParse                                     int            // datagrams that are not a query La Brea answers
 	by                                          map[string]int // source -> slipped + dropped, at most dnsLimitIPs entries
 }
 
@@ -114,7 +124,7 @@ func (l *dnsLimit) size(ip string, n int, now time.Time) dnsMode {
 	return dnsDrop
 }
 
-// drop counts a query dropped elsewhere: why is "source", "slots" or "queue".
+// drop counts a query dropped elsewhere: why is "source", "slots", "queue" or "parse".
 func (l *dnsLimit) drop(ip, why string) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
@@ -125,7 +135,24 @@ func (l *dnsLimit) drop(ip, why string) {
 		l.bySlots++
 	case "queue":
 		l.byQueue++
+	case "parse":
+		l.byParse++
 	}
+	l.count(ip)
+}
+
+// unparsed gives back the token admit took (mode) for a datagram the parser refused, and counts it
+// as dropped (byParse): junk spends no reply budget.
+func (l *dnsLimit) unparsed(ip string, mode dnsMode, now time.Time) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	switch mode {
+	case dnsFull:
+		l.replies.give(1, now)
+	case dnsSlip:
+		l.slip.give(1, now)
+	}
+	l.byParse++
 	l.count(ip)
 }
 
@@ -156,7 +183,7 @@ func (l *dnsLimit) flush(now time.Time) map[string]any {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	var f map[string]any
-	if dropped := l.bySource + l.byRate + l.byBytes + l.bySlots + l.byQueue; dropped > 0 || l.slipped > 0 {
+	if dropped := l.bySource + l.byRate + l.byBytes + l.bySlots + l.byQueue + l.byParse; dropped > 0 || l.slipped > 0 {
 		top := make([]dnsTop, 0, len(l.by))
 		for ip, n := range l.by {
 			top = append(top, dnsTop{ip, n})
@@ -164,11 +191,11 @@ func (l *dnsLimit) flush(now time.Time) map[string]any {
 		slices.SortFunc(top, func(a, b dnsTop) int { return cmp.Or(b.N-a.N, cmp.Compare(a.IP, b.IP)) })
 		f = map[string]any{"interval_s": int(now.Sub(l.since).Round(time.Second) / time.Second), "replies": l.sent, "bytes": l.sentBytes,
 			"slipped": l.slipped, "dropped": dropped, "by_source": l.bySource, "by_rate": l.byRate, "by_bytes": l.byBytes,
-			"by_slots": l.bySlots, "by_queue": l.byQueue, "sources": len(l.by), "top": top[:min(len(top), dnsLimitTop)]}
+			"by_slots": l.bySlots, "by_queue": l.byQueue, "by_parse": l.byParse, "sources": len(l.by), "top": top[:min(len(top), dnsLimitTop)]}
 	}
 	l.since = now
 	l.sent, l.sentBytes, l.slipped = 0, 0, 0
-	l.bySource, l.byRate, l.byBytes, l.bySlots, l.byQueue = 0, 0, 0, 0, 0
+	l.bySource, l.byRate, l.byBytes, l.bySlots, l.byQueue, l.byParse = 0, 0, 0, 0, 0, 0
 	clear(l.by)
 	return f
 }
