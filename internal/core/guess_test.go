@@ -334,8 +334,7 @@ func TestRDPConnectStage(t *testing.T) {
 	log := &lockedBuf{}
 	s := NewServer(p, NewTelemetry(log))
 	s.Pool, s.NoDelay = pool, true
-	cert, err := s.P.RDPTLS()
-	if err != nil {
+	if _, err := s.P.RDPTLS(); err != nil {
 		t.Fatal(err)
 	}
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
@@ -343,7 +342,7 @@ func TestRDPConnectStage(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer ln.Close()
-	go s.ServeRDP(ln, cert)
+	go s.ServeRDP(ln, s.P.RDPTLS)
 	c, err := net.Dial("tcp", ln.Addr().String())
 	if err != nil {
 		t.Fatal(err)
