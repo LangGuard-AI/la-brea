@@ -114,7 +114,7 @@ func TestLureKitLogsIn(t *testing.T) {
 	}
 	var log intelLog
 	s := NewServer(p, NewTelemetry(&log))
-	s.Pool, s.NoDelay = pool, true
+	s.Pool, s.NoDelay, s.SSHHost = pool, true, "bwp-db01" // -ssh-listen: the kit's SSH host
 	k, err := s.P.Lure(testLureKey, "shop", "backoffice.example.net", "bwp-db01", "22", map[string]string{"rules": "http://backoffice.example.net:3000"})
 	if err != nil {
 		t.Fatal(err)
@@ -246,5 +246,67 @@ func TestLureKitLogsIn(t *testing.T) {
 	req := &vite.HTTPRequest{Method: "GET", Target: "/info", Proto: "HTTP/1.1", Header: [][2]string{{"X-Api-Key", key}}}
 	if res, ok := s.nodeRequest(a, "198.51.100.9", sv.module("node"), req); !ok || res.Status != 200 || s.T.Issue(a, "rules", lureAPIUser) != key {
 		t.Fatalf("the leaked API key was not taken as the lure's: %v %d", ok, res.Status)
+	}
+}
+
+// A listed kit's password is a canary on any account: the SSH kit password tried for root and the
+// back-office kit password tried for another account log only its hash, never the password.
+func TestLureHiddenOnAnyAccount(t *testing.T) {
+	p, err := LoadPersona("../../personas/brindlewood/persona.yaml", "../../plugins")
+	if err != nil {
+		t.Fatal(err)
+	}
+	log := &lockedBuf{}
+	s := NewServer(p, NewTelemetry(log))
+	s.Pool, s.NoDelay, s.SSHHost = pool, true, "bwp-db01"
+	s.T.LureKey, s.T.Lures = testLureKey, []string{"shop"}
+	k, err := s.P.Lure(testLureKey, "shop", "backoffice.example.net", "bwp-db01", "22", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var rs *Respond
+	for _, pl := range s.P.plugins {
+		for _, m := range pl.Modules {
+			if m.Respond.LureUser != "" {
+				rs = &m.Respond
+			}
+		}
+	}
+	tb := s.P.world.Table(rs.Table)
+	other := ""
+	for _, row := range tb.Rows {
+		if u := row[tb.Col(tb.Credential.UserColumn)]; u != k.User && other == "" {
+			other = u
+		}
+	}
+	form := url.Values{rs.UserField: {other}, rs.PassField: {k.Pass}}
+	req := httptest.NewRequest("POST", rs.Login, strings.NewReader(form.Encode()))
+	req.RemoteAddr = "198.51.100.30:40000"
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	s.ServeHTTP(httptest.NewRecorder(), req)
+
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	go s.ServeSSH(ln, "bwp-db01")
+	if cl, err := ssh.Dial("tcp", ln.Addr().String(), &ssh.ClientConfig{User: "root", Auth: []ssh.AuthMethod{ssh.Password(k.SSHPass)},
+		HostKeyCallback: ssh.InsecureIgnoreHostKey(), Timeout: 5 * time.Second}); err == nil {
+		cl.Close()
+	}
+	seen := map[string]bool{}
+	for _, e := range eventsNamed(log, "cred_tried") {
+		for user, pw := range map[string]string{other: k.Pass, "root": k.SSHPass} {
+			if e["user"] == user && e["password"] == nil && e["secret_sha256"] == Hash(pw) {
+				seen[user] = true
+			}
+		}
+	}
+	if !seen[other] || !seen["root"] {
+		t.Errorf("cred_tried with the kit's hash: %v, want %s and root", seen, other)
+	}
+	if l := log.String(); strings.Contains(l, k.Pass) || strings.Contains(l, k.SSHPass) {
+		t.Error("telemetry holds a lure kit's password in clear")
 	}
 }

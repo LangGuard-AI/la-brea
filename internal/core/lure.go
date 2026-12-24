@@ -132,6 +132,51 @@ func (p *Persona) Lure(key []byte, name, host, sshHost, sshPort string, services
 	return k, nil
 }
 
+// lureSecrets are the passwords the listed lure kits leak (Lure): the back office's, the SSH
+// listener's and each node service's API key, derived for the root world's realms. They are
+// derived again only when the listed kits or the SSH host change. Call it on the root server.
+func (s *Server) lureSecrets() []string {
+	s.T.mu.Lock()
+	key, lures := s.T.LureKey, s.T.Lures
+	s.T.mu.Unlock()
+	in := string(key) + "\x00" + s.SSHHost + "\x00" + strings.Join(lures, "\x00")
+	s.lureMu.Lock()
+	defer s.lureMu.Unlock()
+	if s.lureIn == in {
+		return s.lureSet
+	}
+	s.lureIn, s.lureSet = in, nil
+	if len(key) == 0 {
+		return nil
+	}
+	var accts [][2]string // realm, user
+	for _, pl := range s.P.plugins {
+		for _, m := range pl.Modules {
+			if r := m.Respond; r.Kind == "login" && r.LureUser != "" && r.Login != "" {
+				if t := s.P.world.Table(r.Table); t != nil && t.Credential != nil {
+					accts = append(accts, [2]string{t.Credential.Realm, r.LureUser})
+				}
+			}
+		}
+		for _, sv := range pl.Services {
+			if sv.module("node") != nil {
+				accts = append(accts, [2]string{sv.Name, lureAPIUser})
+			}
+		}
+	}
+	if s.SSHHost != "" {
+		if u, err := s.P.sshLogin(s.SSHHost); err == nil {
+			accts = append(accts, [2]string{"ssh", u + "@" + strings.ToLower(s.SSHHost)})
+		}
+	}
+	for _, name := range lures {
+		for _, ac := range accts {
+			s.lureSet = append(s.lureSet, LurePassword(key, name, ac[0], ac[1]))
+		}
+	}
+	return s.lureSet
+}
+
 // sshLogin is the account a leak gives for SSH to host, the host the SSH listener poses as: its
 // first person's account, as a settlement drop is usually set up.
 func (p *Persona) sshLogin(host string) (string, error) {
