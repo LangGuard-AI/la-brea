@@ -464,6 +464,12 @@ fuzz targets (`go test -fuzz`).
   that shows techniques (`request`, `vite`, `node`, `mcp`, `vmdir`, `drupal`, `cloud`, `world_enter`) carry
   their IDs in `attack`; the other plug-in events (`webshell`, `k8s`, `sql`...) are side records of
   a `request`, which carries them. Add `ioc` or `attack` to `-webhook-events` to have them posted.
+- **NemesIIS bodies.** The `nemesiis` event of a request with a body (any method) carries
+  `body_len` (`declared`, -1 if unsized, and `read`), `body_sha256` of the bytes read,
+  `body_truncated`, `body_kind` (`kind`, `arch`, `dotnet`) for a program, and `body` for text,
+  cleaned and cut at 2 KiB. At most 4 MiB is read. The bytes are never logged or kept. `loads`
+  lists the code's `Assembly.Load` calls: `source` (`body` or `code`), `size`, `sha256`, `kind`,
+  `dotnet` and `ok`.
 - **Export.** `-export-url` sends every event to a collector as batched NDJSON, with the bearer token
   in `LABREA_EXPORT_TOKEN`.
 - **Webhook.** `-webhook-url` posts selected events (`-webhook-events`, default `adversary_detected`)
@@ -1336,7 +1342,14 @@ to that list, or name it in `-enable-plugins` (`all` turns on every plug-in, as 
 and so `deploy/ec2.sh` do). Enabling one means some of its replies are not lab recordings yet, so a careful
 attacker may tell it from the real product:
 
-- `iis-nemesiis`: its replies are hand-made.
+- `iis-nemesiis`: its replies are hand-made. It reads a request body of any method (also one sent
+  with `Expect: 100-continue`) up to 4 MiB, hashes it and inspects it in the sandbox. A program in
+  it gives a `file` IOC and the addresses in its strings. Text gives the addresses in it and in the
+  layers it carries encoded. The injected code reads the body through `HttpContext.Current`,
+  `Items`, `Request.BinaryRead`, `InputStream`, `ContentLength` and `TotalBytes`. `Assembly.Load` of
+  the body, or of bytes the code decoded, answers as .NET does: a .NET assembly loads and its code
+  does not run; anything else raises `BadImageFormatException` (the 500 page). Such a request fires
+  `nemesiis.loader` (stage 2, T1190 and T1620).
 - `drupal-newsroom`: pages are recordings, but filtered JSON:API documents are composed from
   recorded objects. It answers on its vhost, `ssh -L` to port 80 of its host, or `-plugin-listen cms=ADDR`.
 - `vcenter-vmdir`: the SRP exchange replays lab recordings; the HTTPS and VAMI replies are not
