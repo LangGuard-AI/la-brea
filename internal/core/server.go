@@ -223,9 +223,9 @@ func (s *Server) handle(w http.ResponseWriter, r *http.Request) *Adversary {
 			done = nil
 		}
 	}
-	if bodyTimedOut(r) {
-		// A responder's own read of the body (a login form) hit the deadline: its reply goes out
-		// too, where a skipped one would leave net/http's bare 200.
+	if bodyFailed(r) {
+		// A responder's own read of the body (a login form) hit the deadline, a closed half or a
+		// reset: its reply goes out too, where a skipped one would leave net/http's bare 200.
 		done = nil
 	}
 	bodyDone(r) // the responder is done with the body: the delay below holds only the response
@@ -610,28 +610,30 @@ type deadlineBodyKey struct{}
 
 type deadlineBody struct {
 	io.ReadCloser
-	rc       *http.ResponseController
-	done     bool
-	timedOut bool // the read hit HTTPBodyTimeout: that cancelled the request's context
+	rc     *http.ResponseController
+	done   bool
+	failed bool // the read stopped short of the body's end (its deadline, a closed half, a reset): that cancelled the request's context
 }
 
 func (b *deadlineBody) Read(p []byte) (int, error) {
 	n, err := b.ReadCloser.Read(p)
 	if err != nil && !b.done { // EOF, or a limit hit: the body is over
 		b.done = true
+		b.failed = !errors.Is(err, io.EOF)
 		// After a timeout the deadline stays past: net/http's read of the rest of the body, once
 		// the handler is done, then fails at once and the connection closes, where with no
 		// deadline it would wait for the client for ever.
-		if b.timedOut = errors.Is(err, os.ErrDeadlineExceeded); !b.timedOut {
+		if !errors.Is(err, os.ErrDeadlineExceeded) {
 			b.rc.SetReadDeadline(time.Time{})
 		}
 	}
 	return n, err
 }
 
-// bodyTimedOut says the request's body read hit its deadline (BodyDeadline). The request's context
-// is then cancelled, but the client still waits for the reply.
-func bodyTimedOut(r *http.Request) bool {
+// bodyFailed says the request's body read stopped short of its end (BodyDeadline): its deadline,
+// a closed half or a reset. The request's context is then cancelled, but the client may still
+// wait for the reply.
+func bodyFailed(r *http.Request) bool {
 	b, ok := r.Context().Value(deadlineBodyKey{}).(*deadlineBody)
-	return ok && b.timedOut
+	return ok && b.failed
 }

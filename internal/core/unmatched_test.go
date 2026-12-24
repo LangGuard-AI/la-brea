@@ -240,6 +240,46 @@ func TestUnmatchedShortBody(t *testing.T) {
 			t.Errorf("%s with a short body: %q", path, got)
 		}
 	}
+	// The same short body, then a closed half (CloseWrite): the reply is the responder's, in full,
+	// after the delay.
+	for _, path := range []string{"/admin/", "/Track.aspx"} {
+		c, err := net.Dial("tcp", srvHeld.Listener.Addr().String())
+		if err != nil {
+			t.Fatal(err)
+		}
+		c.SetDeadline(time.Now().Add(5 * time.Second))
+		t0 := time.Now()
+		io.WriteString(c, "POST "+path+" HTTP/1.1\r\nHost: example.com\r\nContent-Type: application/x-www-form-urlencoded\r\nContent-Length: 10\r\n\r\nabc")
+		c.(*net.TCPConn).CloseWrite()
+		b, _ := io.ReadAll(c)
+		took := time.Since(t0)
+		c.Close()
+		head, body, _ := strings.Cut(string(b), "\r\n\r\n")
+		if !strings.HasPrefix(head, "HTTP/1.1 200 OK\r\n") || !strings.Contains(head, "\r\nServer: Microsoft-IIS/") || body == "" || took < 500*time.Millisecond {
+			t.Errorf("%s with a short body and a closed half, after %v: %q", path, took, b)
+		}
+	}
+	// A short body, then a reset: the reply has nowhere to go, but the handler ends, with no panic.
+	HTTPBodyTimeout = 5 * time.Second // the reset, not the deadline, ends the read
+	fin := make(chan struct{}, 1)
+	srvReset := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		BodyDeadline(held).ServeHTTP(w, r)
+		fin <- struct{}{}
+	}))
+	defer srvReset.Close()
+	c, err := net.Dial("tcp", srvReset.Listener.Addr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	io.WriteString(c, "POST /admin/ HTTP/1.1\r\nHost: example.com\r\nContent-Type: application/x-www-form-urlencoded\r\nContent-Length: 10\r\n\r\nabc")
+	time.Sleep(200 * time.Millisecond) // the handler is reading the body
+	c.(*net.TCPConn).SetLinger(0)
+	c.Close()
+	select {
+	case <-fin:
+	case <-time.After(15 * time.Second):
+		t.Error("a short body and a reset: the handler did not end")
+	}
 }
 
 // An unsized (chunked) body is read up to the buffer; one that fills it counts as cut, as what
