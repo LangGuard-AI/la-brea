@@ -22,8 +22,7 @@ func TestRDPLive(t *testing.T) {
 	s.NoDelay = true
 	web, _ := s.T.Resolve(nil, "fp|192.0.2.85")
 	admin, user := s.T.Issue(web, "ad", "svc_settle"), s.T.Issue(web, "ad", "k.haddad")
-	cert, err := s.P.RDPTLS()
-	if err != nil {
+	if _, err := s.P.RDPTLS(); err != nil {
 		t.Fatal(err)
 	}
 	for _, port := range []string{"13389", "3389"} { // impacket 0.12's rdp_check.py dials only 13389, 0.13's only 3389
@@ -32,7 +31,7 @@ func TestRDPLive(t *testing.T) {
 			t.Fatal(err)
 		}
 		defer ln.Close()
-		go s.ServeRDP(ln, cert)
+		go s.ServeRDP(ln, s.P.RDPTLS)
 	}
 	run := func(name string, args ...string) string {
 		cmd := exec.Command(name, args...)

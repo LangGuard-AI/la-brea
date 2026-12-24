@@ -56,6 +56,9 @@ type Server struct {
 
 	// dns lane
 	dnsLim *dnsLimit // tests: the UDP DNS limit; nil is newDNSLimit()
+	// net lane: the TLS front (tlsfront.go) and the bad-request events (httpsys.go)
+	fpsN   atomic.Int64 // entries in fps (storeFP, dropFP)
+	tlsLim eventLimit   // one tls_failed, tls_only or bad_request event per address, service and reason a window
 
 	// A world inside the maze is served by a server of its own (worlds.go): top is the root
 	// company's, which keeps the state that outlives the world's eviction; nil at the root.
@@ -432,15 +435,14 @@ func truncate(s string, n int) string {
 
 // TLSConfig records each client hello's JA4 fingerprint for the session tracker and telemetry.
 func (s *Server) TLSConfig() *tls.Config {
-	return &tls.Config{GetConfigForClient: func(h *tls.ClientHelloInfo) (*tls.Config, error) {
-		s.fps.Store(h.Conn.RemoteAddr().String(), helloFP(h))
-		return nil, nil
-	}}
+	return &tls.Config{GetConfigForClient: s.helloCapture}
 }
+
+// grease says v is a GREASE value (RFC 8701), which JA4 leaves out.
+func grease(v uint16) bool { return v&0x0f0f == 0x0a0a }
 
 // helloFP is the JA4 fingerprint (FoxIO's JA4, TCP) of a client hello.
 func helloFP(h *tls.ClientHelloInfo) string {
-	grease := func(v uint16) bool { return v&0x0f0f == 0x0a0a }
 	hexList := func(vs []uint16) string {
 		parts := make([]string, len(vs))
 		for i, v := range vs {
@@ -462,7 +464,12 @@ func helloFP(h *tls.ClientHelloInfo) string {
 		}
 	}
 	version := map[uint16]string{tls.VersionTLS13: "13", tls.VersionTLS12: "12", tls.VersionTLS11: "11", tls.VersionTLS10: "10"}[ver]
-	if version == "" {
+	switch {
+	case len(h.SupportedVersions) == 0:
+		// Go fills the list from the legacy version when the extension is absent; it is empty only
+		// for a hello below TLS 1.0
+		version = "s3"
+	case version == "":
 		version = "00"
 	}
 	cs := slices.DeleteFunc(slices.Clone(h.CipherSuites), grease)
@@ -474,6 +481,9 @@ func helloFP(h *tls.ClientHelloInfo) string {
 	alpn := "00"
 	if len(h.SupportedProtos) > 0 && h.SupportedProtos[0] != "" {
 		p := h.SupportedProtos[0]
+		if !asciiAlnum(p[0]) || !asciiAlnum(p[len(p)-1]) { // FoxIO: then the first and last characters of its hex form
+			p = hex.EncodeToString([]byte(p))
+		}
 		alpn = string(p[0]) + string(p[len(p)-1])
 	}
 	slices.Sort(cs)
@@ -497,6 +507,10 @@ func helloFP(h *tls.ClientHelloInfo) string {
 	return fmt.Sprintf("t%s%s%02d%02d%s_%s_%s", version, sni, min(len(cs), 99), min(len(ext), 99), alpn, hash12(hexList(cs)), hash12(c))
 }
 
+func asciiAlnum(b byte) bool {
+	return b >= '0' && b <= '9' || b >= 'a' && b <= 'z' || b >= 'A' && b <= 'Z'
+}
+
 // MaxHTTPConns caps HTTP connections open at once across the HTTP listeners. Past it a new
 // connection is closed, as a flooded server refuses (the raw listeners have serve's 512 slots).
 const MaxHTTPConns = 1024
@@ -509,13 +523,23 @@ func (s *Server) ConnState(c net.Conn, st http.ConnState) {
 	switch st {
 	case http.StateNew:
 		if s.httpN.Add(1) > MaxHTTPConns {
+			if hc := helloOf(c); hc != nil {
+				hc.active.Store(true) // refused, not a certificate grab
+			}
 			closeNow(c) // in the accept loop: at once
+		}
+	case http.StateActive: // a request's first bytes came in (HTTP/1.x), or a stream opened (HTTP/2)
+		if hc := helloOf(c); hc != nil {
+			hc.active.Store(true)
 		}
 	case http.StateClosed, http.StateHijacked:
 		s.httpN.Add(-1)
-		s.fps.Delete(c.RemoteAddr().String())
+		s.dropFP(c.RemoteAddr().String())
 		s.ntlmCh.Delete(c.RemoteAddr().String())
 		s.winrmS.Delete(c.RemoteAddr().String())
+		if st == http.StateClosed {
+			s.tlsOnly(c)
+		}
 	}
 }
 
@@ -579,6 +603,7 @@ func bodyDone(r *http.Request) {
 // in MaxBodyBytes.
 func BodyDeadline(h http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		r = withTLSState(r) // the TLS front's connection, which a wrapper hid from net/http (httpsys.go)
 		if r.Body == nil || r.Body == http.NoBody || r.ContentLength == 0 {
 			h.ServeHTTP(w, r)
 			return

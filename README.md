@@ -159,7 +159,8 @@ Without `-seed-file` each start makes new files too.
 ### Adversaries, stages and linked sessions
 
 The tracker keys each client by its fingerprint and address (for example `ua:curl/8.5.0|192.0.2.7`
-or `ssh|192.0.2.7`). On the web, the fingerprint also holds the TLS client hello when there is one.
+or `ssh|192.0.2.7`). On the web, the fingerprint also holds the TLS client hello (its JA4) when there
+is one. A TLS handshake that fails, or a connection that closes with no request, makes no adversary.
 The site binds an `ASP.NET_SessionId` cookie too, so a client that keeps its cookie stays the same
 adversary when its address changes. Each adversary climbs stages, and a stage never goes down:
 
@@ -238,11 +239,12 @@ d = min(Dmax, L · w · (b + k · ln(1 + n))) · (1 − 0.25 · u)
 - Dmin is 0.5 s, the floor. A delay under it becomes Dmin · (1 + 0.25 · u), so floored replies vary too.
 
 The floor also holds the replies the scheduler does not time: protocol greetings and errors,
-banners, hang-ups, net/http's own 400s, and SSH's and TLS's own messages. On every listener a reply
+banners, hang-ups, HTTP.sys's error pages, and SSH's and TLS's own messages, failed handshakes
+included. On every listener a reply
 or a close leaves at the earliest Dmin, with the same jitter, after the request's last bytes came in.
 A UDP answer (DNS, Kerberos) waits the floor from the datagram's arrival; past 2048 answers waiting,
 a new one is dropped. Not held: a listener's refusal when it is full (512 raw connections, 1024 HTTP
-ones), so a flood holds no more sockets than that, and the reset a down vite or node service gives
+ones, 256 TLS handshakes in progress or 16 from one address), so a flood holds no more sockets than that, and the reset a down vite or node service gives
 for a refused connection. The admin listener has no floor.
 
 A reply also weighs 1 + its size in MB (an SSH command's output, an SMB read of 256 KB or more),
@@ -464,7 +466,7 @@ fuzz targets (`go test -fuzz`).
   that shows techniques (`request`, `vite`, `node`, `mcp`, `vmdir`, `drupal`, `cloud`, `world_enter`) carry
   their IDs in `attack`; the other plug-in events (`webshell`, `k8s`, `sql`...) are side records of
   a `request`, which carries them. Add `ioc` or `attack` to `-webhook-events` to have them posted.
-- **DNS and listener events.** `dns_query` carries the query's `id`, `class`, `opcode`, `rd`, `cd`
+- **DNS events.** `dns_query` carries the query's `id`, `class`, `opcode`, `rd`, `cd`
   and `ad`, its EDNS fields (`edns`, `edns_ver`, `udp_size`, `do`, `ecs`, `cookie`, `nsid`,
   `edns_opts`), `transport` (`udp` or `tcp`) and `qsize`, and the reply's `rcode` (16 is BADVERS),
   `answers`, `rsize` and `tc`. `ecs` is the EDNS Client Subnet that a public resolver sends: the end
@@ -475,6 +477,28 @@ fuzz targets (`go test -fuzz`).
   addresses can be spoofed: they are reflection targets, not attackers. It has no `adversary`.
   `accept_error` reports a listener's accept or read errors (`listener`, `err`, `count`, `wait_ms`),
   at most once a minute per listener. The listener keeps trying.
+- **Listener events.** A `listener` event has `service` and `ip`. The protocol step it records is in
+  `phase`: `connect`, `tls`, `logon`, `credssp_creds`, `client_info` and `credssp_binding_mismatch`
+  (RDP), `as_req` (Kerberos), `bind` (LDAP), `tree_connect`, `share_enum`, `user_enum`, `sid_lookup`,
+  `psexec`, `psexec_command` and `hive_save` (SMB). RDP's `tls` step has the client's `ja4`, `sni`,
+  `alpn`, `tls_version` and `cipher`, and its logon events have `ja4` too. Three results are not
+  about a session:
+  - `tls_failed`: a TLS handshake failed, on any TLS listener or on RDP. `reason` is one of
+    `plain_http`, `sslv2`, `not_tls`, `version`, `cipher`, `alpn`, `client_alert`, `timeout`,
+    `reset`, `closed`, `closed_after_hello` or `handshake`. It also has `err` and `dur_ms`, and, when
+    a client hello came, `ja4`, `sni`, `alpn`, `versions` and `ciphers_n`.
+  - `tls_only`: an HTTP listener's connection completed its handshake and closed with no request
+    (a certificate grabber). It has `ja4`, `sni`, `alpn`, `tls_version` and `dur_ms`.
+  - `bad_request`: an HTTP listener refused a request before any page saw it. `reason` is one of
+    `missing_host`, `malformed_host`, `invalid_header`, `invalid_url`, `too_large`, `malformed`,
+    `bad_version`, `bad_transfer_encoding`, `binary` (a first byte that cannot start a method),
+    `options_star` or `other`. `reply` is `httpsys` (the web site sent HTTP.sys's error page) or
+    `closed`. It also has `status` (the code Go would have sent) and `line` (the request line, cut at
+    256 bytes, or the first 16 bytes in hex for `binary`).
+
+  These three make no adversary, so scanners do not add to the adversary counts. Only an RDP
+  `tls_failed` names one: the adversary its `connect` made. Each is logged once per address, service
+  and reason in 10 minutes.
 - **Export.** `-export-url` sends every event to a collector as batched NDJSON, with the bearer token
   in `LABREA_EXPORT_TOKEN`.
 - **Webhook.** `-webhook-url` posts selected events (`-webhook-events`, default `adversary_detected`)
@@ -843,7 +867,11 @@ and installs La Brea; runbook in [deploy/ec2.md](deploy/ec2.md). In short:
 - **The egress lock.** `deploy/nftables.conf` drops all new outbound traffic. It allows only DHCP,
   IPv6 neighbour discovery, AWS's time service and instance metadata for root. Add one rule per fixed
   address for a collector, a webhook or a model gateway.
-- **Telemetry** goes to the journal: `journalctl -u labrea -o cat -f`.
+- **Telemetry** goes to the journal: `journalctl -u labrea -o cat -f`. A failed TLS handshake is a
+  `tls_failed` event, not an `http: TLS handshake error` line.
+- **Upgrading to the TLS front.** No flag, port or `labrea.conf` change. Each RDP host's certificate
+  now comes from the seed: it changes once at the upgrade, then stays the same after each restart and
+  renews about every six months.
 
 ### DNS for a real domain
 
@@ -969,7 +997,7 @@ All flags, from `labrea -h`:
 | | `-plugins DIR` | Plug-in folder (default `plugins`) |
 | | `-enable-plugins NAMES` | Turn on plug-ins beside the persona's list: names, or `all` (as `install.sh` does) |
 | | `-listen ADDR` | Web listener (default `:8080`) |
-| | `-tls-cert FILE`, `-tls-key FILE` | Serve the web listener over TLS |
+| | `-tls-cert FILE`, `-tls-key FILE` | Serve the web listener over TLS (h2 and HTTP/1.1, as IIS) |
 | | `-seed-file FILE` | This deployment's seed, created if missing. Empty makes a new company each start |
 | | `-phone NUMBER` | The company's phone number on the site: one you own and answer |
 | | `-crash-dir DIR` | Keep inputs that crashed, hung or panicked a parsing engine |
@@ -986,7 +1014,7 @@ All flags, from `labrea -h`:
 | | `-kerberos-listen ADDR` | Kerberos KDC, TCP and UDP |
 | | `-ldap-listen ADDR` | LDAP |
 | | `-gc-listen ADDR` | Global catalog |
-| | `-rdp-listen ADDR` | RDP network level authentication, logon only |
+| | `-rdp-listen ADDR` | RDP network level authentication, logon only. Its certificate comes from the seed |
 | | `-winrm-listen ADDR` | WinRM |
 | Kubernetes | `-k8s-api-listen ADDR` | The cluster's API server |
 | | `-kubelet-listen ADDR` | The self node's kubelet |
@@ -1370,7 +1398,9 @@ and tested. [IMPROVEMENTS.md](IMPROVEMENTS.md) lists every known limit, either b
 don't have or kept on purpose, with the reason. The main ones:
 
 - The IIS error and login pages are hand-written approximations, and HTTP.sys's URL limit is not
-  measured. They must be replaced by lab recordings before a serious deployment.
+  measured. They must be replaced by lab recordings before a serious deployment. HTTP.sys's error
+  pages follow the recorded 414 page; a refusal whose HTTP.sys reply is not recorded closes the
+  connection with no reply.
 - The IIS, Drupal and vCenter CVE plug-ins stay gated until their replies are all lab recordings.
 - RDP stops after the logon: no desktop is drawn.
 - The SSH listener serves no SFTP subsystem.
@@ -1392,6 +1422,13 @@ Decisions taken while building:
 - Uploaded binaries keep only their size, hash and matched tool, and are served as zero bytes: the
   tarpit never hosts a payload.
 - Guessed AD passwords do not count against lockout: locking a bot out would end its stay.
+- One TLS front does the handshake on every TLS listener and on RDP. It keeps the client hello on
+  its connection, so the JA4 store holds at most 2048 entries and never leaks. A listener whose real
+  product is not Go does not offer X25519MLKEM768 (on RDP, not P-521 either), and a plug-in's http
+  service closes where net/http would answer in Go's words. The Kubernetes listeners keep Go's
+  replies: the real ones are Go.
+- A failed handshake, a certificate grab and a refused request make no adversary: scanners would
+  inflate the counts.
 - Attackers are not users: all passwords are logged in plaintext, outside the feed. This includes
   the passwords they try, the secrets La Brea issued and lure kit passwords.
 - An uncommon guessed password logs on where La Brea sees it in clear, so a dictionary bot gets in

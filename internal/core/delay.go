@@ -177,6 +177,13 @@ func closeNow(c net.Conn) error {
 			c = x.NetConn()
 		case *iisConn:
 			c = x.Conn
+		case *goErrConn:
+			c = x.Conn
+		case *helloConn:
+			if x.stored.Swap(false) {
+				x.s.dropFP(x.RemoteAddr().String())
+			}
+			c = x.Conn
 		default:
 			return c.Close()
 		}
