@@ -258,10 +258,11 @@ func (s *Server) viteConn(c net.Conn, a *Adversary, ip, from string, m *Module) 
 			trigger = "vite." + s.viteResults(a, v, rep.Res, out)
 		}
 		stage, tech := s.trigger(a, m.plugin, trigger, m.Match.Listener)
+		tpl := s.tplSignal(a, ip, r.Method, r.Target, r.Body, stage)
 		if rep.Res != nil {
 			tech = mergeIDs(tech, s.payloadIntel(a, m.plugin, trigger, m.Match.Listener, rep.Res.Calls))
 		}
-		s.viteLog(a, ip, m.Match.Listener, r, rep, trigger, tech, out)
+		s.viteLog(a, ip, m.Match.Listener, r, rep, trigger, tech, out, tpl)
 		sleep := 0.0
 		for _, o := range out.Outs {
 			sleep += o.Sleep
@@ -383,11 +384,15 @@ func (s *Server) shellResults(a *Adversary, host string, files map[string]shell.
 }
 
 // viteLog is the request's telemetry: what was asked, what the payload called, never file contents.
-// A request no middleware answered (Vite's 404) adds its body (unmatched).
-func (s *Server) viteLog(a *Adversary, ip, service string, r *vite.HTTPRequest, rep vite.Reply, trigger string, tech []string, out vite.ShellResult) {
+// A request no middleware answered (Vite's 404) adds its body (unmatched). tpl is its payload
+// template (tplSignal), "" for none.
+func (s *Server) viteLog(a *Adversary, ip, service string, r *vite.HTTPRequest, rep vite.Reply, trigger string, tech []string, out vite.ShellResult, tpl string) {
 	ev := map[string]any{"adversary": a.ID, "ip": ip, "method": r.Method, "uri": truncate(r.Target, 4096), "trigger": trigger}
 	if len(tech) > 0 {
 		ev["attack"] = tech
+	}
+	if tpl != "" {
+		ev["tpl"] = tpl
 	}
 	if rep.WS != "" {
 		ev["ws"] = rep.WS
