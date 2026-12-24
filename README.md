@@ -187,7 +187,7 @@ vSphere Client, the APIs, the MOB and the vmdir LDAPS simple bind). A guess logs
 
 - The account exists. Every Linux host has `root`, and its `sshd_config` permits a root logon. On
   vCenter SSO only a person account takes a guess (Administrator). krbtgt, K/M, the machine account
-  and the solution users take none.
+  and the solution users take none. The backup account `svc-vcbackup` takes none: it is a canary.
 - The password is not empty, not longer than 128 bytes, not the user name and not in the list of
   common passwords (`internal/core/common-passwords.txt`, case and surrounding white space aside).
 - No other password logged on to that account in that session. The first password that works is
@@ -219,6 +219,27 @@ These paths take issued credentials only:
   The other forms keep the current directory. An account with no login shell (`www-data`) refuses
   `su` and `sudo -i`, as on a real host. `sudo -s`, `sudo -u www-data bash` and
   `su -s /bin/bash www-data` open bash for it. Option errors give the usage text of sudo 1.9.9.
+
+#### Canaries
+
+A plug-in can plant canaries (`canaries` in `plugin.yaml`): credentials that each session gets its
+own copy of, as any issued secret. Reading one logs `cred_issued` with `canary` set to its name.
+Each use logs `lure_used` with `canary: true`, once per secret. When another session uses it,
+`used_by` names that session and the two are linked. Add `lure_used` to `-webhook-events` to be
+alerted.
+
+- vCenter: the SSO account `svc-vcbackup@vsphere.local` (in Administrators), in the backup script
+  `E:\IT\vmware\Backup-BWPvCenter.ps1` on BWP-FS01's `it$` share. It logs on at the vSphere
+  Client, `/rest`, `/api`, the MOB and the vmdir simple bind. Its password is sealed: it carries a
+  check value under the deployment seed (`-seed-file`). So a use after a restart or the idle
+  sweep still logs on and logs `lure_used`, with `orphan: true`. A new seed makes old passwords
+  fail as wrong passwords.
+- Vite: an OpenAI key in the project's `.env` and an Anthropic key in `~/.bash_aliases` (and the
+  dev server's environment) on bwp-fe-dev01. The keys have the providers' formats, exist nowhere
+  and La Brea never calls a provider, so nothing logs their use.
+
+A canary's name is 1 to 40 lowercase letters, digits and `-`. Its user is in lower case. The
+loaded plug-ins have 16 canaries at most, each name and each account once.
 
 ### The delay scheduler
 
@@ -451,6 +472,12 @@ fuzz targets (`go test -fuzz`).
   are logged in clear: guesses, the fake secrets La Brea issued (`cred_issued`, `secret`) and lure
   kit passwords (`lure_used`, `secret`, and `cred_tried`). This helps you make IOCs. These user
   names, passwords and secrets never go into the threat intelligence feed (STIX/TAXII).
+- **Canaries.** `cred_issued` of a canary's secret has `canary`, the canary's name. `lure_used` of a
+  canary has `canary: true` and `lure`, the canary's name. It has `used_by` when another session
+  used the secret, and `orphan: true` when no live session held it (a sealed canary after a
+  restart). A secret is issued when the session is shown it: a page, a command's output, a file read
+  over SMB or WinRM, a Vite payload's reply. Secrets that a session only uses are issued then, with
+  `via: use`.
 - **Feed records.** What the threat intelligence feed records is logged too. `ioc` is logged the
   first time an observable is recorded for an adversary: `adversary`, `kind` (`ip`, `ua`, `ssh`,
   `file`, `url`, `domain`, `addr`), `value` (cut at 512 bytes), `service`, and `feed`, whether the
@@ -1329,7 +1356,10 @@ source: the CVE's `import.meta.glob` and `import(...)` sinks, Range requests, `?
 and JSON imports, `import.meta.env`, HMR clients that get errors pushed to them, and the restart a
 write to `vite.config.js` or an `.env` file causes. Its replay test checks it against four lab runs
 of the real server; the few replies that still differ are listed there with the reason. Serve it
-with `-plugin-listen vite=ADDR`, or reach it with `ssh -L` to the dev host's port 5173.
+with `-plugin-listen vite=ADDR`, or reach it with `ssh -L` to the dev host's port 5173. The dev
+host holds bait for key harvesters: an OpenAI key in the project's `.env` and an Anthropic key in
+`~/.bash_aliases` and the dev server's environment. They are [canaries](#canaries): each session
+reads its own key, and `cred_issued` names the canary.
 
 Gated means built and tested, but not in the persona's `plugins:` list. To enable one, add its name
 to that list, or name it in `-enable-plugins` (`all` turns on every plug-in, as `deploy/install.sh`
@@ -1342,6 +1372,7 @@ attacker may tell it from the real product:
 - `vcenter-vmdir`: the SRP exchange replays lab recordings; the HTTPS and VAMI replies are not
   captured from an appliance yet. Its services are `vmdir`, `vmdir-ldaps`, `vcenter` and
   `vcenter-vami` (`-plugin-listen vmdir=:389,vmdir-ldaps=:636,vcenter=:443,vcenter-vami=:5480`).
+  Its backup script on BWP-FS01 holds the [canary](#canaries) `svc-vcbackup@vsphere.local`.
 
 `worlds` is off, not gated: it emulates no product, but its far sides have not had a realism round
 yet (do they read as two companies, side by side?). Enable it the same way, with `-seed-file`; see

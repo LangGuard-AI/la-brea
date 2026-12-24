@@ -360,6 +360,7 @@ func main() {
 		}
 		log.Printf("accepting the credentials of lure kits %v", s.T.Lures)
 	}
+	s.RegisterCanaries() // the plug-ins' canaries; sealed ones need the seed, set above
 	if s.Pool, err = sandbox.Start(4, 3*time.Second); err != nil {
 		log.Printf("parser sandbox unavailable, plug-ins that need it will be refused: %v", err)
 	} else if *crashDir != "" {

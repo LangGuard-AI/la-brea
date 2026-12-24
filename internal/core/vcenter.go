@@ -629,7 +629,7 @@ func (s *Server) ServiceTLS(name string) *tls.Config {
 // vcSSOLogon checks an SSO account's password: the session's minted one for a built-in account,
 // one a's session (or a session at ip) set, or an uncommon guess for a built-in person account (one
 // with a userPassword, as Administrator) no session set a password on (Guess; guessed says so).
-// krbtgt, K/M, the waiter and the machine and solution users take no guess. upn is lower case.
+// krbtgt, K/M, the waiter, the machine and solution users and a canary take no guess. upn is lower case.
 func (s *Server) vcSSOLogon(a *Adversary, v *VMDirSpec, ip, upn, pw string) (planter string, ok, guessed bool) {
 	if pw == "" {
 		return "", false, false
@@ -646,7 +646,9 @@ func (s *Server) vcSSOLogon(a *Adversary, v *VMDirSpec, ip, upn, pw string) (pla
 	}
 	name, _, _ := strings.Cut(upn, "@")
 	person := e.Get("userPassword") != nil
-	ok, guessed = s.passwordLogon(a, "vcenter", upn, name, pw, len(ids) == 0 && person, func() bool { return s.T.CheckIssued(a, "vcenter", upn, pw) })
+	// a canary takes no guess: a guessed logon on it would read as a use of a password no one had
+	guess := len(ids) == 0 && person && !s.T.IsCanary("vcenter", upn)
+	ok, guessed = s.passwordLogon(a, "vcenter", upn, name, pw, guess, func() bool { return s.T.CheckIssued(a, "vcenter", upn, pw) })
 	return "", ok, guessed
 }
 
