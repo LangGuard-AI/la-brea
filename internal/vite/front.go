@@ -55,11 +55,21 @@ const maxBody = 1 << 20
 
 var tokenRE = regexp.MustCompile("^[!#$%&'*+\\-.^_`|~0-9A-Za-z]+$")
 
+// methodFirst holds every byte llhttp lets a request start with: the first letters of its methods
+// (ACL, BIND, CONNECT, DELETE, GET, HEAD, LINK, M-SEARCH, NOTIFY, OPTIONS, PUT, QUERY, REPORT,
+// SEARCH, TRACE, UNLOCK...). Any other first byte fails at once, with no wait for a line end.
+const methodFirst = "ABCDGHLMNOPQRSTU"
+
 // ReadRequest reads one request (head and any body) as llhttp accepts it.
 func ReadRequest(br *bufio.Reader) (*HTTPRequest, error) {
 	var lines []string
 	n := 0
 	for {
+		if len(lines) == 0 {
+			if b, err := br.Peek(1); err == nil && b[0] != '\r' && b[0] != '\n' && strings.IndexByte(methodFirst, b[0]) < 0 {
+				return nil, ErrBad // a TLS hello or other binary, as llhttp's "Invalid method encountered"
+			}
+		}
 		line, err := br.ReadSlice('\n')
 		n += len(line)
 		if n > maxHead {

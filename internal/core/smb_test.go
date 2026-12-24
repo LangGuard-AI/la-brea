@@ -598,8 +598,7 @@ func TestSMBKerberos(t *testing.T) {
 	}
 
 	// RDP: CredSSP with a termsrv ticket, the AP-REP back, then the key binding sealed with the context
-	cert, err := s.P.RDPTLS()
-	if err != nil {
+	if _, err := s.P.RDPTLS(); err != nil {
 		t.Fatal(err)
 	}
 	rl, err := net.Listen("tcp", "127.0.0.1:0")
@@ -607,7 +606,7 @@ func TestSMBKerberos(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer rl.Close()
-	go s.ServeRDP(rl, cert)
+	go s.ServeRDP(rl, s.P.RDPTLS)
 	rc, err := net.Dial("tcp", rl.Addr().String())
 	if err != nil {
 		t.Fatal(err)

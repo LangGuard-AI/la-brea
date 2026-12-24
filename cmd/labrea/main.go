@@ -20,6 +20,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -83,6 +84,7 @@ func main() {
 	kubelet := flag.String("kubelet-listen", "", "serve the kubelet of the cluster's self node on this address, e.g. :10250 (kubernetes plug-in)")
 	asnDB := flag.String("asn-db", "", "IP-to-ASN table for the threat intelligence feed's AS and hosting provider: iptoasn.com's ip2asn-v4.tsv or ip2asn-combined.tsv, plain or .gz; read from disk, never looked up online")
 	feedIgnore := flag.String("feed-ignore", "", "never report these in the threat intelligence feed: comma-separated addresses, CIDRs (your own scanners) and domain suffixes")
+	operatorNets := flag.String("operator-nets", "own", "addresses whose traffic is the operator's: own (this host's interface addresses, loopback, the listen addresses, -public-ip and -dns-dc-addr), IP addresses and CIDRs, comma separated; none turns it off. Operator events are logged with operator:true and kept out of the feed, the counts and the webhook")
 	feedTLP := flag.String("feed-tlp", "white", "the threat intelligence feed's TLP marking: white (or clear), green, amber, amber+strict or red")
 	feedPush := flag.String("feed-push-url", "", "also push the threat intelligence feed to this TAXII 2.1 collection you can write to (https://host/<api-root>/collections/<id>/): new and changed objects every minute; credentials from $LABREA_FEED_PUSH_TOKEN (Bearer) or $LABREA_FEED_PUSH_USER and $LABREA_FEED_PUSH_PASSWORD (Basic)")
 	feedExport := flag.String("feed-export", "", "offline: write the threat intelligence feed (a STIX 2.1 bundle) from the store beside -seed-file to this file, and exit")
@@ -262,6 +264,18 @@ func main() {
 			own = append(own, h)
 		}
 	}
+	opNets, err := core.OperatorNets(*operatorNets, own[1:])
+	if err != nil {
+		log.Fatalf("-operator-nets: %v", err)
+	}
+	opList := make([]string, len(opNets))
+	for i, p := range opNets {
+		opList[i] = p.String()
+	}
+	if len(opList) > 0 { // a second guard: the feed never reports the operator either
+		log.Printf("operator addresses: %s", strings.Join(opList, ", "))
+		own = append(own, opList...)
+	}
 	if err := iocs.SetIgnore(strings.Join(own, ",")); err != nil {
 		log.Fatal(err)
 	}
@@ -331,11 +345,15 @@ func main() {
 			log.Fatal(err)
 		}
 	}
+	var store atomic.Pointer[core.TrackerStore] // set once the tracker is loaded; the handler may run before
 	go func() {
 		c := make(chan os.Signal, 1)
 		signal.Notify(c, os.Interrupt, syscall.SIGTERM)
 		<-c
 		tel.Flush(5 * time.Second)
+		if st := store.Load(); st != nil {
+			st.Save() // logs its own error
+		}
 		if err := iocs.Save(); err != nil {
 			log.Printf("feed store: %v", err)
 		}
@@ -360,6 +378,7 @@ func main() {
 		}
 		log.Printf("accepting the credentials of lure kits %v", s.T.Lures)
 	}
+	s.RegisterCanaries() // the plug-ins' canaries; sealed ones need the seed, set above
 	if s.Pool, err = sandbox.Start(4, 3*time.Second); err != nil {
 		log.Printf("parser sandbox unavailable, plug-ins that need it will be refused: %v", err)
 	} else if *crashDir != "" {
@@ -405,7 +424,15 @@ func main() {
 	if len(s.Enabled()) == 0 {
 		log.Fatal("no plug-in passed its tests")
 	}
-	s.T.IOC = iocs // after the self-tests and any replay, which feed nothing
+	s.T.SetOperatorNets(opNets) // before the tracker loads (it recomputes the operator flag) and before any listener
+	s.T.IOC = iocs              // after the self-tests and any replay, which feed nothing
+	if *seedFile != "" {        // the tracker's adversaries survive a restart, beside the feed's store
+		st := core.NewTrackerStore(filepath.Join(filepath.Dir(*seedFile), "tracker.jsonl"), s.T)
+		st.Load()
+		s.Store = st
+		store.Store(st)
+		go st.Run(nil)
+	}
 	if *feedPush != "" {
 		if s.Push, err = iocs.NewFeedPush(*feedPush, os.Getenv("LABREA_FEED_PUSH_USER"), os.Getenv("LABREA_FEED_PUSH_PASSWORD"), os.Getenv("LABREA_FEED_PUSH_TOKEN")); err != nil {
 			log.Fatal(err)
@@ -448,15 +475,16 @@ func main() {
 			log.Fatal(err)
 		}
 		ls := server(l.addr, s.Listener(l.name))
-		ls.TLSConfig = s.TLSConfig()
-		ls.TLSConfig.Certificates = []tls.Certificate{cert}
+		cfg := s.TLSConfig() // the TLS front does the handshake; ls.TLSConfig stays nil, so Serve still speaks h2
+		cfg.Certificates = []tls.Certificate{cert}
+		cfg.NextProtos = []string{"h2", "http/1.1"}
 		ln, err := net.Listen("tcp", l.addr)
 		if err != nil {
 			log.Fatal(err)
 		}
 		log.Printf("%s listening on %s", l.name, l.addr)
 		up = append(up, core.Listening{Name: l.name, Addr: l.addr})
-		go func() { log.Fatal(ls.ServeTLS(s.Floor(ln), "", "")) }()
+		go func() { log.Fatal(ls.Serve(s.TLSListener(s.Floor(s.Steady(l.name, ln)), cfg, l.name, true))) }()
 	}
 	if *smbL+*krbL+*ldapL+*gcL+*dnsL+*rdpL+*winrmL != "" && !s.ADEnabled() {
 		log.Fatal("-smb-listen, -kerberos-listen, -ldap-listen, -gc-listen, -dns-listen, -rdp-listen and -winrm-listen need a world domain, the sandbox and the active-directory plug-in serving")
@@ -471,7 +499,7 @@ func main() {
 		}
 		log.Printf("%s listening on %s", name, addr)
 		up = append(up, core.Listening{Name: name, Addr: addr})
-		go func() { log.Fatal(serveFn(s.Floor(ln))) }()
+		go func() { log.Fatal(serveFn(s.Floor(s.Steady(name, ln)))) }()
 	}
 	svcL, err := core.ParsePairs(*pluginL)
 	if err != nil {
@@ -504,7 +532,7 @@ func main() {
 		}
 		raw(name, svcL[name], func(ln net.Listener) error {
 			if cfg != nil {
-				ln = tls.NewListener(ln, cfg)
+				ln = s.TLSListener(ln, cfg, name, false)
 			}
 			return s.ServePlugin(name, ln)
 		})
@@ -527,11 +555,10 @@ func main() {
 		return s.ServeKerberos(ln, pc)
 	})
 	if *rdpL != "" {
-		rc, err := p.RDPTLS()
-		if err != nil {
+		if _, err := p.RDPTLS(); err != nil { // fail at start; each connection asks again, so a renewal needs no restart
 			log.Fatal(err)
 		}
-		raw("rdp", *rdpL, func(ln net.Listener) error { return s.ServeRDP(ln, rc) })
+		raw("rdp", *rdpL, func(ln net.Listener) error { return s.ServeRDP(ln, p.RDPTLS) })
 	}
 	if *sshL != "" {
 		if s.Pool == nil {
@@ -549,7 +576,7 @@ func main() {
 		}
 		log.Printf("ssh listening on %s as %s", *sshL, h)
 		up = append(up, core.Listening{Name: "ssh as " + h, Addr: *sshL})
-		go func() { log.Fatal(s.ServeSSH(s.Floor(ln), h)) }()
+		go func() { log.Fatal(s.ServeSSH(s.Floor(s.Steady("ssh", ln)), h)) }()
 	}
 	if *winrmL != "" {
 		ws := server(*winrmL, s.Listener("winrm"))
@@ -559,9 +586,12 @@ func main() {
 		}
 		log.Printf("winrm listening on %s", *winrmL)
 		up = append(up, core.Listening{Name: "winrm", Addr: *winrmL})
-		go func() { log.Fatal(ws.Serve(s.Floor(ln))) }()
+		go func() { log.Fatal(ws.Serve(s.Floor(s.Steady("winrm", ln)))) }()
 	}
 	srv := server(*listen, s)
+	srv.Handler = s.HTTPFront("web", srv.Handler) // OPTIONS * closes, as net/http's own 200 is a Go tell
+	srv.DisableGeneralOptionsHandler = true
+	srv.ConnContext = core.TLSStateContext // r.TLS under the IIS rewriter
 	var webTLS *tls.Config
 	if *cert != "" {
 		kp, err := tls.LoadX509KeyPair(*cert, *key)
@@ -593,13 +623,17 @@ func main() {
 			log.Fatal("$LABREA_FEED_TOKEN must be at least 16 characters")
 		}
 		as := &http.Server{Addr: *adminL, Handler: s.Admin(tok, feedTok, &up), ReadHeaderTimeout: 10 * time.Second}
+		aln, err := net.Listen("tcp", *adminL)
+		if err != nil {
+			log.Fatal(err)
+		}
 		log.Printf("admin status page on http://%s", *adminL)
 		if feedTok != "" {
 			log.Printf("threat intelligence feed: TAXII 2.1 at http://%s/taxii2/, collection %s; STIX bundle at http://%s/stix/bundle.json", *adminL, iocs.CollectionID(), *adminL)
 		}
-		go func() { log.Fatal(as.ListenAndServe()) }()
+		go func() { log.Fatal(as.Serve(s.Steady("admin", aln))) }()
 	} else if os.Getenv("LABREA_FEED_TOKEN") != "" {
 		log.Print("warning: $LABREA_FEED_TOKEN is set but -admin-listen is not: the feed is served on the admin listener only")
 	}
-	log.Fatal(core.ServeIIS(s.Floor(ln), srv, webTLS))
+	log.Fatal(s.ServeIIS(s.Floor(s.Steady("web", ln)), srv, webTLS))
 }

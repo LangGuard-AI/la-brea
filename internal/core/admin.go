@@ -133,6 +133,11 @@ func (s *Server) Admin(token, feedToken string, listeners *[]Listening) http.Han
 		if s.T.IOC != nil {
 			st["whitelist"] = s.T.IOC.Whitelist()
 		}
+		// track lane: the operator's own traffic, counted apart; the saved tracker state
+		st["operator_counts"], st["operator_nets"] = s.Tel.OperatorCounts(), s.T.OperatorNets()
+		if s.Store != nil {
+			st["tracker_store"] = s.Store.Stats()
+		}
 		// ?adv=ID: where that adversary has been. Only on request: every path on each poll is too much.
 		// One the idle sweep dropped has none, as it has no row: its path stays in memory until
 		// actMax newer adversaries push it out.

@@ -1,0 +1,423 @@
+package core
+
+import (
+	"maps"
+	"net/netip"
+	"regexp"
+	"slices"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+)
+
+// A cluster is a group label on top of adversaries that look related: the same address within a
+// day, the same exploit payload, the same TLS client and User-Agent from one network, the same SSH
+// client from one network, or one secret (a merge). It never merges their state, budgets, secrets
+// or overlays. Its ID is the ID of its first adversary, so a singleton's cluster_id is its own ID.
+//
+// Lock order:
+//   - Tracker.mu -> Tracker.ann.mu (a leaf lock).
+//   - Tracker.mu -> IOCs.mu (t.IOC.stage, t.IOC.merge and t.IOC.joinCluster run under t.mu).
+//   - Tracker.mu -> Telemetry.mu (the tracker calls t.tel.Log under t.mu).
+//   - Telemetry.Log calls the annotate hook before it takes Telemetry.mu. The hook takes only
+//     ann.mu. It never takes Tracker.mu.
+//   - Never call Log while you hold ann.mu.
+
+const (
+	clusterMembersMax = 64
+	sigLinkMax        = 64 // clients one signal value links, its first included
+	ipSharedJA4       = 6  // TLS clients one address may show before it reads as shared (CGNAT, a VPN exit, a proxy)
+	ipWindow          = 24 * time.Hour
+	fpWindow          = time.Hour
+	tplWindow         = 24 * time.Hour
+	sshWindow         = time.Hour
+	tplMin            = 64 // normalized bytes; shorter templates (GET /.env) are too common
+	tplURIMax         = 8 << 10
+	tplBodyMax        = 2 << 10
+	annJoinMax        = 1 << 16
+	clusterHops       = 64
+)
+
+// sigMax bounds the signals kept, about 10 MB at most. A variable for the tests.
+var sigMax = 50000
+
+// sigWindows is how long each rule's signal links after its last sighting. A rule another lane
+// adds without an entry gets an hour.
+var sigWindows = map[string]time.Duration{"ip": ipWindow, "fp": fpWindow, "tpl": tplWindow, "ssh": sshWindow}
+
+func sigWindow(rule string) time.Duration {
+	if w, ok := sigWindows[rule]; ok {
+		return w
+	}
+	return time.Hour
+}
+
+type advCluster struct {
+	ID      string         // the founding adversary's ID: a singleton's cluster_id is its own ID
+	First   time.Time      // earliest member's created
+	Last    time.Time      // latest join or member activity
+	N       int            // members ever
+	Members []string       // the first clusterMembersMax member IDs
+	Rules   map[string]int // rule -> joins it made
+	joined  *advCluster    // set when this cluster joined another
+}
+
+func newCluster(id string, at time.Time) *advCluster {
+	return &advCluster{ID: id, First: at, Last: at, N: 1, Members: []string{id}}
+}
+
+// clusterRoot follows joined to the cluster c is part of now, and points the path straight at it.
+// Caller holds t.mu.
+func clusterRoot(c *advCluster) *advCluster {
+	if c == nil {
+		return nil
+	}
+	r := c
+	for r.joined != nil {
+		r = r.joined
+	}
+	for c.joined != nil && c.joined != r {
+		c.joined, c = r, c.joined
+	}
+	return r
+}
+
+type signal struct {
+	rule, key string
+	cl        *advCluster
+	last      time.Time
+	links     int // clients it linked, the one that started it included
+	shared    bool
+	ja4       []string // ip rule only, at most ipSharedJA4+1
+}
+
+type annState struct {
+	mu   sync.Mutex
+	join map[string]string // adversary or cluster ID -> the cluster it joined; at most annJoinMax
+	ops  map[string]bool   // operator adversary IDs
+}
+
+// clusterOf follows join from id, at most clusterHops, and points id's entry at the end. Caller
+// holds s.mu.
+func (s *annState) clusterOf(id string) string {
+	c := id
+	for i := 0; i < clusterHops; i++ {
+		n, ok := s.join[c]
+		if !ok || n == c {
+			break
+		}
+		c = n
+	}
+	if c != id && s.join[id] != c {
+		s.join[id] = c // id has an entry already: the map does not grow
+	}
+	return c
+}
+
+// Signal records that a showed key under rule, from ip: a new adversary that shows a live signal
+// joins the cluster that last showed it. ip must be one of a's client addresses (a request through
+// a tunnel or a shell's own tools comes from the world's hosts, which many sessions share); ""
+// skips that check. Other lanes may call it.
+func (t *Tracker) Signal(a *Adversary, rule, key, ip string) {
+	if a == nil || key == "" {
+		return
+	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if ip != "" && !clientAddr(root(a), ip) {
+		return
+	}
+	t.signalLocked(a, rule, key, "")
+}
+
+// clientAddr reports whether ip is one of a's client addresses: its first contact's or one of its
+// fingerprint keys'. Caller holds t.mu.
+func clientAddr(a *Adversary, ip string) bool {
+	if a.ip == ip {
+		return true
+	}
+	return slices.ContainsFunc(a.keys, func(k string) bool {
+		return strings.HasPrefix(k, "f:") && k[strings.LastIndexByte(k, '|')+1:] == ip
+	})
+}
+
+// signalLocked is Signal with t.mu held. ja4 is the client's JA4, for the ip rule's shared-address
+// guard; "" for none.
+func (t *Tracker) signalLocked(a *Adversary, rule, key, ja4 string) {
+	if a = root(a); a.operator || key == "" || a.cl == nil {
+		return
+	}
+	now := t.now()
+	sk := rule + "\x00" + key
+	s := t.sigs[sk]
+	if s == nil || now.Sub(s.last) > sigWindow(rule) {
+		if s == nil && len(t.sigs) >= sigMax {
+			t.trimSigs()
+		}
+		s = &signal{rule: rule, key: key, cl: clusterRoot(a.cl), last: now, links: 1}
+		if rule == "ip" && ja4 != "" {
+			s.ja4 = []string{ja4}
+		}
+		t.sigs[sk] = s
+		t.gen++
+		return
+	}
+	s.last = now
+	t.gen++
+	if rule == "ip" && ja4 != "" && !s.shared && !slices.Contains(s.ja4, ja4) {
+		if s.ja4 = append(s.ja4, ja4); len(s.ja4) > ipSharedJA4 {
+			t.shareSignal(a, s)
+		}
+	}
+	if s.shared {
+		return
+	}
+	x, y := clusterRoot(a.cl), clusterRoot(s.cl)
+	if x == y {
+		return
+	}
+	if s.links >= sigLinkMax {
+		t.shareSignal(a, s)
+		return
+	}
+	s.links++
+	s.cl = t.joinClusters(x, y, rule, a)
+}
+
+// shareSignal marks s shared: a value so many clients show is no evidence, so it links no more.
+// Caller holds t.mu.
+func (t *Tracker) shareSignal(a *Adversary, s *signal) {
+	s.shared = true
+	ev := map[string]any{"adversary": a.ID, "rule": s.rule, "key": s.key, "links": s.links}
+	if s.rule == "ip" {
+		ev["ja4s"] = slices.Clone(s.ja4)
+	}
+	t.tel.Log("cluster_shared", ev)
+}
+
+// trimSigs drops the oldest tenth of the signals by last sighting. Caller holds t.mu.
+func (t *Tracker) trimSigs() {
+	keys := slices.Collect(maps.Keys(t.sigs))
+	slices.SortFunc(keys, func(a, b string) int { return t.sigs[a].last.Compare(t.sigs[b].last) })
+	for _, k := range keys[:max(len(keys)/10, 1)] {
+		delete(t.sigs, k)
+	}
+}
+
+// joinClusters joins two root clusters: the one with the older First wins, a tie goes to the
+// smaller ID. by is the adversary whose signal or merge caused it. It returns the winner. Caller
+// holds t.mu.
+func (t *Tracker) joinClusters(x, y *advCluster, rule string, by *Adversary) *advCluster {
+	w, l := x, y
+	if y.First.Before(x.First) || y.First.Equal(x.First) && y.ID < x.ID {
+		w, l = y, x
+	}
+	l.joined = w
+	w.N += l.N
+	for _, m := range l.Members {
+		if len(w.Members) >= clusterMembersMax {
+			break
+		}
+		if !slices.Contains(w.Members, m) {
+			w.Members = append(w.Members, m)
+		}
+	}
+	if w.Rules == nil {
+		w.Rules = map[string]int{}
+	}
+	for r, n := range l.Rules {
+		w.Rules[r] += n
+	}
+	w.Rules[rule]++
+	w.First, w.Last = minTime(w.First, l.First), maxTime(maxTime(w.Last, l.Last), t.now())
+	t.gen++
+	t.ann.mu.Lock()
+	if _, ok := t.ann.join[l.ID]; ok || len(t.ann.join) < annJoinMax {
+		t.ann.join[l.ID] = w.ID
+	}
+	t.ann.mu.Unlock()
+	t.IOC.joinCluster(l.ID, w.ID)
+	t.tel.Log("cluster_link", map[string]any{"adversary": by.ID, "cluster_id": w.ID, "merged_cluster": l.ID, "rule": rule, "size": w.N})
+	return w
+}
+
+// annotate adds cluster_id and operator to an event (Telemetry.SetAnnotate). It takes only ann.mu.
+// An event of an adversary gets its cluster's ID, its own when it is in no cluster, and operator
+// when the adversary is the operator's. An event of no adversary gets operator when its ip is one
+// of the operator's addresses.
+func (t *Tracker) annotate(f map[string]any) {
+	id, _ := f["adversary"].(string)
+	if id == "" {
+		if ip, _ := f["ip"].(string); t.isOpAddr(ip) {
+			f["operator"] = true
+		}
+		return
+	}
+	t.ann.mu.Lock()
+	defer t.ann.mu.Unlock()
+	if _, set := f["cluster_id"]; !set {
+		f["cluster_id"] = t.ann.clusterOf(id)
+	}
+	if t.ann.ops[id] {
+		f["operator"] = true
+	}
+}
+
+// clusterID is the cluster adversary id is in, as the events show it. It takes only ann.mu.
+func (t *Tracker) clusterID(id string) string {
+	t.ann.mu.Lock()
+	defer t.ann.mu.Unlock()
+	return t.ann.clusterOf(id)
+}
+
+// annOpsMax caps ann.ops. Past the live operator adversaries it keeps the IDs of swept and
+// forgotten ones: a connection still open on one logs under its ID, and its events must keep
+// operator: true. IDs are random, so a kept ID never matches an attacker's.
+const annOpsMax = 4096
+
+// rebuildAnnLocked makes ann.join and ann.ops again from the live adversaries, flattened: each
+// adversary, and each member its cluster lists, points straight at its cluster. ann.ops also keeps
+// the operator IDs it had, up to annOpsMax. Caller holds t.mu.
+func (t *Tracker) rebuildAnnLocked() {
+	join, ops := map[string]string{}, map[string]bool{}
+	seen, seenCl := map[*Adversary]bool{}, map[*advCluster]bool{}
+	put := func(id, cid string) {
+		if id != cid && len(join) < annJoinMax {
+			join[id] = cid
+		}
+	}
+	for _, a := range t.keys {
+		if a = root(a); seen[a] {
+			continue
+		}
+		seen[a] = true
+		if a.operator {
+			ops[a.ID] = true
+		}
+		r := clusterRoot(a.cl)
+		if r == nil {
+			continue
+		}
+		put(a.ID, r.ID)
+		if !seenCl[r] {
+			seenCl[r] = true
+			for _, m := range r.Members {
+				put(m, r.ID)
+			}
+		}
+	}
+	t.ann.mu.Lock()
+	for id := range t.ann.ops {
+		if len(ops) >= annOpsMax {
+			break
+		}
+		ops[id] = true
+	}
+	t.ann.join, t.ann.ops = join, ops
+	t.ann.mu.Unlock()
+}
+
+// clientNet is the network an address stands for in the fp and ssh rules: its IPv4 /24 or IPv6 /48.
+func clientNet(ip string) string {
+	a, err := netip.ParseAddr(ip)
+	if err != nil {
+		return ip
+	}
+	a = a.Unmap().WithZone("")
+	p, _ := a.Prefix(map[bool]int{true: 24, false: 48}[a.Is4()])
+	return p.String()
+}
+
+// scope is the network the tpl rule links within: the address's AS when the feed has an AS table
+// that holds it, else its IPv4 /16 or IPv6 /32.
+func (t *Tracker) scope(ip string) string {
+	a, err := netip.ParseAddr(ip)
+	if err != nil {
+		return ip
+	}
+	a = a.Unmap().WithZone("")
+	if t.IOC != nil {
+		if as, _, _, ok := t.IOC.ASN.Lookup(a); ok {
+			return "as" + strconv.FormatUint(uint64(as), 10)
+		}
+	}
+	p, _ := a.Prefix(map[bool]int{true: 16, false: 32}[a.Is4()])
+	return p.String()
+}
+
+// fpKey is the fp rule's key for a TLS client's fingerprint (tls:<ja4>|ua:<ua>|<ip>): its JA4 and
+// exact User-Agent, hashed, and its /24. ja4 is the JA4; both are "" for a client without TLS.
+func fpKey(fpIP, ip string) (key, ja4 string) {
+	rest, ok := strings.CutPrefix(fpIP, "tls:")
+	if !ok {
+		return "", ""
+	}
+	ja4, rest, ok = strings.Cut(rest, "|")
+	if !ok || ja4 == "" {
+		return "", ""
+	}
+	ua, _ := strings.CutPrefix(rest[:max(strings.LastIndexByte(rest, '|'), 0)], "ua:")
+	return Hash(ja4 + "\x00" + ua)[:32] + "|" + clientNet(ip), ja4
+}
+
+var (
+	tplIPv4 = regexp.MustCompile(`\b\d{1,3}(\.\d{1,3}){3}\b`)
+	tplTok  = regexp.MustCompile(`[a-z0-9+/=_-]{20,}`)
+	tplNum  = regexp.MustCompile(`[0-9]+`)
+)
+
+// payloadTemplate is the normalized shape of a request: method, target and the start of its body,
+// with addresses, long tokens and numbers replaced. "" when too short to mean anything.
+func payloadTemplate(method, target string, body []byte) string {
+	s := strings.ToLower(method + " " + target[:min(len(target), tplURIMax)])
+	if len(body) > 0 {
+		s += "\n" + strings.ToLower(string(body[:min(len(body), tplBodyMax)]))
+	}
+	s = tplIPv4.ReplaceAllString(s, "<ip>")
+	s = tplTok.ReplaceAllStringFunc(s, func(m string) string {
+		if strings.ContainsAny(m, "abcdefghijklmnopqrstuvwxyz") && strings.ContainsAny(m, "0123456789") {
+			return "<b>"
+		}
+		return m
+	})
+	s = tplNum.ReplaceAllString(s, "0")
+	if len(s) < tplMin {
+		return ""
+	}
+	return Hash(s)[:32]
+}
+
+// tplSignal makes the payload template of a request and records it as a tpl signal within the
+// address's AS or /16. A request counts when its trigger has a stage, or when it carries a body no
+// module read (unmatched). It returns the template, "" for none.
+func (s *Server) tplSignal(a *Adversary, ip, method, target string, body []byte, stage int) string {
+	if stage < 1 && len(body) == 0 {
+		return ""
+	}
+	key := payloadTemplate(method, target, body)
+	if key != "" {
+		s.T.Signal(a, "tpl", key+"|"+s.T.scope(ip), ip)
+	}
+	return key
+}
+
+// sshSignal records an SSH client as an ssh signal within its /24: its HASSH (sshpeek.go) when
+// known, else its version string, which many tools share.
+func (s *Server) sshSignal(a *Adversary, ip, version, hassh string) {
+	v := "v\x00" + version
+	if hassh != "" {
+		v = "h\x00" + hassh
+	} else if version == "" {
+		return
+	}
+	s.T.Signal(a, "ssh", Hash(v)[:32]+"|"+clientNet(ip), ip)
+}
+
+// clusterRules is the rules that joined c, sorted.
+func clusterRules(c *advCluster) []string {
+	if c == nil || len(c.Rules) == 0 {
+		return nil
+	}
+	return slices.Sorted(maps.Keys(c.Rules))
+}

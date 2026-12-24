@@ -488,6 +488,7 @@ func (s *Server) smbRead(st *smbState, f *smbFile, m *proto.SMB) []byte {
 	if len(out) >= 256<<10 && !s.hold(st.a, s.adPlugin().Delay, 0, 0, len(out)) { // any big read waits, weighed by its size
 		return nil
 	}
+	s.T.Reveal(st.a, out) // a world file's secrets are issued when read, as on the other paths
 	return srv.Read(m, sess, out)
 }
 

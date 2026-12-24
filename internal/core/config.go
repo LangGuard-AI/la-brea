@@ -141,6 +141,9 @@ type Plugin struct {
 	// AD are domain accounts and group memberships the plug-in adds to active_directory.
 	AD  world.PluggedAD `yaml:"active_directory"`
 	dir string
+
+	// Canaries are credentials the plug-in plants, each session its own copy (canary.go).
+	Canaries []Canary `yaml:"canaries"`
 }
 
 // Tree is a plug-in folder copied onto one of its hosts, owned by a user, with the umask-0002
@@ -183,8 +186,9 @@ var outcomes = map[string][]string{
 	"upload": {"view", "reject", "accept"},
 	// webshell: a request to an uploaded file; discover and lateral are how far its commands went.
 	"webshell": {"static", "call", "discover", "lateral"},
-	// vbinject: NemesIIS. probe has the signs but no breakout; inject ran no command.
-	"vbinject": {"probe", "inject", "command", "discover", "lateral"},
+	// vbinject: NemesIIS. probe has the signs but no breakout; inject ran no command; loader called
+	// Assembly.Load (and ran no command that went further).
+	"vbinject": {"probe", "inject", "command", "discover", "lateral", "loader"},
 	// k8s: the cluster's API server or a kubelet. probe is unauthenticated or unanswered, denied is
 	// RBAC's 403, read is any other answer; discover, lateral and deep are how far a request reached.
 	"k8s": {"probe", "denied", "read", "discover", "lateral", "deep"},
@@ -424,9 +428,13 @@ func LoadPersonaWith(path, pluginDir string, o world.Opts) (*Persona, error) {
 	// Plug-ins are read before the world: their maze roles are kinds of host the world builds.
 	add := world.Plugged{Crumbs: map[string]map[string]string{}, Opts: o}
 	add.AD.Users = slices.Clone(o.AddUsers)
+	canaries := map[string]bool{} // every plug-in's canaries, checked together
 	for _, name := range p.Plugins {
 		pl, err := readPlugin(filepath.Join(pluginDir, name), p)
 		if err != nil {
+			return nil, err
+		}
+		if err := pl.checkCanaries(filepath.Join(pl.dir, "plugin.yaml"), canaries); err != nil {
 			return nil, err
 		}
 		for _, r := range pl.Maze {
