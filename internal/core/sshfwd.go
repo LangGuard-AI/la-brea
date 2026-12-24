@@ -94,9 +94,37 @@ func SSHKeyFile(path string) error {
 	return nil
 }
 
-// sshSigner is host's SSH host key: its own for every host, stable for the seed's life.
+// sshSigner is host's Ed25519 SSH host key: its own for every host, stable for the seed's life. It
+// is the key an OpenSSH client picks first, so the terminal's host-key prompts show it.
 func (s *Server) sshSigner(host string) (ssh.Signer, error) {
 	return ssh.NewSignerFromKey(shell.HostKey(s.P.world.ID, host))
+}
+
+// sshHostKeys are host's SSH host keys as Ubuntu 22.04's sshd has them, in its order: RSA 3072
+// (signing with SHA-2 only, as OpenSSH 8.8 and later), ECDSA P-256 and Ed25519. All come from the
+// host key seed (-ssh-key).
+func (s *Server) sshHostKeys(host string) ([]ssh.Signer, error) {
+	rk, err := ssh.NewSignerFromKey(shell.HostKeyRSA(s.P.world.ID, host))
+	if err != nil {
+		return nil, err
+	}
+	as, ok := rk.(ssh.AlgorithmSigner)
+	if !ok {
+		return nil, errors.New("ssh: RSA host key cannot choose its signature algorithm")
+	}
+	r, err := ssh.NewSignerWithAlgorithms(as, []string{ssh.KeyAlgoRSASHA512, ssh.KeyAlgoRSASHA256})
+	if err != nil {
+		return nil, err
+	}
+	e, err := ssh.NewSignerFromKey(shell.HostKeyECDSA(s.P.world.ID, host))
+	if err != nil {
+		return nil, err
+	}
+	ed, err := s.sshSigner(host)
+	if err != nil {
+		return nil, err
+	}
+	return []ssh.Signer{r, e, ed}, nil
 }
 
 // salt is the seed of the server's world.
@@ -215,12 +243,12 @@ func (s *Server) serveFwd(nc ssh.NewChannel, a *Adversary, from, host string, wi
 			refuse("depth")
 			return
 		}
-		signer, err := s.sshSigner(host)
+		keys, err := s.sshHostKeys(host)
 		if err != nil {
 			refuse("refused")
 			return
 		}
-		serve = func(c *fwdConn) { s.sshConn(c, host, signer) }
+		serve = func(c *fwdConn) { s.sshConn(c, host, keys) }
 	case !win && port == 5432 && s.P.world.MazeDB(host) != nil:
 		pg := s.P.world.MazeDB(host)
 		pg.Password = s.issueIn(a, pg.Password)
