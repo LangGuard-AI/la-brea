@@ -53,6 +53,8 @@ type IOCs struct {
 	ASN      *ASNTable      // nil: no AS data
 	ownNets  []netip.Prefix
 	ownNames []string
+
+	clusterJoins map[string]string // track lane: cluster -> the cluster it joined (joinCluster), until the next flatten
 }
 
 // Observable is one value attackers showed, with when, where and by whom.
@@ -77,6 +79,9 @@ type advIOC struct {
 	Why    []string             `json:"why,omitempty"`    // login, lure, payload
 	Attack map[string]time.Time `json:"attack,omitempty"` // ATT&CK techniques it showed, the first attackMax, and when first
 	Last   time.Time            `json:"last"`
+	// Cluster is the tracker's cluster it is in, when not its own ID: the feed makes one grouping per
+	// cluster. Follow clusterJoins from it for a join made since the last save.
+	Cluster string `json:"cluster,omitempty"`
 }
 
 // iocCaps bounds each kind of observable: how many the store keeps, and how many new ones one source
@@ -116,6 +121,8 @@ type iocFile struct {
 	Pushed      map[string]string  `json:"pushed,omitempty"`
 	PushTo      string             `json:"push_to,omitempty"`
 	Allow       []netip.Prefix     `json:"allow,omitempty"`
+	// ClusterJoins: cluster -> the cluster it joined, since the last flatten (clusterJoinsMax).
+	ClusterJoins map[string]string `json:"cluster_joins,omitempty"`
 }
 
 // AddOwn adds a name of a world inside the maze to the world's own, which are never reported.
@@ -175,6 +182,10 @@ func LoadIOCs(path string, p *Persona) (*IOCs, error) {
 		if a != nil && len(c.adv) < advMax {
 			c.adv[id] = a
 		}
+	}
+	if len(f.ClusterJoins) > 0 {
+		c.clusterJoins = f.ClusterJoins
+		c.flattenClusters()
 	}
 	ids := slices.Collect(maps.Keys(f.Published)) // past pubMax, the live records first, then the newest revoked
 	sort.Slice(ids, func(i, j int) bool {
@@ -384,7 +395,80 @@ func (c *IOCs) advOf(adv string) *advIOC {
 	return a
 }
 
-// merge moves what from did to to, as the tracker merges adversaries (a link).
+// setCluster records the tracker's cluster adv is in now (Tracker.See and Tracker.Advance), on
+// adv's record when it has one.
+func (c *IOCs) setCluster(adv, cid string) {
+	if c == nil || adv == "" {
+		return
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	a := c.adv[adv]
+	if a == nil {
+		return
+	}
+	if cid == adv {
+		cid = ""
+	}
+	if a.Cluster != cid {
+		a.Cluster = cid
+		c.dirty()
+	}
+}
+
+// clusterJoinsMax bounds the joins kept between flattens: past it the store flattens at once.
+const clusterJoinsMax = 4096
+
+// joinCluster records that cluster from joined cluster to (Tracker.joinClusters).
+func (c *IOCs) joinCluster(from, to string) {
+	if c == nil || from == to {
+		return
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.clusterJoins == nil {
+		c.clusterJoins = map[string]string{}
+	}
+	c.clusterJoins[from] = to
+	if len(c.clusterJoins) > clusterJoinsMax {
+		c.flattenClusters()
+	}
+	c.dirty()
+}
+
+// clusterEnd follows joins from id, at most clusterHops.
+func clusterEnd(id string, joins map[string]string) string {
+	for i := 0; i < clusterHops; i++ {
+		n, ok := joins[id]
+		if !ok || n == id {
+			break
+		}
+		id = n
+	}
+	return id
+}
+
+// flattenClusters sets each record's Cluster to the end of its chain and empties the joins, so
+// that the file stays small and readable without the tracker (-feed-export). Caller holds c.mu.
+func (c *IOCs) flattenClusters() {
+	if len(c.clusterJoins) == 0 {
+		return
+	}
+	for id, a := range c.adv {
+		start := a.Cluster
+		if start == "" {
+			start = id
+		}
+		if end := clusterEnd(start, c.clusterJoins); end != id {
+			a.Cluster = end
+		} else {
+			a.Cluster = ""
+		}
+	}
+	c.clusterJoins = nil
+}
+
+// merge moves what from did to to, as the tracker merges adversaries (a link). to keeps its cluster.
 func (c *IOCs) merge(from, to string) {
 	if c == nil || from == to {
 		return
@@ -449,6 +533,7 @@ func (c *IOCs) trim(kind string) {
 // trigger, such as a failed logon), then those no observable names (a flood of one-request clients),
 // then the oldest. Caller holds c.mu.
 func (c *IOCs) trimAdv() {
+	c.flattenClusters()
 	named := map[string]bool{}
 	for _, o := range c.obs {
 		for _, x := range o.Advs {
@@ -500,6 +585,7 @@ func (c *IOCs) Save() error {
 	c.saveMu.Lock()
 	defer c.saveMu.Unlock()
 	c.mu.Lock()
+	c.flattenClusters()
 	f := c.snapshot()
 	c.pending = false
 	c.mu.Unlock()
@@ -518,7 +604,8 @@ func (c *IOCs) Save() error {
 // every kind at its cap; make the store copy-on-write if that shows in the tarpit's latency.
 func (c *IOCs) snapshot() iocFile {
 	f := iocFile{Created: c.created, Observables: make([]*Observable, 0, len(c.obs)), Adversaries: make(map[string]*advIOC, len(c.adv)),
-		Published: make(map[string]*pubRec, len(c.pub)), Settings: c.settings, Epoch: c.epoch, Pushed: maps.Clone(c.pushed), PushTo: c.pushTo, Allow: slices.Clone(c.allow)}
+		Published: make(map[string]*pubRec, len(c.pub)), Settings: c.settings, Epoch: c.epoch, Pushed: maps.Clone(c.pushed), PushTo: c.pushTo, Allow: slices.Clone(c.allow),
+		ClusterJoins: maps.Clone(c.clusterJoins)}
 	for _, o := range c.obs {
 		x := *o
 		x.Services, x.Advs = slices.Clone(o.Services), slices.Clone(o.Advs)

@@ -74,6 +74,7 @@ func (t *Tracker) Guess(a *Adversary, realm, user, name, pw string) bool {
 		a.pins = map[string]string{}
 	}
 	a.pins[k] = pw
+	t.gen++
 	return true
 }
 
@@ -91,6 +92,7 @@ func (t *Tracker) Pin(a *Adversary, realm, user, pw string) {
 		a.pins = map[string]string{}
 	}
 	a.pins[k] = pw
+	t.gen++
 }
 
 // Pinned reports whether pw is the password pinned for realm/user in a's session.
