@@ -398,3 +398,74 @@ func TestScannerOf(t *testing.T) {
 		t.Fatalf("%d ranges read", len(scannerNets))
 	}
 }
+
+func TestAdminClustersAndOperator(t *testing.T) {
+	p, err := LoadPersona("../../personas/brindlewood/persona.yaml", "../../plugins")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var log bytes.Buffer
+	s := NewServer(p, NewTelemetry(&log))
+	s.NoDelay = true
+	s.T.IOC, _ = LoadIOCs("", p)
+	s.T.SetOperatorNets(netsOf(t, "192.0.2.0/24"))
+	const tok = "admin-token-0123456789"
+	up := []Listening{{"web", ":8080"}}
+	h := s.Admin(tok, "", &up)
+	get := func(path string) string {
+		req := httptest.NewRequest("GET", path, nil)
+		req.Header.Set("Authorization", "Bearer "+tok)
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		if rec.Code != 200 {
+			t.Fatalf("%s: %d", path, rec.Code)
+		}
+		return rec.Body.String()
+	}
+	type status struct {
+		Adversaries    []AdversaryView
+		Counts         map[string]int
+		OperatorCounts map[string]int     `json:"operator_counts"`
+		OperatorNets   []string           `json:"operator_nets"`
+		TrackerStore   *TrackerStoreStats `json:"tracker_store"`
+	}
+	var st status
+	if err := json.Unmarshal([]byte(get("/api/status")), &st); err != nil || st.TrackerStore != nil {
+		t.Fatalf("without a store: %v %+v", err, st.TrackerStore)
+	}
+	s.Store = NewTrackerStore(trackPath(t), s.T)
+	a, _ := s.T.Resolve(nil, "ua:one|198.51.100.7")
+	b, _ := s.T.Resolve(nil, "ua:two|198.51.100.7")
+	o, _ := s.T.Resolve(nil, "ua:check|192.0.2.10")
+	s.T.Advance(o, 1)
+	if err := s.Store.Save(); err != nil {
+		t.Fatal(err)
+	}
+	st = status{}
+	if err := json.Unmarshal([]byte(get("/api/status")), &st); err != nil {
+		t.Fatal(err)
+	}
+	view := map[string]AdversaryView{}
+	for _, v := range st.Adversaries {
+		view[v.ID] = v
+	}
+	va, vb, vo := view[a.ID], view[b.ID], view[o.ID]
+	if va.ClusterID == "" || va.ClusterID != vb.ClusterID || va.ClusterSize != 2 || fmt.Sprint(va.ClusterRules) != "[ip]" || va.Operator {
+		t.Fatalf("cluster %+v %+v", va, vb)
+	}
+	if !vo.Operator || vo.ClusterID != o.ID {
+		t.Fatalf("operator %+v", vo)
+	}
+	if st.OperatorCounts["adversary_new"] != 1 || st.OperatorCounts["adversary_detected"] != 1 || st.Counts["adversary_detected"] != 0 || st.Counts["adversary_new"] != 2 {
+		t.Fatalf("counts %v, operator %v", st.Counts, st.OperatorCounts)
+	}
+	if fmt.Sprint(st.OperatorNets) != "[192.0.2.0/24]" || st.TrackerStore == nil || st.TrackerStore.Adversaries != 3 {
+		t.Fatalf("nets %v, store %+v", st.OperatorNets, st.TrackerStore)
+	}
+	page := get("/")
+	for _, id := range []string{`id="f-cluster"`, `id="f-op"`, `id="t-clusters"`, `id="store"`} {
+		if !strings.Contains(page, id) {
+			t.Errorf("page lacks %s", id)
+		}
+	}
+}

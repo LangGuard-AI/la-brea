@@ -538,19 +538,25 @@ function render(s) {
   const now = new Date(s.now);
   $("persona").textContent = s.company ? s.persona + " as " + s.company : s.persona;
   const advs = s.adversaries || [];
+  const real = advs.filter((a) => !a.operator); // the operator's own traffic is not an adversary
+  const hideOp = $("f-op").checked;
   const active = advs.filter((a) => now - new Date(a.last_seen) < ACTIVE_MS);
-  $("t-active").textContent = compact(active.length);
-  $("t-adv").textContent = compact(advs.length);
+  $("t-active").textContent = compact(active.filter((a) => !a.operator).length);
+  $("t-adv").textContent = compact(real.length);
+  $("t-clusters").textContent = compact(new Set(real.map((a) => a.cluster_id || a.id)).size);
   $("t-inflight").textContent = compact(s.inflight);
   $("t-events").textContent = compact(Object.values(s.counts || {}).reduce((a, b) => a + b, 0));
   $("t-model").textContent = s.model ? compact(advs.reduce((a, x) => a + x.model_calls, 0)) : "Off";
   $("t-uptime").textContent = span(now - new Date(s.started));
 
-  let shown = advs.filter((a) => !($("f-wl").checked && a.whitelisted));
+  let shown = (hideOp ? real : advs).filter((a) => a.operator || !($("f-wl").checked && a.whitelisted)); // the operator's nets are whitelisted
   for (const a of shown) for (const ip of a.ips.slice(0, 4)) if (isIP(ip)) lookup("rdns", ip, rdns);
   shown = shown.filter((a) => !($("f-scan").checked && (scannerOf(a) || {}).confirmed));
   const group = $("f-group").checked;
+  const byCluster = !group && $("f-cluster").checked;
+  const cid = (a) => a.cluster_id || a.id;
   if (group) shown = shown.slice().sort((x, y) => x.ips[0].localeCompare(y.ips[0], undefined, { numeric: true }) || new Date(y.last_seen) - new Date(x.last_seen));
+  else if (byCluster) shown = shown.slice().sort((x, y) => cid(x).localeCompare(cid(y)) || new Date(y.last_seen) - new Date(x.last_seen));
   $("t-slowed").textContent = dur(shown.reduce((n, a) => n + (Number(a.slowed_ms) || 0), 0));
   const adv = $("adv");
   adv.replaceChildren();
@@ -560,6 +566,11 @@ function render(s) {
       last = a.ips[0];
       const n = shown.filter((x) => x.ips[0] === last).length;
       row(adv, [Object.assign(td(last + " · " + n + (n === 1 ? " adversary" : " adversaries"), "group mono"), { colSpan: 12 })]);
+    } else if (byCluster && cid(a) !== last) {
+      last = cid(a);
+      const n = shown.filter((x) => cid(x) === last).length;
+      const rules = (a.cluster_rules || []).join(", ");
+      row(adv, [Object.assign(td("Cluster " + last.slice(0, 8) + " · " + n + (n === 1 ? " adversary" : " adversaries") + (rules ? " · " + rules : ""), "group mono"), { colSpan: 12 })]);
     }
     const on = active.includes(a);
     const id = el("button", a.id, "linkish mono");
@@ -568,13 +579,15 @@ function render(s) {
     id.onclick = () => openDetail(a.id);
     const idc = td("");
     idc.append(id);
+    if (!byCluster && a.cluster_size > 1) idc.append(el("span", "Cluster " + cid(a).slice(0, 8), "chip cl"));
     const addr = td("", "mono");
     addr.append(el("div", a.ips[0] + (a.n_ips > 1 ? " +" + (a.n_ips - 1) : "")));
     const r = cache.get("rdns " + a.ips[0]);
     if (r && r.state === "ok" && r.data.length) addr.append(el("div", cut(r.data[0].name, 48), "muted small"));
     const sc = scannerOf(a);
     if (sc) addr.append(scannerChip(sc));
-    if (a.whitelisted) addr.append(el("span", "Whitelisted", "chip wl"));
+    if (a.operator) addr.append(el("span", "Operator", "chip op"));
+    else if (a.whitelisted) addr.append(el("span", "Whitelisted", "chip wl"));
     const st = td("");
     st.append(status(on ? "active" : "muted", on ? "●" : "○", on ? "Active" : "Idle"));
     const stage = td(stageText(a.stage));
@@ -590,7 +603,7 @@ function render(s) {
     if (a.id === state.sel) tr.className = "sel";
   }
   if (!shown.length) row(adv, [Object.assign(td(advs.length ? "None match the filters" : "No adversaries yet", "muted"), { colSpan: 12 })]);
-  renderMap(shown, advs);
+  renderMap(shown, hideOp ? real : advs);
   if (state.sel) renderDetail(advs);
 
   const wl = $("wl");
@@ -610,6 +623,13 @@ function render(s) {
   ls.replaceChildren();
   for (const l of s.listeners || []) row(ls, [td(l.name), td(l.addr, "mono")]);
   $("plugins").textContent = (s.plugins || []).join(", ") || "None";
+  const ts = s.tracker_store;
+  const store = $("store");
+  if (!ts) store.replaceChildren(el("span", "Not kept (no -seed-file)", "muted"));
+  else {
+    store.replaceChildren(ts.saved ? "Saved " + ago(ts.saved, now) + " · " + (ts.adversaries || 0) + " adversaries" + (ts.truncated ? " · cut at the size cap" : "") : "Not saved yet");
+    if (ts.error) store.append(" ", status("critical", "✕", ts.error));
+  }
 
   const sk = $("sinks");
   sk.replaceChildren();
@@ -628,10 +648,13 @@ function render(s) {
   const cs = $("counts");
   cs.replaceChildren();
   for (const [k, v] of Object.entries(s.counts || {}).sort((a, b) => b[1] - a[1])) row(cs, [td(k, "mono"), td(v.toLocaleString(), "num")]);
+  const opn = Object.values(s.operator_counts || {}).reduce((a, b) => a + b, 0);
+  if (opn) row(cs, [Object.assign(td("Operator events (not counted above): " + opn.toLocaleString(), "muted"), { colSpan: 2 })]);
 
   const ev = $("events");
   ev.replaceChildren();
   for (const e of (s.events || []).slice().reverse()) {
+    if (hideOp && e.operator) continue;
     row(ev, [td(new Date(e.ts).toLocaleTimeString(), "time"), td(e.event, "mono"), td(e.adversary ?? "", "mono"), td(details(e), "details mono")]);
   }
 
@@ -670,7 +693,11 @@ async function poll() {
   setTimeout(poll, 5000);
 }
 
-for (const f of ["f-group", "f-wl", "f-scan"]) $(f).onchange = () => state.s && render(state.s);
+for (const f of ["f-group", "f-cluster", "f-wl", "f-scan", "f-op"]) $(f).onchange = () => {
+  if (f === "f-group" && $(f).checked) $("f-cluster").checked = false; // two groupings exclude each other
+  if (f === "f-cluster" && $(f).checked) $("f-group").checked = false;
+  if (state.s) render(state.s);
+};
 $("map-world").onchange = (e) => { state.mapWorld = e.target.value; if (state.s) render(state.s); };
 $("d-close").onclick = () => { state.sel = null; state.path = null; $("detail").hidden = true; render(state.s); };
 $("d-ip").onchange = (e) => { state.ip = e.target.value; render(state.s); };

@@ -171,7 +171,8 @@ func (s *Server) nodeRequest(a *Adversary, ip string, m *Module, r *vite.HTTPReq
 		res.Status, res.Body = 200, rt.Body
 	}
 	trigger, stage, tech := s.nodeOutcome(a, m, res, nil)
-	s.nodeLog(a, ip, m.Match.Listener, r, rt, res, trigger, tech)
+	tpl := s.tplSignal(a, ip, r.Method, r.Target, r.Body, stage)
+	s.nodeLog(a, ip, m.Match.Listener, r, rt, res, trigger, tech, tpl)
 	if !s.hold(a, m.plugin.Delay, stage, time.Duration(res.Sleep*float64(time.Second)), 0) {
 		return res, false
 	}
@@ -272,11 +273,15 @@ func (s *Server) nodeServe(a *Adversary, n *NodeSpec, route string, body []byte)
 }
 
 // nodeLog is the request's telemetry: the route, what the script was and ran, never file contents.
-// A request no route matched (the app's 404) adds its body (unmatched).
-func (s *Server) nodeLog(a *Adversary, ip, service string, r *vite.HTTPRequest, rt *NodeRoute, res nodeapi.Result, trigger string, tech []string) {
+// A request no route matched (the app's 404) adds its body (unmatched). tpl is its payload template
+// (tplSignal), "" for none.
+func (s *Server) nodeLog(a *Adversary, ip, service string, r *vite.HTTPRequest, rt *NodeRoute, res nodeapi.Result, trigger string, tech []string, tpl string) {
 	ev := map[string]any{"adversary": a.ID, "ip": ip, "method": r.Method, "uri": truncate(r.Target, 4096), "trigger": trigger, "status": res.Status, "bytes": len(r.Body)}
 	if len(tech) > 0 {
 		ev["attack"] = tech
+	}
+	if tpl != "" {
+		ev["tpl"] = tpl
 	}
 	if rt != nil && rt.App != "" {
 		ev["app"] = rt.App

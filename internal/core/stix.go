@@ -592,9 +592,28 @@ func (c *IOCs) build(s iocFile, now time.Time) (out []feedObj, changed bool) {
 		first, mod time.Time // its created and its date_added
 	}
 	sent := map[string]bool{}       // IDs of the objects pub records that are in this build
-	groups := map[string][]string{} // adversary -> its objects
+	groups := map[string][]string{} // cluster -> its hostile members' objects
 	inds := map[string][]indRef{}   // adversary -> its indicators
 	gtime := map[string][2]time.Time{}
+	// One grouping per cluster of the tracker (cluster.go): cl is the cluster an adversary is in,
+	// from its record and the joins since the last flatten. A singleton's cluster is its own ID.
+	cl := func(x string) string {
+		c := x
+		if a := s.Adversaries[x]; a != nil && a.Cluster != "" {
+			c = a.Cluster
+		}
+		return clusterEnd(c, s.ClusterJoins)
+	}
+	ctime := map[string][2]time.Time{}      // cluster -> first and last time of its objects
+	members := map[string]map[string]bool{} // cluster -> its hostile members with objects
+	member := func(x string) string {
+		c := cl(x)
+		if members[c] == nil {
+			members[c] = map[string]bool{}
+		}
+		members[c][x] = true
+		return c
+	}
 	asAdded := map[string]int{} // autonomous-system ID -> its index in out
 	for _, o := range s.Observables {
 		stage, mod, why := o.Stage, o.Last, []string(nil)
@@ -651,13 +670,19 @@ func (c *IOCs) build(s iocFile, now time.Time) (out []feedObj, changed bool) {
 		}
 		for _, x := range o.Advs {
 			if hostile(x) {
-				groups[x] = append(groups[x], refs...)
+				c := member(x)
+				groups[c] = append(groups[c], refs...)
 				inds[x] = append(inds[x], indRef{iid, name, o.First, mod})
 				t := gtime[x]
 				if t[0].IsZero() || o.First.Before(t[0]) {
 					t[0] = o.First
 				}
 				gtime[x] = [2]time.Time{t[0], maxTime(t[1], mod)}
+				ct := ctime[c]
+				if ct[0].IsZero() || o.First.Before(ct[0]) {
+					ct[0] = o.First
+				}
+				ctime[c] = [2]time.Time{ct[0], maxTime(ct[1], mod)}
 			}
 		}
 	}
@@ -697,7 +722,7 @@ func (c *IOCs) build(s iocFile, now time.Time) (out []feedObj, changed bool) {
 			} else {
 				p.at = minTime(p.at, when)
 			}
-			groups[x] = append(groups[x], apid)
+			groups[cl(x)] = append(groups[cl(x)], apid)
 			for _, in := range inds[x] {
 				rid, name := live("relationship", in.name+"\x00"+apName)
 				when := maxTime(in.first, att[t])
@@ -709,7 +734,7 @@ func (c *IOCs) build(s iocFile, now time.Time) (out []feedObj, changed bool) {
 				default: // an indicator two adversaries share
 					r.at = minTime(r.at, when)
 				}
-				groups[x] = append(groups[x], rid)
+				groups[cl(x)] = append(groups[cl(x)], rid)
 			}
 		}
 	}
@@ -749,10 +774,10 @@ func (c *IOCs) build(s iocFile, now time.Time) (out []feedObj, changed bool) {
 		add(m, at(maxTime(r.Created, r.Changed)))
 	}
 
-	for x, refs := range groups {
+	for x, refs := range groups { // x is a cluster
 		gid, name := live("grouping", x)
 		sent[gid] = true
-		t := gtime[x]
+		t := ctime[x]
 		refs = slices.Compact(slices.Sorted(slices.Values(refs)))
 		h := sha1.Sum([]byte(strings.Join(refs, ",")))
 		r := pub[gid]
@@ -767,10 +792,13 @@ func (c *IOCs) build(s iocFile, now time.Time) (out []feedObj, changed bool) {
 			r.Refs, changed = sum, true
 		}
 		mod := maxTime(maxTime(t[1], r.Created), at(r.Changed))
+		desc := "What one adversary La Brea tracked used: the addresses, clients and programs its sessions, cookies and credentials link."
+		if len(members[x]) > 1 {
+			desc = "What a group of related adversaries La Brea tracked used: the addresses, clients and programs that one address, one payload, one client fingerprint or one credential link."
+		}
 		add(map[string]any{"type": "grouping", "spec_version": "2.1", "id": gid, "created": stixTime(r.Created), "modified": stixTime(mod),
 			"created_by_ref": ident, "name": "Adversary " + gid[len("grouping--"):][:8], "context": "suspicious-activity", "object_refs": refs,
-			"description":         "What one adversary La Brea tracked used: the addresses, clients and programs its sessions, cookies and credentials link.",
-			"object_marking_refs": marks}, mod)
+			"description": desc, "object_marking_refs": marks}, mod)
 	}
 
 	// What the feed sent and no longer holds goes out again revoked, so that consumers drop it.

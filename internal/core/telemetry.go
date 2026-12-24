@@ -45,6 +45,10 @@ type Telemetry struct {
 	counts map[string]int       // events logged since start, by name
 	act    map[string]*Activity // each adversary's latest moves, by ID, for the admin page
 
+	// track lane
+	annotate atomic.Pointer[func(map[string]any)] // root only; sets cluster_id and operator (Tracker.annotate)
+	opCounts map[string]int                       // operator events logged since start, by name
+
 	up   *Telemetry     // With's: the telemetry it logs through
 	with map[string]any // and the fields it adds
 }
@@ -85,11 +89,15 @@ func (t *Telemetry) Log(event string, f map[string]any) {
 	}
 	f["ts"] = time.Now().UTC().Format(time.RFC3339Nano)
 	f["event"] = event
+	if fn := t.annotate.Load(); fn != nil { // track lane; before t.mu: the hook takes only its own lock
+		(*fn)(f)
+	}
 	for k, v := range t.Tags {
 		if _, set := f[k]; !set {
 			f[k] = v
 		}
 	}
+	op, _ := f["operator"].(bool)
 	line, err := json.Marshal(f)
 	if err != nil {
 		return
@@ -103,15 +111,48 @@ func (t *Telemetry) Log(event string, f map[string]any) {
 	if t.counts == nil {
 		t.counts = map[string]int{}
 	}
-	t.counts[event]++
+	if op { // the operator's own traffic is counted apart
+		if t.opCounts == nil {
+			t.opCounts = map[string]int{}
+		}
+		t.opCounts[event]++
+	} else {
+		t.counts[event]++
+	}
 	if id, _ := f["adversary"].(string); id != "" {
 		t.note(id, event, f)
 	}
 	t.mu.Unlock()
 	t.export.put(line)
-	if t.hookOn[event] {
+	if t.hookOn[event] && !op {
 		t.hook.put(hookBody(t.HookFormat, t.HookKey, event, f, line))
 	}
+}
+
+// SetAnnotate installs f, which adds fields to each event before it is written. Root only: a
+// telemetry made With hands it to its root.
+func (t *Telemetry) SetAnnotate(f func(map[string]any)) {
+	for t.up != nil {
+		t = t.up
+	}
+	if f == nil {
+		t.annotate.Store(nil)
+		return
+	}
+	t.annotate.Store(&f)
+}
+
+// OperatorCounts is the count of each operator event logged since start, copied.
+func (t *Telemetry) OperatorCounts() map[string]int {
+	if t == nil {
+		return nil
+	}
+	for t.up != nil {
+		t = t.up
+	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return maps.Clone(t.opCounts)
 }
 
 // Activity is an adversary's latest moves, from its events: the last command it ran, where it
@@ -166,7 +207,8 @@ const (
 // new events show without a change here.
 var notActions = map[string]bool{"dns_query": true, "edr": true, "engine_error": true, "model": true, "adversary_new": true,
 	"adversary_detected": true, "stage": true, "link": true, "cred_issued": true, "cred_planted": true,
-	"world_load": true, "world_evict": true, "world_error": true, "whitelist": true, "ioc": true, "attack": true}
+	"world_load": true, "world_evict": true, "world_error": true, "whitelist": true, "ioc": true, "attack": true,
+	"cluster_link": true, "cluster_shared": true, "tracker_load": true}
 
 // actionWhat is what an action shows: its command, request or target. A credential shows only its
 // realm and whether it worked, never its password (the event log has it).
@@ -458,6 +500,81 @@ func (t *Telemetry) Reached(id, world, host, from string) {
 		a.addHop(Hop{World: own, Node: from, Kind: "host", Via: "run"}, now)
 	}
 	a.addHop(Hop{World: world, Node: hopNode("host", host), Kind: "host", From: from, Via: "reach"}, now)
+}
+
+// actRec is an adversary's Activity as tracker.jsonl keeps it (trackerstore.go). Action.svc is not
+// kept: only repeatedBy of the last action reads it.
+type actRec struct {
+	Cmd    string    `json:"cmd,omitempty"`
+	CmdVia string    `json:"cmd_via,omitempty"`
+	CmdOn  string    `json:"cmd_on,omitempty"`
+	CmdAt  time.Time `json:"cmd_at,omitzero"`
+	Where  string    `json:"where,omitempty"`
+	World  string    `json:"world,omitempty"`
+	At     time.Time `json:"at,omitzero"`
+	Recent []Action  `json:"recent,omitempty"`
+	Kind   string    `json:"kind,omitempty"`
+	Path   []Hop     `json:"path,omitempty"`
+	Cut    int       `json:"cut,omitempty"`
+}
+
+// ExportActivity copies the Activity of each of ids that has one. It takes only t.mu.
+func (t *Telemetry) ExportActivity(ids []string) map[string]*actRec {
+	if t == nil {
+		return nil
+	}
+	for t.up != nil {
+		t = t.up
+	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	out := map[string]*actRec{}
+	for _, id := range ids {
+		if a := t.act[id]; a != nil {
+			out[id] = &actRec{Cmd: a.Cmd, CmdVia: a.CmdVia, CmdOn: a.CmdOn, CmdAt: a.CmdAt, Where: a.Where, World: a.World, At: a.At,
+				Recent: slices.Clone(a.Recent), Kind: a.kind, Path: slices.Clone(a.path), Cut: a.cut}
+		}
+	}
+	return out
+}
+
+// actStrMax bounds each string an imported Activity keeps; the command keeps what note keeps.
+const actStrMax = 512
+
+// ImportActivity sets adversary id's Activity from r, as ExportActivity made it, with the caps of
+// note: actionsN actions, whatMax bytes each, pathMax places. Nothing is imported for a new
+// adversary past actMax of them.
+func (t *Telemetry) ImportActivity(id string, r *actRec) {
+	if t == nil || r == nil || id == "" {
+		return
+	}
+	for t.up != nil {
+		t = t.up
+	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if t.act == nil {
+		t.act = map[string]*Activity{}
+	}
+	if _, ok := t.act[id]; !ok && len(t.act) >= actMax {
+		return
+	}
+	cut := func(v string, n int) string { return strings.Clone(strings.ToValidUTF8(truncate(v, n), "")) }
+	s := func(v string) string { return cut(v, actStrMax) }
+	a := &Activity{Cmd: cut(r.Cmd, 1024), CmdVia: s(r.CmdVia), CmdOn: s(r.CmdOn), CmdAt: r.CmdAt, Where: s(r.Where), World: s(r.World), At: r.At,
+		kind: s(r.Kind), cut: max(r.Cut, 0)}
+	for _, x := range r.Recent[max(0, len(r.Recent)-actionsN):] {
+		a.Recent = append(a.Recent, Action{At: x.At, Event: s(x.Event), What: cut(x.What, whatMax), Where: s(x.Where), World: s(x.World)})
+	}
+	p := r.Path
+	if len(p) > pathMax { // keep the way in and the latest, as addHop does
+		a.cut += len(p) - pathMax
+		p = append(p[:1:1], p[len(p)-pathMax+1:]...)
+	}
+	for _, h := range p {
+		a.path = append(a.path, Hop{World: s(h.World), Node: s(h.Node), Kind: s(h.Kind), From: s(h.From), Via: s(h.Via), First: h.First, Last: h.Last, N: h.N})
+	}
+	t.act[id] = a
 }
 
 // Export sends every event to url as batched NDJSON (application/x-ndjson), with token as a Bearer

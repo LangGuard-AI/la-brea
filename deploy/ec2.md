@@ -149,6 +149,11 @@ curl -H "Authorization: Bearer <token>" http://127.0.0.1:9090/api/status
 If port 80 does not answer, read the boot log:
 `aws ec2 get-console-output --instance-id <id> --latest --output text`.
 
+Your own requests from outside are adversaries too. Add your address to `-operator-nets` in
+`LABREA_FLAGS` in `/etc/labrea/labrea.conf` (for example `-operator-nets=own,198.51.100.7`), then run
+`sudo systemctl restart labrea`, to log them as the operator's. Requests from the instance itself are
+tagged without a change.
+
 ## DNS
 
 To publish the company's domain and the AD zone delegation, follow aws.md, DNS. `up` prints the
