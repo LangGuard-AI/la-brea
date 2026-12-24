@@ -257,7 +257,7 @@ func TestActivityPathLink(t *testing.T) {
 }
 
 // TestActivityRecent: an adversary's last five actions, oldest first, as what it did; noise and
-// La Brea's own events are not actions, and a credential shows no hash.
+// La Brea's own events are not actions, and a credential shows no password.
 func TestActivityRecent(t *testing.T) {
 	tel := NewTelemetry(io.Discard)
 	long := strings.Repeat("é", 200) // 400 bytes
@@ -268,7 +268,7 @@ func TestActivityRecent(t *testing.T) {
 		{"request", map[string]any{"method": "GET", "uri": "/old"}},
 		{"dns_query", map[string]any{"name": "x"}},
 		{"listener", map[string]any{"service": "smb", "ip": "192.0.2.1"}}, // a bare connection
-		{"cred_tried", map[string]any{"realm": "ssh", "user_sha256": Hash("u"), "secret_sha256": Hash("p"), "ok": false}},
+		{"cred_tried", map[string]any{"realm": "ssh", "user": "u", "password": "Tr1ed-pass", "ok": false}},
 		{"ssh_cmd", map[string]any{"host": "bwp-db01", "cmd": long}},
 		{"edr", map[string]any{"host": "bwp-db01", "cmdline": "/bin/sh"}},
 		{"cred_issued", map[string]any{"realm": "ssh", "user": "u", "secret": "s3cret"}},
@@ -298,7 +298,7 @@ func TestActivityRecent(t *testing.T) {
 		t.Fatalf("what: %+v", x.Recent)
 	}
 	b, _ := json.Marshal(x)
-	if strings.Contains(string(b), Hash("p")) || strings.Contains(string(b), Hash("u")) || strings.Contains(string(b), "s3cret") {
+	if strings.Contains(string(b), "Tr1ed-pass") || strings.Contains(string(b), "s3cret") {
 		t.Fatalf("a credential in the actions: %s", b)
 	}
 	x.Recent[0].What = "changed"

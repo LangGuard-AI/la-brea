@@ -6,12 +6,14 @@ import (
 	"crypto/sha256"
 	"crypto/tls"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"io"
 	"labrea/internal/model"
 	"math/rand/v2"
 	"net"
 	"net/http"
+	"os"
 	"slices"
 	"strconv"
 	"strings"
@@ -33,6 +35,9 @@ type Server struct {
 	Pool    *sandbox.Pool // parsing engines; nil means plug-ins that need one fail their tests
 	Model   *model.Client // fallback for uncovered shell commands; nil means off
 	Push    *FeedPush     // the feed's push to a remote TAXII collection; nil means off
+	// SSHHost and SSHPort are the host the SSH listener poses as and its port (-ssh-listen), which
+	// the site's .env names; "" when this deployment serves no SSH.
+	SSHHost, SSHPort string
 
 	enabled  []*Plugin
 	inflight atomic.Int64
@@ -140,6 +145,9 @@ type Response struct {
 	own     bool                              // answered on an own-address listener: none of the web server's headers
 	chunked bool                              // no Content-Length: the body goes chunked, as a streamed PHP error does
 	stream  func(c net.Conn, r *bufio.Reader) // a 101's: serves the upgraded connection after the delay
+	// unmatched: no module handled the request (a 404, a POST to a page), so handle reads its body
+	// for telemetry and IOCs (unmatched.go)
+	unmatched bool
 }
 
 type listenerKey struct{}
@@ -200,7 +208,24 @@ func (s *Server) handle(w http.ResponseWriter, r *http.Request) *Adversary {
 		resp = s.route(a, r)
 	}
 	a = s.T.Root(a) // a responder may have merged this adversary into another
-	bodyDone(r)     // the responder is done with the body: the delay below holds only the response
+	var body []byte
+	var cut bool
+	done := r.Context().Done()
+	if resp.unmatched {
+		body, cut = readUnmatched(r) // no responder read it: at most 8 KiB, within the body's deadline
+		if r.Context().Err() != nil {
+			// The read's own error (the body's deadline, a closed half) cancelled the request's
+			// context. The reply still goes out, as it did when the body was not read; net/http's
+			// read of the rest then fails at once (deadlineBody) and the connection closes.
+			done = nil
+		}
+	}
+	if bodyFailed(r) {
+		// A responder's own read of the body (a login form) hit the deadline, a closed half or a
+		// reset: its reply goes out too, where a skipped one would leave net/http's bare 200.
+		done = nil
+	}
+	bodyDone(r) // the responder is done with the body: the delay below holds only the response
 	s.T.Reveal(a, resp.Body, []byte(fmt.Sprint(resp.Header)))
 
 	svc := lis
@@ -239,11 +264,14 @@ func (s *Server) handle(w http.ResponseWriter, r *http.Request) *Adversary {
 	if len(tech) > 0 {
 		ev["attack"] = tech
 	}
+	if resp.unmatched {
+		s.unmatched(a, svc, r.URL.RawQuery, body, r.ContentLength, cut, ev)
+	}
 	s.Tel.Log("request", ev)
 	s.T.See("ip", ip, svc, a.ID, ip, "", "")
 	s.T.See("ua", r.UserAgent(), svc, a.ID, ip, "", "")
 
-	h, release, ok := s.T.Admit(a, len(resp.Body), r.Context().Done())
+	h, release, ok := s.T.Admit(a, len(resp.Body), done)
 	if !ok {
 		select {
 		case <-h.kill:
@@ -258,14 +286,14 @@ func (s *Server) handle(w http.ResponseWriter, r *http.Request) *Adversary {
 	// a real server takes that too)
 	var waited time.Duration
 	defer func() { s.T.Slowed(a, min(waited, dd)) }()
-	s.write(w, r, h, resp, d, &waited)
+	s.write(w, done, h, resp, d, &waited)
 	return a
 }
 
 // write holds most of the delay before the first byte, then drip-feeds the body
 // over the rest so the connection stays open (design: Progressive slowdown). It adds the time it
-// actually waited to waited.
-func (s *Server) write(w http.ResponseWriter, r *http.Request, h *held, resp *Response, d time.Duration, waited *time.Duration) {
+// actually waited to waited. done ends the wait: the client went away.
+func (s *Server) write(w http.ResponseWriter, done <-chan struct{}, h *held, resp *Response, d time.Duration, waited *time.Duration) {
 	wait := func(d time.Duration) bool {
 		if d <= 0 {
 			return true
@@ -279,7 +307,7 @@ func (s *Server) write(w http.ResponseWriter, r *http.Request, h *held, resp *Re
 			return true
 		case <-h.kill:
 			panic(http.ErrAbortHandler)
-		case <-r.Context().Done():
+		case <-done:
 			return false
 		}
 	}
@@ -351,26 +379,29 @@ func (s *Server) route(a *Adversary, r *http.Request) *Response {
 		}
 	}
 	if sv := s.service(lis); sv != nil && sv.notFound != nil {
-		return &Response{Status: 404, Header: html(), Body: sv.notFound}
+		return &Response{Status: 404, Header: html(), Body: sv.notFound, unmatched: true}
 	}
 	if lis != "" {
-		return &Response{Status: 404, Header: http.Header{"Content-Type": {"text/plain; charset=utf-8"}}, Body: []byte("404 page not found\n")}
+		return &Response{Status: 404, Header: http.Header{"Content-Type": {"text/plain; charset=utf-8"}}, Body: []byte("404 page not found\n"), unmatched: true}
 	}
 	if b, ok := s.P.pages[path]; ok {
+		post := notGet(r) // a page answers any method: it handles no body
 		if static(path) {
-			h := s.iisNative(http.Header{"Content-Type": {"text/css"}, "Accept-Ranges": {"bytes"}})
-			if strings.HasSuffix(path, ".js") {
-				h["Content-Type"] = []string{"application/javascript"} // IIS 10's mapping
+			ctype := "text/css"
+			switch {
+			case strings.HasSuffix(path, ".js"):
+				ctype = "application/javascript" // IIS 10's mapping
+			case strings.HasSuffix(path, ".txt"):
+				ctype = "text/plain"
 			}
-			if t := s.P.static[strings.ToLower(path)]; !t.IsZero() {
-				h.Set("Last-Modified", t.UTC().Format(http.TimeFormat))
-				h["ETag"] = []string{fmt.Sprintf(`"%x:0"`, t.UnixNano()/100+116444736000000000)}
-			}
-			return &Response{Status: 200, Header: h, Body: b, own: true}
+			return &Response{Status: 200, Header: s.staticHeader(ctype, s.P.static[strings.ToLower(path)]), Body: b, own: true, unmatched: post}
 		}
-		return &Response{Status: 200, Header: http.Header{"Content-Type": {"text/html; charset=utf-8"}}, Body: b}
+		return &Response{Status: 200, Header: http.Header{"Content-Type": {"text/html; charset=utf-8"}}, Body: b, unmatched: post}
 	}
-	return &Response{Status: 404, Header: s.iisNative(html()), Body: s.P.notFound, own: true}
+	if resp := s.folder(a, r, path); resp != nil { // a folder the site has (iissite.go)
+		return resp
+	}
+	return &Response{Status: 404, Header: s.iisNative(html()), Body: s.P.notFound, own: true, unmatched: true}
 }
 
 func html() http.Header { return http.Header{"Content-Type": {"text/html"}} }
@@ -564,23 +595,42 @@ func BodyDeadline(h http.Handler) http.Handler {
 		}
 		rc := http.NewResponseController(w)
 		if rc.SetReadDeadline(time.Now().Add(HTTPBodyTimeout)) == nil {
-			r.Body = &deadlineBody{ReadCloser: r.Body, rc: rc}
+			b := &deadlineBody{ReadCloser: r.Body, rc: rc}
+			r = r.WithContext(context.WithValue(r.Context(), deadlineBodyKey{}, b)) // a responder may wrap r.Body
+			r.Body = b
 		}
 		h.ServeHTTP(w, r)
 	})
 }
 
+type deadlineBodyKey struct{}
+
 type deadlineBody struct {
 	io.ReadCloser
-	rc   *http.ResponseController
-	done bool
+	rc     *http.ResponseController
+	done   bool
+	failed bool // the read stopped short of the body's end (its deadline, a closed half, a reset): that cancelled the request's context
 }
 
 func (b *deadlineBody) Read(p []byte) (int, error) {
 	n, err := b.ReadCloser.Read(p)
 	if err != nil && !b.done { // EOF, or a limit hit: the body is over
 		b.done = true
-		b.rc.SetReadDeadline(time.Time{})
+		b.failed = !errors.Is(err, io.EOF)
+		// After a timeout the deadline stays past: net/http's read of the rest of the body, once
+		// the handler is done, then fails at once and the connection closes, where with no
+		// deadline it would wait for the client for ever.
+		if !errors.Is(err, os.ErrDeadlineExceeded) {
+			b.rc.SetReadDeadline(time.Time{})
+		}
 	}
 	return n, err
+}
+
+// bodyFailed says the request's body read stopped short of its end (BodyDeadline): its deadline,
+// a closed half or a reset. The request's context is then cancelled, but the client may still
+// wait for the reply.
+func bodyFailed(r *http.Request) bool {
+	b, ok := r.Context().Value(deadlineBodyKey{}).(*deadlineBody)
+	return ok && b.failed
 }

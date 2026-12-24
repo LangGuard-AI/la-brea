@@ -51,6 +51,7 @@ type Host struct {
 	SSHPeers []string          `yaml:"-" json:"ssh_peers"`                   // peers running sshd (the Linux hosts and nodes)
 	SSHHosts map[string]*Host  `yaml:"-" json:"ssh_hosts,omitempty"`         // hosts ssh logs on to here: lower-case name -> host
 	SSHLogin map[string]string `yaml:"ssh_login" json:"ssh_login,omitempty"` // this host's ssh accounts: user -> password, also in its private key
+	Pinned   map[string]string `yaml:"-" json:"pinned,omitempty"`            // per run: the passwords the session logged on to this host's accounts with
 	PG       *PGServer         `yaml:"-" json:"pg,omitempty"`                // the PostgreSQL server psql reaches here, if any
 	sshDepth int               // ssh hops this run is inside
 	Domains  []string          `yaml:"-" json:"domains"`         // internal DNS domains: every name in them is a world host

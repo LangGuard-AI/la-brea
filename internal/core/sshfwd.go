@@ -13,6 +13,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"golang.org/x/crypto/ssh"
@@ -38,14 +39,41 @@ type fwdConn struct {
 	remote net.Addr
 	host   string
 	depth  int
-	slots  *sshSlots // the outermost connection's channel slots, shared by every jump inside it
+	slots  *sshSlots    // the outermost connection's channel slots, shared by every jump inside it
+	wd     atomic.Int64 // the write deadline, in Unix nanoseconds; 0 is none
 }
 
-func (c *fwdConn) LocalAddr() net.Addr                { return &net.TCPAddr{} }
-func (c *fwdConn) RemoteAddr() net.Addr               { return c.remote }
-func (c *fwdConn) SetDeadline(t time.Time) error      { return nil } // the outer connection's idle timeout covers it
-func (c *fwdConn) SetReadDeadline(t time.Time) error  { return nil }
-func (c *fwdConn) SetWriteDeadline(t time.Time) error { return nil }
+func (c *fwdConn) LocalAddr() net.Addr               { return &net.TCPAddr{} }
+func (c *fwdConn) RemoteAddr() net.Addr              { return c.remote }
+func (c *fwdConn) SetDeadline(t time.Time) error     { return nil } // the outer connection's idle timeout covers it
+func (c *fwdConn) SetReadDeadline(t time.Time) error { return nil }
+
+// SetWriteDeadline bounds the writes that follow, as a socket's deadline does (Write).
+func (c *fwdConn) SetWriteDeadline(t time.Time) error {
+	if t.IsZero() {
+		c.wd.Store(0)
+	} else {
+		c.wd.Store(t.UnixNano())
+	}
+	return nil
+}
+
+// Write keeps the write deadline. A channel write that the client's window holds past it is freed
+// only when the outermost connection ends, so the connection is closed: a client that stops
+// reading a tunnelled reply loses its SSH connection, and the slots it held come back.
+func (c *fwdConn) Write(b []byte) (int, error) {
+	wd := c.wd.Load()
+	if wd == 0 || c.slots == nil || c.slots.conn == nil {
+		return c.Channel.Write(b)
+	}
+	d := time.Until(time.Unix(0, wd))
+	if d <= 0 {
+		return 0, os.ErrDeadlineExceeded
+	}
+	t := time.AfterFunc(d, func() { c.slots.conn.Close() })
+	defer t.Stop()
+	return c.Channel.Write(b)
+}
 
 // SSHKeyFile makes every host key come from the 32-byte seed in path, created on first use, so
 // known_hosts stays quiet across restarts. Without it the seed is new each start.

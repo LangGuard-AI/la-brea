@@ -124,7 +124,8 @@ func sshLogon(c *call, name, target, key string, r *Host) int {
 		fmt.Fprintf(&c.err, "Warning: Permanently added '%s' (ED25519) to the list of known hosts.\r\n", target)
 	}
 	secret, ok := r.SSHLogin[user]
-	auth := ok && secret != "" && c.s.sshpass == secret
+	// sshpass's password logs on when it is the account's, or the one the session logged on to it with
+	auth := ok && secret != "" && c.s.sshpass == secret || c.s.sshpass != "" && r.Pinned[user] == c.s.sshpass
 	if !auth && ok && secret != "" {
 		if len(keys) == 0 {
 			home := c.h.home(c.h.User)
@@ -137,7 +138,7 @@ func sshLogon(c *call, name, target, key string, r *Host) int {
 		}
 	}
 	if c.s.sshpass != "" {
-		c.cloud("ssh", "", user+"@"+key, c.s.sshpass, 1) // the core hashes it into cred_tried, as sudo -S
+		c.cloud("ssh", "", user+"@"+key, c.s.sshpass, 1) // the core logs it in cred_tried, as sudo -S
 	}
 	if !auth {
 		if c.s.sshpass != "" {

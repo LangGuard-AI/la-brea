@@ -32,6 +32,7 @@ type Adversary struct {
 	creds   map[string]bool   // realm\x00user\x00secret keys of t.cred owned here, for IssuedIn
 	pending map[string]string // secrets placed in a snapshot but not yet seen by the attacker (Peek)
 	lures   map[string]string // realm\x00user\x00secret -> lure name, for lure credentials used here (never in t.cred)
+	pins    map[string]string // realm\x00user -> the first password a cleartext logon accepted (Guess); never in t.cred
 	keys    []string
 	held    []*held
 	heldB   int
@@ -456,13 +457,13 @@ func (t *Tracker) Adopt(a *Adversary, realm, user, secret string) {
 }
 
 // Plant records a password a set on an account it took over (an account it added, a reset), so its
-// later logons link back here. The password is the adversary's own: telemetry has its hash only.
+// later logons link back here. The password is the adversary's own, logged in clear as tried ones are.
 func (t *Tracker) Plant(a *Adversary, realm, user, secret string) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	a = root(a)
 	t.setCred(realm+t.suffix+"\x00"+user, secret, a)
-	t.tel.Log("cred_planted", map[string]any{"adversary": a.ID, "realm": realm, "user": user, "secret_sha256": Hash(secret)})
+	t.tel.Log("cred_planted", map[string]any{"adversary": a.ID, "realm": realm, "user": user, "password": clean(secret, credMax)})
 }
 
 // IssuedIn lists the secrets issued to a in realm: secret -> user.
@@ -520,7 +521,7 @@ func (t *Tracker) CheckIssued(a *Adversary, realm, user, secret string) bool {
 	}
 	owner = root(owner)
 	if k := realm + "\x00" + user; t.held[k+"\x00"+secret] && owner.pending[k] == secret {
-		return false // a weak secret no one has cracked or been shown: a guess, which never works
+		return false // a weak secret no one has cracked or been shown: it opens once cracked (Guess refuses it too)
 	}
 	if k := realm + "\x00" + user; owner.pending[k] == secret {
 		t.issue(owner, k, map[string]any{"via": "use"})
@@ -535,13 +536,7 @@ func (t *Tracker) CheckIssued(a *Adversary, realm, user, secret string) bool {
 // never recorded in t.cred: every scanner that finds the same leak stays its own adversary.
 // Caller holds t.mu.
 func (t *Tracker) lure(a *Adversary, realm, user, secret string) bool {
-	if len(t.LureKey) == 0 {
-		return false
-	}
-	for _, name := range t.Lures {
-		if subtle.ConstantTimeCompare([]byte(secret), []byte(LurePassword(t.LureKey, name, realm, user))) != 1 {
-			continue
-		}
+	if name := t.lureName(realm, user, secret); name != "" {
 		k := realm + "\x00" + user
 		// An account has one password: once a was shown another, the leak reads as an old config.
 		s, had := a.issued[k]
@@ -554,7 +549,7 @@ func (t *Tracker) lure(a *Adversary, realm, user, secret string) bool {
 		}
 		if _, seen := a.lures[k+"\x00"+secret]; !seen { // once per adversary, so a webhook alerts once
 			a.lures[k+"\x00"+secret] = name
-			ev := map[string]any{"adversary": a.ID, "lure": name, "realm": realm, "user": user, "secret_sha256": Hash(secret)}
+			ev := map[string]any{"adversary": a.ID, "lure": name, "realm": realm, "user": user, "secret": secret}
 			if stale {
 				ev["stale"] = true
 			}
@@ -564,6 +559,27 @@ func (t *Tracker) lure(a *Adversary, realm, user, secret string) bool {
 		return !stale
 	}
 	return false
+}
+
+// lureName is the listed lure whose kit leaked secret for realm/user, "" if none. Caller holds t.mu.
+func (t *Tracker) lureName(realm, user, secret string) string {
+	if len(t.LureKey) == 0 || secret == "" {
+		return ""
+	}
+	for _, name := range t.Lures {
+		if subtle.ConstantTimeCompare([]byte(secret), []byte(LurePassword(t.LureKey, name, realm, user))) == 1 {
+			return name
+		}
+	}
+	return ""
+}
+
+// IsLure reports whether secret is a listed lure kit's password for realm/user, as CheckIssued
+// names the account.
+func (t *Tracker) IsLure(realm, user, secret string) bool {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return t.lureName(realm+t.suffix, user, secret) != ""
 }
 
 // SecretsFor lists every secret issued for realm and user, in any session: an own-address
@@ -607,6 +623,14 @@ func (t *Tracker) merge(a, b *Adversary) {
 			a.lures = map[string]string{}
 		}
 		a.lures[k] = n
+	}
+	for k, p := range b.pins { // an account keeps the password a logged on with first; pinMax at most
+		if _, ok := a.pins[k]; !ok && len(a.pins) < pinMax {
+			if a.pins == nil {
+				a.pins = map[string]string{}
+			}
+			a.pins[k] = p
+		}
 	}
 	for id := range b.worlds { // a world either entered is entered: world_enter fires once
 		if a.worlds == nil {

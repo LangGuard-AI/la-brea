@@ -112,22 +112,11 @@ func (p *Persona) Lure(key []byte, name, host, sshHost, sshPort string, services
 	}
 	k.Pass = LurePassword(key, name, k.Realm, k.User)
 	if sshHost != "" {
-		h := p.world.MazeLinux(sshHost)
-		if b := p.world.Host(sshHost); b != nil {
-			h = b
+		u, err := p.sshLogin(sshHost)
+		if err != nil {
+			return nil, err
 		}
-		if h == nil {
-			return nil, fmt.Errorf("no Linux host %q in the world", sshHost)
-		}
-		for _, u := range h.Users { // the first person's account, as a settlement drop is usually set up
-			if u.UID >= 1000 && strings.HasSuffix(u.Shell, "sh") {
-				k.SSHUser = u.Name
-				break
-			}
-		}
-		if k.SSHUser == "" {
-			return nil, fmt.Errorf("%s has no login account to leak", sshHost)
-		}
+		k.SSHUser = u
 		// the SSH listener's realm and user (sshConn)
 		k.SSHPass = LurePassword(key, name, "ssh", k.SSHUser+"@"+strings.ToLower(sshHost))
 	}
@@ -141,6 +130,24 @@ func (p *Persona) Lure(key []byte, name, host, sshHost, sshPort string, services
 	}
 	k.Env = p.lureEnv(key, k)
 	return k, nil
+}
+
+// sshLogin is the account a leak gives for SSH to host, the host the SSH listener poses as: its
+// first person's account, as a settlement drop is usually set up.
+func (p *Persona) sshLogin(host string) (string, error) {
+	h := p.world.MazeLinux(host)
+	if b := p.world.Host(host); b != nil {
+		h = b
+	}
+	if h == nil {
+		return "", fmt.Errorf("no Linux host %q in the world", host)
+	}
+	for _, u := range h.Users {
+		if u.UID >= 1000 && strings.HasSuffix(u.Shell, "sh") {
+			return u.Name, nil
+		}
+	}
+	return "", fmt.Errorf("%s has no login account to leak", host)
 }
 
 // lureEnv is the leaked file: an ordinary application's settings, all useless (localhost services,
@@ -168,11 +175,7 @@ func (p *Persona) lureEnv(key []byte, k *LureKit) string {
 	dbPass := from(alnum, 16+4*r.IntN(3)) // pwgen -s: nothing to escape in a URL
 	pg := r.IntN(3) > 0
 	var b strings.Builder
-	line := func(kv ...string) {
-		for i := 0; i < len(kv); i += 2 {
-			fmt.Fprintf(&b, "%s=%s\n", kv[i], envQuote(kv[i+1]))
-		}
-	}
+	line := func(kv ...string) { envLines(&b, kv...) }
 	dbURL := "mysql://" + dbUser + ":" + dbPass + "@localhost:3306/" + app
 	if pg {
 		dbURL = "postgres://" + dbUser + ":" + dbPass + "@localhost:5432/" + app
@@ -209,6 +212,15 @@ func (p *Persona) lureEnv(key []byte, k *LureKit) string {
 		b.WriteString("\n")
 		line("EMAIL_HOST", "localhost", "EMAIL_PORT", "25", "DEFAULT_FROM_EMAIL", "webmaster@localhost")
 	}
+	p.envLeak(&b, r, k)
+	return b.String()
+}
+
+// envLeak writes what a leaked file gives away: the back-office login, the SSH login when k has
+// one, and a node service's API key. r goes on from the file's own settings.
+func (p *Persona) envLeak(b *strings.Builder, r *rand.Rand, k *LureKit) {
+	pick := func(opts ...string) string { return opts[r.IntN(len(opts))] }
+	line := func(kv ...string) { envLines(b, kv...) }
 	// The integration's settings are named after the provider, as its docs suggest.
 	pfx, _, _ := strings.Cut(p.world.Domain, ".")
 	pfx = strings.ToUpper(strings.NewReplacer("-", "_").Replace(pfx))
@@ -224,7 +236,13 @@ func (p *Persona) lureEnv(key []byte, k *LureKit) string {
 		b.WriteString("\n" + pick("# "+k.APIName+" API (internal)", "# "+k.APIName+" service - node, VPN only", "# "+k.APIName+" API key for the nightly jobs") + "\n")
 		line(svc+"_API_URL", k.APIURL, svc+"_API_KEY", k.APIKey)
 	}
-	return b.String()
+}
+
+// envLines writes dotenv settings: names and values in turn.
+func envLines(b *strings.Builder, kv ...string) {
+	for i := 0; i < len(kv); i += 2 {
+		fmt.Fprintf(b, "%s=%s\n", kv[i], envQuote(kv[i+1]))
+	}
 }
 
 // lureClient is a node service's browser client for the operator's site: it names the endpoints,

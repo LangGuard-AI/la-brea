@@ -16,7 +16,11 @@ type InjectRequest struct {
 	Host    *Host             `json:"host"`
 	Path    string            `json:"path"`              // decoded request path
 	Headers map[string]string `json:"headers,omitempty"` // lower-case name -> first value, for Request.Headers(...)
+	Query   map[string]string `json:"query,omitempty"`   // lower-case name -> first value, for Request.QueryString(...)
+	Form    map[string]string `json:"form,omitempty"`    // the urlencoded body, likewise, for Request.Form(...)
+	Cookies map[string]string `json:"cookies,omitempty"` // likewise, for Request.Cookies(...)
 	Root    string            `json:"root,omitempty"`    // the site's folder, for HttpRuntime.AppDomainAppPath
+	Vars    map[string]string `json:"vars,omitempty"`    // upper-case name -> the server variables IIS sets (REMOTE_ADDR, URL...)
 	Tools   []Tool            `json:"tools"`
 }
 
@@ -318,18 +322,19 @@ type vbEval struct {
 }
 
 // vbObj is an object injected code holds: the response or request ("response", "request"), a
-// ProcessStartInfo ("psi") or a process that has run ("proc"). The flags are ProcessStartInfo's
+// ProcessStartInfo ("psi"), a process that has run ("proc"), or a Process object ("process"),
+// whose StartInfo the fields hold until its Start runs it (ran). The flags are ProcessStartInfo's
 // UseShellExecute (True unless set, as in .NET Framework) and Redirect*; on a process, whether its
-// output can be read.
+// output can be read. dir is the WorkingDirectory.
 type vbObj struct {
-	kind, file, args, out, errOut      string
-	shell, redirIn, redirOut, redirErr bool
+	kind, file, args, dir, out, errOut      string
+	shell, redirIn, redirOut, redirErr, ran bool
 }
 
 // vbExcBase maps each exception class the emulation raises to its base class.
 var vbExcBase = map[string]string{"FileNotFoundException": "IOException", "DirectoryNotFoundException": "IOException",
 	"IOException": "SystemException", "UnauthorizedAccessException": "SystemException", "InvalidOperationException": "SystemException",
-	"SystemException": "Exception"}
+	"Win32Exception": "ExternalException", "ExternalException": "SystemException", "SystemException": "Exception"}
 
 // caught reports whether a Catch naming class typ (any class if empty) takes the pending exception.
 func (e *vbEval) caught(typ string) bool {
@@ -351,6 +356,8 @@ var (
 	reDim     = regexp.MustCompile(`(?is)^Dim\s+(.+)$`)
 	reDecl    = regexp.MustCompile(`(?is)^([A-Za-z_]\w*)(?:\s+As\s+(New\s+.+|[\w.]+))?(?:\s*=\s*(.+))?$`)
 	reNewPSI  = regexp.MustCompile(`(?is)^New\s+(?:System\s*\.\s*)?(?:Diagnostics\s*\.\s*)?ProcessStartInfo\s*(?:\((.*?)\))?\s*(?:With\s*\{(.*)\})?$`)
+	reNewProc = regexp.MustCompile(`(?is)^New\s+(?:System\s*\.\s*)?(?:Diagnostics\s*\.\s*)?Process\s*(?:\(\s*\))?\s*(?:With\s*\{(.*)\})?$`)
+	reProcRun = regexp.MustCompile(`(?i)^([A-Za-z_]\w*)\s*\.\s*(Start|Close|Dispose)\s*(?:\(\s*\))?$`)
 	reStream  = regexp.MustCompile(`(?is)^(.*)\.\s*(StdOut|StdErr|StandardOutput|StandardError)\s*\.\s*(?:ReadAll|ReadToEnd)\s*(?:\(\s*\))?$`)
 	reWait    = regexp.MustCompile(`(?is)^(.*)\.\s*WaitForExit\s*(?:\(\s*\d*\s*\))?$`)
 	headerTok = regexp.MustCompile(`^[A-Za-z0-9-]{1,64}$`)
@@ -430,8 +437,17 @@ func (e *vbEval) statement(st string) bool {
 		return e.assign(lhs, rhs)
 	}
 	if m := reWait.FindStringSubmatch(st); m != nil { // the emulated process has already ended
-		_, ok := e.object(m[1])
+		o, ok := e.object(m[1])
+		if ok && o.kind == "process" && !o.ran {
+			e.raise("InvalidOperationException", "No process is associated with this object.")
+			return false
+		}
 		return ok
+	}
+	if m := reProcRun.FindStringSubmatch(st); m != nil { // a Process object's Start, Close or Dispose
+		if o, ok := e.objs[strings.ToLower(m[1])]; ok && o.kind == "process" {
+			return !strings.EqualFold(m[2], "start") || e.startProc(strings.ToLower(m[1]), o)
+		}
 	}
 	if m := parseCall(st); m != nil {
 		args := splitArgs(m[2])
@@ -532,12 +548,33 @@ func (e *vbEval) assign(lhs, rhs string) bool {
 	k := strings.ToLower(strings.Join(strings.Fields(lhs), ""))
 	obj, prop, _ := strings.Cut(k, ".")
 	o, ok := e.objs[obj]
-	if !ok || o.kind != "psi" {
+	switch {
+	case ok && o.kind == "psi":
+		ok = e.set(&o, prop, rhs)
+	case ok && o.kind == "process":
+		ok = e.setProc(&o, prop, rhs)
+	default:
 		return false
 	}
-	ok = e.set(&o, prop, rhs)
 	e.objs[obj] = o
 	return ok
+}
+
+// setProc gives a Process object's StartInfo, or one of its properties, a value.
+func (e *vbEval) setProc(o *vbObj, prop, v string) bool {
+	prop = strings.ToLower(strings.Join(strings.Fields(prop), ""))
+	if p, ok := strings.CutPrefix(prop, "startinfo."); ok {
+		return e.set(o, p, v)
+	}
+	if prop != "startinfo" {
+		return false
+	}
+	psi, ok := e.object(v)
+	if !ok || psi.kind != "psi" {
+		return false
+	}
+	o.file, o.args, o.dir, o.shell, o.redirIn, o.redirOut, o.redirErr = psi.file, psi.args, psi.dir, psi.shell, psi.redirIn, psi.redirOut, psi.redirErr
+	return true
 }
 
 func (e *vbEval) header(name, value string) bool {
@@ -639,8 +676,9 @@ func splitConcat(s string) []string {
 
 var vbConsts = map[string]string{"vbcrlf": "\r\n", "vbnewline": "\r\n", "vblf": "\n", "vbcr": "\r", "vbtab": "\t", "string.empty": "", "nothing": ""}
 
-// expr evaluates string expressions: literals, concatenation, Chr, a few properties, request
-// headers, Base64, and the output of processes the code starts. ok is false for anything else.
+// expr evaluates string expressions: literals, concatenation, Chr, a few properties, the
+// request's headers, query string, form and cookies, Base64, and the output of processes the code
+// starts. ok is false for anything else.
 func (e *vbEval) expr(s string) (string, bool) {
 	v, ok := e.eval(s)
 	return v, ok && len(v) <= vbMax
@@ -675,8 +713,11 @@ func (e *vbEval) eval(s string) (string, bool) {
 	}
 	if m := reStream.FindStringSubmatch(s); m != nil {
 		o, ok := e.object(m[1])
-		if !ok || o.kind != "proc" {
+		if !ok || o.kind != "proc" && o.kind != "process" {
 			return "", false
+		}
+		if o.kind == "process" && !o.ran { // a Process object has no streams before its Start
+			o.redirOut, o.redirErr = false, false
 		}
 		switch l := strings.ToLower(m[2]); {
 		case l == "stderr" || l == "standarderror":
@@ -753,6 +794,28 @@ func (e *vbEval) eval(s string) (string, bool) {
 		if len(vals) == 1 {
 			return e.req.Headers[strings.ToLower(vals[0])], true
 		}
+	case "request.querystring", "request.querystring.get", "request.querystring.item":
+		if len(vals) == 1 {
+			return e.req.Query[strings.ToLower(vals[0])], true
+		}
+	case "request.form", "request.form.get", "request.form.item":
+		if len(vals) == 1 {
+			return e.req.Form[strings.ToLower(vals[0])], true
+		}
+	case "request.cookies", "request.cookies.get", "request.cookies.item": // the cookie, or its .Value
+		if len(vals) == 1 {
+			return e.req.Cookies[strings.ToLower(vals[0])], true
+		}
+	case "request.servervariables", "request.servervariables.get", "request.servervariables.item":
+		if len(vals) == 1 {
+			if v, ok := e.serverVar(vals[0]); ok {
+				return v, true
+			}
+		}
+	case "request", "request.item", "request.params", "request.params.get", "request.params.item":
+		if len(vals) == 1 {
+			return e.param(vals[0]), true
+		}
 	case "shell":
 		if len(vals) == 1 || len(vals) == 2 {
 			e.exec(vals[0])
@@ -762,9 +825,33 @@ func (e *vbEval) eval(s string) (string, bool) {
 	return "", false
 }
 
+// param reads Request("x") as ASP.NET does: the query string first, then the form, the cookies
+// and the server variables. A name in none of them is Nothing.
+func (e *vbEval) param(name string) string {
+	k := strings.ToLower(name)
+	for _, c := range []map[string]string{e.req.Query, e.req.Form, e.req.Cookies} {
+		if v, ok := c[k]; ok {
+			return v
+		}
+	}
+	v, _ := e.serverVar(name)
+	return v
+}
+
+// serverVar reads a server variable: HTTP_X_CMD is header X-Cmd, and the others come from the
+// request's table (Vars). ok is false for a name the table lacks, so the read is logged as unparsed.
+func (e *vbEval) serverVar(name string) (string, bool) {
+	if h, ok := strings.CutPrefix(strings.ToLower(name), "http_"); ok {
+		return e.req.Headers[strings.ReplaceAll(h, "_", "-")], true
+	}
+	v, ok := e.req.Vars[strings.ToUpper(name)]
+	return v, ok
+}
+
 // object evaluates the objects injected code works with: the response and request, a
-// ProcessStartInfo, and a process started by Process.Start or WScript.Shell's Exec or Run, whose
-// command line runs through the cmd emulator here, once.
+// ProcessStartInfo, a Process object (New Process, run later by its Start), and a process started
+// by Process.Start or WScript.Shell's Exec or Run, whose command line runs through the cmd emulator
+// here, once.
 func (e *vbEval) object(s string) (vbObj, bool) {
 	s = strings.TrimSpace(s)
 	if o, ok := e.objs[strings.ToLower(s)]; ok {
@@ -787,6 +874,15 @@ func (e *vbEval) object(s string) (vbObj, bool) {
 			k, v, _ := strings.Cut(it, "=")
 			k = strings.TrimSpace(k)
 			ok = ok && strings.HasPrefix(k, ".") && e.set(&o, k[1:], v)
+		}
+		return o, ok
+	}
+	if m := reNewProc.FindStringSubmatch(s); m != nil {
+		o, ok := vbObj{kind: "process", shell: true}, true
+		for _, it := range splitArgs(m[1]) {
+			k, v, _ := strings.Cut(it, "=")
+			k = strings.TrimSpace(k)
+			ok = ok && strings.HasPrefix(k, ".") && e.setProc(&o, k[1:], v)
 		}
 		return o, ok
 	}
@@ -840,8 +936,31 @@ func (e *vbEval) start(line string, p vbObj) (vbObj, bool) {
 		e.raise("InvalidOperationException", "The Process object must have the UseShellExecute property set to false in order to redirect IO streams.")
 		return vbObj{}, false
 	}
+	if p.dir != "" { // the command runs there; a folder that is not there starts nothing
+		d, dir, ok := e.h.Stat(p.dir)
+		if !ok || !dir {
+			e.raise("Win32Exception", "The directory name is invalid")
+			return vbObj{}, false
+		}
+		defer func(cwd string) { e.h.Cwd = cwd }(e.h.Cwd)
+		e.h.Cwd = d
+	}
 	out, errOut := e.exec(strings.TrimSpace(line))
 	return vbObj{kind: "proc", out: out, errOut: errOut, redirOut: p.redirOut, redirErr: p.redirErr}, true
+}
+
+// startProc runs what a Process object's StartInfo describes, as its Start does, and keeps the result.
+func (e *vbEval) startProc(name string, o vbObj) bool {
+	if o.file == "" {
+		e.raise("InvalidOperationException", "Cannot start process because a file name has not been provided.")
+		return false
+	}
+	p, ok := e.start(o.file+" "+o.args, o)
+	if ok {
+		o.ran, o.out, o.errOut = true, p.out, p.errOut
+		e.objs[name] = o
+	}
+	return ok
 }
 
 // set gives a ProcessStartInfo property its value.
@@ -853,6 +972,8 @@ func (e *vbEval) set(o *vbObj, prop, v string) (ok bool) {
 		o.file, ok = e.expr(v)
 	case p == "arguments":
 		o.args, ok = e.expr(v)
+	case p == "workingdirectory":
+		o.dir, ok = e.expr(v)
 	case flags[p] != nil:
 		b := strings.ToLower(strings.TrimSpace(v))
 		*flags[p], ok = b == "true", b == "true" || b == "false"

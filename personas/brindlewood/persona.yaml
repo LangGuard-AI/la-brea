@@ -34,6 +34,11 @@ server:
   max_url: 16384
   not_found: pages/404.html
   url_too_long: pages/414.html
+  # A folder without a default document: browsing is on for the backups only (an admin's quick
+  # fix for the nightly copy job), so the rest answer IIS's 403. aspnet_client is from the install.
+  forbidden: pages/403.html
+  folders: [/aspnet_client/system_web/4_0_30319/]
+  browse: [/backups/]
   # IIS's and ASP.NET's own, less what this deployment's web.config turns off, plus the
   # customHeaders it adds (choices hdr_*; world.yaml web.config says the same)
   headers:
@@ -64,6 +69,7 @@ server:
     '/{%c "path_cookies"%}.aspx': pages/cookies.html
     '/{%c "path_complaints"%}.aspx': pages/complaints.html
     # static files, also in the site's folder on disk
+    /robots.txt: pages/robots.txt
     '/Content/{%c "css_file"%}': pages/site.css
     '/Content/{%c "admin_css_file"%}': pages/admin.css
     '{%c "script_path"%}': pages/site.js

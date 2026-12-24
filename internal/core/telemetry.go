@@ -169,7 +169,7 @@ var notActions = map[string]bool{"dns_query": true, "edr": true, "engine_error":
 	"world_load": true, "world_evict": true, "world_error": true, "whitelist": true, "ioc": true, "attack": true}
 
 // actionWhat is what an action shows: its command, request or target. A credential shows only its
-// realm and whether it worked, never its hashes.
+// realm and whether it worked, never its password (the event log has it).
 func actionWhat(event string, f map[string]any, str func(...string) string) string {
 	var s string
 	switch event {
@@ -768,7 +768,8 @@ func (s *sink) flush(d time.Duration) {
 	}
 }
 
-// Hash is used for credentials attackers bring, which may be real third-party credentials.
+// Hash is the hex SHA-256 of s. Telemetry logs credentials in clear; Hash is for other data, such
+// as a logged body (body_sha256).
 func Hash(s string) string {
 	h := sha256.Sum256([]byte(s))
 	return hex.EncodeToString(h[:])

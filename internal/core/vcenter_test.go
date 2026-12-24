@@ -306,8 +306,16 @@ func TestVCenterChain(t *testing.T) {
 		t.Fatalf("the planted password at the MOB: %d %q", res.StatusCode, b.String())
 	}
 
-	// telemetry: the planted password as a hash only
-	if !strings.Contains(log.String(), `"cred_planted"`) || !strings.Contains(log.String(), Hash(pw)) || strings.Contains(log.String(), pw) {
+	// telemetry: the planted password in clear, as the adversary set it
+	planted := false
+	for _, l := range strings.Split(log.String(), "\n") {
+		var e map[string]any
+		if json.Unmarshal([]byte(l), &e) == nil && e["event"] == "cred_planted" {
+			_, hashed := e["secret_sha256"]
+			planted = planted || e["password"] == pw && !hashed
+		}
+	}
+	if !planted {
 		t.Fatal("cred_planted telemetry wrong")
 	}
 
@@ -388,6 +396,42 @@ func TestVCenterPluginListenOneSession(t *testing.T) {
 	}
 }
 
+// An LDAPS simple bind is a vSphere logon: a refused password fires vcenter.fail (T1110.001) and
+// an uncommon guess vcenter.guessed, never vmdir.discover (a password taken elsewhere).
+func TestVMDirBindTriggers(t *testing.T) {
+	p, err := LoadPersona(personaWith(t, "vcenter-vmdir"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var log intelLog
+	s := NewServer(p, NewTelemetry(&log))
+	s.Pool, s.NoDelay = pool, true
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	go s.ServePlugin("vmdir-ldaps", ln)
+	c, err := net.Dial("tcp", ln.Addr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	admin := "cn=Administrator,cn=Users,dc=vsphere,dc=local"
+	ldapRoundTrip(t, c, proto.LDAPBindSimple(1, admin, "123456"), 0x61)
+	ldapRoundTrip(t, c, proto.LDAPBindSimple(2, admin, "Kestrel-Lantern-58"), 0x61)
+	var trig []string
+	for _, l := range strings.Split(log.String(), "\n") {
+		var ev map[string]any
+		if json.Unmarshal([]byte(l), &ev) == nil && ev["event"] == "vmdir" {
+			trig = append(trig, fmt.Sprint(ev["trigger"]))
+		}
+	}
+	if !slices.Equal(trig, []string{"vcenter.fail", "vcenter.guessed"}) {
+		t.Fatalf("bind triggers %q, want a refused one and a guess", trig)
+	}
+}
+
 // The client's redirect to SSO carries a deflated AuthnRequest, as the HTTP-Redirect binding does,
 // and both name the host the browser came by when it is an IP address or the appliance's own name.
 // Any other Host gets the FQDN, as a real appliance's PNID: it echoes no name it does not know.
@@ -458,8 +502,8 @@ func TestVCenterSAMLRequest(t *testing.T) {
 }
 
 // Every path on the client's and VAMI's addresses is the appliance's: the reverse proxy's empty 404,
-// never Go's page, and the MOB and the datastore browser ask for vpxd's Basic logon, which a guess
-// does not pass. A path that is none of vCenter's fires no trigger, nor does a logon with no name.
+// never Go's page, and the MOB and the datastore browser ask for vpxd's Basic logon, which a common
+// guess does not pass. A path that is none of vCenter's fires no trigger, nor does a logon with no name.
 func TestVCenterNotFound(t *testing.T) {
 	p, err := LoadPersona(personaWith(t, "vcenter-vmdir"))
 	if err != nil {
@@ -501,8 +545,8 @@ func TestVCenterNotFound(t *testing.T) {
 			t.Fatalf("%s: %d %q", path, rec.Code, realm(rec))
 		}
 	}
-	// a guessed password: refused like no password, logged as a refused logon, hashed; no name: not a logon
-	const guess = "VMware1!-guess"
+	// a common guess: refused like no password, logged in clear as a refused logon; no name: not a logon
+	const guess = "VMware1!"
 	for _, path := range []string{"/mob", "/folder"} {
 		if rec := do("vcenter", "GET", path, "administrator@vsphere.local", guess); rec.Code != 401 || realm(rec) != `Basic realm="VMware HTTP server"` {
 			t.Fatalf("%s with a guess: %d %q", path, rec.Code, realm(rec))
@@ -511,7 +555,16 @@ func TestVCenterNotFound(t *testing.T) {
 	if rec := do("vcenter", "GET", "/folder/x", "", ""); rec.Code != 401 {
 		t.Fatalf("/folder/x with an empty logon: %d", rec.Code)
 	}
-	trig, via, empty := map[string]string{}, map[string]bool{}, false
+	// an uncommon guess passes vpxd's logon and meets the backend that is down; it is then the
+	// account's password, and another uncommon guess fails
+	const odd = "Kestrel-Lantern-58"
+	if rec := do("vcenter", "GET", "/mob", "administrator@vsphere.local", odd); rec.Code != 503 {
+		t.Fatalf("/mob with an uncommon guess: %d", rec.Code)
+	}
+	if rec := do("vcenter", "GET", "/folder", "administrator@vsphere.local", "Orchid-Basalt-31"); rec.Code != 401 {
+		t.Fatalf("/folder with a second uncommon guess: %d", rec.Code)
+	}
+	trig, via, empty, guessed, hashed := map[string]string{}, map[string]bool{}, false, false, false
 	for _, l := range strings.Split(log.String(), "\n") {
 		var e map[string]any
 		if json.Unmarshal([]byte(l), &e) != nil {
@@ -524,14 +577,17 @@ func TestVCenterNotFound(t *testing.T) {
 				trig[k], _ = e["trigger"].(string)
 			}
 		case "vcenter_logon":
-			if e["ok"] == false && e["password_sha256"] == Hash(guess) {
+			if e["ok"] == false && e["password"] == guess {
 				via[fmt.Sprint(e["via"])] = true
 			}
+			guessed = guessed || e["ok"] == true && e["password"] == odd && e["guessed"] == true
+			_, h := e["password_sha256"]
+			hashed = hashed || h
 			empty = empty || e["user"] == ""
 		}
 	}
-	if !via["mob"] || !via["folder"] || empty || strings.Contains(log.String(), guess) {
-		t.Fatalf("vcenter_logon for the MOB's guesses: %v, empty name logged %v", via, empty)
+	if !via["mob"] || !via["folder"] || empty || !guessed || hashed {
+		t.Fatalf("vcenter_logon for the MOB's guesses: %v, empty name logged %v, guessed %v, hashed %v", via, empty, guessed, hashed)
 	}
 	for k, want := range map[string]string{
 		"vcenter GET /favicon.ico": "", "vcenter GET /no-such-page": "", "vcenter-vami GET /no-such-page": "",
