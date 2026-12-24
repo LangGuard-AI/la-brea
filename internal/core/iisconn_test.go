@@ -27,7 +27,7 @@ func TestServeIISDecodesPercentU(t *testing.T) {
 			t.Fatal(err)
 		}
 		t.Cleanup(func() { ln.Close() })
-		go ServeIIS(ln, &http.Server{Handler: echo}, cfg)
+		go new(Server).ServeIIS(ln, &http.Server{Handler: echo}, cfg)
 		return ln.Addr().String()
 	}
 	exchange := func(c net.Conn, reqs ...string) []string {
@@ -107,7 +107,7 @@ func TestServeIISHeaderOrder(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer ln.Close()
-	go ServeIIS(ln, &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	go new(Server).ServeIIS(ln, &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		h := w.Header()
 		h["X-AspNet-Version"] = []string{"4.0.30319"}
 		h.Set("X-Powered-By", "ASP.NET")
