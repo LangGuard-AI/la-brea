@@ -154,6 +154,10 @@ If port 80 does not answer, read the boot log:
 To publish the company's domain and the AD zone delegation, follow aws.md, DNS. `up` prints the
 command that writes the records for the Elastic IP.
 
+UDP 53 has a global reply limit (README, DNS for a real domain). During a flood, the `dns_query`
+count on the status page covers only the replies sent in full; `dns_limit` sums the rest once a
+minute. No flag or conf change is needed.
+
 ## Delete
 
 ```

@@ -54,6 +54,9 @@ type Server struct {
 	tgtK     []byte   // this process's krbtgt key: TGTs from before a restart fail, as after a key roll
 	sshTries sync.Map // host -> *authTries: the failed ssh logins its listener really received
 
+	// dns lane
+	dnsLim *dnsLimit // tests: the UDP DNS limit; nil is newDNSLimit()
+
 	// A world inside the maze is served by a server of its own (worlds.go): top is the root
 	// company's, which keeps the state that outlives the world's eviction; nil at the root.
 	top    *Server
