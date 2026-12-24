@@ -86,6 +86,7 @@ func (t *Tracker) Canary(realm, user, name string, key []byte) {
 		t.canaries = map[string]canary{}
 	}
 	t.canaries[realm+"\x00"+user] = canary{name, key}
+	t.gen++ // the store keeps the names of the canaries a saved session holds
 }
 
 // IsCanary reports whether realm/user is a canary in this view's world.
@@ -106,19 +107,22 @@ func (t *Tracker) sealedMint(k string) string {
 }
 
 // canaryUsed logs lure_used when a, with secret, used the canary k that owner was issued: once per
-// owner and secret. used_by names a when it is another adversary (the merge follows). Caller holds t.mu.
+// owner and secret, so a later use by another session logs only the link. used_by names a when it
+// is another adversary (the merge follows). The operator's use is logged with operator: true and
+// flags nothing in the feed (CheckIssued never brings the operator and an attacker here together).
+// Caller holds t.mu.
 func (t *Tracker) canaryUsed(owner, a *Adversary, k, secret string) {
 	c, ok := t.canaries[k]
 	if !ok || !owner.useCanary(k+"\x00"+secret) {
 		return
 	}
+	t.gen++
 	realm, user, _ := strings.Cut(k, "\x00")
 	ev := map[string]any{"adversary": owner.ID, "lure": c.name, "realm": realm, "user": user, "secret": secret, "canary": true}
 	if a != owner {
 		ev["used_by"] = a.ID
 	}
-	t.tel.Log("lure_used", ev)
-	t.IOC.flag(owner.ID, "lure")
+	t.canaryLog(owner, ev)
 }
 
 // canaryOrphan accepts a sealed canary's secret that no live session holds: the session that read
@@ -134,11 +138,23 @@ func (t *Tracker) canaryOrphan(a *Adversary, k, secret string) bool {
 	}
 	t.setCred(k, secret, a)
 	if a.useCanary(k + "\x00" + secret) {
+		t.gen++
 		realm, user, _ := strings.Cut(k, "\x00")
-		t.tel.Log("lure_used", map[string]any{"adversary": a.ID, "lure": c.name, "realm": realm, "user": user, "secret": secret, "canary": true, "orphan": true})
-		t.IOC.flag(a.ID, "lure")
+		t.canaryLog(a, map[string]any{"adversary": a.ID, "lure": c.name, "realm": realm, "user": user, "secret": secret, "canary": true, "orphan": true})
 	}
 	return true
+}
+
+// canaryLog logs a canary's lure_used for owner. An attacker's use flags it in the feed; the
+// operator's is logged with operator: true and goes nowhere else (no feed, no webhook). Caller holds t.mu.
+func (t *Tracker) canaryLog(owner *Adversary, ev map[string]any) {
+	if owner.operator {
+		ev["operator"] = true
+	}
+	t.tel.Log("lure_used", ev)
+	if !owner.operator {
+		t.IOC.flag(owner.ID, "lure")
+	}
 }
 
 // useCanary records a canary use (realm\x00user\x00secret) on a; false when it was recorded before,
@@ -168,7 +184,8 @@ func mergeCanaryUses(a, b *Adversary) {
 }
 
 // canaryAlpha are a sealed secret's 64 symbols: no quote, @, ?, $, backslash or look-alikes, so the
-// secret sits in a PowerShell single-quoted string, a URL's user part and Basic auth as is.
+// secret sits as is in a PowerShell single-quoted string and in Basic auth. In a URL's user part,
+// '#' and '%' must be percent-encoded; no plant puts a sealed secret in a URL.
 const canaryAlpha = "ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789!#%+=-_"
 
 // canarySecret is a sealed canary's secret: 8 random symbols (a 48-bit nonce), then 12 symbols

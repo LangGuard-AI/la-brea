@@ -390,8 +390,8 @@ func (s *Server) tplSignal(a *Adversary, ip, method, target string, body []byte,
 	return key
 }
 
-// sshSignal records an SSH client as an ssh signal within its /24: its HASSH when known, else its
-// version string, which many tools share.
+// sshSignal records an SSH client as an ssh signal within its /24: its HASSH (sshpeek.go) when
+// known, else its version string, which many tools share.
 func (s *Server) sshSignal(a *Adversary, ip, version, hassh string) {
 	v := "v\x00" + version
 	if hassh != "" {

@@ -107,8 +107,8 @@ func (s *Server) sshConn(c net.Conn, host string, keys []ssh.Signer) {
 		id := s.T.Root(a).ID
 		s.T.See("ip", ip, "ssh", id, ip, "login", "")
 		s.T.See("ssh", string(m.ClientVersion()), "ssh", id, ip, "login", "")
-		if !hop { // track lane: the ssh cluster rule; pass the HASSH once the ssh lane computes it
-			s.sshSignal(a, ip, string(m.ClientVersion()), "")
+		if !hop { // the ssh cluster rule: the client's HASSH (its KEXINIT came before any auth), else its version
+			s.sshSignal(a, ip, string(m.ClientVersion()), rec.State().HASSH)
 		}
 	}
 	cfg := &ssh.ServerConfig{
