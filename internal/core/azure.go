@@ -91,7 +91,9 @@ func (s *Server) cloudResults(a *Adversary, calls []shell.Cloud, changes []*azur
 		s.ov(a).PutPods(c.Pods)  // kubectl delete or a pod created with curl, from inside a shell
 		if c.Service == "sudo" { // a password the attacker typed into sudo -S on a fake host
 			user, host, _ := strings.Cut(c.Principal, "@")
-			s.Tel.Log("cred_tried", credEvent(a.ID, "sudo:"+host, user, c.Call, false))
+			ev := credEvent(a.ID, "sudo:"+host, user, c.Call, false)
+			s.hideLure(ev, c.Call)
+			s.Tel.Log("cred_tried", ev)
 			continue
 		}
 		if c.Service == "ssh" || c.Service == "postgres" { // a password tried on a generated host: issued per session, so a match links the sessions
