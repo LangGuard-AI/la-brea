@@ -20,6 +20,7 @@ type InjectRequest struct {
 	Form    map[string]string `json:"form,omitempty"`    // the urlencoded body, likewise, for Request.Form(...)
 	Cookies map[string]string `json:"cookies,omitempty"` // likewise, for Request.Cookies(...)
 	Root    string            `json:"root,omitempty"`    // the site's folder, for HttpRuntime.AppDomainAppPath
+	Vars    map[string]string `json:"vars,omitempty"`    // upper-case name -> the server variables IIS sets (REMOTE_ADDR, URL...)
 	Tools   []Tool            `json:"tools"`
 }
 
@@ -807,7 +808,9 @@ func (e *vbEval) eval(s string) (string, bool) {
 		}
 	case "request.servervariables", "request.servervariables.get", "request.servervariables.item":
 		if len(vals) == 1 {
-			return e.serverVar(vals[0]), true
+			if v, ok := e.serverVar(vals[0]); ok {
+				return v, true
+			}
 		}
 	case "request", "request.item", "request.params", "request.params.get", "request.params.item":
 		if len(vals) == 1 {
@@ -831,15 +834,18 @@ func (e *vbEval) param(name string) string {
 			return v
 		}
 	}
-	return e.serverVar(name)
+	v, _ := e.serverVar(name)
+	return v
 }
 
-// serverVar reads the server variables the request headers give: HTTP_X_CMD is header X-Cmd.
-func (e *vbEval) serverVar(name string) string {
+// serverVar reads a server variable: HTTP_X_CMD is header X-Cmd, and the others come from the
+// request's table (Vars). ok is false for a name the table lacks, so the read is logged as unparsed.
+func (e *vbEval) serverVar(name string) (string, bool) {
 	if h, ok := strings.CutPrefix(strings.ToLower(name), "http_"); ok {
-		return e.req.Headers[strings.ReplaceAll(h, "_", "-")]
+		return e.req.Headers[strings.ReplaceAll(h, "_", "-")], true
 	}
-	return ""
+	v, ok := e.req.Vars[strings.ToUpper(name)]
+	return v, ok
 }
 
 // object evaluates the objects injected code works with: the response and request, a

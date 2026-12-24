@@ -5,6 +5,7 @@ import (
 	"io"
 	"maps"
 	"mime"
+	"net"
 	"net/http"
 	"slices"
 	"strings"
@@ -42,14 +43,23 @@ func (s *Server) vbinject(m *Module, a *Adversary, r *http.Request, out outFn) *
 			addParams(req.Form, string(body))
 		}
 	}
-	for _, c := range r.Cookies() {
-		if _, set := req.Cookies[strings.ToLower(c.Name)]; !set { // the first of a name, as ASP.NET reads it
-			req.Cookies[strings.ToLower(c.Name)] = c.Value
+	req.Headers["host"] = r.Host // Go keeps Host out of r.Header; IIS gives it as HTTP_HOST
+	// Cookies as ASP.NET reads them: split at ';', cut at the first '=', the value as sent (Go's
+	// parser drops a value with a backslash or a quote), the first of a name.
+	for _, h := range r.Header.Values("Cookie") {
+		for _, part := range strings.Split(h, ";") {
+			k, v, _ := strings.Cut(strings.TrimSpace(part), "=")
+			if k = strings.ToLower(strings.TrimSpace(k)); k != "" {
+				if _, set := req.Cookies[k]; !set {
+					req.Cookies[k] = v
+				}
+			}
 		}
 	}
 	if s.P.Identity != nil {
 		req.Root = s.P.Identity.WebRoot
 	}
+	req.Vars = s.iisVars(r, req.Root)
 	run := func() (winshell.InjectResponse, bool) {
 		var res winshell.InjectResponse
 		if s.Pool == nil {
@@ -123,9 +133,40 @@ func (s *Server) vbinject(m *Module, a *Adversary, r *http.Request, out outFn) *
 	return resp
 }
 
+// iisVars are the server variables IIS 10 sets for r that injected code reads, other than the
+// HTTP_* headers: the site's folder, the server, the request line and both addresses.
+// shortcut: written from documentation, not recorded; a name not here is logged as unparsed.
+func (s *Server) iisVars(r *http.Request, root string) map[string]string {
+	host, port, err := net.SplitHostPort(r.Host)
+	if err != nil {
+		host, port = r.Host, "80"
+		if r.TLS != nil {
+			port = "443"
+		}
+	}
+	https, remote := "off", r.RemoteAddr
+	if r.TLS != nil {
+		https = "on"
+	}
+	if h, _, err := net.SplitHostPort(remote); err == nil {
+		remote = h
+	}
+	v := map[string]string{"SERVER_SOFTWARE": "Microsoft-IIS/10.0", "SERVER_PROTOCOL": r.Proto, "REQUEST_METHOD": r.Method,
+		"URL": r.URL.Path, "PATH_INFO": r.URL.Path, "SCRIPT_NAME": r.URL.Path, "QUERY_STRING": r.URL.RawQuery,
+		"REMOTE_ADDR": remote, "REMOTE_HOST": remote, "SERVER_NAME": host, "SERVER_PORT": port, "HTTPS": https}
+	if root != "" {
+		v["APPL_PHYSICAL_PATH"] = strings.TrimSuffix(root, `\`) + `\`
+	}
+	if h := s.P.world.WinHost(s.P.world.Web.Host); h != nil {
+		v["LOCAL_ADDR"] = h.Addr
+	}
+	return v
+}
+
 // vbIntel reads what NemesIIS code sent and ran: the code and the query and form values give the
 // network addresses in them (and in the layers they carry encoded) as IOCs, and each command line
-// the code started gives its ATT&CK techniques too, recorded under trigger. It returns those.
+// the code started gives its ATT&CK techniques too, recorded under trigger, as does a download the
+// code itself calls (T1105). It returns those.
 func (s *Server) vbIntel(a *Adversary, pl *Plugin, trigger, service string, req *winshell.InjectRequest, res *winshell.InjectResponse) []string {
 	s.textIntel(a, service, "code", res.Code, false)
 	for api, vals := range map[string]map[string]string{"query": req.Query, "form": req.Form} {
@@ -134,6 +175,9 @@ func (s *Server) vbIntel(a *Adversary, pl *Plugin, trigger, service string, req 
 		}
 	}
 	var ids []string
+	if strings.Contains(res.Code, "://") && winNet.MatchString(res.Code) { // the code's own download (WebClient, XMLHTTP)
+		ids = []string{"T1105"}
+	}
 	for _, e := range res.Events {
 		if line, ok := strings.CutPrefix(e.Cmdline, "cmd.exe /c "); ok && e.Kind == "process" && strings.HasSuffix(e.Parent, `\w3wp.exe`) {
 			ids = mergeIDs(ids, s.textIntel(a, service, "process", line, true))

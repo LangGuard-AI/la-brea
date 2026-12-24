@@ -281,6 +281,16 @@ func TestInjectRequestValues(t *testing.T) {
 	if r := Inject(req); r.Error != "" || r.Body != "q1|f3|k4|h5|q2|f3|k4|h5||" || len(r.Unparsed) > 0 {
 		t.Errorf("request values: %+v", r)
 	}
+	// the other server variables come from the request's table; a name it lacks is unparsed
+	req.Vars = map[string]string{"APPL_PHYSICAL_PATH": `C:\inetpub\wwwroot\`, "SERVER_SOFTWARE": "Microsoft-IIS/10.0"}
+	req.Path = frame("/(X(A))", "", w("Request.ServerVariables("+q("appl_physical_path")+")"), w("Request("+q("SERVER_SOFTWARE")+")"))
+	if r := Inject(req); r.Error != "" || r.Body != `C:\inetpub\wwwroot\|Microsoft-IIS/10.0|` || len(r.Unparsed) > 0 {
+		t.Errorf("server variables: %+v", r)
+	}
+	req.Path = frame("/(X(A))", "", w("Request.ServerVariables("+q("ALL_RAW")+")"))
+	if r := Inject(req); len(r.Unparsed) == 0 {
+		t.Errorf("a server variable the table lacks: %+v", r)
+	}
 }
 
 // A frame that would not compile runs nothing: no command, no header, no output, no assembly.

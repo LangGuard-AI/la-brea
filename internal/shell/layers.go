@@ -6,6 +6,7 @@ import (
 	"slices"
 	"strings"
 	"unicode"
+	"unicode/utf16"
 	"unicode/utf8"
 )
 
@@ -18,7 +19,8 @@ const (
 
 // DecodeLayers returns the text written inside text as base64 (either alphabet) or hex that
 // decodes to printable text, and the text inside that, up to depth levels: the commands and code
-// a payload carries encoded (Buffer.from('...','base64'), atob, echo ... | base64 -d). Results
+// a payload carries encoded (Buffer.from('...','base64'), atob, echo ... | base64 -d, PowerShell's
+// -EncodedCommand, whose base64 holds UTF-16LE). Results
 // that are not text (hashes, keys) are dropped. At most layersMax layers of layerMax bytes each.
 func DecodeLayers(text string, depth int) []string {
 	var out []string
@@ -85,10 +87,30 @@ func decodeRun(run string) (string, bool) {
 		enc = base64.RawURLEncoding
 	}
 	b, err := enc.DecodeString(body)
-	if err != nil || !text(b) {
+	if err != nil {
 		return "", false
 	}
-	return string(b), true
+	if text(b) {
+		return string(b), true
+	}
+	return utf16LE(b)
+}
+
+// utf16LE decodes b as UTF-16LE text, as PowerShell's -EncodedCommand carries a command. The text
+// must be mostly ASCII: at most one code unit in 20 has a high byte, so binary is no layer.
+func utf16LE(b []byte) (string, bool) {
+	if len(b)%2 != 0 || len(b) < 16 {
+		return "", false
+	}
+	u, high := make([]uint16, len(b)/2), 0
+	for i := range u {
+		u[i] = uint16(b[2*i]) | uint16(b[2*i+1])<<8
+		if b[2*i+1] != 0 {
+			high++
+		}
+	}
+	s := string(utf16.Decode(u))
+	return s, high*20 <= len(u) && text([]byte(s))
 }
 
 // text is at least 8 bytes of valid UTF-8, at most one character in 20 neither printable nor

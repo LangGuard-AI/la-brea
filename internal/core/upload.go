@@ -15,8 +15,10 @@ import (
 	"path"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"labrea/internal/proto"
 	"labrea/internal/shell"
@@ -268,21 +270,53 @@ func (s *Server) webshell(m *Module, a *Adversary, r *http.Request, out outFn) *
 	return resp
 }
 
-// addParams adds query-string style pairs, keeping the first value of each name, names lower-cased.
+// addParams adds query-string style pairs, keeping the first value of each name, names lower-cased,
+// decoded as ASP.NET decodes them (aspUnescape).
 func addParams(dst map[string]string, raw string) {
 	for _, part := range strings.Split(raw, "&") {
 		k, v, _ := strings.Cut(part, "=")
-		uk, err1 := url.QueryUnescape(k)
-		uv, err2 := url.QueryUnescape(v)
-		if err1 != nil || err2 != nil {
-			uk, uv = strings.ReplaceAll(k, "+", " "), strings.ReplaceAll(v, "+", " ")
-		}
+		uk, uv := aspUnescape(k), aspUnescape(v)
 		if uk = strings.ToLower(uk); uk != "" {
 			if _, set := dst[uk]; !set {
 				dst[uk] = uv
 			}
 		}
 	}
+}
+
+// aspUnescape decodes a query or form value as ASP.NET's HttpUtility.UrlDecode does: '+' is a
+// space, %XX and %uXXXX are decoded, and an escape that is not valid stays as sent (dir%20%TEMP%
+// is "dir %TEMP%").
+func aspUnescape(s string) string {
+	if !strings.ContainsAny(s, "%+") {
+		return s
+	}
+	unhex := func(t string) (uint64, bool) {
+		n, err := strconv.ParseUint(t, 16, 32)
+		return n, err == nil && !strings.ContainsAny(t, "+-")
+	}
+	b := make([]byte, 0, len(s))
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if c == '+' {
+			b = append(b, ' ')
+			continue
+		}
+		if c == '%' && i+6 <= len(s) && s[i+1] == 'u' {
+			if n, ok := unhex(s[i+2 : i+6]); ok {
+				b, i = utf8.AppendRune(b, rune(n)), i+5
+				continue
+			}
+		}
+		if c == '%' && i+3 <= len(s) {
+			if n, ok := unhex(s[i+1 : i+3]); ok {
+				b, i = append(b, byte(n)), i+2
+				continue
+			}
+		}
+		b = append(b, c)
+	}
+	return strings.ToValidUTF8(string(b), "\uFFFD")
 }
 
 var issuedRef = regexp.MustCompile(`\$\{issued:([\w.-]+):([\w.$:@-]+)\}`)

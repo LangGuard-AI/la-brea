@@ -265,16 +265,20 @@ func (s *Server) vmdirConn(c net.Conn, a *Adversary, ip string, sv *Service, m *
 			s.T.Plant(a, "vcenter:"+a.ID, cr.UPN, cr.Password)
 		}
 		trigger := "vmdir." + res.Class
+		if b := p.LDAP.Bind; b != nil && b.Auth == "simple" && b.Password != "" && conn.LDAPS {
+			switch { // a checked password: the vSphere logons' triggers, as their logons are
+			case sec.guessed: // an uncommon guess, not a password taken elsewhere (vmdir.discover)
+				trigger = "vcenter.guessed"
+			case res.Ev["result"] != "ok":
+				trigger = "vcenter.fail"
+			}
+		}
 		var tech []string
 		if _, planted := conn.Who(); planted && res.Class != "probe" && res.Class != "exploit" {
 			_, tech = s.trigger(a, m.plugin, "vmdir.exploit", sv.Name) // a write or a dump on the bug's token: the exploit's techniques too
 		}
 		stage, more := s.trigger(a, m.plugin, trigger, sv.Name)
 		tech = slices.Concat(tech, more)
-		if sec.guessed { // a simple bind on an uncommon guess: the vSphere logons' guessed trigger too
-			gs, gt := s.trigger(a, m.plugin, "vcenter.guessed", sv.Name)
-			stage, tech = max(stage, gs), slices.Concat(tech, gt)
-		}
 		ev := map[string]any{"adversary": a.ID, "ip": ip, "service": sv.Name, "trigger": trigger}
 		for k, x := range res.Ev {
 			ev[k] = x
@@ -839,8 +843,11 @@ func (s *Server) vcenter(m *Module, a *Adversary, r *http.Request) *Response {
 			return resp(200, http.Header{"Content-Type": {"text/html;charset=utf-8"}}, w.login)
 		}
 		var user, pw string
-		if f, ok := vcForm(r); ok { // any other body is a refused logon
+		if f, ok := vcForm(r); ok { // any other body is refused
 			user, pw = castle(f.Get("CastleAuthorization"))
+		}
+		if user == "" { // a POST that names no account is a probe, not a logon
+			return resp(401, http.Header{"Content-Type": {"text/html;charset=utf-8"}}, w.login)
 		}
 		if t := logon("ui", user, pw); t != "" {
 			return resp(302, http.Header{"Location": {"/ui/"}, "Set-Cookie": {"VSPHERE-UI-JSESSIONID=" + t + "; Path=/ui; Secure; HttpOnly"}}, nil)

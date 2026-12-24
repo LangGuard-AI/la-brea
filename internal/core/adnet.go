@@ -1334,10 +1334,14 @@ func (s *Server) winrm(m *Module, a *Adversary, r *http.Request) *Response {
 	}
 	if !strings.EqualFold(scheme, "Negotiate") && !strings.EqualFold(scheme, "Kerberos") {
 		fields := map[string]any{"event": "request", "scheme": truncate(scheme, 32)}
+		var res *authResult
 		if user, pw, ok := r.BasicAuth(); ok { // Basic, which the listener does not take: its password in clear all the same
 			fields["user"], fields["password"] = clean(user, credMax), clean(pw, credMax)
+			if user != "" { // a refused password for a named user is a guess (ad.fail)
+				res = &authResult{reason: "bad_password"}
+			}
 		}
-		s.logon(a, "winrm", ip, fields, nil)
+		s.logon(a, "winrm", ip, fields, res)
 		return deny()
 	}
 	raw, err := base64.StdEncoding.DecodeString(strings.TrimSpace(tok))
