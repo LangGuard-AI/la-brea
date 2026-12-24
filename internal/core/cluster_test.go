@@ -447,9 +447,10 @@ func TestClusterSSHRule(t *testing.T) {
 	}
 }
 
-// TestClusterSSHAttemptSignal: an SSH login attempt records the ssh signal of its client version.
+// TestClusterSSHAttemptSignal: an SSH login attempt records the ssh signal of its client's HASSH,
+// not of its version, once the HASSH is known.
 func TestClusterSSHAttemptSignal(t *testing.T) {
-	s, _ := trackServer(t)
+	s, buf := trackServer(t)
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
@@ -460,12 +461,21 @@ func TestClusterSSHAttemptSignal(t *testing.T) {
 		ClientVersion: "SSH-2.0-TrackKit_1.0", HostKeyCallback: ssh.InsecureIgnoreHostKey(), Timeout: 5 * time.Second}); err == nil {
 		cl.Close() // the attempt is what counts, not its result
 	}
-	want := "ssh\x00" + Hash("v\x00SSH-2.0-TrackKit_1.0")[:32] + "|" + clientNet("127.0.0.1")
+	var h string
+	for _, e := range buf.events("cred_tried") {
+		h, _ = e["hassh"].(string)
+	}
+	if len(h) != 32 {
+		t.Fatalf("no HASSH on cred_tried: %v", buf.events("cred_tried"))
+	}
+	byHASSH := "ssh\x00" + Hash("h\x00" + h)[:32] + "|" + clientNet("127.0.0.1")
+	byVersion := "ssh\x00" + Hash("v\x00SSH-2.0-TrackKit_1.0")[:32] + "|" + clientNet("127.0.0.1")
 	s.T.mu.Lock()
-	_, ok := s.T.sigs[want]
+	_, ok := s.T.sigs[byHASSH]
+	_, old := s.T.sigs[byVersion]
 	s.T.mu.Unlock()
-	if !ok {
-		t.Fatal("no ssh signal")
+	if !ok || old {
+		t.Fatalf("ssh signal by HASSH %v, by version %v", ok, old)
 	}
 }
 

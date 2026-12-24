@@ -349,6 +349,9 @@ type vbEval struct {
 	items map[string]string
 	// asm is the page's assembly, which a failed Assembly.Load names as the one loading the bytes.
 	asm string
+	// ran is set once the code ran a command: its class, or none (the command outcome), goes before
+	// a load's, in either order.
+	ran bool
 }
 
 // vbObj is an object injected code holds: the response or request ("response", "request"),
@@ -1000,7 +1003,7 @@ func (e *vbEval) load(args string) (string, bool) {
 		l.OK = l.Exe != nil && l.Exe.Kind == "pe" && l.Exe.DotNet
 	}
 	e.resp.Loads = append(e.resp.Loads, l)
-	if e.resp.Class == "" {
+	if e.resp.Class == "" && !e.ran { // after a command, the command's outcome stays; Loads still has the load
 		e.resp.Class = "loader"
 	}
 	if !l.OK {
@@ -1188,8 +1191,9 @@ func (e *vbEval) exec(line string) (stdout, stderr string) {
 	r.Sleep += o.Sleep
 	r.Uncovered = append(r.Uncovered, o.Uncovered...)
 	r.Events = append(r.Events, o.Events...)
-	if o.Class == "lateral" || r.Class == "" || r.Class == "loader" && o.Class != "" { // a command's class goes before a load's
+	if o.Class == "lateral" || r.Class == "" || r.Class == "loader" { // a command's class, or none, goes before a load's
 		r.Class = o.Class
 	}
+	e.ran = true
 	return o.Stdout, o.Stderr
 }

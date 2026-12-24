@@ -24,13 +24,17 @@ import (
 // It is a convenience: a file La Brea cannot read is moved aside and La Brea starts empty, unlike
 // the feed's store, whose loss would send wrong withdrawals.
 //
-// It holds issued fake secrets, lure passwords used, pinned attacker passwords and auth tokens in
-// clear, as the journal does. It is written 0600; it never goes into the feed.
+// It holds issued fake secrets (canary secrets too), lure passwords used, canary uses already
+// logged, pinned attacker passwords and auth tokens in clear, as the journal does. It is written
+// 0600; it never goes into the feed.
 //
 // Not kept: each adversary's overlay (its changes to the world: files, shell state, pods, Azure
 // changes, Windows sessions), which has no serializer and spans five packages; open connections and
 // held requests; telemetry counts and recent events; server caches; adversaries merged into another
-// (their state is the root's); configuration, which comes from the flags at each start.
+// (their state is the root's); configuration, which comes from the flags at each start. The
+// plug-ins' canaries are registered again at each start (RegisterCanaries, before Load); the file
+// keeps the name of each canary a saved session holds a secret of, never a sealing key, so a use of
+// it after a restart still logs lure_used when its plug-in is no longer loaded.
 
 const (
 	trackerFile      = "tracker.jsonl" // beside iocs.json
@@ -87,8 +91,18 @@ type advRec struct {
 	SlowedMS    int64             `json:"slowed_ms,omitempty"`
 	BusyMS      int64             `json:"busy_ms,omitempty"` // busy, plus the open stretch up to the save
 	Holds       int               `json:"holds,omitempty"`
-	Cluster     string            `json:"cluster,omitempty"` // its cluster's ID when not its own ID
-	Act         *actRec           `json:"act,omitempty"`     // Telemetry.ExportActivity
+	Cluster     string            `json:"cluster,omitempty"`     // its cluster's ID when not its own ID
+	CanaryUses  []string          `json:"canary_uses,omitempty"` // realm\x00user\x00secret of each canary use lure_used logged
+	Act         *actRec           `json:"act,omitempty"`         // Telemetry.ExportActivity
+}
+
+// canRec is a registered canary that a saved adversary holds a secret of (canary.go). The sealing
+// key is not kept: it comes from the seed when the plug-in registers the canary again.
+type canRec struct {
+	T     string `json:"t"` // "can"
+	Realm string `json:"realm"`
+	User  string `json:"user"`
+	Name  string `json:"name"`
 }
 
 type clRec struct {
@@ -193,6 +207,7 @@ type trackerSnap struct {
 	advCl map[string]bool   // those a kept adversary needs (not a singleton of its own)
 	sigs  []*sigRec
 	ipm   []*ipmRec
+	cans  []*canRec // sorted by realm and user
 	advs  []*advRec // newest first
 }
 
@@ -260,11 +275,18 @@ func (t *Tracker) saveSnapLocked(now time.Time) *trackerSnap {
 			snap.cls[c.ID] = &clRec{T: "cl", ID: c.ID, First: c.First, Last: c.Last, N: c.N, Members: slices.Clone(c.Members), Rules: maps.Clone(c.Rules)}
 		}
 	}
+	held := map[string]bool{} // realm\x00user of the canaries a kept adversary holds a secret of
 	for _, a := range roots {
 		r := &advRec{T: "adv", ID: a.ID, Stage: a.Stage, Steps: a.Steps, First: truncate(a.first, trackerFirstMax), IP: a.ip, Created: a.created, LastSeen: a.LastSeen,
 			Issued: maps.Clone(a.issued), Creds: slices.Sorted(maps.Keys(a.creds)), Pending: maps.Clone(a.pending), Crack: slices.Sorted(slices.Values(crack[a])),
 			Lures: maps.Clone(a.lures), Pins: maps.Clone(a.pins), Worlds: slices.Sorted(maps.Keys(a.worlds)), Depth: a.Depth, Techs: slices.Clone(a.techs),
-			ModelCalls: a.modelCalls, ModelTokens: a.modelTokens, SlowedMS: a.slowed.Milliseconds(), Holds: a.holds}
+			ModelCalls: a.modelCalls, ModelTokens: a.modelTokens, SlowedMS: a.slowed.Milliseconds(), Holds: a.holds,
+			CanaryUses: slices.Sorted(maps.Keys(a.canaryUses))}
+		for _, k := range r.Creds { // every issued or pending canary secret is in t.cred
+			if i := strings.LastIndexByte(k, 0); i > 0 && len(t.canaries) > 0 && t.canaries[k[:i]].name != "" {
+				held[k[:i]] = true
+			}
+		}
 		for _, k := range a.keys {
 			if len(k) <= trackerKeyMax {
 				r.Keys = append(r.Keys, k)
@@ -294,6 +316,10 @@ func (t *Tracker) saveSnapLocked(now time.Time) *trackerSnap {
 			}
 		}
 		snap.advs = append(snap.advs, r)
+	}
+	for _, k := range slices.Sorted(maps.Keys(held)) {
+		realm, user, _ := strings.Cut(k, "\x00")
+		snap.cans = append(snap.cans, &canRec{T: "can", Realm: realm, User: user, Name: t.canaries[k].name})
 	}
 	for _, sg := range t.sigs {
 		if now.Sub(sg.last) > sigWindow(sg.rule) {
@@ -325,7 +351,7 @@ func (t *Tracker) saveSnapLocked(now time.Time) *trackerSnap {
 
 // write writes snap to a temporary file in the folder and renames it over the file: the header,
 // then the clusters and signals (newest first, up to trackerSigBytes or a quarter of
-// trackerFileMax), the model spend and the adversaries (newest first), then the trailer. The file
+// trackerFileMax), the canaries, the model spend and the adversaries (newest first), then the trailer. The file
 // never passes trackerFileMax. Load reads every line before it uses any, so the order is free.
 func (s *TrackerStore) write(snap *trackerSnap) (advs int, size int64, skipped int, truncated bool, err error) {
 	f, err := os.CreateTemp(filepath.Dir(s.path), ".tracker-*.tmp")
@@ -394,6 +420,12 @@ func (s *TrackerStore) write(snap *trackerSnap) (advs int, size int64, skipped i
 			n++
 		}
 	}
+	for _, r := range snap.cans {
+		if b := mustJSON(r); fits(b) {
+			put(b)
+			n++
+		}
+	}
 	for _, r := range snap.ipm {
 		if b := mustJSON(r); fits(b) {
 			put(b)
@@ -438,6 +470,7 @@ type trackerRead struct {
 	cls   []clRec
 	sigs  []sigRec
 	ipm   []ipmRec
+	cans  []canRec
 	advs  []advRec
 	ended bool
 }
@@ -482,6 +515,11 @@ func readTracker(r io.Reader) (out trackerRead, skipped int, truncated, ok bool)
 			if err = json.Unmarshal(line, &x); err == nil {
 				out.ipm = append(out.ipm, x)
 			}
+		case "can":
+			var x canRec
+			if err = json.Unmarshal(line, &x); err == nil && len(out.cans) < canaryMax {
+				out.cans = append(out.cans, x)
+			}
 		case "end":
 			out.ended = true
 		default: // a record type a later 1.x writer added
@@ -501,10 +539,11 @@ func readTracker(r io.Reader) (out trackerRead, skipped int, truncated, ok bool)
 
 // Load reads the file into the tracker, before any listener starts. It never fails the start: a
 // missing file leaves the tracker empty; one it cannot read is moved aside. It refuses a tracker
-// that already holds adversaries.
+// that already holds adversaries. It first removes the temporary files of a save that was killed.
 func (s *TrackerStore) Load() (st TrackerLoadStats) {
 	t := s.t
 	now := t.now()
+	s.removeTemps()
 	f, err := os.Open(s.path)
 	if errors.Is(err, fs.ErrNotExist) {
 		return st
@@ -557,6 +596,23 @@ func (s *TrackerStore) loaded(st TrackerLoadStats) {
 		st.Adversaries, st.Clusters, st.Signals, s.path, st.Expired, st.Skipped, st.Truncated)
 }
 
+// removeTemps removes the .tracker-*.tmp files in the file's folder: a save killed before its
+// rename leaves one, and it holds issued secrets. Load runs before any save, so none is in use.
+func (s *TrackerStore) removeTemps() {
+	dir := filepath.Dir(s.path)
+	ents, err := os.ReadDir(dir)
+	if err != nil {
+		return
+	}
+	for _, e := range ents {
+		if n := e.Name(); e.Type().IsRegular() && strings.HasPrefix(n, ".tracker-") && strings.HasSuffix(n, ".tmp") {
+			if err := os.Remove(filepath.Join(dir, n)); err != nil {
+				log.Printf("tracker state: %v", err) // the OS's text, never an attacker's
+			}
+		}
+	}
+}
+
 // moveAside renames a file that could not be read, so that the next save does not overwrite it.
 func (s *TrackerStore) moveAside(now time.Time) string {
 	to := s.path + ".bad-" + strconv.FormatInt(now.Unix(), 10)
@@ -584,7 +640,7 @@ func capMap[V any](m map[string]V, n int) map[string]V {
 }
 
 // loadLocked rebuilds the tracker from rd: clusters, then adversaries (the first, newest, record of
-// a key wins), then signals and the day's model spend. It returns each adversary's activity for the
+// a key wins), then signals, canaries and the day's model spend. It returns each adversary's activity for the
 // caller to import outside t.mu. Caller holds t.mu.
 func (t *Tracker) loadLocked(rd *trackerRead, now time.Time, st *TrackerLoadStats) map[string]*actRec {
 	clusters := map[string]*advCluster{}
@@ -681,6 +737,11 @@ func (t *Tracker) loadLocked(rd *trackerRead, now time.Time, st *TrackerLoadStat
 			}
 			t.held[k] = true
 		}
+		for _, k := range r.CanaryUses[:min(len(r.CanaryUses), canaryUsesMax)] {
+			if strings.Count(k, "\x00") == 2 {
+				a.useCanary(k)
+			}
+		}
 		cid := cmp.Or(r.Cluster, r.ID)
 		if c := clusters[cid]; c != nil && !a.operator { // the operator never clusters, whatever an older file says
 			a.cl = clusterRoot(c)
@@ -709,6 +770,17 @@ func (t *Tracker) loadLocked(rd *trackerRead, now time.Time, st *TrackerLoadStat
 		t.sigs[r.Rule+"\x00"+r.Key] = &signal{rule: r.Rule, key: r.Key, cl: clusterRoot(c), last: r.Last, links: min(max(r.Links, 1), sigLinkMax),
 			shared: r.Shared, ja4: slices.Clone(r.JA4[:min(len(r.JA4), ipSharedJA4+1)])}
 		st.Signals++
+	}
+
+	for _, r := range rd.cans { // a canary this start registered keeps its own entry (and its sealing key)
+		k := r.Realm + "\x00" + r.User
+		if _, ok := t.canaries[k]; ok || !canaryName.MatchString(r.Name) || strings.Contains(r.Name, "crown") || !canaryRealm.MatchString(r.Realm) || !canaryUser.MatchString(r.User) {
+			continue
+		}
+		if t.canaries == nil {
+			t.canaries = map[string]canary{}
+		}
+		t.canaries[k] = canary{name: r.Name}
 	}
 
 	if day := now.UTC().Truncate(24 * time.Hour); rd.hdr.Day.Equal(day) { // a restart within the day keeps the day's model budget spent

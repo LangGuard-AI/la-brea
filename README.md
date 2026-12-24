@@ -178,10 +178,21 @@ alone. When another session uses that secret, the tracker links the two (a `link
 their state. A bot fleet that spreads one attack over many addresses becomes one adversary.
 
 La Brea keeps its adversaries across a restart. With `-seed-file` it saves them to `tracker.jsonl`
-beside it every 2 minutes and at shutdown, and loads them at start. A client keeps its adversary ID,
-stage, issued secrets, path and cluster. Its changes to the world (files, shell state, pods) are not
-kept: they revert, as on a host restored from a snapshot. Adversaries idle for more than 6 hours are
-not loaded. A file La Brea cannot read is renamed `tracker.jsonl.bad-<time>` and La Brea starts
+beside it every 2 minutes and at shutdown, and loads them at start. The file holds:
+
+- each adversary: its ID, addresses and client keys, stage, issued and pending secrets, auth tokens,
+  lure passwords used, pinned passwords, ATT&CK techniques, path, time totals, model use, cluster,
+  and the canary uses that `lure_used` already logged;
+- the clusters and their signals, and the model use of each address;
+- the name of each canary that a saved session holds a secret of. It holds no sealing key: the
+  canaries are registered again at each start.
+
+So a client keeps its adversary ID, stage, issued secrets, path and cluster. A canary secret issued
+before the restart still logs `lure_used` at its first use, and a use logged before the restart is
+not logged again. A client's changes to the world (files, shell state, pods) are not kept: they
+revert, as on a host restored from a snapshot. Adversaries idle for more
+than 6 hours are not loaded. At start La Brea removes the `.tracker-*.tmp` files that a crash in a
+save left. A file La Brea cannot read is renamed `tracker.jsonl.bad-<time>` and La Brea starts
 empty. The tracker holds at most 20000 adversaries. At that cap it forgets the oldest idle ones, and
 new DNS and Kerberos sources (whose UDP source address can be forged) share one adversary for each
 /24.
@@ -189,8 +200,9 @@ new DNS and Kerberos sources (whose UDP source address can be forged) share one 
 Related adversaries share a cluster (`cluster_id`). A cluster joins adversaries that used the same
 address within 24 hours (not over DNS or Kerberos), the same exploit payload from one AS (or /16)
 within 24 hours, the same TLS client and User-Agent from one /24 within an hour, the same SSH client
-from one /24 within an hour, or one secret (a link). A value that more than 64 clients share, or an
-address with more than 6 TLS clients, stops joining. A cluster groups adversaries. It does not merge
+from one /24 within an hour (its HASSH, or its version string when La Brea has no HASSH for it), or
+one secret (a link). A value that more than 64 clients share, or an address with more than 6 TLS
+clients, stops joining. A cluster groups adversaries. It does not merge
 them. Its ID is the ID of its first adversary. When two clusters join, the older one keeps its ID (a
 `cluster_link` event).
 
@@ -209,7 +221,8 @@ vSphere Client, the APIs, the MOB and the vmdir LDAPS simple bind). A guess logs
 
 - The account exists. Every Linux host has `root`, and its `sshd_config` permits a root logon. On
   vCenter SSO only a person account takes a guess (Administrator). krbtgt, K/M, the machine account
-  and the solution users take none. The backup account `svc-vcbackup` takes none: it is a canary.
+  and the solution users take none. The SSO backup account `svc-vcbackup@vsphere.local` takes none:
+  it is a canary.
 - The password is not empty, not longer than 128 bytes, not the user name and not in the list of
   common passwords (`internal/core/common-passwords.txt`, case and surrounding white space aside).
 - No other password logged on to that account in that session. The first password that works is
@@ -246,16 +259,26 @@ These paths take issued credentials only:
 
 A plug-in can plant canaries (`canaries` in `plugin.yaml`): credentials that each session gets its
 own copy of, as any issued secret. Reading one logs `cred_issued` with `canary` set to its name.
-Each use logs `lure_used` with `canary: true`, once per secret. When another session uses it,
-`used_by` names that session and the two are linked. Add `lure_used` to `-webhook-events` to be
-alerted.
+A use logs `lure_used` with `canary: true` once per owner and secret:
+
+- When the owner uses its secret first, `lure_used` has no `used_by`. A later use of that secret by
+  another session logs only the `link`: no new `lure_used`, no `used_by`.
+- When another session uses the secret first, `lure_used` has `used_by`, which names that session,
+  and the two are linked.
+- The uses already logged are saved in `tracker.jsonl`, so a restart does not log them again.
+- A use by an operator session logs `lure_used` with `operator: true`. It is not reported in the
+  feed and not sent to the webhook.
+
+Add `lure_used` to `-webhook-events` to be alerted.
 
 - vCenter: the SSO account `svc-vcbackup@vsphere.local` (in Administrators), in the backup script
   `E:\IT\vmware\Backup-BWPvCenter.ps1` on BWP-FS01's `it$` share. It logs on at the vSphere
   Client, `/rest`, `/api`, the MOB and the vmdir simple bind. Its password is sealed: it carries a
   check value under the deployment seed (`-seed-file`). So a use after a restart or the idle
   sweep still logs on and logs `lure_used`, with `orphan: true`. A new seed makes old passwords
-  fail as wrong passwords.
+  fail as wrong passwords. The plug-in also adds the AD account `svc-vcbackup` (rid 1152, in
+  Domain Users and `svc-backup`), as which the backup script's scheduled task runs. Its password
+  is an ordinary issued secret, not a canary.
 - Vite: an OpenAI key in the project's `.env` and an Anthropic key in `~/.bash_aliases` (and the
   dev server's environment) on bwp-fe-dev01. The keys have the providers' formats, exist nowhere
   and La Brea never calls a provider, so nothing logs their use.
@@ -285,9 +308,12 @@ banners, hang-ups, HTTP.sys's error pages, and SSH's and TLS's own messages, fai
 included. On every listener a reply
 or a close leaves at the earliest Dmin, with the same jitter, after the request's last bytes came in.
 A UDP answer (DNS, Kerberos) waits the floor from the datagram's arrival; past 2048 answers waiting,
-a new one is dropped. Not held: a listener's refusal when it is full (512 raw connections, 1024 HTTP
-ones, 256 TLS handshakes in progress or 16 from one address), so a flood holds no more sockets than that, and the reset a down vite or node service gives
-for a refused connection. The admin listener has no floor.
+a new one is dropped. Not held: a listener's refusal when it is full, so a flood holds no more
+sockets than the limits, and the reset a down vite or node service gives for a refused connection.
+The limits are 512 raw connections, 1024 HTTP ones, and on the TCP TLS listeners 256 handshakes in
+progress, 16 from one address, each to end in 10 s. RDP's TLS handshake runs inside its raw
+connection, so the raw limits apply to it and the TLS ones do not: 512 connections, 32 from one
+address, and 60 s from the connection to the end of the handshake. The admin listener has no floor.
 
 A reply also weighs 1 + its size in MB (an SSH command's output, an SMB read of 256 KB or more),
 still capped at Dmax. Each adversary gets at most 2 requests served at once. Past 64 held requests or
@@ -484,10 +510,11 @@ fuzz targets (`go test -fuzz`).
 - **Events.** One JSON object per line, to `-telemetry` (default stdout). Events include
   `adversary_new`, `adversary_detected`, `stage`, `link`, `request`, `cred_tried`, `cred_issued`,
   `lure_used`, `ssh_cmd`, `ssh_forward`, `sql`, `webshell`, `upload`, `payload_drop`, `payload_run`,
-  `maze`, `dns_query`, `model`, `world_load`, `world_evict`, `world_enter`, `world_error`, `whitelist`
-  (an operator's change on the status page), and the CVE plug-ins' `vite`, `drupal`, `vmdir`, `node` and `mcp`. Events from a world inside the maze carry its
-  `world` ID. `request`
-  carries the client's User-Agent (`ua`, cut at 512 bytes). A request that no module handled (a
+  `maze`, `listener`, `dns_query`, `dns_limit`, `accept_error`, `ioc`, `attack`, `cluster_link`,
+  `cluster_shared`, `tracker_load`, `model`, `world_load`, `world_evict`, `world_enter`,
+  `world_error`, `whitelist` (an operator's change on the status page), and the plug-ins' `vite`,
+  `drupal`, `vmdir`, `node`, `mcp` and `nemesiis`. The bullets below give their fields. Events from
+  a world inside the maze carry its `world` ID. `request` carries the client's User-Agent (`ua`, cut at 512 bytes). A request that no module handled (a
   404, a POST to a page) also carries its body: `body_len` (`declared`, -1 if unknown, and `read`),
   `body_sha256` of the bytes read, `body_truncated`, and `body`, cleaned and cut at 2 KiB. At most
   8 KiB is read. A body declared larger than 256 KiB is not read. A logged body can hold
@@ -501,9 +528,11 @@ fuzz targets (`go test -fuzz`).
   kit passwords (`lure_used`, `secret`, and `cred_tried`). This helps you make IOCs. These user
   names, passwords and secrets never go into the threat intelligence feed (STIX/TAXII).
 - **Canaries.** `cred_issued` of a canary's secret has `canary`, the canary's name. `lure_used` of a
-  canary has `canary: true` and `lure`, the canary's name. It has `used_by` when another session
-  used the secret, and `orphan: true` when no live session held it (a sealed canary after a
-  restart). A secret is issued when the session is shown it: a page, a command's output, a file read
+  canary has `canary: true` and `lure`, the canary's name, and is logged once per owner and secret.
+  It has `used_by` when another session used the secret before its owner did; when the owner used
+  it first, a later use by another session logs only `link`, with no `used_by`. It has
+  `orphan: true` when no live session held the secret (a sealed canary after a restart or the idle
+  sweep), and `operator: true` for an operator session's use. A secret is issued when the session is shown it: a page, a command's output, a file read
   over SMB or WinRM, a Vite payload's reply. Secrets that a session only uses are issued then, with
   `via: use`.
 - **Feed records.** What the threat intelligence feed records is logged too. `ioc` is logged the
@@ -528,14 +557,20 @@ fuzz targets (`go test -fuzz`).
   `replies` and `bytes` sent in full, `slipped`, `dropped`, `by_source`, `by_rate`, `by_bytes`,
   `by_slots`, `by_queue`, `sources`, and `top` (at most 5 addresses, with their counts). Its `top`
   addresses can be spoofed: they are reflection targets, not attackers. It has no `adversary`.
-  `accept_error` reports a listener's accept or read errors (`listener`, `err`, `count`, `wait_ms`),
-  at most once a minute per listener. The listener keeps trying.
-- **Listener events.** A `listener` event has `service` and `ip`. The protocol step it records is in
-  `phase`: `connect`, `tls`, `logon`, `credssp_creds`, `client_info` and `credssp_binding_mismatch`
-  (RDP), `as_req` (Kerberos), `bind` (LDAP), `tree_connect`, `share_enum`, `user_enum`, `sid_lookup`,
-  `psexec`, `psexec_command` and `hive_save` (SMB). RDP's `tls` step has the client's `ja4`, `sni`,
-  `alpn`, `tls_version` and `cipher`, and its logon events have `ja4` too. Three results are not
-  about a session:
+- **Listener events.** A `listener` event has `service` and `ip`. On the AD protocols, the
+  protocol step it records is in `phase`:
+  - RDP: `connect`, `tls`, `logon`, `credssp_creds`, `client_info` and `credssp_binding_mismatch`.
+  - SMB: `connect`, `logon`, `tree_connect`, `share_enum`, `user_enum`, `sid_lookup`, `psexec`,
+    `psexec_command`, `hive_save`, `service_create` and `service_start`.
+  - LDAP: `connect` and `bind`.
+  - Kerberos: `as_req`, `tgs_req` and `as_rep_roast`.
+  - WinRM: `request` (an authentication scheme the listener does not take, such as Basic, with its
+    user and password) and `logon`.
+
+  A step that checks credentials has `result` (`ok` or why it failed). RDP's `tls` step has the
+  client's `ja4`, `sni`, `alpn`, `tls_version` and `cipher`, and its logon events have `ja4` too.
+  The SSH and PostgreSQL events have no `phase`; their `result` names the step (see the SSH bullet
+  below). Three results are not about a session:
   - `tls_failed`: a TLS handshake failed, on any TLS listener or on RDP. `reason` is one of
     `plain_http`, `sslv2`, `not_tls`, `version`, `cipher`, `alpn`, `client_alert`, `timeout`,
     `reset`, `closed`, `closed_after_hello` or `handshake`. It also has `err` and `dur_ms`, and, when
@@ -552,7 +587,10 @@ fuzz targets (`go test -fuzz`).
   These three make no adversary, so scanners do not add to the adversary counts. Only an RDP
   `tls_failed` names one: the adversary its `connect` made. Each is logged once per address, service
   and reason in 10 minutes.
-- **SSH connections.** The SSH listener's `listener` events carry more fields. A connection that
+
+  `accept_error` reports a listener's accept or read errors (`listener`, `err`, `count`,
+  `wait_ms`), at most once a minute per listener. The listener keeps trying.
+- **SSH listener events.** The SSH listener's `listener` events carry more fields. A connection that
   ends before a logon has `result` `failed` with `reason`, `stage`, `bytes_in` and `dur_ms`, and,
   when known, `err` (x/crypto's error, cut at 256 bytes), `client` (the identification line),
   `hassh`, `hassh_algorithms` (cut at 2 KiB) and `tries`. `reason` is `no_data` (no byte),
@@ -575,12 +613,14 @@ fuzz targets (`go test -fuzz`).
   the others), `links` and, for `ip`, `ja4s`. `tracker_load` is logged at start: `path`,
   `adversaries`, `clusters`, `signals`, `expired`, `skipped`, `truncated`, `bytes`, `saved` and
   `moved_aside` when the file could not be read.
-- **NemesIIS bodies.** The `nemesiis` event of a request with a body (any method) carries
+- **NemesIIS events.** The `nemesiis` event of a request with a body (any method) carries
   `body_len` (`declared`, -1 if unsized, and `read`), `body_sha256` of the bytes read,
   `body_truncated`, `body_kind` (`kind`, `arch`, `dotnet`) for a program, and `body` for text,
   cleaned and cut at 2 KiB. At most 4 MiB is read. The bytes are never logged or kept. `loads`
   lists the code's `Assembly.Load` calls: `source` (`body` or `code`), `size`, `sha256`, `kind`,
-  `dotnet` and `ok`.
+  `dotnet` and `ok`. Code that loads an assembly and also runs a command (in either order) fires the
+  command's trigger (`nemesiis.command`, `nemesiis.discover` or `nemesiis.lateral`), not
+  `nemesiis.loader`: `loads` still lists the loads, and T1620 is still recorded.
 - **Export.** `-export-url` sends every event to a collector as batched NDJSON, with the bearer token
   in `LABREA_EXPORT_TOKEN`.
 - **Webhook.** `-webhook-url` posts selected events (`-webhook-events`, default `adversary_detected`)
@@ -1492,7 +1532,8 @@ attacker may tell it from the real product:
   `Items`, `Request.BinaryRead`, `InputStream`, `ContentLength` and `TotalBytes`. `Assembly.Load` of
   the body, or of bytes the code decoded, answers as .NET does: a .NET assembly loads and its code
   does not run; anything else raises `BadImageFormatException` (the 500 page). Such a request fires
-  `nemesiis.loader` (stage 2, T1190 and T1620).
+  `nemesiis.loader` (stage 2, T1190 and T1620). When the code also runs a command, the command's
+  trigger fires instead, and the loads are still logged.
 - `drupal-newsroom`: pages are recordings, but filtered JSON:API documents are composed from
   recorded objects. It answers on its vhost, `ssh -L` to port 80 of its host, or `-plugin-listen cms=ADDR`.
 - `vcenter-vmdir`: the SRP exchange replays lab recordings; the HTTPS and VAMI replies are not
