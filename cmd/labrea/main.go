@@ -448,15 +448,16 @@ func main() {
 			log.Fatal(err)
 		}
 		ls := server(l.addr, s.Listener(l.name))
-		ls.TLSConfig = s.TLSConfig()
-		ls.TLSConfig.Certificates = []tls.Certificate{cert}
+		cfg := s.TLSConfig() // the TLS front does the handshake; ls.TLSConfig stays nil, so Serve still speaks h2
+		cfg.Certificates = []tls.Certificate{cert}
+		cfg.NextProtos = []string{"h2", "http/1.1"}
 		ln, err := net.Listen("tcp", l.addr)
 		if err != nil {
 			log.Fatal(err)
 		}
 		log.Printf("%s listening on %s", l.name, l.addr)
 		up = append(up, core.Listening{Name: l.name, Addr: l.addr})
-		go func() { log.Fatal(ls.ServeTLS(s.Floor(s.Steady(l.name, ln)), "", "")) }()
+		go func() { log.Fatal(ls.Serve(s.TLSListener(s.Floor(s.Steady(l.name, ln)), cfg, l.name, true))) }()
 	}
 	if *smbL+*krbL+*ldapL+*gcL+*dnsL+*rdpL+*winrmL != "" && !s.ADEnabled() {
 		log.Fatal("-smb-listen, -kerberos-listen, -ldap-listen, -gc-listen, -dns-listen, -rdp-listen and -winrm-listen need a world domain, the sandbox and the active-directory plug-in serving")
@@ -504,7 +505,7 @@ func main() {
 		}
 		raw(name, svcL[name], func(ln net.Listener) error {
 			if cfg != nil {
-				ln = tls.NewListener(ln, cfg)
+				ln = s.TLSListener(ln, cfg, name, false)
 			}
 			return s.ServePlugin(name, ln)
 		})
@@ -527,11 +528,10 @@ func main() {
 		return s.ServeKerberos(ln, pc)
 	})
 	if *rdpL != "" {
-		rc, err := p.RDPTLS()
-		if err != nil {
+		if _, err := p.RDPTLS(); err != nil { // fail at start; each connection asks again, so a renewal needs no restart
 			log.Fatal(err)
 		}
-		raw("rdp", *rdpL, func(ln net.Listener) error { return s.ServeRDP(ln, rc) })
+		raw("rdp", *rdpL, func(ln net.Listener) error { return s.ServeRDP(ln, p.RDPTLS) })
 	}
 	if *sshL != "" {
 		if s.Pool == nil {
@@ -562,6 +562,9 @@ func main() {
 		go func() { log.Fatal(ws.Serve(s.Floor(s.Steady("winrm", ln)))) }()
 	}
 	srv := server(*listen, s)
+	srv.Handler = s.HTTPFront("web", srv.Handler) // OPTIONS * closes, as net/http's own 200 is a Go tell
+	srv.DisableGeneralOptionsHandler = true
+	srv.ConnContext = core.TLSStateContext // r.TLS under the IIS rewriter
 	var webTLS *tls.Config
 	if *cert != "" {
 		kp, err := tls.LoadX509KeyPair(*cert, *key)
@@ -605,5 +608,5 @@ func main() {
 	} else if os.Getenv("LABREA_FEED_TOKEN") != "" {
 		log.Print("warning: $LABREA_FEED_TOKEN is set but -admin-listen is not: the feed is served on the admin listener only")
 	}
-	log.Fatal(core.ServeIIS(s.Floor(s.Steady("web", ln)), srv, webTLS))
+	log.Fatal(s.ServeIIS(s.Floor(s.Steady("web", ln)), srv, webTLS))
 }

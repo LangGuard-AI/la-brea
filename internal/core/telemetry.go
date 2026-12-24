@@ -74,6 +74,9 @@ func (t *Telemetry) Log(event string, f map[string]any) {
 	if t == nil {
 		return
 	}
+	if e, _ := f["event"].(string); e != "" && e != event && f["phase"] == nil { // a caller's sub-event (RDP's connect, tls, logon) survives as phase
+		f["phase"] = e
+	}
 	if t.up != nil {
 		for k, v := range t.with {
 			if _, set := f[k]; !set {

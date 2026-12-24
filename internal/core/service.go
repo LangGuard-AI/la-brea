@@ -242,8 +242,10 @@ func (s *Server) ServePlugin(name string, ln net.Listener) error {
 		return fmt.Errorf("no serving plug-in has a service %q", name)
 	}
 	if sv.Engine == "http" {
-		srv := &http.Server{Handler: BodyDeadline(s.Listener(name)), ConnState: s.ConnState, ReadHeaderTimeout: 30 * time.Second, IdleTimeout: 120 * time.Second, MaxHeaderBytes: 64 << 10}
-		return srv.Serve(ln)
+		// The product is not Go: net/http's own replies (its 400s, OPTIONS *) close with no reply.
+		srv := &http.Server{Handler: s.HTTPFront(name, BodyDeadline(s.Listener(name))), ConnState: s.ConnState, ReadHeaderTimeout: 30 * time.Second,
+			IdleTimeout: 120 * time.Second, MaxHeaderBytes: 64 << 10, DisableGeneralOptionsHandler: true, ConnContext: TLSStateContext}
+		return srv.Serve(goErrListener{ln, s, name})
 	}
 	return serve(ln, func(c net.Conn) {
 		ip := remoteIP(c)
