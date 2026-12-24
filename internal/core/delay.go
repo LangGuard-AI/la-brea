@@ -197,20 +197,22 @@ var udpLater = make(chan struct{}, 2048)
 
 // sendLater sends a datagram's answer once the floor has passed since the datagram came in at t0.
 // Past udpLater's cap the answer is dropped, as a flooded server drops one; the client asks again.
-func (s *Server) sendLater(pc net.PacketConn, out []byte, addr net.Addr, ip string, t0 time.Time) {
+// It returns false only then: true is written now or scheduled.
+func (s *Server) sendLater(pc net.PacketConn, out []byte, addr net.Addr, ip string, t0 time.Time) bool {
 	d := time.Until(t0.Add(s.Lim.floor(rand.Float64())))
 	if s.NoDelay || d <= 0 {
 		pc.WriteTo(out, addr)
-		return
+		return true
 	}
 	select {
 	case udpLater <- struct{}{}:
 	default:
-		return
+		return false
 	}
 	time.AfterFunc(d, func() {
 		defer func() { <-udpLater }()
 		pc.WriteTo(out, addr)
 		s.T.SlowedIP(ip, d)
 	})
+	return true
 }
