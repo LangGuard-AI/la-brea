@@ -190,6 +190,45 @@ func TestUnmatchedBody(t *testing.T) {
 	}
 }
 
+// A body that stops short of its Content-Length, or a chunked one that never ends, on an unknown
+// path still gets IIS's 404 (the reply the same request without a body gets) once the body's
+// deadline ends, and the connection then closes: nothing waits for the rest of the body.
+func TestUnmatchedShortBody(t *testing.T) {
+	defer func(d time.Duration) { HTTPBodyTimeout = d }(HTTPBodyTimeout)
+	HTTPBodyTimeout = 300 * time.Millisecond
+	s := load(t)
+	s.NoDelay = true
+	srv := httptest.NewServer(BodyDeadline(s))
+	defer srv.Close()
+	date := regexp.MustCompile(`(?m)^Date: .*\r\n`)
+	send := func(req string) string {
+		c, err := net.Dial("tcp", srv.Listener.Addr().String())
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer c.Close()
+		c.SetDeadline(time.Now().Add(5 * time.Second))
+		io.WriteString(c, req)
+		b, err := io.ReadAll(c)
+		if err != nil {
+			t.Errorf("%.60q: the connection did not close: %v, read %q", req, err, b)
+		}
+		return date.ReplaceAllString(string(b), "")
+	}
+	want := send("POST /nope HTTP/1.1\r\nHost: example.com\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+	if !strings.HasPrefix(want, "HTTP/1.1 404 Not Found\r\n") || !strings.Contains(want, "Microsoft-IIS") {
+		t.Fatalf("404 without a body: %q", want)
+	}
+	for _, req := range []string{
+		"POST /nope HTTP/1.1\r\nHost: example.com\r\nContent-Length: 10\r\n\r\nabc",
+		"POST /nope HTTP/1.1\r\nHost: example.com\r\nTransfer-Encoding: chunked\r\n\r\n3\r\nabc\r\n",
+	} {
+		if got := send(req); got != want {
+			t.Errorf("%.60q: %q, want %q", req, got, want)
+		}
+	}
+}
+
 // An unsized (chunked) body is read up to the buffer; one that fills it counts as cut, as what
 // follows is not read. A body declared over 256 KiB is not read. A percent-encoded loader URL is
 // scanned decoded too.

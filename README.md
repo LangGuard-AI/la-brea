@@ -189,9 +189,13 @@ vSphere Client, the APIs, the MOB and the vmdir LDAPS simple bind). A guess logs
   vCenter SSO only a person account takes a guess (Administrator). krbtgt, K/M, the machine account
   and the solution users take none.
 - The password is not empty, not longer than 128 bytes, not the user name and not in the list of
-  common passwords (`internal/core/common-passwords.txt`, case aside).
+  common passwords (`internal/core/common-passwords.txt`, case and surrounding white space aside).
 - No other password logged on to that account in that session. The first password that works is
   pinned: a later guess works only when it is the same password. Issued passwords keep working.
+  One session pins at most 64 accounts. Past that, a new account takes no guess.
+
+On the back office, a row whose password or user name the session changed with SQL, or a row it
+added, takes the password stored in it and no guess.
 
 So a dictionary bot fails on its first, most common entries and gets in later on an uncommon one. A
 guessed logon gets the same pages and shell as an issued one. It records ATT&CK T1110.001 and T1078,
@@ -441,7 +445,7 @@ fuzz targets (`go test -fuzz`).
   `user` and `password`, cleaned of control characters and cut at 256 bytes. A logon that a guess
   passed has `guessed: true`. An NT hash an attacker passes is logged as `nt_hash`. These values never
   go into the threat intelligence feed. The fake secrets La Brea issued are logged as issued, so you
-  can follow them.
+  can follow them. A listed lure kit's password is logged only as its hash, `secret_sha256`.
 - **Feed records.** What the threat intelligence feed records is logged too. `ioc` is logged the
   first time an observable is recorded for an adversary: `adversary`, `kind` (`ip`, `ua`, `ssh`,
   `file`, `url`, `domain`, `addr`), `value` (cut at 512 bytes), `service`, and `feed`, whether the
@@ -911,9 +915,12 @@ to different hosts.
    about the paths.
 
 Each use logs `lure_used` with the adversary, lure, realm, user and `secret_sha256`. Add it to
-`-webhook-events` to be alerted. The status page shows "via lure NAME". Remove a name from `-lures`
-to retire that kit. A kit password that `-lures` does not list logs no `lure_used`; it logs on only
-where a guess would. The SSH credentials log in, but SFTP is not served.
+`-webhook-events` to be alerted. The status page shows "via lure NAME". The `cred_tried` event of
+that logon also holds `secret_sha256` and no `password`: a listed kit's password is never logged in
+clear. A session that was shown another password for the account first is refused the kit
+password, and `lure_used` then has `stale: true`. Remove a name from `-lures` to retire that kit.
+A kit password that `-lures` does not list logs no `lure_used`; it logs on only where a guess
+would, and it is logged as any password tried. The SSH credentials log in, but SFTP is not served.
 
 **The vulnerable API lure.** Add `-plugin-listen rules=:3000` (and `-plugin-tls rules=CERT:KEY` for
 HTTPS) to the `-lure` command, as La Brea runs with it. The kit then also holds:

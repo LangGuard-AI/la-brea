@@ -8,6 +8,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -103,10 +104,17 @@ func TestLureCredentials(t *testing.T) {
 }
 
 // The kit's leaked credentials log in at the back office and over SSH of a server built from the
-// same deployment, once the lure is listed.
+// same deployment, once the lure is listed, through the lure and not as a guess. The passwords
+// never appear in telemetry: cred_tried holds their hash, as lure_used does. A session shown
+// another password for the account first is refused the leak, and that is no guess either.
 func TestLureKitLogsIn(t *testing.T) {
-	s := load(t)
-	s.NoDelay = true
+	p, err := LoadPersona("../../personas/brindlewood/persona.yaml", "../../plugins")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var log intelLog
+	s := NewServer(p, NewTelemetry(&log))
+	s.Pool, s.NoDelay = pool, true
 	k, err := s.P.Lure(testLureKey, "shop", "backoffice.example.net", "bwp-db01", "22", map[string]string{"rules": "http://backoffice.example.net:3000"})
 	if err != nil {
 		t.Fatal(err)
@@ -143,19 +151,58 @@ func TestLureKitLogsIn(t *testing.T) {
 			}
 		}
 	}
-	login := func(pass string) int {
-		form := url.Values{rs.UserField: {get("_BACKOFFICE_USER", "_BACKOFFICE_USERNAME")}, rs.PassField: {pass}}
+	boUser, boPass, sshUser, sshPass := get("_BACKOFFICE_USER", "_BACKOFFICE_USERNAME"), get("_BACKOFFICE_PASSWORD"), get("_SSH_USER", "_SSH_USERNAME"), get("_SSH_PASSWORD")
+	const pin = "Tq8-uncommon-guess" // an uncommon guess logs on first and is pinned: only the lure path takes the leak after it
+	login := func(from, pass string) int {
+		form := url.Values{rs.UserField: {boUser}, rs.PassField: {pass}}
 		req := httptest.NewRequest("POST", u.Path, strings.NewReader(form.Encode()))
+		req.RemoteAddr = from + ":40000"
 		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 		rec := httptest.NewRecorder()
 		s.ServeHTTP(rec, req)
 		return rec.Code
 	}
-	// Before -lures lists the kit, its uncommon password would log on as a guess (README,
-	// Credentials); TestLureCredentials checks that the key and the list gate the leak itself.
+	// lastTry is the last cred_tried event for user.
+	lastTry := func(user string) (last map[string]any) {
+		for _, ev := range events(bytes.NewBufferString(log.String())) {
+			if ev["event"] == "cred_tried" && ev["user"] == user {
+				last = ev
+			}
+		}
+		return last
+	}
+	// byLure checks that the leak logged on through the lure: ok, no guess, its hash and no password.
+	byLure := func(name, user, pass string) {
+		ev := lastTry(user)
+		if ev == nil || ev["ok"] != true || ev["guessed"] != nil || ev["password"] != nil || ev["secret_sha256"] != Hash(pass) {
+			t.Errorf("%s: cred_tried %v, want ok, no guess, the leak's hash and no password", name, ev)
+		}
+	}
+	if c := login("198.51.100.20", pin); c != 302 {
+		t.Fatalf("uncommon guess: %d", c)
+	}
+	if c := login("198.51.100.20", boPass); c != 200 {
+		t.Fatal("lure credential logged in before -lures listed it")
+	}
+	listed := len(log.String()) // an unlisted kit's password is no canary: it is logged as any other tried
 	s.T.LureKey, s.T.Lures = testLureKey, []string{"shop"}
-	if c := login(get("_BACKOFFICE_PASSWORD")); c != 302 {
+	if c := login("198.51.100.20", boPass); c != 302 {
 		t.Fatalf("leaked back-office login: %d", c)
+	}
+	byLure("back office", boUser, boPass)
+
+	// A session shown the account's minted password first takes the leak as an old config: refused,
+	// and not a guess, although no password is pinned for it.
+	stale, _ := s.T.Resolve(nil, "ua:|198.51.100.21")
+	s.T.Issue(stale, s.P.world.Table(rs.Table).Credential.Realm, boUser)
+	if c := login("198.51.100.21", boPass); c != 200 {
+		t.Fatalf("stale leak at the back office: %d", c)
+	}
+	if ev := lastTry(boUser); ev == nil || ev["ok"] != false || ev["guessed"] != nil || ev["password"] != nil || ev["secret_sha256"] != Hash(boPass) {
+		t.Errorf("stale leak: cred_tried %v, want refused, no guess, the leak's hash", ev)
+	}
+	if !strings.Contains(log.String(), `"stale":true`) {
+		t.Error("stale lure use not logged")
 	}
 
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
@@ -164,12 +211,25 @@ func TestLureKitLogsIn(t *testing.T) {
 	}
 	defer ln.Close()
 	go s.ServeSSH(ln, "bwp-db01")
-	cl, err := ssh.Dial("tcp", ln.Addr().String(), &ssh.ClientConfig{User: get("_SSH_USER", "_SSH_USERNAME"), Auth: []ssh.AuthMethod{ssh.Password(get("_SSH_PASSWORD"))},
-		HostKeyCallback: ssh.InsecureIgnoreHostKey(), Timeout: 5 * time.Second})
-	if err != nil {
+	dial := func(pass string) error {
+		cl, err := ssh.Dial("tcp", ln.Addr().String(), &ssh.ClientConfig{User: sshUser, Auth: []ssh.AuthMethod{ssh.Password(pass)},
+			HostKeyCallback: ssh.InsecureIgnoreHostKey(), Timeout: 5 * time.Second})
+		if err == nil {
+			cl.Close()
+		}
+		return err
+	}
+	dial(pin) // pins the account when it takes guesses
+	if err := dial(sshPass); err != nil {
 		t.Fatalf("leaked SSH login: %v\n%s", err, env)
 	}
-	cl.Close()
+	byLure("SSH", sshUser, sshPass)
+	evName := regexp.MustCompile(`"event":"[^"]*"`)
+	for _, l := range strings.Split(log.String()[listed:], "\n") {
+		if strings.Contains(l, boPass) || strings.Contains(l, sshPass) {
+			t.Errorf("telemetry holds a lure kit's password in clear: %s", evName.FindString(l))
+		}
+	}
 
 	// The rules API: the env names it, the site's client carries the key, and the key logs lure_used.
 	js, _ := os.ReadFile(filepath.Join(dir, "rules-client.js"))

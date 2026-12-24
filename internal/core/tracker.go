@@ -536,13 +536,7 @@ func (t *Tracker) CheckIssued(a *Adversary, realm, user, secret string) bool {
 // never recorded in t.cred: every scanner that finds the same leak stays its own adversary.
 // Caller holds t.mu.
 func (t *Tracker) lure(a *Adversary, realm, user, secret string) bool {
-	if len(t.LureKey) == 0 {
-		return false
-	}
-	for _, name := range t.Lures {
-		if subtle.ConstantTimeCompare([]byte(secret), []byte(LurePassword(t.LureKey, name, realm, user))) != 1 {
-			continue
-		}
+	if name := t.lureName(realm, user, secret); name != "" {
 		k := realm + "\x00" + user
 		// An account has one password: once a was shown another, the leak reads as an old config.
 		s, had := a.issued[k]
@@ -565,6 +559,27 @@ func (t *Tracker) lure(a *Adversary, realm, user, secret string) bool {
 		return !stale
 	}
 	return false
+}
+
+// lureName is the listed lure whose kit leaked secret for realm/user, "" if none. Caller holds t.mu.
+func (t *Tracker) lureName(realm, user, secret string) string {
+	if len(t.LureKey) == 0 || secret == "" {
+		return ""
+	}
+	for _, name := range t.Lures {
+		if subtle.ConstantTimeCompare([]byte(secret), []byte(LurePassword(t.LureKey, name, realm, user))) == 1 {
+			return name
+		}
+	}
+	return ""
+}
+
+// IsLure reports whether secret is a listed lure kit's password for realm/user, as CheckIssued
+// names the account. Such a canary secret is logged only as its hash (lure_used).
+func (t *Tracker) IsLure(realm, user, secret string) bool {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return t.lureName(realm+t.suffix, user, secret) != ""
 }
 
 // SecretsFor lists every secret issued for realm and user, in any session: an own-address
@@ -609,8 +624,8 @@ func (t *Tracker) merge(a, b *Adversary) {
 		}
 		a.lures[k] = n
 	}
-	for k, p := range b.pins { // an account keeps the password a logged on with first
-		if _, ok := a.pins[k]; !ok {
+	for k, p := range b.pins { // an account keeps the password a logged on with first; pinMax at most
+		if _, ok := a.pins[k]; !ok && len(a.pins) < pinMax {
 			if a.pins == nil {
 				a.pins = map[string]string{}
 			}

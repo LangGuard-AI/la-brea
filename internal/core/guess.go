@@ -24,8 +24,9 @@ var commonPasswords = func() map[string]bool {
 	return m
 }()
 
-// commonPassword reports whether pw is in the common-password list, case aside.
-func commonPassword(pw string) bool { return commonPasswords[strings.ToLower(pw)] }
+// commonPassword reports whether pw is in the common-password list, case and surrounding white
+// space aside: a wordlist with CRLF line ends sends "123456\r".
+func commonPassword(pw string) bool { return commonPasswords[strings.ToLower(strings.TrimSpace(pw))] }
 
 // credMax caps the user name and password a cred_tried event holds.
 const credMax = 256
@@ -34,6 +35,10 @@ const credMax = 256
 // pinned password is kept for the session's life.
 const guessMax = 128
 
+// pinMax caps the accounts one session pins a password for. Pins last the session's life, outside
+// the overlay caps: past pinMax a new account takes no guess.
+const pinMax = 64
+
 // credEvent is a cred_tried event's fields: the user name and the password as the client sent them,
 // in clear, cleaned of control characters and cut at credMax bytes. They stay out of the threat
 // intelligence feed, whose observables come from See alone.
@@ -41,14 +46,25 @@ func credEvent(adv, realm, user, pw string, ok bool) map[string]any {
 	return map[string]any{"adversary": adv, "realm": realm, "user": clean(user, credMax), "password": clean(pw, credMax), "ok": ok}
 }
 
+// hideLure keeps a lure kit's password out of ev, a cred_tried event for the account realm/user
+// (as CheckIssued names it): an issued canary secret is logged only as its hash, secret_sha256, as
+// lure_used logs it.
+func (s *Server) hideLure(ev map[string]any, realm, user, pw string) {
+	if s.T.IsLure(realm, user, pw) {
+		delete(ev, "password")
+		ev["secret_sha256"] = Hash(pw)
+	}
+}
+
 // Guess applies the guess policy's password rules to a guess for an account that exists (the
 // caller checked): it logs on when it is not empty, not longer than guessMax, not the user name
 // (case aside), not a common password and not a secret held for cracking (Hold), and no other
 // password was accepted for the account in a's session. The first password accepted is pinned: a
-// real account has one password. realm and user name the account as CheckIssued does; name is its
-// user name.
+// real account has one password. An account named by more than credMax bytes, or a new account
+// past pinMax pins, takes no guess. realm and user name the account as CheckIssued does; name is
+// its user name.
 func (t *Tracker) Guess(a *Adversary, realm, user, name, pw string) bool {
-	if pw == "" || len(pw) > guessMax || strings.EqualFold(pw, name) || commonPassword(pw) {
+	if pw == "" || len(pw) > guessMax || len(user) > credMax || strings.EqualFold(pw, name) || commonPassword(pw) {
 		return false
 	}
 	t.mu.Lock()
@@ -61,6 +77,9 @@ func (t *Tracker) Guess(a *Adversary, realm, user, name, pw string) bool {
 	if p, ok := a.pins[k]; ok {
 		return p == pw
 	}
+	if len(a.pins) >= pinMax {
+		return false
+	}
 	if a.pins == nil {
 		a.pins = map[string]string{}
 	}
@@ -68,13 +87,14 @@ func (t *Tracker) Guess(a *Adversary, realm, user, name, pw string) bool {
 	return true
 }
 
-// Pin records pw as the password a's session logged on to realm/user with, unless one already is.
+// Pin records pw as the password a's session logged on to realm/user with, unless one already is
+// or the session holds pinMax pins (the issued password keeps working without one).
 func (t *Tracker) Pin(a *Adversary, realm, user, pw string) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	a = root(a)
 	k := realm + t.suffix + "\x00" + user
-	if _, ok := a.pins[k]; ok {
+	if _, ok := a.pins[k]; ok || len(a.pins) >= pinMax {
 		return
 	}
 	if a.pins == nil {
@@ -111,14 +131,16 @@ func (t *Tracker) pinsAt(a *Adversary, realm, host string) map[string]string {
 
 // passwordLogon is the check every cleartext logon that a guess may pass makes. A password issued
 // for the account (issued) logs on first and keeps working. Otherwise, for an account that exists,
-// the guess policy decides (Guess). guessed says a guess logged on. realm and user name the account
-// as CheckIssued does; name is its user name.
+// the guess policy decides (Guess). A lure kit's password that issued refused (the session was
+// shown another password for the account: the leak reads as an old config) is refused too, not
+// taken as a guess. guessed says a guess logged on. realm and user name the account as CheckIssued
+// does; name is its user name.
 func (s *Server) passwordLogon(a *Adversary, realm, user, name, pw string, exists bool, issued func() bool) (ok, guessed bool) {
 	if pw != "" && issued() {
 		s.T.Pin(a, realm, user, pw)
 		return true, false
 	}
-	if !exists || !s.T.Guess(a, realm, user, name, pw) {
+	if !exists || s.T.IsLure(realm, user, pw) || !s.T.Guess(a, realm, user, name, pw) {
 		return false, false
 	}
 	return true, true
