@@ -119,11 +119,17 @@ func TestDrupalEventAttack(t *testing.T) {
 	c := newDrupalClient(t, s, "attack-field")
 	c.get("/")
 	c.oracle("t.adeyemi", "$2y$")
-	var oracle, probe int
+	if res, err := c.cli.PostForm(c.srv.URL+"/user/password", url.Values{"name": {"p.walsh\x07"}, "form_id": {"user_pass"}, "op": {"Submit"}}); err != nil || res.StatusCode != 303 {
+		t.Fatalf("reset: %v %v", res, err)
+	}
+	var oracle, probe, reset int
 	for sc := bufio.NewScanner(bytes.NewReader(log.Bytes())); sc.Scan(); {
 		var ev map[string]any
 		if json.Unmarshal(sc.Bytes(), &ev) != nil || ev["event"] != "drupal" {
 			continue
+		}
+		if ev["reset_user"] == "p.walsh\uFFFD" && ev["reset_user_sha256"] == nil { // the name in clear, cleaned
+			reset++
 		}
 		switch ev["trigger"] {
 		case "drupal.smuggle": // the filter on the password hash
@@ -136,8 +142,8 @@ func TestDrupalEventAttack(t *testing.T) {
 			}
 		}
 	}
-	if oracle != 1 || probe != 0 {
-		t.Fatalf("%d smuggle events with their techniques, %d probes with techniques: %s", oracle, probe, log.String())
+	if oracle != 1 || probe != 0 || reset != 1 {
+		t.Fatalf("%d smuggle events with their techniques, %d probes with techniques, %d resets naming the user: %s", oracle, probe, reset, log.String())
 	}
 }
 

@@ -23,19 +23,19 @@ func (x *mcpReq) sse(br *bufio.Reader) bool {
 	}
 	head := mcpHead(200, [][2]string{{"Content-Type", "text/event-stream"}, {"Cache-Control", "no-cache"}, {"Connection", "keep-alive"}}, true)
 	first := mcpChunk([]byte("event: endpoint\ndata: /messages?sessionId=" + id + "\n\n"))
-	if !mcpTake(x.ip) {
+	if !mcpTake(x.src) {
 		f["sse"] = "capped"
 		x.log(f, "node.probe", nil)
-		x.c.Write(append(append(head, first...), "0\r\n\r\n"...))
+		writeWithin(x.c, append(append(head, first...), "0\r\n\r\n"...))
 		return false
 	}
-	defer mcpGive(x.ip)
+	defer mcpGive(x.src)
 	x.log(f, "node.probe", nil)
 	st := x.m.Respond.Node.state(x.a)
 	sess := &mcpSession{id: id, legacy: true, stream: newMCPStream()}
 	st.mcpAdd(sess)
 	defer st.mcpClose(sess)
-	if _, err := x.c.Write(append(head, first...)); err != nil {
+	if writeWithin(x.c, append(head, first...)) != nil {
 		return false
 	}
 	x.stream(br, sess.stream, id)
@@ -69,7 +69,7 @@ func (x *mcpReq) messages() bool {
 	}
 	msgs, batch, ok := mcpParse(x.r.Body)
 	if !ok || batch || mcpCheck(msgs[0]) == "" {
-		f["error"], f["body"] = "invalid", clean(string(x.r.Body), 1024)
+		f["error"] = "invalid" // fail adds the body
 		return x.fail(400, "Invalid message: "+strings.ToValidUTF8(string(x.r.Body), "\uFFFD"), f)
 	}
 	sess.stream.touch()
@@ -83,9 +83,8 @@ func (x *mcpReq) messages() bool {
 	case o.crash: // the tool's fetch was still out when the 202 went
 		x.m.Respond.Node.crashed(x.a)
 		return false
-	case rep != nil:
+	case rep != nil: // its secrets are issued as the stream writes it (loop): a dropped reply shows none
 		sess.stream.send(mcpEvent(rep))
-		x.s.T.Reveal(x.a, rep)
 	}
 	return keep
 }
@@ -129,15 +128,15 @@ func (x *mcpReq) get(br *bufio.Reader) bool {
 	}()
 	head := mcpHead(200, [][2]string{{"Content-Type", "text/event-stream"}, {"Cache-Control", "no-cache, no-transform"}, {"Connection", "keep-alive"}, {"mcp-session-id", sess.id}}, true)
 	f["status"], f["sse"] = 200, "open"
-	if !mcpTake(x.ip) {
+	if !mcpTake(x.src) {
 		f["sse"] = "capped"
 		x.log(f, "node.probe", nil)
-		x.c.Write(append(head, "0\r\n\r\n"...))
+		writeWithin(x.c, append(head, "0\r\n\r\n"...))
 		return false
 	}
-	defer mcpGive(x.ip)
+	defer mcpGive(x.src)
 	x.log(f, "node.probe", nil)
-	if _, err := x.c.Write(head); err != nil { // flushHeaders: the head alone
+	if writeWithin(x.c, head) != nil { // flushHeaders: the head alone
 		return false
 	}
 	x.stream(br, stream, sess.id)
@@ -189,11 +188,7 @@ func (x *mcpReq) loop(br *bufio.Reader, st *mcpStream) string {
 		close(gone)
 	}()
 	x.c.SetReadDeadline(time.Time{})
-	write := func(b []byte) bool {
-		x.c.SetWriteDeadline(time.Now().Add(30 * time.Second))
-		_, err := x.c.Write(b)
-		return err == nil
-	}
+	write := func(b []byte) bool { return writeWithin(x.c, b) == nil }
 	for {
 		idle := time.Until(time.Unix(0, st.last.Load()).Add(mcpIdle))
 		if idle <= 0 {
@@ -206,6 +201,7 @@ func (x *mcpReq) loop(br *bufio.Reader, st *mcpStream) string {
 		case b := <-st.events:
 			t.Stop()
 			st.queued.Add(-int64(len(b)))
+			x.s.T.Reveal(x.a, b) // the secrets a reply shows are issued as it goes out, never when the queue dropped it
 			if !write(mcpChunk(b)) {
 				return "gone"
 			}

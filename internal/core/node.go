@@ -119,7 +119,7 @@ func (s *Server) nodeConn(c net.Conn, a *Adversary, ip, from string, m *Module) 
 		ua, _ := r.Get("User-Agent")
 		s.T.See("ua", ua, m.Match.Listener, s.T.Root(a).ID, from, "", "")
 		if kind := mcpKind(r); kind != "" { // the MCP server mounted in server.js
-			if !s.mcpServe(c, br, a, ip, m, r, kind) {
+			if !s.mcpServe(c, br, a, ip, mcpSource(ip, from, a), m, r, kind) {
 				return
 			}
 			continue
@@ -133,10 +133,22 @@ func (s *Server) nodeConn(c net.Conn, a *Adversary, ip, from string, m *Module) 
 		if v, ok := r.Get("Connection"); ok && strings.EqualFold(strings.TrimSpace(v), "close") {
 			keep = false
 		}
-		if _, err := c.Write(nodeReply(res.Status, res.Body, keep)); err != nil || !keep {
+		if err := writeWithin(c, nodeReply(res.Status, res.Body, keep)); err != nil || !keep {
 			return
 		}
 	}
+}
+
+// replyTimeout bounds one write of a reply: a client that stops reading gives its connection's
+// slots back.
+var replyTimeout = 30 * time.Second
+
+// writeWithin writes b to c within replyTimeout, then clears the deadline for the next request.
+func writeWithin(c net.Conn, b []byte) error {
+	c.SetWriteDeadline(time.Now().Add(replyTimeout))
+	_, err := c.Write(b)
+	c.SetWriteDeadline(time.Time{})
+	return err
 }
 
 // nodeRequest answers one request from ip, as the app would and after the core's delay. ok false

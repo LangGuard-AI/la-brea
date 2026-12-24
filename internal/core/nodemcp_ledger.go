@@ -15,27 +15,37 @@ import (
 
 var ledgerSelect = regexp.MustCompile(`(?i)^\s*(select|with)\b`)
 
+// ledgerReadOnly are the statement kinds BEGIN READ ONLY lets run.
+// shortcut: a write after COMMIT or ROLLBACK in the same query is refused as inside the read-only
+// transaction; PostgreSQL would run it outside, and the tool's ROLLBACK would not undo it.
+var ledgerReadOnly = map[string]bool{"select": true, "set": true, "reset": true, "begin": true, "commit": true, "rollback": true}
+
 // mcpLedger is the query_ledger tool: sql on the persona's database in the SQL engine, as mcp.js
 // runs it (SELECT and WITH only, inside BEGIN READ ONLY, so a write in it fails and nothing it did
-// is kept). It gives the rows as node-postgres returns them, written as JSON, or the error's
-// message; and the trigger's class: probe for a query refused before it runs, else exploit.
-func (s *Server) mcpLedger(a *Adversary, sql string) (text string, isErr bool, class string, sleep float64) {
+// is kept). Its result holds the rows as node-postgres returns them, written as JSON, or the
+// error's message. A query of several statements gives node-postgres an array of results, whose
+// .rows is undefined: the text part has no text. class is the trigger's: probe for a query refused
+// before it runs, else exploit.
+func (s *Server) mcpLedger(a *Adversary, sql string) (result string, isErr bool, class string, sleep float64) {
 	if !ledgerSelect.MatchString(sql) {
-		return "query_ledger runs SELECT queries only", true, "probe", 0
+		return mcpToolResult("query_ledger runs SELECT queries only", true, false), true, "probe", 0
 	}
 	if s.Pool == nil {
-		return "Connection terminated unexpectedly", true, "probe", 0
+		return mcpToolResult("Connection terminated unexpectedly", true, false), true, "probe", 0
 	}
 	res := s.pgRun(s.snapshot(a), sql)
 	for _, k := range res.Kinds {
-		if k != "select" {
-			return "cannot execute " + pgCommand(k) + " in a read-only transaction", true, "exploit", res.Sleep
+		if !ledgerReadOnly[strings.ToLower(k)] {
+			return mcpToolResult("cannot execute "+pgCommand(k)+" in a read-only transaction", true, false), true, "exploit", res.Sleep
 		}
 	}
-	if res.Error != "" {
-		return res.Error, true, "exploit", res.Sleep
+	switch {
+	case res.Error != "":
+		return mcpToolResult(res.Error, true, false), true, "exploit", res.Sleep
+	case len(res.Kinds) > 1:
+		return `{"content":[{"type":"text"}]}`, false, "exploit", res.Sleep
 	}
-	return pgRows(res), false, "exploit", res.Sleep
+	return mcpToolResult(pgRows(res), false, false), false, "exploit", res.Sleep
 }
 
 // pgCommand is the command a statement kind of the engine's names in PostgreSQL's errors.

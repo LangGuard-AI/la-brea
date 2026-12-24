@@ -18,6 +18,54 @@ import (
 	"golang.org/x/crypto/ssh"
 )
 
+// stuckChannel is a forwarded channel whose client never opens its window: a write waits until
+// the outer connection ends (freed).
+type stuckChannel struct {
+	ssh.Channel
+	freed chan struct{}
+}
+
+func (c stuckChannel) Write(b []byte) (int, error) { <-c.freed; return 0, io.EOF }
+
+// endSignal is an outer connection whose Close frees the stuck channel's writes.
+type endSignal struct {
+	net.Conn
+	freed  chan struct{}
+	closed bool
+}
+
+func (c *endSignal) Close() error {
+	if !c.closed {
+		c.closed = true
+		close(c.freed)
+	}
+	return nil
+}
+
+// A forward's write deadline holds: a write the client's window holds past it ends the outer SSH
+// connection, the only way to free it. A write with no deadline waits as before.
+func TestFwdConnWriteDeadline(t *testing.T) {
+	freed := make(chan struct{})
+	fc := &fwdConn{Channel: stuckChannel{freed: freed}, slots: &sshSlots{conn: &endSignal{freed: freed}}}
+	fc.SetWriteDeadline(time.Now().Add(100 * time.Millisecond))
+	errc := make(chan error, 1)
+	go func() {
+		_, err := fc.Write([]byte("a reply the client never reads"))
+		errc <- err
+	}()
+	select {
+	case err := <-errc:
+		if err == nil {
+			t.Fatal("the held write succeeded")
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("a write the client's window held outlived its deadline")
+	}
+	if _, err := fc.Write([]byte("x")); err == nil {
+		t.Fatal("a write past the deadline succeeded")
+	}
+}
+
 // TestSSHForward jumps from the deploy box to a maze host (ssh -J), forwards to a Windows host's
 // SMB and WinRM (ssh -L), and gets refused or timed out for anything the maze does not know.
 func TestSSHForward(t *testing.T) {

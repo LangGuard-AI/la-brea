@@ -72,12 +72,12 @@ func (x *mcpReq) call(params json.RawMessage, f map[string]any) (string, *mcpErr
 		if fault != nil {
 			return "", fault, mcpOut{}
 		}
-		text, isErr, class, sleep := x.s.mcpLedger(x.a, sql)
+		result, isErr, class, sleep := x.s.mcpLedger(x.a, sql)
 		trigger := "node." + class
 		stage, tech := x.s.trigger(x.a, x.m.plugin, trigger, x.m.Match.Listener)
 		x.s.textIOCs(x.a, x.m.Match.Listener, sql)
 		f["status"] = map[bool]int{false: 200, true: 500}[isErr]
-		return mcpToolResult(text, isErr, false), nil, mcpOut{trigger: trigger, stage: stage, tech: tech, sleep: sleep}
+		return result, nil, mcpOut{trigger: trigger, stage: stage, tech: tech, sleep: sleep}
 	}
 	return "", &mcpError{-32602, "MCP error -32602: Unknown tool: " + name}, mcpOut{}
 }

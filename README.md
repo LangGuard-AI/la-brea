@@ -197,6 +197,9 @@ vSphere Client, the APIs, the MOB and the vmdir LDAPS simple bind). A guess logs
 On the back office, a row whose password or user name the session changed with SQL, or a row it
 added, takes the password stored in it and no guess.
 
+A web login reached inside the network (`curl` from a shell, an `ssh -L` tunnel) is the same site
+as from the internet. It takes a guess in the same way, and the pin is the same.
+
 So a dictionary bot fails on its first, most common entries and gets in later on an uncommon one. A
 guessed logon gets the same pages and shell as an issued one. It records ATT&CK T1110.001 and T1078,
 and its event has `guessed: true`. A refused guess keeps the failed-logon pause.
@@ -433,14 +436,15 @@ fuzz targets (`go test -fuzz`).
   `adversary_new`, `adversary_detected`, `stage`, `link`, `request`, `cred_tried`, `cred_issued`,
   `lure_used`, `ssh_cmd`, `ssh_forward`, `sql`, `webshell`, `upload`, `payload_drop`, `payload_run`,
   `maze`, `dns_query`, `model`, `world_load`, `world_evict`, `world_enter`, `world_error`, `whitelist`
-  (an operator's change on the status page), and the CVE plug-ins' `vite`, `drupal`, `vmdir` and `node`. Events from a world inside the maze carry its
+  (an operator's change on the status page), and the CVE plug-ins' `vite`, `drupal`, `vmdir`, `node` and `mcp`. Events from a world inside the maze carry its
   `world` ID. `request`
   carries the client's User-Agent (`ua`, cut at 512 bytes). A request that no module handled (a
   404, a POST to a page) also carries its body: `body_len` (`declared`, -1 if unknown, and `read`),
   `body_sha256` of the bytes read, `body_truncated`, and `body`, cleaned and cut at 2 KiB. At most
   8 KiB is read. A body declared larger than 256 KiB is not read. A logged body can hold
-  credentials in clear text. The `vite` and `node` events of their 404s carry the same. The URLs and addresses
-  in the query and the body become IOCs. The stage does not change. Credentials an attacker tries are logged
+  credentials in clear text. The `vite` and `node` events of their 404s carry the same, and so do the
+  `mcp` events of POSTs the MCP server refuses. The URLs and addresses in the query and the body
+  become IOCs, also those of every POST to the MCP server. The stage does not change. Credentials an attacker tries are logged
   in plaintext, in `cred_tried` and the protocol events (`vcenter_logon`, `listener`), as
   `user` and `password`, cleaned of control characters and cut at 256 bytes. A logon that a guess
   passed has `guessed: true`. An NT hash an attacker passes is logged as `nt_hash`. These values never
@@ -456,7 +460,7 @@ fuzz targets (`go test -fuzz`).
   `ioc` too: a value is recorded, and logged, for its first 32 adversaries only, and a client network
   (a /24, an IPv6 /48) adds at most 256 new addresses, 32 User-Agents and 16 SSH client strings;
   past these, nothing more is logged for them. The events of a trigger
-  that shows techniques (`request`, `vite`, `node`, `vmdir`, `drupal`, `cloud`, `world_enter`) carry
+  that shows techniques (`request`, `vite`, `node`, `mcp`, `vmdir`, `drupal`, `cloud`, `world_enter`) carry
   their IDs in `attack`; the other plug-in events (`webshell`, `k8s`, `sql`...) are side records of
   a `request`, which carries them. Add `ioc` or `attack` to `-webhook-events` to have them posted.
 - **Export.** `-export-url` sends every event to a collector as batched NDJSON, with the bearer token
