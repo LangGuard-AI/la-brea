@@ -6,12 +6,14 @@ import (
 	"crypto/sha256"
 	"crypto/tls"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"io"
 	"labrea/internal/model"
 	"math/rand/v2"
 	"net"
 	"net/http"
+	"os"
 	"slices"
 	"strconv"
 	"strings"
@@ -208,8 +210,15 @@ func (s *Server) handle(w http.ResponseWriter, r *http.Request) *Adversary {
 	a = s.T.Root(a) // a responder may have merged this adversary into another
 	var body []byte
 	var cut bool
+	done := r.Context().Done()
 	if resp.unmatched {
 		body, cut = readUnmatched(r) // no responder read it: at most 8 KiB, within the body's deadline
+		if r.Context().Err() != nil {
+			// The read's own error (the body's deadline, a closed half) cancelled the request's
+			// context. The reply still goes out, as it did when the body was not read; net/http's
+			// read of the rest then fails at once (deadlineBody) and the connection closes.
+			done = nil
+		}
 	}
 	bodyDone(r) // the responder is done with the body: the delay below holds only the response
 	s.T.Reveal(a, resp.Body, []byte(fmt.Sprint(resp.Header)))
@@ -257,7 +266,7 @@ func (s *Server) handle(w http.ResponseWriter, r *http.Request) *Adversary {
 	s.T.See("ip", ip, svc, a.ID, ip, "", "")
 	s.T.See("ua", r.UserAgent(), svc, a.ID, ip, "", "")
 
-	h, release, ok := s.T.Admit(a, len(resp.Body), r.Context().Done())
+	h, release, ok := s.T.Admit(a, len(resp.Body), done)
 	if !ok {
 		select {
 		case <-h.kill:
@@ -272,14 +281,14 @@ func (s *Server) handle(w http.ResponseWriter, r *http.Request) *Adversary {
 	// a real server takes that too)
 	var waited time.Duration
 	defer func() { s.T.Slowed(a, min(waited, dd)) }()
-	s.write(w, r, h, resp, d, &waited)
+	s.write(w, done, h, resp, d, &waited)
 	return a
 }
 
 // write holds most of the delay before the first byte, then drip-feeds the body
 // over the rest so the connection stays open (design: Progressive slowdown). It adds the time it
-// actually waited to waited.
-func (s *Server) write(w http.ResponseWriter, r *http.Request, h *held, resp *Response, d time.Duration, waited *time.Duration) {
+// actually waited to waited. done ends the wait: the client went away.
+func (s *Server) write(w http.ResponseWriter, done <-chan struct{}, h *held, resp *Response, d time.Duration, waited *time.Duration) {
 	wait := func(d time.Duration) bool {
 		if d <= 0 {
 			return true
@@ -293,7 +302,7 @@ func (s *Server) write(w http.ResponseWriter, r *http.Request, h *held, resp *Re
 			return true
 		case <-h.kill:
 			panic(http.ErrAbortHandler)
-		case <-r.Context().Done():
+		case <-done:
 			return false
 		}
 	}
@@ -597,7 +606,12 @@ func (b *deadlineBody) Read(p []byte) (int, error) {
 	n, err := b.ReadCloser.Read(p)
 	if err != nil && !b.done { // EOF, or a limit hit: the body is over
 		b.done = true
-		b.rc.SetReadDeadline(time.Time{})
+		// After a timeout the deadline stays past: net/http's read of the rest of the body, once
+		// the handler is done, then fails at once and the connection closes, where with no
+		// deadline it would wait for the client for ever.
+		if !errors.Is(err, os.ErrDeadlineExceeded) {
+			b.rc.SetReadDeadline(time.Time{})
+		}
 	}
 	return n, err
 }

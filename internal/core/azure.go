@@ -96,7 +96,9 @@ func (s *Server) cloudResults(a *Adversary, calls []shell.Cloud, changes []*azur
 		}
 		if c.Service == "ssh" || c.Service == "postgres" { // a password tried on a generated host: issued per session, so a match links the sessions
 			ok := s.T.CheckIssued(a, c.Service, c.Principal, c.Call) || c.Service == "ssh" && s.T.Pinned(a, "ssh", c.Principal, c.Call)
-			s.Tel.Log("cred_tried", credEvent(s.T.Root(a).ID, c.Service, c.Principal, c.Call, ok))
+			ev := credEvent(s.T.Root(a).ID, c.Service, c.Principal, c.Call, ok)
+			s.hideLure(ev, c.Service, c.Principal, c.Call)
+			s.Tel.Log("cred_tried", ev)
 			continue
 		}
 		if c.Service == "logon" { // a domain password typed in the Windows shell; a match issued elsewhere links the sessions

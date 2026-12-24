@@ -99,6 +99,7 @@ func (s *Server) login(m *Module, a *Adversary, r *http.Request, out outFn) *Res
 	t := s.P.world.Table(rs.Table)
 	ok, guessed := s.checkLogin(a, t, user, pass)
 	ev := credEvent(s.T.Root(a).ID, t.Credential.Realm, user, pass, ok)
+	s.hideLure(ev, t.Credential.Realm, user, pass)
 	outcome := "success"
 	if guessed {
 		ev["guessed"], outcome = true, "guessed"
@@ -128,8 +129,11 @@ func (s *Server) checkLogin(a *Adversary, t *world.Table, user, pass string) (ok
 		if row[ui] != user {
 			continue
 		}
-		// A secret the session set (stacked UPDATE) or a row it inserted is checked as stored.
-		if _, edited := ov.Get(t.Name, keys[i], c.SecretColumn); edited || strings.HasPrefix(keys[i], "+") {
+		// A secret or user name the session set (stacked UPDATE) or a row it inserted is checked as
+		// stored: no guess, so a session cannot pin a password for every name it renames a row to.
+		_, edited := ov.Get(t.Name, keys[i], c.SecretColumn)
+		_, renamed := ov.Get(t.Name, keys[i], c.UserColumn)
+		if edited || renamed || strings.HasPrefix(keys[i], "+") {
 			return row[si] == pass, false
 		}
 		return s.passwordLogon(a, c.Realm, user, user, pass, true, func() bool { return s.T.CheckIssued(a, c.Realm, user, pass) })

@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"labrea/internal/proto"
+	"labrea/internal/world"
 	"net"
 	"strings"
 	"testing"
@@ -31,7 +32,8 @@ func TestGuessPolicy(t *testing.T) {
 	if len(commonPasswords) < 1000 {
 		t.Fatalf("%d common passwords", len(commonPasswords))
 	}
-	for _, pw := range []string{"123456", "ubuntu", "123qwe", "Winter2026!", "PASSWORD", "P@ssw0rd", "Passw0rd!", "admin@123", "Welcome1", "raspberry", "toor", "VMware123!"} {
+	for _, pw := range []string{"123456", "ubuntu", "123qwe", "Winter2026!", "PASSWORD", "P@ssw0rd", "Passw0rd!", "admin@123", "Welcome1", "raspberry", "toor", "VMware123!",
+		"123456\r", " admin ", "password\n"} {
 		if !commonPassword(pw) {
 			t.Errorf("%q is not common", pw)
 		}
@@ -74,6 +76,49 @@ func TestGuessPolicy(t *testing.T) {
 	}
 	if !s.T.Pinned(a, "ssh", "root@bwp-db01", "Kestrel-Lantern-58") || s.T.Pinned(a, "ssh", "root@bwp-db01", "Orchid-Basalt-31") {
 		t.Fatal("the pin is not the first password accepted")
+	}
+}
+
+// TestGuessPinCap: one session pins at most pinMax accounts, and an account named by more than
+// credMax bytes takes no guess; a pinned account keeps its password past the cap. A back-office row
+// whose user name the session renamed (stacked UPDATE) is checked as stored, so renames pin nothing.
+func TestGuessPinCap(t *testing.T) {
+	s := load(t)
+	a, _ := s.T.Resolve(nil, "ssh|192.0.2.41")
+	none := func() bool { return false }
+	for i := range pinMax {
+		u := fmt.Sprintf("u%d", i)
+		if ok, _ := s.passwordLogon(a, "ssh", u+"@bwp-db01", u, "Kestrel-Lantern-58", true, none); !ok {
+			t.Fatalf("guess %d failed", i)
+		}
+	}
+	if ok, _ := s.passwordLogon(a, "ssh", "over@bwp-db01", "over", "Kestrel-Lantern-58", true, none); ok {
+		t.Fatal("a guess past the pin cap logged on")
+	}
+	if ok, _ := s.passwordLogon(a, "ssh", "u0@bwp-db01", "u0", "Kestrel-Lantern-58", true, none); !ok {
+		t.Fatal("a pinned account failed past the cap")
+	}
+	b, _ := s.T.Resolve(nil, "ssh|192.0.2.42")
+	long := strings.Repeat("n", credMax+1)
+	if ok, _ := s.passwordLogon(b, "ssh", long, long, "Kestrel-Lantern-58", true, none); ok {
+		t.Fatal("an account with a name over credMax bytes took a guess")
+	}
+
+	var tb *world.Table
+	for _, pl := range s.enabled {
+		if m := pl.lureLogin(); m != nil {
+			tb = s.P.world.Table(m.Respond.Table)
+		}
+	}
+	c, _ := s.T.Resolve(nil, "ua:x|192.0.2.43")
+	ov := s.ov(s.T.Root(c))
+	_, keys := tb.View(ov, nil)
+	ov.Set(tb.Name, keys[0], tb.Credential.UserColumn, "renamed-user")
+	if ok, _ := s.checkLogin(c, tb, "renamed-user", "Kestrel-Lantern-58"); ok {
+		t.Fatal("a renamed row took a guess")
+	}
+	if len(s.T.Root(c).pins) != 0 {
+		t.Fatal("a renamed row pinned a password")
 	}
 }
 

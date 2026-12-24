@@ -105,5 +105,10 @@ tests:
       - request: {path: /.env}
         expect: {status: 200, header: {Content-Type: text/plain}, stage: 1}
         capture: {pw: '_BACKOFFICE_PASSWORD="?([^"\n]+)'}
+      # an uncommon guess logs in first and is pinned: only the issued password logs in after it
+      - request: {path: "${admin_login}", form: {'{%template "login_user_name"%}': '{%template "au_svc"%}', '{%template "login_pass_name"%}': Kestrel-Lantern-58}}
+        expect: {status: 302, header: {Location: "${admin_home}"}}
+      - request: {path: "${admin_login}", form: {'{%template "login_user_name"%}': '{%template "au_svc"%}', '{%template "login_pass_name"%}': Orchid-Basalt-31}}
+        expect: {status: 200}
       - request: {path: "${admin_login}", form: {'{%template "login_user_name"%}': '{%template "au_svc"%}', '{%template "login_pass_name"%}': "${pw}"}}
         expect: {status: 302, header: {Location: "${admin_home}"}}

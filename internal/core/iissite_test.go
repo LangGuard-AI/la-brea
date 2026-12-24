@@ -304,10 +304,11 @@ func TestEnvFile(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	var log bytes.Buffer
-	s := NewServer(p, NewTelemetry(&log))
+	var tel intelLog // the SSH listener logs from its own goroutines
+	s := NewServer(p, NewTelemetry(&tel))
 	s.Pool, s.NoDelay = pool, true
 	s.SSHHost, s.SSHPort = "bwp-db01", "22"
+	logged := func() []map[string]any { return events(bytes.NewBufferString(tel.String())) }
 	rec := iisGet(s, "GET", "/.env", "192.0.2.14")
 	env, h := rec.Body.String(), rec.Header()
 	if rec.Code != 200 || h.Get("Content-Type") != "text/plain" || h.Get("Accept-Ranges") != "bytes" || h.Get("Server") != "Microsoft-IIS/10.0" ||
@@ -350,7 +351,7 @@ func TestEnvFile(t *testing.T) {
 	}
 	var req map[string]any
 	issued := map[string]bool{}
-	for _, ev := range events(&log) {
+	for _, ev := range logged() {
 		switch ev["event"] {
 		case "request":
 			if ev["trigger"] == "env.download" {
@@ -386,9 +387,33 @@ func TestEnvFile(t *testing.T) {
 	if c := login("Winter2026!"); c != 200 {
 		t.Errorf("a guessed password: %d", c)
 	}
+	// An uncommon guess logs on and is pinned: after it only the issued path takes the .env's password.
+	if c := login("Tq8-uncommon-guess"); c != 302 {
+		t.Errorf("an uncommon guessed password: %d", c)
+	}
 	if c := login(envField(env, "_BACKOFFICE_PASSWORD")); c != 302 {
 		t.Fatalf("the .env's back-office login: %d", c)
 	}
+	// issuedLogon checks the last cred_tried event for user: it logged on as issued, not as a guess,
+	// in the session the .env was shown to (the two sessions merged).
+	var owner string
+	for _, ev := range logged() {
+		if ev["event"] == "request" && ev["ip"] == "192.0.2.14" && owner == "" {
+			owner, _ = ev["adversary"].(string)
+		}
+	}
+	issuedLogon := func(name, user string) {
+		var last map[string]any
+		for _, ev := range logged() {
+			if ev["event"] == "cred_tried" && ev["user"] == user {
+				last = ev
+			}
+		}
+		if last == nil || last["ok"] != true || last["guessed"] != nil || last["adversary"] != owner {
+			t.Errorf("%s: cred_tried %v, want ok, no guess, adversary %s", name, last, owner)
+		}
+	}
+	issuedLogon("back office", user)
 
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
@@ -396,12 +421,19 @@ func TestEnvFile(t *testing.T) {
 	}
 	defer ln.Close()
 	go s.ServeSSH(ln, "bwp-db01")
-	cl, err := ssh.Dial("tcp", ln.Addr().String(), &ssh.ClientConfig{User: envField(env, "_SSH_USER", "_SSH_USERNAME"),
-		Auth: []ssh.AuthMethod{ssh.Password(envField(env, "_SSH_PASSWORD"))}, HostKeyCallback: ssh.InsecureIgnoreHostKey(), Timeout: 5 * time.Second})
-	if err != nil {
+	dial := func(pass string) error {
+		cl, err := ssh.Dial("tcp", ln.Addr().String(), &ssh.ClientConfig{User: envField(env, "_SSH_USER", "_SSH_USERNAME"),
+			Auth: []ssh.AuthMethod{ssh.Password(pass)}, HostKeyCallback: ssh.InsecureIgnoreHostKey(), Timeout: 5 * time.Second})
+		if err == nil {
+			cl.Close()
+		}
+		return err
+	}
+	dial("Tq8-uncommon-guess") // pins the account when it takes guesses
+	if err := dial(envField(env, "_SSH_PASSWORD")); err != nil {
 		t.Fatalf("the .env's SSH login: %v", err)
 	}
-	cl.Close()
+	issuedLogon("SSH", envField(env, "_SSH_USER", "_SSH_USERNAME"))
 
 	// without an SSH listener the file names none
 	s2 := load(t)
