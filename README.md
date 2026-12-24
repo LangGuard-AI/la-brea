@@ -208,7 +208,10 @@ These paths take issued credentials only:
   management (VAMI) take no guess.
 - `sudo` and `su` ask a user who is not root for a password and never take it. Root needs no
   password: a command runs as root (or as the `-u` or `su` user), and `sudo -i`, `sudo -s`,
-  `sudo su` and `su` open a shell.
+  `sudo su` and `su` open a shell. A login form (`sudo -i`, `su -`) starts in the account's home.
+  The other forms keep the current directory. An account with no login shell (`www-data`) refuses
+  `su` and `sudo -i`, as on a real host. `sudo -s`, `sudo -u www-data bash` and
+  `su -s /bin/bash www-data` open bash for it. Option errors give the usage text of sudo 1.9.9.
 
 ### The delay scheduler
 

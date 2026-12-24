@@ -287,7 +287,7 @@ func TestSSHTerminalSudoLocalPsql(t *testing.T) {
 	var buf bytes.Buffer
 	se.Stdout = &buf
 	se.Shell()
-	io.WriteString(in, "sudo -i\r"+pw+"\rx\ry\rsu -\r"+pw+"\rpsql -U "+w.DB.User+"\rpsql\r"+
+	io.WriteString(in, "sudo -i\r"+pw+"\rx\ry\rsudo -S id\r"+pw+"\rx\ry\rsudo -iu\rsu -\r"+pw+"\rpsql -U "+w.DB.User+"\rpsql\r"+
 		"PGPASSWORD='"+pgpw+"' psql -h localhost -U "+w.DB.User+" "+w.DBName+" -c 'select count(*) from customers'\rexit\r")
 	se.Wait()
 	got := buf.String()
@@ -299,6 +299,11 @@ func TestSSHTerminalSudoLocalPsql(t *testing.T) {
 	}
 	if strings.Contains(got, pw+"\r") {
 		t.Fatal("a password was echoed")
+	}
+	// sudo -S at a terminal reads the password from it; an option error comes before any prompt.
+	if n := strings.Count(got, "sudo: 3 incorrect password attempts"); n != 2 ||
+		!strings.Contains(got, "bwpadmin@bwp-db01:~$ sudo -iu\r\nsudo: option requires an argument -- 'u'\r\nusage: sudo -h | -K | -k | -V\r\n") {
+		t.Fatalf("sudo -S or sudo -iu at a terminal (%d tries ended): %q", n, got)
 	}
 }
 
@@ -343,6 +348,47 @@ func TestSSHGuessRootSudo(t *testing.T) {
 	}
 	if strings.Contains(got, "assword") || strings.Count(got, "Welcome to Ubuntu") != 1 {
 		t.Fatalf("a password prompt or a second banner: %q", got)
+	}
+	// Bundled options with and without a terminal. A login form (sudo -i, su -, sudo -iu) starts in
+	// the account's home and says "logout" on exit; the others keep the directory and say "exit".
+	for cmd, want := range map[string]string{"sudo -iu bwpadmin pwd": "/home/bwpadmin\n", "cd /tmp && sudo -su bwpadmin pwd": "/tmp\n",
+		"sudo -Hu bwpadmin id": "uid=1000(bwpadmin)", "cd /tmp && su bwpadmin -c pwd": "/tmp\n"} {
+		se, _ := cl.NewSession()
+		if out, err := se.CombinedOutput(cmd); err != nil || !strings.HasPrefix(string(out), want) {
+			t.Errorf("%s: %v %q", cmd, err, out)
+		}
+	}
+	se, _ = cl.NewSession()
+	if out, err := se.CombinedOutput("sudo -u"); err == nil || !strings.HasPrefix(string(out), "sudo: option requires an argument -- 'u'\nusage: sudo -h | -K | -k | -V\n") {
+		t.Errorf("sudo -u: %v %q", err, out)
+	}
+	se, _ = cl.NewSession()
+	se.RequestPty("xterm", 40, 80, ssh.TerminalModes{})
+	in, _ = se.StdinPipe()
+	buf.Reset()
+	se.Stdout = &buf
+	se.Shell()
+	io.WriteString(in, "cd /tmp\rsudo -s\rpwd\rlogout\rexit\rsu bwpadmin\rpwd\rexit\rsudo -su bwpadmin\rexit\rsudo -i\rpwd\rexit\r"+
+		"su -\rlogout\rsudo -iu bwpadmin\rpwd\rexit\rsudo su -l\rexit\rsudo -Hu bwpadmin id\r"+
+		"sudo -su www-data\rwhoami\rexit\rsudo -iu www-data\rsudo -i -s\rexit\r")
+	se.Wait()
+	r, b := "root@bwp-db01:/tmp# ", "bwpadmin@bwp-db01:/tmp$ "
+	want := "root@bwp-db01:~# cd /tmp\r\n" +
+		r + "sudo -s\r\n" + r + "pwd\r\n/tmp\r\n" + r + "logout\r\nbash: logout: not login shell: use `exit'\r\n" + r + "exit\r\nexit\r\n" +
+		r + "su bwpadmin\r\n" + b + "pwd\r\n/tmp\r\n" + b + "exit\r\nexit\r\n" +
+		r + "sudo -su bwpadmin\r\n" + b + "exit\r\nexit\r\n" +
+		r + "sudo -i\r\nroot@bwp-db01:~# pwd\r\n/root\r\nroot@bwp-db01:~# exit\r\nlogout\r\n" +
+		r + "su -\r\nroot@bwp-db01:~# logout\r\nlogout\r\n" +
+		r + "sudo -iu bwpadmin\r\nbwpadmin@bwp-db01:~$ pwd\r\n/home/bwpadmin\r\nbwpadmin@bwp-db01:~$ exit\r\nlogout\r\n" +
+		r + "sudo su -l\r\nroot@bwp-db01:~# exit\r\nlogout\r\n" +
+		r + "sudo -Hu bwpadmin id\r\nuid=1000(bwpadmin)"
+	// A nologin account: sudo -s runs root's bash for it, sudo -i runs its own shell, which refuses.
+	wd := "www-data@bwp-db01:/tmp$ "
+	nologin := r + "sudo -su www-data\r\n" + wd + "whoami\r\nwww-data\r\n" + wd + "exit\r\nexit\r\n" +
+		r + "sudo -iu www-data\r\nThis account is currently not available.\r\n" +
+		r + "sudo -i -s\r\nsudo: you may not specify both the -i and -s options\r\nusage: sudo -h | -K | -k | -V\r\n"
+	if got := buf.String(); !strings.Contains(got, want) || !strings.Contains(got, nologin) || !strings.HasSuffix(got, r+"exit\r\nlogout\r\n") {
+		t.Fatalf("want %q and %q in %q", want, nologin, got)
 	}
 }
 
