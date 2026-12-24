@@ -3,6 +3,7 @@ package core
 import (
 	"bytes"
 	"fmt"
+	"io"
 	"net"
 	"net/http/httptest"
 	"net/url"
@@ -249,8 +250,9 @@ func TestLureKitLogsIn(t *testing.T) {
 	}
 }
 
-// A listed kit's password is a canary on any account: the SSH kit password tried for root and the
-// back-office kit password tried for another account log only its hash, never the password.
+// A listed kit's password is a canary on any account: the SSH kit password tried for root or piped
+// to sudo -S, and the back-office kit password tried for another account or typed at the sudo
+// prompt, log only its hash, never the password.
 func TestLureHiddenOnAnyAccount(t *testing.T) {
 	p, err := LoadPersona("../../personas/brindlewood/persona.yaml", "../../plugins")
 	if err != nil {
@@ -295,18 +297,44 @@ func TestLureHiddenOnAnyAccount(t *testing.T) {
 		HostKeyCallback: ssh.InsecureIgnoreHostKey(), Timeout: 5 * time.Second}); err == nil {
 		cl.Close()
 	}
+	// sudo -S with the SSH kit password piped in, and the back-office kit password typed at the
+	// interactive sudo prompt
+	adv, _ := s.T.Resolve(nil, "ssh|198.51.100.31")
+	s.sshRun(adv, "bwp-db01", "bwpadmin", nil, "echo '"+k.SSHPass+"' | sudo -S id")
+	pw := s.T.Issue(adv, "ssh", "bwpadmin@bwp-db01")
+	cl, err := ssh.Dial("tcp", ln.Addr().String(), &ssh.ClientConfig{User: "bwpadmin", Auth: []ssh.AuthMethod{ssh.Password(pw)},
+		HostKeyCallback: ssh.InsecureIgnoreHostKey(), Timeout: 5 * time.Second})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cl.Close()
+	se, _ := cl.NewSession()
+	se.RequestPty("xterm", 40, 80, ssh.TerminalModes{})
+	in, _ := se.StdinPipe()
+	se.Shell()
+	io.WriteString(in, "sudo -i\r"+k.Pass+"\rx\ry\rexit\r")
+	se.Wait()
+
 	seen := map[string]bool{}
 	for _, e := range eventsNamed(log, "cred_tried") {
-		for user, pw := range map[string]string{other: k.Pass, "root": k.SSHPass} {
-			if e["user"] == user && e["password"] == nil && e["secret_sha256"] == Hash(pw) {
-				seen[user] = true
+		for _, c := range []struct{ realm, user, pw string }{
+			{tb.Credential.Realm, other, k.Pass}, {"ssh", "root", k.SSHPass}, {"sudo:bwp-db01", "bwpadmin", k.SSHPass}, {"sudo", "bwpadmin", k.Pass},
+		} {
+			if e["realm"] == c.realm && e["user"] == c.user && e["password"] == nil && e["secret_sha256"] == Hash(c.pw) {
+				seen[c.realm+" "+c.user] = true
 			}
 		}
 	}
-	if !seen[other] || !seen["root"] {
-		t.Errorf("cred_tried with the kit's hash: %v, want %s and root", seen, other)
+	if len(seen) != 4 {
+		t.Errorf("cred_tried with the kit's hash: %v, want %s, root, sudo -S and the sudo prompt", seen, other)
 	}
-	if l := log.String(); strings.Contains(l, k.Pass) || strings.Contains(l, k.SSHPass) {
-		t.Error("telemetry holds a lure kit's password in clear")
+	evName := regexp.MustCompile(`"event":"[^"]*"`)
+	for _, l := range strings.Split(log.String(), "\n") {
+		if strings.Contains(l, `"event":"ssh_cmd"`) {
+			continue // the sudo -S line, logged as typed
+		}
+		if strings.Contains(l, k.Pass) || strings.Contains(l, k.SSHPass) {
+			t.Errorf("telemetry holds a lure kit's password in clear: %s", evName.FindString(l))
+		}
 	}
 }

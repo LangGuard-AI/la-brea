@@ -442,6 +442,7 @@ func (s *Server) sshSudo(ch ssh.Channel, in *bufio.Reader, a *Adversary, host, u
 		}
 		ev := credEvent(a.ID, f[0], user, pw, false)
 		ev["host"] = strings.ToLower(host)
+		s.hideLure(ev, pw)
 		s.Tel.Log("cred_tried", ev)
 		if v := s.baseView(a, host); f[0] == "sudo" && v != nil && pw != "" && (pw == v.SSHLogin[user] || s.T.Pinned(a, "ssh", user+"@"+strings.ToLower(host), pw)) {
 			if u := v.Account(user); u != nil && !slices.Contains(u.Groups, "sudo") && !slices.Contains(u.Groups, "admin") {
