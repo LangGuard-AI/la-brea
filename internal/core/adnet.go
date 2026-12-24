@@ -331,24 +331,33 @@ type udpLimit struct {
 
 const udpPerSec = 5
 
+// udpLimitSources caps the sources udpLimit counts in one window (about 1 MB): past it a new
+// source is refused until the next window. Spoofed sources rotate, so without it the map grows
+// with the flood.
+const udpLimitSources = 16384
+
 func (u *udpLimit) allow(ip string, now time.Time) bool {
 	u.mu.Lock()
 	defer u.mu.Unlock()
 	if now.Sub(u.since) >= time.Second || u.n == nil {
 		u.since, u.n = now, map[string]int{} // fixed window; the map never outgrows one second of sources
 	}
-	u.n[ip]++
-	return u.n[ip] <= cmp.Or(u.per, udpPerSec)
+	n, ok := u.n[ip]
+	if !ok && len(u.n) >= udpLimitSources {
+		return false
+	}
+	u.n[ip] = n + 1
+	return n+1 <= cmp.Or(u.per, udpPerSec)
 }
 
+// serve accepts connections on ln until it is closed, and returns nil then. Other accept errors
+// are retried (acceptNext).
 func serve(ln net.Listener, handle func(net.Conn)) error {
+	al := &acceptLog{}
 	for {
-		c, err := ln.Accept()
+		c, err := acceptNext(ln, al)
 		if err != nil {
-			if errors.Is(err, net.ErrClosed) {
-				return nil
-			}
-			return err
+			return nil // net.ErrClosed: the only error acceptNext returns
 		}
 		ip := remoteIP(c)
 		if !takeFor(ip) {
@@ -518,8 +527,9 @@ func (s *Server) ServeKerberos(ln net.Listener, pc net.PacketConn) error {
 		go func() {
 			buf := make([]byte, proto.MaxMsg)
 			var lim udpLimit
+			al := &acceptLog{tel: s.Tel, name: "kerberos/udp"}
 			for {
-				n, addr, err := pc.ReadFrom(buf)
+				n, addr, err := readNext(pc, buf, al)
 				if err != nil {
 					return
 				}

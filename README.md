@@ -464,6 +464,17 @@ fuzz targets (`go test -fuzz`).
   that shows techniques (`request`, `vite`, `node`, `mcp`, `vmdir`, `drupal`, `cloud`, `world_enter`) carry
   their IDs in `attack`; the other plug-in events (`webshell`, `k8s`, `sql`...) are side records of
   a `request`, which carries them. Add `ioc` or `attack` to `-webhook-events` to have them posted.
+- **DNS and listener events.** `dns_query` carries the query's `id`, `class`, `opcode`, `rd`, `cd`
+  and `ad`, its EDNS fields (`edns`, `edns_ver`, `udp_size`, `do`, `ecs`, `cookie`, `nsid`,
+  `edns_opts`), `transport` (`udp` or `tcp`) and `qsize`, and the reply's `rcode` (16 is BADVERS),
+  `answers`, `rsize` and `tc`. `ecs` is the EDNS Client Subnet that a public resolver sends: the end
+  client's network, not the resolver's. On UDP, `dns_query` is logged only for replies sent in full.
+  `dns_limit` sums, at most once a minute, the UDP queries that got TC=1 or no reply, and why:
+  `replies` and `bytes` sent in full, `slipped`, `dropped`, `by_source`, `by_rate`, `by_bytes`,
+  `by_slots`, `by_queue`, `sources`, and `top` (at most 5 addresses, with their counts). Its `top`
+  addresses can be spoofed: they are reflection targets, not attackers. It has no `adversary`.
+  `accept_error` reports a listener's accept or read errors (`listener`, `err`, `count`, `wait_ms`),
+  at most once a minute per listener. The listener keeps trying.
 - **Export.** `-export-url` sends every event to a collector as batched NDJSON, with the bearer token
   in `LABREA_EXPORT_TOKEN`.
 - **Webhook.** `-webhook-url` posts selected events (`-webhook-events`, default `adversary_detected`)
@@ -860,6 +871,11 @@ The company needs real DNS to be believed. La Brea serves the AD zone; you publi
 4. Serve the zone: `-dns-listen <tarpit IP>:53 -dns-dc-addr <public IP>`, and allow 53 TCP and UDP
    inbound. The NS record and its glue send resolvers there.
 5. Set the public address's reverse DNS to the `www` name.
+
+UDP replies have two limits: 20 queries a second from one source, and 50 replies and 16 KiB a
+second from all sources together. Past them a query gets a TC=1 reply (at most 25 a second) or no
+reply. A real resolver then asks over TCP, which has no global limit. This makes the listener
+useless for reflection.
 
 On an installed host, run step 2 as [deploy/aws.md](deploy/aws.md) shows, so it uses the installed
 flags and seed.
@@ -1358,9 +1374,9 @@ don't have or kept on purpose, with the reason. The main ones:
 - The IIS, Drupal and vCenter CVE plug-ins stay gated until their replies are all lab recordings.
 - RDP stops after the logon: no desktop is drawn.
 - The SSH listener serves no SFTP subsystem.
-- `-kerberos-listen` always serves TCP and UDP. UDP can be used for reflection, up to the shared cap
-  of 512 connections and datagrams. `compose.yaml` and `deploy/install.sh` do not serve Kerberos on
-  the internet; if you do, leave 88 UDP unpublished.
+- `-kerberos-listen` always serves TCP and UDP. UDP can be used for reflection, up to 2048 replies
+  waiting, about 4,000 a second; DNS has a global limit, Kerberos does not. `compose.yaml` and
+  `deploy/install.sh` do not serve Kerberos on the internet; if you do, leave 88 UDP unpublished.
 
 Decisions taken while building:
 
