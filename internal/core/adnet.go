@@ -1760,6 +1760,7 @@ func (s *Server) winrmExec(r *http.Request, a *Adversary, sess *winrmSess, line,
 			"cmdline": truncate(e.Cmdline, 4096), "threat": e.Threat, "path": e.Path})
 	}
 	sess.took += res.Sleep
+	s.T.Reveal(a, []byte(res.Stdout), []byte(res.Stderr)) // the reply is sealed and base64: its secrets show only here
 	return res.Out
 }
 

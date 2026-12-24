@@ -77,6 +77,16 @@ cn: waiter-{%rnd "vc_waiter" "hex" 8%}-{%rnd "vc_waiter2" "hex" 4%}-4{%rnd "vc_w
 sAMAccountName: waiter-{%rnd "vc_waiter" "hex" 8%}-{%rnd "vc_waiter2" "hex" 4%}-4{%rnd "vc_waiter3" "hex" 3%}-9{%rnd "vc_waiter4" "hex" 3%}-{%rnd "vc_waiter5" "hex" 12%}
 userPrincipalName: waiter-{%rnd "vc_waiter" "hex" 8%}-{%rnd "vc_waiter2" "hex" 4%}-4{%rnd "vc_waiter3" "hex" 3%}-9{%rnd "vc_waiter4" "hex" 3%}-{%rnd "vc_waiter5" "hex" 12%}@VSPHERE.LOCAL
 
+dn: cn=svc-vcbackup,cn=Users,dc=vsphere,dc=local
+objectClass: user
+cn: svc-vcbackup
+sAMAccountName: svc-vcbackup
+userPrincipalName: svc-vcbackup@VSPHERE.LOCAL
+description: VCSA nightly file-based backup (scheduled task on BWP-FS01)
+vmwSRPSecret: ${srp}
+userPassword: ${pwhash}
+krbPrincipalKey: ${krb}
+
 dn: cn=Builtin,dc=vsphere,dc=local
 objectClass: builtinDomain
 cn: Builtin
@@ -87,6 +97,7 @@ cn: Administrators
 sAMAccountName: Administrators
 groupType: -2147483643
 member: cn=Administrator,cn=Users,dc=vsphere,dc=local
+member: cn=svc-vcbackup,cn=Users,dc=vsphere,dc=local
 
 dn: cn=Users,cn=Builtin,dc=vsphere,dc=local
 objectClass: group
