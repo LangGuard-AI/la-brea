@@ -91,12 +91,12 @@ func (s *Server) cloudResults(a *Adversary, calls []shell.Cloud, changes []*azur
 		s.ov(a).PutPods(c.Pods)  // kubectl delete or a pod created with curl, from inside a shell
 		if c.Service == "sudo" { // a password the attacker typed into sudo -S on a fake host
 			user, host, _ := strings.Cut(c.Principal, "@")
-			s.Tel.Log("cred_tried", map[string]any{"adversary": a.ID, "realm": "sudo:" + host, "user_sha256": Hash(user), "secret_sha256": Hash(c.Call), "ok": false})
+			s.Tel.Log("cred_tried", credEvent(a.ID, "sudo:"+host, user, c.Call, false))
 			continue
 		}
 		if c.Service == "ssh" || c.Service == "postgres" { // a password tried on a generated host: issued per session, so a match links the sessions
-			ok := s.T.CheckIssued(a, c.Service, c.Principal, c.Call)
-			s.Tel.Log("cred_tried", map[string]any{"adversary": s.T.Root(a).ID, "realm": c.Service, "user_sha256": Hash(c.Principal), "secret_sha256": Hash(c.Call), "ok": ok})
+			ok := s.T.CheckIssued(a, c.Service, c.Principal, c.Call) || c.Service == "ssh" && s.T.Pinned(a, "ssh", c.Principal, c.Call)
+			s.Tel.Log("cred_tried", credEvent(s.T.Root(a).ID, c.Service, c.Principal, c.Call, ok))
 			continue
 		}
 		if c.Service == "logon" { // a domain password typed in the Windows shell; a match issued elsewhere links the sessions
@@ -109,8 +109,13 @@ func (s *Server) cloudResults(a *Adversary, calls []shell.Cloud, changes []*azur
 					}
 				}
 				res := s.check(a, c.Principal, verify)
-				s.Tel.Log("cred_tried", map[string]any{"adversary": s.T.Root(a).ID, "realm": "ad", "kind": map[bool]string{true: "nt_hash", false: "password"}[c.Class == "nthash"],
-					"user_sha256": Hash(c.Principal), "secret_sha256": Hash(c.Call), "ok": res.ok})
+				ev := credEvent(s.T.Root(a).ID, "ad", c.Principal, c.Call, res.ok)
+				ev["kind"] = "password"
+				if c.Class == "nthash" { // the hash as typed, under its own name
+					ev["kind"], ev["nt_hash"] = "nt_hash", ev["password"]
+					delete(ev, "password")
+				}
+				s.Tel.Log("cred_tried", ev)
 			}
 			continue
 		}

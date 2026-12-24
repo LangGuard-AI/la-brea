@@ -343,6 +343,14 @@ func main() {
 	}()
 	s := core.NewServer(p, tel)
 	s.SetWorldsMax(*worldsMax)
+	if *sshL != "" { // the site's .env names the SSH listener's host and port
+		if s.SSHHost = *sshHost; s.SSHHost == "" {
+			s.SSHHost = p.DBHost()
+		}
+		if _, s.SSHPort, err = net.SplitHostPort(*sshL); err != nil {
+			log.Fatalf("-ssh-listen: %v", err)
+		}
+	}
 	if *lures != "" {
 		s.T.LureKey, s.T.Lures = lureKey, strings.Split(*lures, ",")
 		for _, n := range s.T.Lures {
@@ -534,10 +542,7 @@ func main() {
 				log.Fatal(err)
 			}
 		}
-		h := *sshHost
-		if h == "" {
-			h = p.DBHost()
-		}
+		h := s.SSHHost
 		ln, err := net.Listen("tcp", *sshL)
 		if err != nil {
 			log.Fatal(err)

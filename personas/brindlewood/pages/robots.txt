@@ -1,0 +1,21 @@
+{%$v := pick "robots_v" "a" "b" "c" -%}
+User-agent: *
+{%- if eq $v "c"%}
+Allow: /Content/
+{%- end%}
+Disallow: /admin/
+Disallow: /aspnet_client/
+Disallow: /backups/
+Disallow: /bin/
+{%- if ne $v "a"%}
+Disallow: /App_Data/
+{%- end%}
+{%- if eq $v "c"%}
+Disallow: /kyc/
+{%- end%}
+Disallow: /uploads/
+{%- if eq $v "b"%}
+
+User-agent: AhrefsBot
+Disallow: /
+{%- end%}

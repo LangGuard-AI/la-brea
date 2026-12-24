@@ -35,9 +35,13 @@ func (s *Server) respond(m *Module, a *Adversary, r *http.Request) *Response {
 	}
 	switch rs.Kind {
 	case "static":
-		return out(max(rs.Status, 200), "", rs.body, ctype("text/html"))
+		resp := out(max(rs.Status, 200), "", rs.body, ctype("text/html"))
+		resp.unmatched = len(m.Match.Methods) == 0 && notGet(r) // a page for any method handles no body
+		return resp
 	case "dump":
 		return out(200, "", s.dump(a, rs.Tables), ctype("application/octet-stream"))
+	case "env":
+		return s.envFile(m, a, out)
 	case "login":
 		return s.login(m, a, r, out)
 	case "page":
@@ -75,8 +79,8 @@ func (s *Server) dump(a *Adversary, tables []string) []byte {
 
 type outFn func(status int, outcome string, body []byte, ctype string) *Response
 
-// login never accepts a guessed password: only a secret this tarpit issued, or one the
-// adversary set through its own overlay. Every failure is the same page at the same size.
+// login accepts a secret this tarpit issued, one the adversary set through its own overlay, or an
+// uncommon guess for an account the table holds (Guess). Every failure is the same page at the same size.
 func (s *Server) login(m *Module, a *Adversary, r *http.Request, out outFn) *Response {
 	rs := &m.Respond
 	render := func(outcome string, failed bool) *Response {
@@ -93,23 +97,29 @@ func (s *Server) login(m *Module, a *Adversary, r *http.Request, out outFn) *Res
 	}
 	user, pass := r.PostForm.Get(rs.UserField), r.PostForm.Get(rs.PassField)
 	t := s.P.world.Table(rs.Table)
-	ok := s.checkLogin(a, t, user, pass)
-	s.Tel.Log("cred_tried", map[string]any{"adversary": s.T.Root(a).ID, "realm": t.Credential.Realm, "user_sha256": Hash(user), "secret_sha256": Hash(pass), "ok": ok})
+	ok, guessed := s.checkLogin(a, t, user, pass)
+	ev := credEvent(s.T.Root(a).ID, t.Credential.Realm, user, pass, ok)
+	outcome := "success"
+	if guessed {
+		ev["guessed"], outcome = true, "guessed"
+	}
+	s.Tel.Log("cred_tried", ev)
 	if !ok {
 		return render("fail", true)
 	}
 	tok := randToken(24)
 	s.T.BindAuth(a, tok, user)
-	resp := out(302, "success", []byte(fmt.Sprintf("<html><head><title>Object moved</title></head><body>\r\n<h2>Object moved to <a href=\"%s\">here</a>.</h2>\r\n</body></html>\r\n", rs.Success)), "text/html; charset=utf-8")
+	resp := out(302, outcome, []byte(fmt.Sprintf("<html><head><title>Object moved</title></head><body>\r\n<h2>Object moved to <a href=\"%s\">here</a>.</h2>\r\n</body></html>\r\n", rs.Success)), "text/html; charset=utf-8")
 	resp.Header.Set("Location", rs.Success)
 	resp.Header.Add("Set-Cookie", rs.AuthCookie+"="+tok+aspCookie)
 	return resp
 }
 
-func (s *Server) checkLogin(a *Adversary, t *world.Table, user, pass string) bool {
+// checkLogin checks a back-office logon. guessed says an uncommon guess logged on (Guess).
+func (s *Server) checkLogin(a *Adversary, t *world.Table, user, pass string) (ok, guessed bool) {
 	c := t.Credential
 	if pass == "" {
-		return false
+		return false, false
 	}
 	ov := s.ov(s.T.Root(a))
 	rows, keys := t.View(ov, nil)
@@ -118,13 +128,16 @@ func (s *Server) checkLogin(a *Adversary, t *world.Table, user, pass string) boo
 		if row[ui] != user {
 			continue
 		}
-		// A secret the session set (stacked UPDATE) or a row it inserted is checked as stored.
-		if _, edited := ov.Get(t.Name, keys[i], c.SecretColumn); edited || strings.HasPrefix(keys[i], "+") {
-			return row[si] == pass
+		// A secret or user name the session set (stacked UPDATE) or a row it inserted is checked as
+		// stored: no guess, so a session cannot pin a password for every name it renames a row to.
+		_, edited := ov.Get(t.Name, keys[i], c.SecretColumn)
+		_, renamed := ov.Get(t.Name, keys[i], c.UserColumn)
+		if edited || renamed || strings.HasPrefix(keys[i], "+") {
+			return row[si] == pass, false
 		}
-		return s.T.CheckIssued(a, c.Realm, user, pass)
+		return s.passwordLogon(a, c.Realm, user, user, pass, true, func() bool { return s.T.CheckIssued(a, c.Realm, user, pass) })
 	}
-	return false
+	return false, false
 }
 
 var pct = regexp.MustCompile(`%[0-9A-F]{2}`)
@@ -368,6 +381,7 @@ func (s *Server) hostView(a *Adversary, name string) *shell.Host {
 		h.Tenant, h.VMs = t, s.vmHosts(a)
 	}
 	h.SSHHosts = s.sshHosts(a, h.Hostname)
+	h.Pinned = s.T.pinsAt(a, "ssh", name) // sudo -S takes the password a logon pinned, as the terminal's sudo does
 	h.Sites = s.sites(a, h.Hostname)
 	maps.Copy(h.Sites, s.serviceSites(h.Hostname))
 	if d := s.gate(h.Hostname); d != nil && s.worlds.peek(d.ID) != nil { // the far side's site, served by its world
@@ -394,6 +408,7 @@ func (s *Server) sshHosts(a *Adversary, host string) map[string]*shell.Host {
 		}
 		if v := s.baseView(a, k); v != nil {
 			v.SSHLogin = map[string]string{user: s.issueIn(a, secret)} // v.PG comes with the view
+			v.Pinned = s.T.pinsAt(a, "ssh", k)
 			out[k] = v
 		}
 	}

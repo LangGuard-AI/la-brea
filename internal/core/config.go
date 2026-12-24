@@ -38,6 +38,9 @@ type Persona struct {
 	pages     map[string][]byte
 	notFound  []byte
 	tooLong   []byte
+	forbidden []byte               // IIS's 403 page; nil without server.forbidden
+	folders   map[string]bool      // the site's folders the persona knows (loadFolders), as route matches paths
+	browse    map[string]bool      // those with directory browsing on
 	rw        func([]byte) []byte  // the identity rewrite; nil reads files as written
 	ch        *world.Choices       // the persona's per-deployment choices in its files
 	static    map[string]time.Time // generated static files -> their time on the web server's disk
@@ -91,6 +94,14 @@ type ServerProfile struct {
 	Pages      map[string]string `yaml:"pages"` // path -> file
 	NotFound   string            `yaml:"not_found"`
 	URLTooLong string            `yaml:"url_too_long"`
+	// Forbidden is IIS's 403 page, for a folder the site has with no default document and no
+	// directory browsing (iissite.go); unset, such a folder answers as a missing page.
+	Forbidden string `yaml:"forbidden"`
+	// Folders are folders the site has besides those its pages and modules answer under (an IIS
+	// install's aspnet_client); each brings the folders above it.
+	Folders []string `yaml:"folders"`
+	// Browse are folders with IIS directory browsing on.
+	Browse []string `yaml:"browse"`
 	// CaseInsensitive matches paths the way IIS does. Regex matchers add (?i) themselves.
 	CaseInsensitive bool `yaml:"case_insensitive"`
 }
@@ -166,7 +177,7 @@ type Match struct {
 var outcomes = map[string][]string{
 	"static": {""},
 	"dump":   {""},
-	"login":  {"view", "fail", "success"},
+	"login":  {"view", "fail", "success", "guessed"}, // guessed: an uncommon guess logged on (Guess)
 	"page":   {"", "denied"},
 	"sql":    {"view", "inject", "program"},
 	"upload": {"view", "reject", "accept"},
@@ -186,15 +197,20 @@ var outcomes = map[string][]string{
 	// PoC's probes and chain, command a script that ran a program; discover and lateral as vite's.
 	"node": {"probe", "exploit", "command", "discover", "lateral"},
 	// drupal: the newsroom CMS. enum read JSON:API, oracle filtered it, smuggle filtered through the
-	// target_id path; fail and login are the login form; editor a page a logged-in editor sees.
-	"drupal": {"probe", "enum", "oracle", "smuggle", "fail", "login", "editor"},
+	// target_id path; fail, login and guessed (an uncommon guess logged on) are the login form; editor
+	// a page a logged-in editor sees.
+	"drupal": {"probe", "enum", "oracle", "smuggle", "fail", "login", "guessed", "editor"},
 	// vmdir: vCenter's directory over LDAP (vcenter.go). exploit is an operation on a token a failed
 	// SASL bind left on the connection; create an entry added, command another write, secrets a
 	// search that returned secrets; discover a dump or an enumeration of groups and tenants.
 	"vmdir": {"probe", "exploit", "create", "command", "secrets", "discover"},
 	// vcenter: the vSphere Client's and the REST API's logons and inventory. fail is a refused
-	// logon, login one that worked, discover an inventory read with its session.
-	"vcenter": {"probe", "fail", "login", "discover"},
+	// logon, login one that worked, guessed one an uncommon guess passed, discover an inventory read
+	// with its session.
+	"vcenter": {"probe", "fail", "login", "guessed", "discover"},
+	// env: a dotenv file at the site's root that leaks the login its plug-in's login module names
+	// (lure_user), with each session's own issued passwords (iissite.go).
+	"env": {""},
 }
 
 // listeners are the core's own-address services besides the web server; a module names one, or a
@@ -298,7 +314,7 @@ type TestExpect struct {
 
 // static reports whether IIS's static file handler serves path, not ASP.NET.
 func static(path string) bool {
-	return strings.HasSuffix(path, ".css") || strings.HasSuffix(path, ".js")
+	return strings.HasSuffix(path, ".css") || strings.HasSuffix(path, ".js") || strings.HasSuffix(path, ".txt")
 }
 
 func decodeStrict(path string, v any) error {
@@ -500,6 +516,9 @@ func LoadPersonaWith(path, pluginDir string, o world.Opts) (*Persona, error) {
 			p.static[path] = e.MTime
 		}
 	}
+	if err := p.loadFolders(); err != nil {
+		return nil, fmt.Errorf("%s: %w", path, err)
+	}
 	for _, pl := range p.plugins {
 		if err := pl.prepare(p); err != nil {
 			return nil, err
@@ -645,6 +664,8 @@ func (m *Module) prepare(p *Persona) error {
 	switch r.Kind {
 	case "static":
 		need(r.body != nil, "static needs body_file")
+	case "env":
+		need(m.Match.Listener == "" && m.plugin.lureLogin() != nil, "env answers on the web and needs a login module in its plug-in that names a lure_user")
 	case "dump":
 		need(len(r.Tables) > 0, "dump needs tables")
 		for _, t := range r.Tables {
