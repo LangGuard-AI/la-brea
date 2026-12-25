@@ -10,7 +10,9 @@ services:
     command:
       # only what a company commonly leaves open to the internet; the DC's SMB, Kerberos, LDAP and WinRM and the
       # cluster's API and kubelet get no listener: open, they read as a honeypot. From inside, ssh -L (with
-      # -ssh-listen) reaches the DC's, and the shells' kubectl and curl the cluster's.
+      # -ssh-listen) reaches the DC's, and the shells' kubectl and curl the cluster's. install.sh lets the seed pick
+      # the set and ports from a pool (labrea -public-plan, deploy/ec2.md Ports); here you pick them: vary them
+      # between deployments (rules on host 3000 or 8080, vite on 5173 or 3000), as the same set everywhere is a tell.
       - -listen=:8080
       # - -dns-listen=:53            # with -dns-dc-addr=<public IP> and the 53 port lines below: the AD zone (aws.md, DNS)
       - -rdp-listen=:3389

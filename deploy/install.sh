@@ -7,14 +7,29 @@
 #   LABREA_PUBLIC_IP  the tarpit interface's address; LABREA_ADMIN_IP the management interface's, for
 #                     the status page. Both are required on a host with two network cards (aws.md).
 #                     With one card, the tarpit takes its address and the status page stays on loopback.
-#   LABREA_SSH=1      also serve SSH on the tarpit address; the host's own sshd moves to LABREA_ADMIN_IP
+#   LABREA_SSH=1      the public plan may serve SSH on the tarpit address; the host's own sshd moves to
+#                     LABREA_ADMIN_IP (also on an upgrade)
 #   LABREA_DOMAIN_TLD the TLD of a domain you registered for the company (-domain-tld, e.g. co.uk);
 #                     unset, the deployment picks one, and the name it makes may be someone else's
 #   LABREA_DNS_ADDR   the public address the internet reaches the tarpit on, which DNS gives for the DC:
 #                     on EC2 the Elastic IP. Default LABREA_PUBLIC_IP when that is public; with neither
-#                     public, the DNS listener stays off (a private address would break the delegation)
+#                     public, the plan has no DNS listener (a private address would break the delegation).
+#                     On an upgrade with LABREA_PUBLIC_REPLAN=1 the default is labrea.conf's -dns-dc-addr.
 #   LABREA_DNS_ZONE   the AD zone you delegate to it, as labels under the company's domain (-dns-zone,
 #                     e.g. ad for ad.<domain>; default corp)
+# The public plan: the deployment's seed chooses which of the services a company commonly leaves
+#   open the tarpit address serves, and on which common port (labrea -public-plan): the site on tcp 80
+#   always; RDP 3389, vCenter's web client 443, DNS tcp and udp 53 (only with a public DNS address),
+#   SSH 22 (only with LABREA_SSH=1), the Node rules API 3000 or 8080, the Vite dev server 5173 or 3000;
+#   at least two of them. A first install writes the plan's listener flags into labrea.conf; an
+#   upgrade keeps the listener flags there, the plan's or yours. labrea -identity prints the plan.
+#   Each run drops the pool's ports labrea.conf does not serve on the tarpit address, with no answer
+#   and no reset (/etc/labrea/nftables.d/public.nft, from labrea -public-ports; the firewall file
+#   includes it), so they look like every port the security group does not open.
+#   LABREA_PUBLIC_REPLAN=1  on an upgrade, write the plan again from the deployment's seed: it replaces
+#                     the listener flags (-listen, -rdp-listen, -plugin-listen, -ssh-listen, -dns-listen,
+#                     -dns-dc-addr) and keeps every other flag. -plugin-tls stays: remove an entry the new
+#                     plan does not serve.
 # First install and upgrade:
 #   LABREA_FLOOR      the floor (-floor): no reply, error, reset or close on a tarpit listener comes
 #                     sooner. A Go duration above 0s and at most 10s, e.g. 1s; the default is 750ms.
@@ -38,6 +53,7 @@ die() { echo "$*" >&2; exit 1; }
 conf=/etc/labrea/labrea.conf
 . ./flags.sh
 . ./asn.sh
+. ./public.sh
 
 # every check before anything changes
 if [ -n "${LABREA_FLOOR:-}" ]; then # labrea's own flag parser checks it, and exits at -h
@@ -49,10 +65,21 @@ if [ -e "$asn_pkg" ]; then # the package holds an ASN table (package.sh, ASN_DB)
 	asn_check "$asn_pkg" && asn_verify ./bin/labrea "$asn_pkg" ||
 		die "the package's ASN table cannot be used (above): build the package again with a new download"
 fi
+replan=0
 if [ -f "$conf" ]; then # an upgrade: the addresses chosen at the first install
-	pub=$(sed -n 's/.*["[:space:]]-listen=\([^:" ]*\):.*/\1/p' "$conf" | head -n 1)
+	pub=$(public_pub "$conf")
+	pub=${pub:-${LABREA_PUBLIC_IP:-}}
 	adm=$(sed -n 's/.*-admin-listen=\([^:" ]*\):.*/\1/p' "$conf" | head -n 1)
 	ssh=$(grep -c -- '-ssh-listen=' "$conf" || true)
+	if [ "$ssh" = 0 ] && { [ -e /etc/ssh/sshd_config.d/10-labrea.conf ] || [ "${LABREA_SSH:-}" = 1 ]; }; then
+		ssh=1 # the host's sshd is (or goes) on the management address: the plan may serve SSH
+	fi
+	if [ "${LABREA_PUBLIC_REPLAN:-}" = 1 ]; then
+		[ -n "$pub" ] || die "LABREA_PUBLIC_REPLAN=1: $conf has no -listen=<tarpit address>:<port>; name the address with LABREA_PUBLIC_IP"
+		replan=1
+		dns=${LABREA_DNS_ADDR:-$(public_dns "$conf")}
+		dns=${dns:-$pub}
+	fi
 else
 	nics=$(ls -d /sys/class/net/*/device 2>/dev/null | wc -l) # network cards: not lo, docker0 or bridges
 	if [ "$nics" -gt 1 ] && { [ -z "${LABREA_PUBLIC_IP:-}" ] || [ -z "${LABREA_ADMIN_IP:-}" ]; }; then
@@ -65,10 +92,13 @@ else
 	for a in "$pub" "$adm"; do
 		[ "$a" = 127.0.0.1 ] || ip -4 -o addr show | grep -q " $a/" || die "$a is not an address of this host"
 	done
+	dns=${LABREA_DNS_ADDR:-$pub}
 fi
 if [ "$ssh" != 0 ] && { [ -z "$adm" ] || [ "$adm" = 127.0.0.1 ]; }; then
 	die "the tarpit's SSH needs a management interface for the host's own sshd (LABREA_ADMIN_IP)"
 fi
+pssh= # the plan may serve SSH (labrea -public-plan, -public-ports and -identity)
+[ "$ssh" = 0 ] || pssh=-public-ssh
 
 id labrea >/dev/null 2>&1 || useradd --system --no-create-home --home-dir /var/lib/labrea --shell /usr/sbin/nologin labrea
 install -d -m 0755 /opt/labrea /etc/labrea
@@ -76,35 +106,44 @@ rm -rf /opt/labrea/bin /opt/labrea/personas /opt/labrea/plugins /opt/labrea/LICE
 cp -R bin personas plugins LICENSE LICENSES THIRD_PARTY_NOTICES.md /opt/labrea/
 chmod -R a+rX,go-w /opt/labrea
 
+# the company this deployment is, made (with its seed) as the service's user, so the seed stays its own
+install -d -o labrea -g labrea -m 0700 /var/lib/labrea
 if [ ! -f "$conf" ]; then
-	# only what a company commonly leaves open to the internet: the site, RDP, vCenter's web client,
-	# and a node API and a Vite dev server left on their dev ports. The DC's SMB, Kerberos, LDAP, global
-	# catalog and WinRM, the Kubernetes API and kubelet, and vCenter's VAMI and directory get no
-	# listener: open on one address they read as a honeypot. From inside, ssh -L (with LABREA_SSH=1)
-	# reaches the DC's (not the global catalog), VAMI and vmdir; the shells' kubectl and curl the cluster's.
-	# The Drupal newsroom answers on port 80 by its name (-dns-records publishes it).
-	f="-listen=$pub:80 -rdp-listen=$pub:3389"
-	f="$f -enable-plugins=all -plugin-listen=rules=$pub:3000,vite=$pub:5173,vcenter=$pub:443"
-	[ "$ssh" = 1 ] && f="$f -ssh-listen=$pub:22"
-	dns=${LABREA_DNS_ADDR:-$pub}
-	case $dns in # RFC 1918 and CGNAT: resolvers on the internet cannot reach the DC there
-	10.* | 192.168.* | 172.1[6-9].* | 172.2[0-9].* | 172.3[01].* | 100.6[4-9].* | 100.[7-9][0-9].* | 100.1[01][0-9].* | 100.12[0-7].*)
-		echo "DNS listener off: $dns is private; install with LABREA_DNS_ADDR=<public address> (on EC2 the Elastic IP) to serve the AD zone"
-		;;
-	*) f="$f -dns-listen=$pub:53 -dns-dc-addr=$dns" ;;
-	esac
+	# only what a company commonly leaves open to the internet, as the seed's plan chooses: the site,
+	# RDP, vCenter's web client, DNS, SSH, and a node API and a Vite dev server left on their dev ports
+	# (labrea -public-plan). The DC's SMB, Kerberos, LDAP, global catalog and WinRM, the Kubernetes API
+	# and kubelet, and vCenter's VAMI and directory get no listener: open on one address they read as a
+	# honeypot. From inside, ssh -L (with LABREA_SSH=1) reaches the DC's (not the global catalog), VAMI
+	# and vmdir; the shells' kubectl and curl the cluster's. The Drupal newsroom answers on port 80 by
+	# its name (-dns-records publishes it).
+	f="-enable-plugins=all"
 	[ -n "${LABREA_DOMAIN_TLD:-}" ] && f="$f -domain-tld=$LABREA_DOMAIN_TLD"
 	[ -n "${LABREA_DNS_ZONE:-}" ] && f="$f -dns-zone=$LABREA_DNS_ZONE"
 	[ -n "${LABREA_FLOOR:-}" ] && f="$f -floor=$LABREA_FLOOR"
 	s=/var/lib/labrea
+	f="$f -admin-listen=$adm:9090 -seed-file=$s/deploy_seed -ssh-key=$s/ssh_host_seed -telemetry-spool=$s/spool -crash-dir=$s/crashes"
+	out=$(cd /opt/labrea && runuser -u labrea -- /opt/labrea/bin/labrea $f -public-plan -public-addr="$pub" -public-dns="$dns" $pssh) ||
+		die "labrea -public-plan failed (above); nothing is written: correct the cause, then run install.sh again"
+	plan=$(public_plan "$out") || die "labrea -public-plan gave no listener flags: $out"
 	cat >"$conf" <<EOF
 # La Brea's flags; systemctl restart labrea after a change. Every tarpit listener on the tarpit
 # address, the status page on the management address. Keys and tokens go in secrets.env, never here.
-LABREA_FLAGS="$f -admin-listen=$adm:9090 -seed-file=$s/deploy_seed -ssh-key=$s/ssh_host_seed -telemetry-spool=$s/spool -crash-dir=$s/crashes"
+# The listener flags are the seed's public plan (labrea -identity prints it); edit them to pin
+# others: an upgrade keeps them unless LABREA_PUBLIC_REPLAN=1.
+LABREA_FLAGS="$plan $f"
 EOF
+	printf '%s\n' "$out" | sed -n 's/^services=/public services: /p'
 elif [ -n "${LABREA_FLOOR:-}" ]; then # an upgrade keeps labrea.conf, but for the floor asked for
 	flag_set "$conf" floor "$LABREA_FLOOR"
 	echo "$conf: -floor=$LABREA_FLOOR"
+fi
+if [ "$replan" = 1 ]; then # an upgrade with LABREA_PUBLIC_REPLAN=1: the seed's listener flags in place of those there
+	out=$(cd /opt/labrea && runuser -u labrea -- /opt/labrea/bin/labrea $(public_flags "$conf") -public-plan -public-addr="$pub" -public-dns="$dns" $pssh) ||
+		die "labrea -public-plan failed (above); $conf is unchanged: correct the cause, then run install.sh again"
+	plan=$(public_plan "$out") || die "labrea -public-plan gave no listener flags: $out"
+	public_conf "$conf" "$plan"
+	echo "$conf: the seed's listener flags: $plan"
+	printf '%s\n' "$out" | sed -n 's/^services=/public services: /p'
 fi
 if [ ! -f /etc/labrea/secrets.env ]; then
 	(
@@ -129,9 +168,27 @@ fw=${fw:-/etc/nftables.conf}
 if ! grep -qs 'table inet labrea' "$fw"; then
 	[ -f "$fw" ] && cp "$fw" "$fw.labrea-orig"
 	install -m 0644 nftables.conf "$fw"
-elif ! cmp -s nftables.conf "$fw"; then
-	install -m 0644 nftables.conf "$fw.labrea-new"
-	echo "kept your $fw; this version's rules are in $fw.labrea-new (diff them)"
+else
+	if ! grep -qs '/etc/labrea/nftables.d/' "$fw"; then # La Brea's, from before the public plan: add the include
+		{ echo; sed -n '/^# The public pool/,$p' nftables.conf; } >>"$fw"
+		echo "$fw: added the include of /etc/labrea/nftables.d/ (the public pool's unused ports)"
+	fi
+	if ! cmp -s nftables.conf "$fw"; then
+		install -m 0644 nftables.conf "$fw.labrea-new"
+		echo "kept your $fw; this version's rules are in $fw.labrea-new (diff them)"
+	fi
+fi
+# the public pool's ports labrea.conf does not serve, dropped on the tarpit address (labrea
+# -public-ports): written again on each run, so the file follows a re-plan and flags written by hand
+install -d -m 0755 /etc/labrea/nftables.d
+ports=
+if [ -n "$pub" ]; then
+	ports=$(cd /opt/labrea && runuser -u labrea -- /opt/labrea/bin/labrea $(public_flags "$conf") -public-ports -public-addr="$pub" $pssh) ||
+		die "labrea -public-ports failed (above): correct $conf, then run install.sh again"
+	public_nft "$pub" "$(public_port_list "$ports" drop-tcp)" "$(public_port_list "$ports" drop-udp)" >/etc/labrea/nftables.d/public.nft
+else # a file that drops nothing, so the include still finds one
+	printf '# Written by install.sh: %s names no tarpit address, so nothing is dropped.\ntable inet labrea_public\ndelete table inet labrea_public\n' "$conf" >/etc/labrea/nftables.d/public.nft
+	echo "warning: $conf names no tarpit address (-listen=<address>:<port>): the pool's unused ports are not dropped"
 fi
 nft -f "$fw"
 
@@ -165,25 +222,25 @@ if [ "$ssh" != 0 ]; then
 	fi
 fi
 
-# the company this deployment is, made (with its seed) as the service's user, so the seed stays its own
-install -d -o labrea -g labrea -m 0700 /var/lib/labrea
 if [ -e "$asn_pkg" ]; then
 	asn_install "$asn_pkg" "$asn_dst"
 	asn_conf "$conf" "$asn_dst"
 fi
 . "$conf"
-identity=$(cd /opt/labrea && runuser -u labrea -- /opt/labrea/bin/labrea $LABREA_FLAGS -identity) ||
+identity=$(cd /opt/labrea && runuser -u labrea -- /opt/labrea/bin/labrea $LABREA_FLAGS $pssh -identity) ||
 	die "labrea -identity failed (above): correct $conf, then run install.sh again"
 
 systemctl daemon-reload
 systemctl enable nftables labrea >/dev/null 2>&1
 systemctl restart labrea
-printf '%s\n' "$identity" | grep -E '^(domain|warning)' || true
+printf '%s\n' "$identity" | grep -E '^(domain|warning|  the listener flags)' || true
 # an upgrade keeps labrea.conf, with any listener an older install.sh opened to the internet
 old=$(printf '%s\n' "$LABREA_FLAGS" | grep -oE -e '-(smb|kerberos|ldap|gc|winrm|k8s-api|kubelet)-listen|(vcenter-vami|vmdir|vmdir-ldaps)=' | tr '\n' ' ')
 [ -z "$old" ] || echo "warning: $conf still opens these to the internet: ${old% }; remove them and their security group rules (ec2.md, Ports)"
 cat <<EOF
 La Brea installed: tarpit on $pub, status page on http://$adm:9090/
+  ports:     tcp $(public_port_list "$ports" tcp), udp $(public_port_list "$ports" udp) on $pub; the pool's other ports
+             are dropped there (/etc/labrea/nftables.d/public.nft). The plan: -identity, or the status page
   DNS:       what to publish for the domain (aws.md, DNS):
              sudo sh -c '. $conf; cd /opt/labrea && runuser -u labrea -- bin/labrea \$LABREA_FLAGS -dns-records -public-ip <public IP>'
   token:     sudo grep ADMIN_TOKEN /etc/labrea/secrets.env

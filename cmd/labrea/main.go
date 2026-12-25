@@ -66,7 +66,7 @@ func main() {
 	phone := flag.String("phone", "", "the company's phone number as its site shows it: a number you own and answer; none by default (an invented one could be a real person's)")
 	tld := flag.String("domain-tld", "", "end the generated company's domain in this TLD (e.g. co.uk), for a domain you have registered (-identity prints it); unset, each deployment takes one of the persona's TLDs, a name that may be someone else's")
 	dnsZone := flag.String("dns-zone", "", "the AD (internal DNS) domain, a subdomain of the company's domain you delegate to -dns-listen, as labels under it: e.g. ad for ad.<domain> (default: the persona's, corp)")
-	dnsRecords := flag.Bool("dns-records", false, "print the records to publish for the company's domain (public names, mail, and the delegation of -dns-zone with its glue) as a BIND zone file, and exit; needs -public-ip")
+	dnsRecords := flag.Bool("dns-records", false, "print the records to publish for the company's domain (public names, mail, and the delegation of -dns-zone with its glue) as a BIND zone file, and exit; needs -public-ip. Given the listener flags, it lists what they serve, and the delegation only with -dns-listen")
 	publicIP := flag.String("public-ip", "", "the public address La Brea is reached on, for -dns-records")
 	sshKey := flag.String("ssh-key", "", "keep the seed every SSH host key is made from in this file (created if missing), so host keys survive restarts; empty makes new keys each start")
 	sshHost := flag.String("ssh-host", "", "the world Linux host the SSH listener poses as (default: the database host)")
@@ -88,6 +88,11 @@ func main() {
 	feedTLP := flag.String("feed-tlp", "white", "the threat intelligence feed's TLP marking: white (or clear), green, amber, amber+strict or red")
 	feedPush := flag.String("feed-push-url", "", "also push the threat intelligence feed to this TAXII 2.1 collection you can write to (https://host/<api-root>/collections/<id>/): new and changed objects every minute; credentials from $LABREA_FEED_PUSH_TOKEN (Bearer) or $LABREA_FEED_PUSH_USER and $LABREA_FEED_PUSH_PASSWORD (Basic)")
 	feedExport := flag.String("feed-export", "", "offline: write the threat intelligence feed (a STIX 2.1 bundle) from the store beside -seed-file to this file, and exit")
+	publicPlan := flag.Bool("public-plan", false, "offline: print this deployment's public plan, the common services the tarpit address serves and their ports (the seed chooses them), as listener flags for install.sh, and exit; needs -seed-file (created if missing), -public-addr, and the -persona, -plugins and -enable-plugins the deployment runs with")
+	publicAddr := flag.String("public-addr", "", "the tarpit address, for -public-plan and -public-ports")
+	publicSSH := flag.Bool("public-ssh", false, "for -public-plan, -public-ports and -identity: the SSH listener may serve on the tarpit address (install.sh's LABREA_SSH=1, which moves the host's own sshd to the management address)")
+	publicDNS := flag.String("public-dns", "", "for -public-plan and -identity: the public address DNS gives for the DC (-dns-dc-addr); the DNS listener may serve only with one (a private address breaks the delegation)")
+	publicPorts := flag.Bool("public-ports", false, "offline: print the ports the listener flags serve on -public-addr, and the public pool's ports they leave unused there (install.sh drops those in nftables), and exit")
 	floor := core.FloorFlag(core.DefaultLimits.Floor())
 	flag.Var(&floor, "floor", fmt.Sprintf("no reply, error, reset or close on a tarpit listener comes sooner than this, with up to %g%% jitter on top: a Go duration above 0s and at most %v, e.g. 750ms or 1s", core.DefaultLimits.Jitter*100, core.FloorMax))
 	sandbox.MaybeChild() // a parser sandbox child never gets past this line
@@ -109,6 +114,35 @@ func main() {
 			fmt.Printf("not yet a loadable world (finish it by hand): %v\n", err)
 		}
 		return
+	}
+
+	// the tarpit listeners as the flags give them
+	tarpit := func() core.ListenFlags {
+		svcs, err := core.ParsePairs(*pluginL)
+		if err != nil {
+			log.Fatalf("-plugin-listen: %v", err)
+		}
+		return core.ListenFlags{Web: *listen, RDP: *rdpL, SSH: *sshL, DNS: *dnsL, DNSAddr: *dnsAddr, Plugins: svcs,
+			Others: map[string]string{"smb": *smbL, "kerberos": *krbL, "ldap": *ldapL, "gc": *gcL, "winrm": *winrmL, "k8s-api": *k8sAPI, "kubelet": *kubelet}}
+	}
+	listened := func() bool { // a tarpit listener flag is given
+		on := false
+		flag.Visit(func(f *flag.Flag) {
+			on = on || slices.Contains([]string{"listen", "rdp-listen", "plugin-listen", "ssh-listen", "dns-listen"}, f.Name)
+		})
+		return on
+	}
+	if *publicPorts { // before the seed: install.sh runs it for the firewall, and it needs none
+		a, err := netip.ParseAddr(*publicAddr)
+		if err != nil {
+			log.Fatal("-public-ports needs -public-addr, the tarpit address")
+		}
+		tcp, udp, dropTCP, dropUDP := core.PublicPorts(tarpit(), a.String(), *publicSSH)
+		fmt.Printf("tcp=%s\nudp=%s\ndrop-tcp=%s\ndrop-udp=%s\n", core.PortList(tcp), core.PortList(udp), core.PortList(dropTCP), core.PortList(dropUDP))
+		return
+	}
+	if *publicPlan && *seedFile == "" {
+		log.Fatal("-public-plan needs the -seed-file this deployment runs with: its seed chooses the plan")
 	}
 
 	core.BlockEgress()
@@ -153,6 +187,26 @@ func main() {
 	if err != nil {
 		log.Fatal(err)
 	}
+	// the seed's public plan, with SSH and DNS on offer as the flags say: -public-ssh and
+	// -public-dns (install.sh's), or the listeners serving them. A service on offer that the plan
+	// leaves out changes nothing (PlanPublic), so the listener flags install.sh wrote give its plan.
+	planned := func() []core.PublicSvc {
+		return p.PublicPlan(salt.Key(core.PublicPlanKey), *publicSSH || *sshL != "", core.PublicDNSOK(*publicDNS) || *dnsL != "")
+	}
+	if *publicPlan {
+		a, err := netip.ParseAddr(*publicAddr)
+		if err != nil {
+			log.Fatal("-public-plan needs -public-addr, the tarpit address")
+		}
+		dns := *publicDNS
+		if dns != "" && !core.PublicDNSOK(dns) {
+			log.Printf("DNS listener off: %s is not a public address (install.sh: LABREA_DNS_ADDR=<public address>, on EC2 the Elastic IP)", dns)
+			dns = ""
+		}
+		plan := p.PublicPlan(salt.Key(core.PublicPlanKey), *publicSSH, dns != "")
+		fmt.Printf("flags=%s\nservices=%s\n", strings.Join(core.PublicListen(plan, a.String(), dns).Args(), " "), core.PublicLine(plan))
+		return
+	}
 	var asn *core.ASNTable // read before -identity too, so that install.sh's -identity run checks it
 	if *asnDB != "" {
 		if asn, err = core.LoadASN(*asnDB); err != nil {
@@ -171,6 +225,14 @@ func main() {
 			for _, l := range g.World {
 				fmt.Println("  " + l)
 			}
+		}
+		plan := planned()
+		fmt.Println("public    the services this seed serves on the tarpit address (-public-plan), and the host each poses as:")
+		for _, l := range p.PublicPlanLines(plan) {
+			fmt.Println("  " + l)
+		}
+		if served := tarpit().Served(""); listened() && core.PublicDiffers(plan, served) {
+			fmt.Printf("  the listener flags serve another set: %s (written by hand, or before the plan; install.sh with LABREA_PUBLIC_REPLAN=1 writes the plan)\n", core.PublicLine(served))
 		}
 		if w := g.Warning(*seedFile != ""); w != "" {
 			fmt.Println(w)
@@ -223,19 +285,9 @@ func main() {
 		if err != nil {
 			log.Fatalf("-plugin-tls: %v", err)
 		}
-		urls := map[string]string{} // each service's address as the lure host serves it
-		for name, addr := range svcL {
-			_, sp, err := net.SplitHostPort(addr)
-			if err != nil {
-				log.Fatalf("-plugin-listen %s: %v", name, err)
-			}
-			scheme, std := "http", "80"
-			if svcTLS[name] != "" {
-				scheme, std = "https", "443"
-			}
-			if urls[name] = scheme + "://" + *lureHost; sp != std {
-				urls[name] += ":" + sp
-			}
+		urls, err := core.LureURLs(svcL, svcTLS, *lureHost) // each service's address as the lure host serves it: the planned port
+		if err != nil {
+			log.Fatal(err)
 		}
 		k, err := p.Lure(lureKey, *lure, *lureHost, sh, port, urls)
 		if err != nil {
@@ -259,7 +311,14 @@ func main() {
 		if w := p.Generated().Warning(*seedFile != ""); w != "" {
 			fmt.Println("; " + w)
 		}
-		fmt.Print(p.PublicZone(ip.String()))
+		if !listened() { // no listener flags: what every listener would need
+			fmt.Println("; No listener flags given: these records hold the AD zone's delegation; with the deployment's flags ($LABREA_FLAGS) only the names of the services they serve.")
+			fmt.Print(p.PublicZone(ip.String()))
+			return
+		}
+		// the names of the services the listener flags serve: the site's always, the AD zone's
+		// delegation only with the DNS listener
+		fmt.Print(p.PublicZoneFor(ip.String(), tarpit().Served("")))
 		return
 	}
 	iocPath := ""
@@ -373,6 +432,9 @@ func main() {
 		}
 		os.Exit(0)
 	}()
+	if err := p.SetPublicPorts(tarpit().Plugins); err != nil { // before the self-tests and any session
+		log.Fatal(err)
+	}
 	s := core.NewServer(p, tel)
 	if err := s.Lim.SetFloor(time.Duration(floor)); err != nil { // before any listener or world takes s.Lim
 		log.Fatalf("-floor: %v", err)
@@ -624,6 +686,12 @@ func main() {
 		log.Fatal(err)
 	}
 	up = append(up, core.Listening{Name: "web", Addr: *listen})
+	served := tarpit().Served("")
+	if plan := planned(); *seedFile != "" && core.PublicDiffers(plan, served) {
+		log.Printf("public services: %s; not the seed's plan (%s): listener flags written by hand, or before the plan", core.PublicLine(served), core.PublicLine(plan))
+	} else {
+		log.Printf("public services: %s", core.PublicLine(served))
+	}
 	if *adminL != "" {
 		tok := os.Getenv("LABREA_ADMIN_TOKEN")
 		if len(tok) < 16 {

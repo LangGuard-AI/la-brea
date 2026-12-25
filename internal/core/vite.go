@@ -273,6 +273,31 @@ func (v *ViteSpec) prepare(p *Persona, pl *Plugin, sv *Service) error {
 	return nil
 }
 
+// viteHMRPort is the line of Vite's client code that names the HMR client port: null when the
+// browser reaches the dev server on its own port.
+const viteHMRPort = "const hmrPort = null;"
+
+// setClientPort makes the dev server's client code name port as its HMR port, as Vite does with
+// server.hmr.clientPort set: the developer forwards the router's port to the dev server's own,
+// and the browser must open the HMR WebSocket on the forwarded port. port is v.Port: no change.
+// shortcut: vite.config.js does not show the hmr.clientPort setting; add it to the recording
+// (and its source map) if that shows.
+func (v *ViteSpec) setClientPort(port int) error {
+	if port == v.Port || port <= 0 {
+		return nil
+	}
+	const u = "/@vite/client"
+	r := v.site[u]
+	if r == nil || !bytes.Contains(r.Body, []byte(viteHMRPort)) {
+		return fmt.Errorf("vite: %s does not name the HMR port (%q)", u, viteHMRPort)
+	}
+	c := &vite.Recorded{Status: r.Status, Head: slices.Clone(r.Head),
+		Body: bytes.Replace(r.Body, []byte(viteHMRPort), []byte("const hmrPort = "+strconv.Itoa(port)+";"), 1)}
+	c.Refit(v.Identity[u])
+	v.site[u] = c
+	return nil
+}
+
 // state is a's dev server, started on first contact.
 // shortcut: states live as long as the process (each a bounded cache; their global data is under
 // one budget, viteGlobals, which reclaims it from idle sessions); drop them with the tracker's

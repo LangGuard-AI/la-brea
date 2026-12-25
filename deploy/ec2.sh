@@ -142,8 +142,10 @@ up() {
 	sg_admin=$(sg admin "La Brea management interface: SSH from the Instance Connect Endpoint")
 	sg_eice=$(sg eice "EC2 Instance Connect Endpoint: SSH to the management interface")
 	perms=""
-	# install.sh's listeners: the core's, then the plug-ins' services it opens; nothing else
-	for p in tcp:80 tcp:3389 tcp:53 udp:53 tcp:443 tcp:3000 tcp:5173; do
+	# the whole public pool (install.sh, labrea -public-plan): the seed chooses which of these the
+	# instance serves; the host drops the others on the tarpit address, so they look filtered as every
+	# port this group does not open. tcp 22 only with LABREA_SSH=1, after the install (below)
+	for p in tcp:80 tcp:3389 tcp:53 udp:53 tcp:443 tcp:3000 tcp:5173 tcp:8080; do
 		perms="$perms {\"IpProtocol\":\"${p%:*}\",\"FromPort\":${p#*:},\"ToPort\":${p#*:},\"IpRanges\":[{\"CidrIp\":\"0.0.0.0/0\"}]}"
 	done
 	a ec2 authorize-security-group-ingress --group-id "$sg_tarpit" --ip-permissions "[$(echo "$perms" | sed 's/^ //; s/} {/},{/g')]" >/dev/null
@@ -223,6 +225,7 @@ La Brea is up.
   on the instance:
     admin token:  sudo grep ADMIN_TOKEN /etc/labrea/secrets.env
     telemetry:    journalctl -u labrea -o cat -f
+    public ports: journalctl -u labrea -o cat | grep 'public services'   (the seed's plan: ec2.md, Ports)
     DNS records:  sudo sh -c '. /etc/labrea/labrea.conf; cd /opt/labrea && runuser -u labrea -- bin/labrea \$LABREA_FLAGS -dns-records -public-ip $eip'
 EOF
 }

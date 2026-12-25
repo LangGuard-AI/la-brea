@@ -19,7 +19,9 @@
 #
 # Where the attacker meets it: the dev host's port 5173 through an ssh tunnel (bwpadmin on
 # bwp-db01, whose pg_hba.conf names this host), or on the tarpit's own address with -plugin-listen
-# vite=ADDR (a NAT port-forward). recordings/ are the lab's exchanges (NNN.req as sent, NNN.resp as Vite 7.3.7
+# vite=ADDR (a NAT port-forward from the router's 5173 or 3000, as the deployment's public plan
+# chooses, to the host's 5173; on another port than 5173 the client code names it as its HMR port,
+# as server.hmr.clientPort does). recordings/ are the lab's exchanges (NNN.req as sent, NNN.resp as Vite 7.3.7
 # answered; recordings/lab/ the lab host's own files), which internal/vite's replay test replays;
 # the core answers the app's own files (site below) from them and the rest from the emulation.
 #

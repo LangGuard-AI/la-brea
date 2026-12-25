@@ -14,7 +14,7 @@ layers keep the two apart, and each works without the others:
 | Subnet | public, route to an internet gateway | private, no internet gateway route |
 | Address | Elastic IP, mapped to private IP `10.0.1.10` | private IP `10.0.2.10` only |
 | Security group | `labrea-tarpit` | `labrea-admin` |
-| Inbound | the tarpit ports (80, 3389, 53 tcp+udp, and 22 if served; for the plug-ins' services, which install.sh turns on, 443, 3000 and 5173) from `0.0.0.0/0` and `::/0`; nothing else (ec2.md, Ports) | tcp 9090 (and 22 for the operator's SSH) from the VPN or bastion only, ideally as a reference to its security group |
+| Inbound | the whole public pool (80, 3389, 53 tcp+udp, 443, 3000, 5173, 8080, and 22 if SSH may be served) from `0.0.0.0/0` and `::/0`; nothing else. Each deployment serves a subset chosen by its seed; the host drops the rest (ec2.md, Ports) | tcp 9090 (and 22 for the operator's SSH) from the VPN or bastion only, ideally as a reference to its security group |
 | Outbound | none: delete the default allow-all rule (security groups are stateful, so replies still leave) | none, as for the tarpit ENI |
 
 Example addresses: `10.0.1.10` and `10.0.2.10`. Use your own.
@@ -42,25 +42,29 @@ Example addresses: `10.0.1.10` and `10.0.2.10`. Use your own.
 The tarpit is one static binary, so the instance needs nothing installed and nothing downloaded.
 `deploy/package.sh` builds one archive per architecture in `dist/` (amd64, and arm64 for Graviton
 such as t4g.small; 2 GiB of memory is plenty). Each holds the binary, the personas and plug-ins,
-the licence files, `install.sh` (with `flags.sh` and `asn.sh`, which it reads), the systemd unit and
-the firewall, and the IP-to-ASN table when you build it with `ASN_DB` (The ASN table, below).
-`install.sh` then:
+the licence files, `install.sh` (with `flags.sh`, `asn.sh` and `public.sh`, which it reads), the
+systemd unit and the firewall, and the IP-to-ASN table when you build it with `ASN_DB` (The ASN
+table, below). `install.sh` then:
 
 - adds a `labrea` system user and copies the program to `/opt/labrea`;
-- writes `/etc/labrea/labrea.conf` (the flags: every tarpit listener on the tarpit ENI's IP, the
-  status page on the management ENI's IP) and `/etc/labrea/secrets.env` (root only, with a new
+- makes the deployment's seed and its public plan (`labrea -public-plan`): which of the services a
+  company commonly leaves open the tarpit address serves, and on which common port (ec2.md, Ports);
+- writes `/etc/labrea/labrea.conf` (the flags: the plan's tarpit listeners on the tarpit ENI's IP,
+  the status page on the management ENI's IP) and `/etc/labrea/secrets.env` (root only, with a new
   `LABREA_ADMIN_TOKEN` and `LABREA_LURE_KEY`; add the other keys there, such as `LABREA_FEED_TOKEN`
   for the threat intelligence feed; installed without `LABREA_DNS_ADDR`, also add
   `-feed-ignore=<Elastic IP>` to the flags, so the feed never names your own sensor);
-- loads the no-egress firewall (`nftables.conf`) and enables it at boot;
+- writes `/etc/labrea/nftables.d/public.nft`, which drops the pool's ports the flags do not serve on
+  the tarpit address (labrea -public-ports), then loads the no-egress firewall (`nftables.conf`,
+  which includes that file) and enables it at boot;
 - starts `labrea.service`: the same confinement as the container (its own user, read-only system,
   no capabilities but binding low ports, no new privileges), state in `/var/lib/labrea`.
 
 It finds the two addresses itself: the default route's source address is the tarpit ENI's, and the
 other network card's is the management ENI's. Give them as `LABREA_PUBLIC_IP` and `LABREA_ADMIN_IP`
-to be sure. With `LABREA_SSH=1` it also serves SSH on the tarpit address and moves the host's own
-sshd to the management address. Ubuntu 22.04 and 24.04 have nftables; on Amazon Linux 2023 install
-it first if it is missing (`dnf install nftables`).
+to be sure. With `LABREA_SSH=1` the plan may also serve SSH on the tarpit address, and the host's own
+sshd moves to the management address. Ubuntu 22.04 and 24.04 have nftables; on Amazon Linux 2023
+install it first if it is missing (`dnf install nftables`).
 
 Copy it in over the management ENI, from the VPN or through a bastion:
 
@@ -84,7 +88,7 @@ tar -xzf labrea.tar.gz
 LABREA_PUBLIC_IP=10.0.1.10 LABREA_ADMIN_IP=10.0.2.10 LABREA_DNS_ADDR=<Elastic IP> labrea-*/install.sh
 ```
 
-`LABREA_DNS_ADDR` is the address DNS gives the DC's name; without it, the DNS listener stays off,
+`LABREA_DNS_ADDR` is the address DNS gives the DC's name; without it, the plan has no DNS listener,
 since the ENI's own address is private (see DNS, below).
 
 The ASN table (optional): with iptoasn.com's IP-to-ASN table, the threat intelligence feed gives each
@@ -126,7 +130,8 @@ To upgrade, run a newer package's `install.sh` (built with `ASN_DB` to refresh t
 replaces the program and keeps `/etc/labrea` and `/var/lib/labrea`, so the deployment stays the same
 company with the same host keys. It keeps the listener flags in `labrea.conf` too: a listener a
 newer `install.sh` no longer writes stays on until you remove it there and its rule in
-`labrea-tarpit` (ec2.md, Ports). Before an upgrade, copy
+`labrea-tarpit` (ec2.md, Ports). Add `LABREA_PUBLIC_REPLAN=1` to the `install.sh` line to replace
+the listener flags with the seed's public plan; every other flag stays. Before an upgrade, copy
 `/var/lib/labrea/iocs.json` (the feed store). To go back to an older build, stop the service and
 restore that copy first: an older build misreads the feed records a newer one wrote and sends
 invalid withdrawals. `/var/lib/labrea/tracker.jsonl` keeps the tracked adversaries across a restart
@@ -150,9 +155,10 @@ sudo deploy/docker-egress.sh
 - Docker publishes each port on the IP you give it.
   - The tarpit ports are published only on `10.0.1.10`.
   - Port 9090 is published only on `10.0.2.10`.
-- `compose.yaml` serves only 80 and 3389 until you uncomment more. Add a `labrea-tarpit` rule for 22,
-  53, 443, 3000 or 5173 only when you turn on its listener: an open rule with nothing behind it
-  answers as closed, not filtered, and shows the rule to a scan.
+- `compose.yaml` serves only 80 and 3389 until you uncomment more, and has no public plan or drop
+  file. Add a `labrea-tarpit` rule for 22, 53, 443, 3000, 5173 or 8080 only when you turn on its
+  listener: an open rule with nothing behind it answers as closed, not filtered, and shows the rule
+  to a scan.
 - Inside the container the admin page listens on every address, so La Brea logs a warning about it. In
   this setup, the published IP is what keeps the page off the tarpit address.
 
@@ -184,18 +190,20 @@ nobody answers for, is a tell. La Brea serves the AD zone itself; you publish th
    company every time.
 2. **The records.** The same with `-dns-records -public-ip <Elastic IP>` in place of `-identity` prints,
    as a zone file, the site's names (apex, www, api, the app portal), MX (fill in your mail provider's
-   host where it says FILL IN), SPF and DMARC, and the delegation of the AD zone (`corp.<domain>`, or
-   `-dns-zone`) to the DC, with its glue: the DC's name at the Elastic IP. Keep the domain's hosted
+   host where it says FILL IN), SPF and DMARC, and, when the plan serves DNS (`-dns-listen` in the
+   flags), the delegation of the AD zone (`corp.<domain>`, or `-dns-zone`) to the DC, with its glue:
+   the DC's name at the Elastic IP. A comment lists the services and ports the flags serve. Keep the domain's hosted
    zone at your provider and add those records, e.g. in Route 53: Hosted zones > the domain > Import
    zone file (paste the output without its comment lines), or one record each with `aws route53
    change-resource-record-sets`. Publish no DS record for the AD zone: it is unsigned, and a DS
    would make validating resolvers fail it.
-3. **The listener.** With `LABREA_DNS_ADDR` set to the **Elastic IP** at install, `install.sh` serves
-   DNS on the tarpit address (`-dns-listen=<tarpit IP>:53`) and gives the DC's name that address
-   (`-dns-dc-addr`). Without it the listener stays off, because the ENI's own address is private and
-   resolvers following the delegation could not come back to it. To turn it on in an existing
-   install, add `-dns-listen=10.0.1.10:53 -dns-dc-addr=<Elastic IP>` to `LABREA_FLAGS` in
-   `/etc/labrea/labrea.conf`, then `sudo systemctl restart labrea`. `LABREA_DNS_ZONE` (`-dns-zone`)
+3. **The listener.** With `LABREA_DNS_ADDR` set to the **Elastic IP** at install, the plan may serve
+   DNS on the tarpit address (`-dns-listen=<tarpit IP>:53`), giving the DC's name that address
+   (`-dns-dc-addr`); the seed decides whether it does. Without it there is no DNS listener, because
+   the ENI's own address is private and resolvers following the delegation could not come back to
+   it. To turn it on by hand, add `-dns-listen=10.0.1.10:53 -dns-dc-addr=<Elastic IP>` to
+   `LABREA_FLAGS` in `/etc/labrea/labrea.conf`, then `sudo systemctl restart labrea`, and run
+   `install.sh` again (without `LABREA_PUBLIC_REPLAN`) so the host stops dropping port 53. `LABREA_DNS_ZONE` (`-dns-zone`)
    names the AD zone as labels under the company's domain, e.g. `ad` for `ad.<domain>`, since the
    domain is not known until the install makes the seed. Allow udp and tcp 53 inbound in
    `labrea-tarpit`; `deploy/nftables.conf` already lets the replies out (it filters only new outbound

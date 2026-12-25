@@ -16,8 +16,9 @@
 # literal arguments are emulated, and anything else prints nothing.
 #
 # Where the attacker meets it: on the tarpit's own address with -plugin-listen rules=ADDR (a NAT
-# port-forward of 3000), or inside the world through an ssh tunnel to bwp-rules01:3000 (bwp-db01's
-# nightly cron job calls it). recordings/ are the lab's exchanges with node 26.15.0 (NNN.req as
+# port-forward from the router's 3000 or 8080, as the deployment's public plan chooses, to the
+# host's 3000), or inside the world through an ssh tunnel to bwp-rules01:3000 (bwp-db01's nightly
+# cron job calls it). Inside, it always listens on 3000. recordings/ are the lab's exchanges with node 26.15.0 (NNN.req as
 # sent, NNN.resp as answered; see recordings/index.md), which internal/nodeapi's replay test replays.
 name: node-rules-runner
 category: web-service
