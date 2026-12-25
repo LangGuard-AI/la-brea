@@ -568,8 +568,10 @@ fuzz targets (`go test -fuzz`).
   (a /24, an IPv6 /48) adds at most 256 new addresses, 32 User-Agents, 16 SSH client strings and
   16 HASSH values; past these, nothing more is logged for them. A login attempt's HASSH is recorded
   (kind `hassh`) only when it names a tool: not when the identification line is an SSH library's
-  or scanner's (Go, paramiko, libssh, JSch, AsyncSSH and others), and not for a mainstream OpenSSH
-  or PuTTY build unless the client has `version_mismatch`. The events of a trigger
+  or scanner's (Go, paramiko, libssh, JSch, AsyncSSH and others), not when the HASSH is a library's
+  default (Go x/crypto's, whatever line the client sends), and not for a mainstream OpenSSH or
+  PuTTY build unless the client has `version_mismatch`. The feed does not report `hassh` values
+  yet: their `ioc` events have `feed` false. The events of a trigger
   that shows techniques (`request`, `vite`, `node`, `mcp`, `vmdir`, `drupal`, `cloud`, `world_enter`) carry
   their IDs in `attack`; the other plug-in events (`webshell`, `k8s`, `sql`...) are side records of
   a `request`, which carries them. Add `ioc` or `attack` to `-webhook-events` to have them posted.
