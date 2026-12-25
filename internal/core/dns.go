@@ -228,13 +228,18 @@ func (s *Server) dnsBuild(msg []byte, dc netip.Addr, udp bool) *dnsReq {
 
 // dnsLog logs a reply that was sent: the query's fields as the sandbox read them, and the reply's
 // from its own bytes. The sandbox's output is not trusted, so its lists are capped again. held is
-// the time from the query to the reply's send (delay_ms), negative when not known.
+// the time from the query to the reply's send (delay_ms), negative when not known. A refused UDP
+// query makes and names no adversary: its source can be spoofed, and open-resolver scans are most
+// of them.
 func (s *Server) dnsLog(ip string, d *dnsReq, msg, out []byte, transport string, held time.Duration) {
 	q := d.q
-	a, _ := s.T.Resolve(nil, "dns|"+ip)
-	f := map[string]any{"adversary": s.T.Root(a).ID, "ip": ip, "name": truncate(q.Name, 256), "type": q.Type,
+	f := map[string]any{"ip": ip, "name": truncate(q.Name, 256), "type": q.Type,
 		"id": int(q.ID), "class": int(q.Class), "opcode": int(q.Flags >> 11 & 0xf), "rd": q.Flags&0x0100 != 0, "cd": q.Flags&0x0010 != 0,
 		"ad": q.Flags&0x0020 != 0, "edns": q.EDNS, "transport": transport, "qsize": len(msg)}
+	if transport != "udp" || d.r.BadVers || d.r.Rcode != dnsz.Refused {
+		a, _ := s.T.Resolve(nil, "dns|"+ip)
+		f["adversary"] = s.T.Root(a).ID
+	}
 	if held >= 0 {
 		f["delay_ms"] = held.Milliseconds()
 	}

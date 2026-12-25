@@ -563,7 +563,8 @@ fuzz targets (`go test -fuzz`).
   `answers`, `rsize` and `tc`. `ecs` is the EDNS Client Subnet that a public resolver sends: the end
   client's network, not the resolver's. On UDP, `dns_query` is logged only for replies sent in full.
   It is logged once the reply has left, and `delay_ms` is the time from the query to the reply (the
-  hold included).
+  hold included). A refused UDP query (a name outside the zones, a transfer) has no `adversary`: its
+  source can be spoofed, so it makes none.
   `dns_limit` sums, at most once a minute, the UDP queries that got TC=1 or no reply, and why:
   `replies` and `bytes` sent in full, `slipped`, `dropped`, `by_source`, `by_rate`, `by_bytes`,
   `by_slots`, `by_queue`, `by_parse` (datagrams that are not a query), `sources`, and `top` (at
@@ -571,7 +572,13 @@ fuzz targets (`go test -fuzz`).
   addresses can be spoofed: they are reflection targets, not attackers. It has no `adversary`.
 - **Listener events.** A `listener` event has `service` and `ip`. On the AD protocols, the
   protocol step it records is in `phase`:
-  - RDP: `connect`, `tls`, `logon`, `credssp_creds`, `client_info` and `credssp_binding_mismatch`.
+  - RDP: `connect`, `tls`, `negotiate`, `logon`, `credssp_creds`, `client_info`,
+    `credssp_binding_mismatch` and `closed`. `negotiate` is the client's NTLM negotiate message
+    (`credssp` version, `spnego`, `ntlm_flags` in hex). `closed` is a connection that ended after
+    its TLS step but before a logon: `after` (`tls` or `negotiate`), `reason` (`eof`, `timeout`,
+    `reset`, `bad_message`, `unsupported` or `too_many`) and `dur_ms` from the start of the TLS
+    handshake. `tls`, `negotiate` and `closed` move no stage and make no `cloud` record; `connect`
+    (stage 0) makes no `cloud` record either.
   - SMB: `connect`, `logon`, `tree_connect`, `share_enum`, `user_enum`, `sid_lookup`, `psexec`,
     `psexec_command`, `hive_save`, `service_create` and `service_start`.
   - LDAP: `connect` and `bind`.

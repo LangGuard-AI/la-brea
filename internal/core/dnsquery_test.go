@@ -73,6 +73,37 @@ func TestDNSQueryEvent(t *testing.T) {
 	}
 }
 
+// A refused UDP query (out of zone, a transfer) makes and names no adversary: its source can be
+// spoofed. Over TCP, and for a query the zone answers, the adversary stays.
+func TestDNSRefusedNoAdversary(t *testing.T) {
+	s := load(t)
+	tel := &lockedBuf{}
+	s.Tel = NewTelemetry(tel)
+	pub := netip.MustParseAddr("198.51.100.7")
+	last := func() map[string]any {
+		ev := dnsTelEvents(t, tel.String(), "dns_query")
+		return ev[len(ev)-1]
+	}
+	n := len(s.T.Snapshot())
+	for _, q := range [][]byte{dnsQuery("example.org", dnsz.A, -1), dnsQuery(strings.ToLower(s.P.world.AD.DNS), dnsz.AXFR, -1)} {
+		s.dnsAnswer("192.0.2.19", q, pub, true)
+		if f := last(); f["rcode"] != 5.0 || f["adversary"] != nil {
+			t.Fatalf("refused over UDP: %v", f)
+		}
+	}
+	if m := len(s.T.Snapshot()); m != n {
+		t.Fatalf("%d adversaries made by refused UDP queries", m-n)
+	}
+	s.dnsAnswer("192.0.2.19", dnsQuery("example.org", dnsz.A, -1), pub, false)
+	if f := last(); f["rcode"] != 5.0 || f["adversary"] == nil {
+		t.Fatalf("refused over TCP: %v", f)
+	}
+	s.dnsAnswer("192.0.2.20", dnsQuery("bwp-dc01."+strings.ToLower(s.P.world.AD.DNS), dnsz.A, -1), pub, true)
+	if f := last(); f["rcode"] != 0.0 || f["adversary"] == nil {
+		t.Fatalf("answered over UDP: %v", f)
+	}
+}
+
 // dns_query is logged once the reply has left, after its hold, with the hold as delay_ms: over UDP
 // (sendLater) and over TCP (the floor listener).
 func TestDNSQueryDelay(t *testing.T) {
