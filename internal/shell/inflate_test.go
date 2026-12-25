@@ -9,6 +9,7 @@ import (
 	"errors"
 	"io"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -54,14 +55,32 @@ func TestInflate(t *testing.T) {
 	if _, err := Inflate(nil, "raw", 1<<20); !errors.Is(err, io.ErrUnexpectedEOF) {
 		t.Errorf("empty: %v", err)
 	}
-	if s, ok := InflatedText(compress("raw", text)); !ok || s != string(text) {
-		t.Errorf("text: %v %q", ok, s)
+	for _, whole := range []bool{false, true} {
+		if s, ok := InflatedText(compress("raw", text), whole); !ok || s != string(text) {
+			t.Errorf("text, whole %v: %v %q", whole, ok, s)
+		}
+		if _, ok := InflatedText(compress("raw", bytes.Repeat([]byte{0, 1, 2, 0xff}, 64)), whole); ok {
+			t.Errorf("binary is text, whole %v", whole)
+		}
+		if _, ok := InflatedText([]byte("plain text, no stream"), whole); ok {
+			t.Errorf("plain text inflates, whole %v", whole)
+		}
 	}
-	if _, ok := InflatedText(compress("raw", bytes.Repeat([]byte{0, 1, 2, 0xff}, 64))); ok {
-		t.Error("binary is text")
+	// a stream cut short gives the text before the cut, or nothing when it must be whole
+	var varied strings.Builder
+	for i := range 2000 {
+		varied.WriteString("echo " + strconv.Itoa(i*7919%10007) + " " + strconv.Itoa(i) + ";\n")
 	}
-	if _, ok := InflatedText([]byte("plain text, no stream")); ok {
-		t.Error("plain text inflates")
+	z := compress("raw", []byte(varied.String()))
+	if s, ok := InflatedText(z[:len(z)/2], false); !ok || !strings.HasPrefix(varied.String(), s) {
+		t.Errorf("cut: %v %q", ok, s)
+	}
+	if s, ok := InflatedText(z[:len(z)/2], true); ok {
+		t.Errorf("cut, whole: %q", s)
+	}
+	long := []byte(strings.Repeat("x", layerMax+100))
+	if s, ok := InflatedText(compress("raw", long), true); !ok || len(s) != layerMax {
+		t.Errorf("past layerMax, whole: %v %d", ok, len(s))
 	}
 }
 

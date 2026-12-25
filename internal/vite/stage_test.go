@@ -117,6 +117,23 @@ func TestJoinBounds(t *testing.T) {
 	}
 }
 
+// Chunks joins the global arrays of strings, in name order; an array with a hole or a value that
+// is not a string is not joined.
+func TestChunks(t *testing.T) {
+	str := func(s string) Global { return Global{Kind: "string", Val: s} }
+	st := State{Globals: map[string]*Global{
+		"_pc":  {Kind: "array", Elem: []Global{str("ab"), str("cd")}},
+		"_a":   {Kind: "array", Elem: []Global{str("x")}},
+		"hole": {Kind: "array", Elem: []Global{str("ab"), {Kind: "undefined"}, str("cd")}},
+		"num":  {Kind: "array", Elem: []Global{str("ab"), {Kind: "number", Val: "1"}}},
+		"s":    {Kind: "string", Val: "abcd"},
+		"none": {Kind: "array"},
+	}}
+	if got := Chunks(st); !slices.Equal(got, []string{"x", "abcd"}) {
+		t.Errorf("Chunks: %q", got)
+	}
+}
+
 // deflated is b compressed as kind: raw, zlib or gzip.
 func deflated(t *testing.T, kind string, b []byte) []byte {
 	t.Helper()
