@@ -72,8 +72,10 @@ func (s *Server) nemesiisPEs(a *Adversary, body []byte) []nemProg {
 		}
 		start += len(k) + 1
 		end := start + len(v)
-		if u, err := url.PathUnescape(string(v)); err == nil { // + stays +: base64 holds no blank
-			v = []byte(u)
+		if bytes.IndexByte(v, '%') >= 0 {
+			if u, err := url.PathUnescape(string(v)); err == nil { // + stays +: base64 holds no blank
+				v = []byte(u)
+			}
 		}
 		name := string(k)
 		if u, err := url.QueryUnescape(name); err == nil {
@@ -97,12 +99,12 @@ func decodePE(text []byte) []byte {
 		}
 		return r
 	}, t)
+	b := make([]byte, len(t)) // room for each decoding, used in turn
 	for _, enc := range []*base64.Encoding{base64.StdEncoding, base64.URLEncoding, base64.RawStdEncoding, base64.RawURLEncoding} {
 		in := t
 		if enc == base64.RawStdEncoding || enc == base64.RawURLEncoding {
 			in = bytes.TrimRight(t, "=")
 		}
-		b := make([]byte, enc.DecodedLen(len(in)))
 		if n, err := enc.Decode(b, in); err == nil && n >= 2 && b[0] == 'M' && b[1] == 'Z' {
 			return b[:n]
 		}

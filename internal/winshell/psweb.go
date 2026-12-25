@@ -329,7 +329,7 @@ func psFormatValue(v any) string {
 		if len(x) == 0 {
 			return ""
 		}
-		return strings.Join(psLines(x, false), "\n") + "\n"
+		return psByteList(x, "\n") + "\n"
 	case map[string]any:
 		keys := slices.Sorted(maps.Keys(x))
 		width := 0
@@ -376,7 +376,7 @@ func psText(v any) string {
 	case float64:
 		return strconv.FormatFloat(x, 'f', -1, 64)
 	case psBytes: // a byte array inside a string: its numbers between blanks
-		return strings.Join(psLines(x, false), " ")
+		return psByteList(x, " ")
 	case map[string]any:
 		var parts []string
 		for _, k := range slices.Sorted(maps.Keys(x)) {
