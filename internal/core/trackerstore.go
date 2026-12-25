@@ -209,6 +209,7 @@ type trackerSnap struct {
 	ipm   []*ipmRec
 	cans  []*canRec // sorted by realm and user
 	advs  []*advRec // newest first
+	pins  []*pinRec // shell lane: cluster pins (pins.go), newest first
 }
 
 // Save writes the tracker to the file (a new file renamed over the old), unless nothing changed
@@ -345,6 +346,7 @@ func (t *Tracker) saveSnapLocked(now time.Time) *trackerSnap {
 		})
 		snap.ipm = snap.ipm[:min(len(snap.ipm), trackerIPMMax)]
 	}
+	snap.pins = t.pinRecsLocked(now) // shell lane
 	return snap
 }
 
@@ -432,6 +434,12 @@ func (s *TrackerStore) write(snap *trackerSnap) (advs int, size int64, skipped i
 			n++
 		}
 	}
+	for _, r := range snap.pins { // shell lane: cluster pins
+		if b := mustJSON(r); fits(b) {
+			put(b)
+			n++
+		}
+	}
 	// those past recon first, as eviction keeps them longer: a flood of new sources must not push
 	// out the adversaries that matter; newest first in each
 	slices.SortStableFunc(snap.advs, func(x, y *advRec) int { return cmp.Compare(min(y.Stage, 1), min(x.Stage, 1)) })
@@ -475,6 +483,7 @@ type trackerRead struct {
 	ipm   []ipmRec
 	cans  []canRec
 	advs  []advRec
+	pins  []pinRec // shell lane
 	ended bool
 }
 
@@ -522,6 +531,11 @@ func readTracker(r io.Reader) (out trackerRead, skipped int, truncated, ok bool)
 			var x canRec
 			if err = json.Unmarshal(line, &x); err == nil && len(out.cans) < canaryMax {
 				out.cans = append(out.cans, x)
+			}
+		case "pin": // shell lane: cluster pins (pins.go)
+			var x pinRec
+			if err = json.Unmarshal(line, &x); err == nil && len(out.pins) < clusterPinMax {
+				out.pins = append(out.pins, x)
 			}
 		case "end":
 			out.ended = true
@@ -796,6 +810,7 @@ func (t *Tracker) loadLocked(rd *trackerRead, now time.Time, st *TrackerLoadStat
 			}
 		}
 	}
+	t.loadPinsLocked(rd.pins, now, st) // shell lane
 	t.rebuildAnnLocked()
 	return acts
 }

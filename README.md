@@ -184,6 +184,7 @@ beside it every 2 minutes and at shutdown, and loads them at start. The file hol
   lure passwords used, pinned passwords, ATT&CK techniques, path, time totals, model use, cluster,
   and the canary uses that `lure_used` already logged;
 - the clusters and their signals, and the model use of each address;
+- the guessed passwords pinned for each cluster in the last 72 hours;
 - the name of each canary that a saved session holds a secret of. It holds no sealing key: the
   canaries are registered again at each start.
 
@@ -229,6 +230,12 @@ vSphere Client, the APIs, the MOB and the vmdir LDAPS simple bind). A guess logs
 - No other password logged on to that account in that session. The first password that works is
   pinned: a later guess works only when it is the same password. Issued passwords keep working.
   One session pins at most 64 accounts. Past that, a new account takes no guess.
+- No other guess logged on to that account in the session's cluster in the last 72 hours. The
+  first guess that works pins the account for every adversary of the cluster (the adversary alone
+  when it is in no cluster). After 72 hours the next guess that works pins it again. Adversaries in
+  other clusters guess on their own. `tracker.jsonl` keeps these pins (`pin` lines, the password in
+  clear) and drops those older than 72 hours. At most 20000 are kept; past that, a guess pins only
+  its own session.
 
 On the back office, a row whose password or user name the session changed with SQL, or a row it
 added, takes the password stored in it and no guess.
