@@ -522,8 +522,9 @@ fuzz targets (`go test -fuzz`).
   404, a POST to a page) also carries its body: `body_len` (`declared`, -1 if unknown, and `read`),
   `body_sha256` of the bytes read, `body_truncated`, and `body`, cleaned and cut at 2 KiB. At most
   8 KiB is read. A body declared larger than 256 KiB is not read. A logged body can hold
-  credentials in clear text. The `vite` and `node` events of their 404s carry the same, and so do the
-  `mcp` events of POSTs the MCP server refuses. The URLs and addresses in the query and the body
+  credentials in clear text. The `vite` and `node` events of their 404s carry the same, with 64 KiB
+  read, and so do the `mcp` events of POSTs the MCP server refuses. A body that is not UTF-8 also
+  gets `body_b64`: its first 12 KiB as base64. The URLs and addresses in the query and the body
   become IOCs, also those of every POST to the MCP server. The stage does not change. Credentials an attacker tries are logged
   in plaintext, in `cred_tried` and the protocol events (`vcenter_logon`, `listener`), as
   `user` and `password`, cleaned of control characters and cut at 256 bytes. A logon that a guess
@@ -1536,7 +1537,10 @@ layer (`payload_decoded`, T1059.007), with the IOCs in its first 256 KiB. `eval`
 the "not static" error. The reader follows what payload stages use: `?:`, `==` and `===`, `if` and
 `else`, `try` and `catch`, function expressions, arrow functions and `.bind`. `zlib`'s inflate and
 gunzip decode a compressed stage as text with Go's decoders (at most 1 MiB), and the text is logged
-as a decoded layer, also when the reader does not follow the stage (loops). A body that only stores a chunk gives no IOCs, because a URL cut at the
+as a decoded layer, also when the reader does not follow the stage (loops). A `vite` event logs the
+whole target (16 KiB at most). For a request that went as far as an exploit, the target is read
+percent-decoded: its URLs and addresses become IOCs, and a layer it carries encoded (base64 or hex,
+also deflated) that no call of the request read is logged (`payload_decoded`, api `uri`). A body that only stores a chunk gives no IOCs, because a URL cut at the
 chunk's end would be a false one; the joined payload gives them. Its replay test checks
 it against four lab runs of the real server; the few replies that still differ are listed there
 with the reason. Serve it with `-plugin-listen vite=ADDR`, or reach it with `ssh -L` to the dev
