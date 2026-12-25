@@ -6,10 +6,12 @@ import (
 	"os"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
 	"labrea/internal/dnsz"
+	"labrea/internal/k8s"
 	"labrea/internal/salt"
 	"labrea/internal/shell"
 	"labrea/internal/winshell"
@@ -346,5 +348,417 @@ func TestVaryBrindlewood50(t *testing.T) {
 	}
 	if sqlWriter == 0 || sqlWriter == sqlCopies || mazeExtras == 0 {
 		t.Errorf("maze SQL copies: sqlwriter on %d of %d, %d with extras", sqlWriter, sqlCopies, mazeExtras)
+	}
+}
+
+// varyFixture are hosts added to the persona for the keep-if-named test. Every optional host and
+// service has a 1 per cent chance, so the seed alone almost never keeps one: what stays, stays
+// because a kept text names it.
+const varyFixture = `
+hosts:
+  - hostname: vary-core01
+    addr: 10.20.3.51
+    procs:
+      - {pid: 900, ppid: 1, user: root, cmd: /usr/sbin/varyd-named, optional: 1}
+      - {pid: 910, ppid: 1, user: root, cmd: /usr/sbin/varyd-owned -c /etc/varyd-owned.conf, optional: 1, owns: [/etc/varyd-owned.conf]}
+      - {pid: 911, ppid: 910, user: root, cmd: "varyd-owned: worker"}
+      - {pid: 920, ppid: 1, user: root, cmd: /usr/sbin/varyd-lone, optional: 1}
+      - {pid: 930, ppid: 1, user: root, cmd: /usr/sbin/varyd-scraped, optional: 1}
+      - {pid: 940, ppid: 1, user: root, cmd: /usr/sbin/varyd-byaddr, optional: 1}
+    listen:
+      - {proto: tcp, local: "0.0.0.0:9551", pid: 900, prog: varyd-named}
+      - {proto: tcp, local: "0.0.0.0:9552", pid: 910, prog: varyd-owned}
+      - {proto: tcp, local: "0.0.0.0:9553", pid: 920, prog: varyd-lone}
+      - {proto: tcp, local: "0.0.0.0:9554", pid: 930, prog: varyd-scraped}
+      - {proto: tcp, local: "0.0.0.0:9555", pid: 940, prog: varyd-byaddr}
+    files:
+      /etc/cron.d/varyd: "*/5 * * * * root /usr/sbin/varyd-named --check\n"
+      /etc/varyd-owned.conf: "# varyd-owned\nlisten 9552\n"
+      /etc/vary/notes.txt: "Copies go to vary-byname and to 10.20.3.53. Runbook: vary-chain-a. Old jobs: VARY-WNAMED.\n"
+  - hostname: vary-core02
+    addr: 10.20.3.52
+    files:
+      /etc/prometheus/targets.yml: "- targets: ['vary-core01:9554', '10.20.3.51:9555', 'vary-wcore01:9574']\n"
+  - {hostname: vary-byaddr, addr: 10.20.3.53, optional: 1}
+  - {hostname: vary-byname, addr: 10.20.3.54, optional: 1}
+  - {hostname: vary-chain-a, addr: 10.20.3.55, optional: 1, files: {/root/runbook.txt: "Restore vary-chain-b first.\n"}}
+  - {hostname: vary-chain-b, addr: 10.20.3.56, optional: 1}
+  - {hostname: vary-crumb, addr: 10.20.3.57, optional: 1}
+  - {hostname: vary-crumbed, addr: 10.20.3.58, optional: 1}
+  - {hostname: vary-lone, addr: 10.20.3.59, optional: 1}
+  - {hostname: vary-cycle-a, addr: 10.20.3.60, optional: 1, files: {/etc/peer: "vary-cycle-b\n"}}
+  - {hostname: vary-cycle-b, addr: 10.20.3.61, optional: 1, files: {/etc/peer: "vary-cycle-a\n"}}
+windows_hosts:
+  - hostname: VARY-WCORE01
+    addr: 10.20.1.51
+    prefix: 24
+    gateway: 10.20.1.1
+    dns: [10.20.1.10]
+    domain: BWPAY
+    dns_domain: corp.brindlewoodpay.example
+    os: windows-server-2019
+    install_date: "2024-01-15"
+    users: [{name: 'nt authority\system', sid: S-1-5-18}]
+    local_users: [Administrator, Guest]
+    admins: [Administrator]
+    procs:
+      - {pid: 7100, name: VaryNamed.exe, user: 'NT AUTHORITY\SYSTEM', session: 0, mem_k: 5120, optional: 1}
+      - {pid: 7104, name: VaryOwned.exe, user: 'NT AUTHORITY\SYSTEM', session: 0, mem_k: 5120, optional: 1, owns: ['C:\ProgramData\VaryOwned\owned.ini']}
+      - {pid: 7108, name: vagent.exe, user: 'NT AUTHORITY\SYSTEM', session: 0, mem_k: 5120, optional: 1}
+      - {pid: 7112, name: vlone.exe, user: 'NT AUTHORITY\SYSTEM', session: 0, mem_k: 5120, optional: 1}
+      - {pid: 7116, name: vscraped.exe, user: 'NT AUTHORITY\SYSTEM', session: 0, mem_k: 5120, optional: 1}
+    listen:
+      - {proto: TCP, local: "0.0.0.0:9571", pid: 7100}
+      - {proto: TCP, local: "0.0.0.0:9572", pid: 7104}
+      - {proto: TCP, local: "0.0.0.0:9573", pid: 7112}
+      - {proto: TCP, local: "0.0.0.0:9574", pid: 7116}
+    services:
+      - {name: VaryNamed, display: Vary Named Service, pid: 7100}
+      - {name: VaryOwned, display: Vary Owned Service, pid: 7104}
+      - {name: VaryAgent, display: Vary Agent Service, pid: 7108}
+    files:
+      'C:\ProgramData\vary\restart.cmd': "sc stop VaryAgent\r\nC:\\Tools\\VaryNamed.exe /check\r\n"
+      'C:\ProgramData\VaryOwned\owned.ini': "[VaryOwned.exe]\r\nport=9572\r\n"
+  - {hostname: VARY-WNAMED, optional: 1, addr: 10.20.1.52, prefix: 24, gateway: 10.20.1.1, dns: [10.20.1.10], domain: BWPAY, dns_domain: corp.brindlewoodpay.example, os: windows-server-2019, install_date: "2024-01-15", users: [{name: 'nt authority\system', sid: S-1-5-18}]}
+  - {hostname: VARY-WLONE, optional: 1, addr: 10.20.1.53, prefix: 24, gateway: 10.20.1.1, dns: [10.20.1.10], domain: BWPAY, dns_domain: corp.brindlewoodpay.example, os: windows-server-2019, install_date: "2024-01-15", users: [{name: 'nt authority\system', sid: S-1-5-18}]}
+`
+
+// fixtureWorld is the persona with varyFixture's hosts, under seed ("" none), and a plug-in's
+// crumbs: on vary-crumb, and on vary-core02 naming vary-crumbed.
+func fixtureWorld(t *testing.T, seed string) *World {
+	t.Helper()
+	salt.Set([]byte(seed))
+	if seed == "" {
+		salt.Set(nil)
+	}
+	c, err := LoadChoices("../../personas/brindlewood", RootOpts())
+	raw, _ := os.ReadFile(varyPersona)
+	if err == nil {
+		raw, err = c.Expand(varyPersona, raw)
+	}
+	var doc, add yaml.Node
+	if err == nil {
+		err = yaml.Unmarshal(raw, &doc)
+	}
+	if err == nil {
+		err = yaml.Unmarshal([]byte(varyFixture), &add)
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, key := range []string{"hosts", "windows_hosts"} {
+		seq := mapValue(doc.Content[0], key)
+		seq.Content = append(seq.Content, mapValue(add.Content[0], key).Content...)
+	}
+	b, err := yaml.Marshal(&doc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	w, err := ParseWith(varyPersona, b, Plugged{Opts: RootOpts(), Crumbs: map[string]map[string]string{
+		"vary-crumb":  {"/etc/vary/agent.conf": "server plugin.example.invalid\n"},
+		"vary-core02": {"/etc/vary/relay.conf": "relay vary-crumbed\n"},
+	}})
+	if err != nil {
+		t.Fatalf("seed %q: %v", seed, err)
+	}
+	return w
+}
+
+// Keep-if-named: an optional host stays when a kept text names it by name or address, when a
+// plug-in leaves crumbs on it or in a kept file that names it, and through a chain of kept hosts;
+// an optional service stays when the rest of its host names its program or Windows service, or
+// another host names its host and port. What nothing else names is left out: hosts that only name
+// each other, a service only its own files name (and those files with it).
+func TestVaryKeepIfNamed(t *testing.T) {
+	defer salt.Set(nil)
+	always := []string{"vary-byname", "vary-byaddr", "vary-chain-a", "vary-chain-b", "vary-crumb", "vary-crumbed", "VARY-WNAMED"}
+	all := append(slices.Clone(always), "vary-lone", "vary-cycle-a", "vary-cycle-b", "VARY-WLONE")
+	has := func(w *World, n string) bool { return w.Host(n) != nil || w.WinHost(n) != nil }
+	lin := func(h *shell.Host, cmd, port string) (proc, sock bool) {
+		return slices.ContainsFunc(h.Procs, func(p shell.Proc) bool { return strings.Contains(p.Cmd, cmd) }),
+			slices.ContainsFunc(h.Listen, func(l shell.Sock) bool { return strings.HasSuffix(l.Local, ":"+port) })
+	}
+	win := func(h *winshell.Host, image, port string) (proc, sock bool) {
+		proc = slices.ContainsFunc(h.Procs, func(p winshell.Proc) bool { return p.Name == image })
+		return proc, port == "" || slices.ContainsFunc(h.Listen, func(l winshell.Sock) bool { return strings.HasSuffix(l.Local, ":"+port) })
+	}
+	linKept := map[string]string{"varyd-named": "9551", "varyd-scraped": "9554", "varyd-byaddr": "9555"}
+	linOpt := map[string]string{"varyd-owned": "9552", "varyd-lone": "9553"}
+	winKept := map[string]string{"VaryNamed.exe": "9571", "vagent.exe": "", "vscraped.exe": "9574"}
+	winOpt := map[string]string{"VaryOwned.exe": "9572", "vlone.exe": "9573"}
+
+	w := fixtureWorld(t, "")
+	for _, n := range all {
+		if !has(w, n) {
+			t.Errorf("no seed: %s left out", n)
+		}
+	}
+	for _, m := range []map[string]string{linKept, linOpt} {
+		for cmd, port := range m {
+			if p, s := lin(w.Host("vary-core01"), cmd, port); !p || !s {
+				t.Errorf("no seed: %s left out", cmd)
+			}
+		}
+	}
+	for _, m := range []map[string]string{winKept, winOpt} {
+		for img, port := range m {
+			if p, s := win(w.WinHost("VARY-WCORE01"), img, port); !p || !s {
+				t.Errorf("no seed: %s left out", img)
+			}
+		}
+	}
+
+	const seeds = 8
+	gone := map[string]int{}
+	for i := range seeds {
+		w := fixtureWorld(t, fmt.Sprintf("vary-keep-%02d-0123456789", i))
+		for _, n := range all {
+			if !has(w, n) {
+				gone[n]++
+			}
+		}
+		for _, n := range always {
+			if !has(w, n) {
+				t.Errorf("seed %d: %s left out, though a kept text names it", i, n)
+			}
+		}
+		if has(w, "vary-cycle-a") != has(w, "vary-cycle-b") {
+			t.Errorf("seed %d: one of two hosts that name each other left out, the other kept", i)
+		}
+		dns := w.DNS()
+		for _, n := range w.dropped {
+			if aRecord(dns, n) {
+				t.Errorf("seed %d: %s left out but in DNS", i, n)
+			}
+			for _, h := range w.WinHosts {
+				if _, ok := h.Peers[n]; ok {
+					t.Errorf("seed %d: %s left out but a peer of %s", i, n, h.Hostname)
+				}
+			}
+		}
+		core, wcore := w.Host("vary-core01"), w.WinHost("VARY-WCORE01")
+		for cmd, port := range linKept {
+			if p, s := lin(core, cmd, port); !p || !s {
+				t.Errorf("seed %d: %s left out, though a kept text names it", i, cmd)
+			}
+		}
+		for img, port := range winKept {
+			if p, s := win(wcore, img, port); !p || !s {
+				t.Errorf("seed %d: %s left out, though a kept text names it", i, img)
+			}
+		}
+		if !slices.ContainsFunc(wcore.Services, func(v winshell.Service) bool { return v.Name == "VaryAgent" }) {
+			t.Errorf("seed %d: the service VaryAgent left out, though restart.cmd names it", i)
+		}
+		for cmd, port := range linOpt {
+			p, s := lin(core, cmd, port)
+			if p != s || !p != slices.Contains(w.varied["vary-core01"].gone, cmd) {
+				t.Errorf("seed %d: %s: process %v, socket %v, report %v", i, cmd, p, s, w.varied["vary-core01"].gone)
+			}
+			if !p {
+				gone[cmd]++
+			}
+		}
+		owned := core.Files["/etc/varyd-owned.conf"] != ""
+		if ps := shell.Run(core.Clone(), "ps auxww", "").Stdout; strings.Contains(ps, "varyd-owned") != owned {
+			t.Errorf("seed %d: varyd-owned (or its worker) in ps %v, its config there %v", i, strings.Contains(ps, "varyd-owned"), owned)
+		}
+		for img, port := range winOpt {
+			p, s := win(wcore, img, port)
+			if p != s || !p != slices.Contains(w.varied["vary-wcore01"].gone, img) {
+				t.Errorf("seed %d: %s: process %v, socket %v, report %v", i, img, p, s, w.varied["vary-wcore01"].gone)
+			}
+			if !p {
+				gone[img]++
+			}
+		}
+		p, _ := win(wcore, "VaryOwned.exe", "")
+		svc := slices.ContainsFunc(wcore.Services, func(v winshell.Service) bool { return v.Name == "VaryOwned" })
+		if file := wcore.Files[`C:\ProgramData\VaryOwned\owned.ini`] != ""; p != svc || p != file {
+			t.Errorf("seed %d: VaryOwned.exe runs %v, its service %v, its file %v", i, p, svc, file)
+		}
+		checkText(t, i, core.Hostname, core.Files, w.dropped, w.varied["vary-core01"].gone)
+		checkText(t, i, wcore.Hostname, wcore.Files, w.dropped, w.varied["vary-wcore01"].gone)
+	}
+	for _, n := range []string{"vary-lone", "vary-cycle-a", "VARY-WLONE", "varyd-owned", "varyd-lone", "VaryOwned.exe", "vlone.exe"} {
+		if gone[n] == 0 {
+			t.Errorf("%d seeds never left out %s, which no other text names", seeds, n)
+		}
+	}
+}
+
+// The cluster's extra pods vary with the seed. Each is a pod as the persona's are: a name and an
+// address no other pod has, in a namespace and on a node the cluster has, in the pod list kubectl
+// reads, with a Deployment of its own and no DaemonSet.
+func TestVaryPods(t *testing.T) {
+	defer salt.Set(nil)
+	base := len(loadSeed(t, "").Cluster.Pods)
+	counts, added := map[int]bool{}, 0
+	for i := range 12 {
+		w := loadSeed(t, fmt.Sprintf("vary-pods-%02d-0123456789", i))
+		c := w.Cluster
+		counts[len(c.Pods)] = true
+		if len(c.Pods)-base != len(w.pods) {
+			t.Errorf("seed %d: %d pods for %d added (%v)", i, len(c.Pods), len(w.pods), w.pods)
+		}
+		names, ips := map[string]bool{}, map[string]bool{}
+		for _, p := range c.Pods {
+			if names[p.Name] || ips[p.IP] {
+				t.Errorf("seed %d: a second pod named %s or at %s", i, p.Name, p.IP)
+			}
+			names[p.Name], ips[p.IP] = true, true
+		}
+		get := func(path string, table bool) k8s.Response {
+			return c.Handle(k8s.Request{Method: "GET", Path: path, Account: "k.haddad", Table: table})
+		}
+		list := string(get("/api/v1/pods", true).Body)
+		for _, p := range c.Pods[base:] {
+			added++
+			if !slices.Contains(c.Namespaces, p.Namespace) || !slices.ContainsFunc(c.Nodes, func(n k8s.Node) bool { return n.Name == p.Node }) {
+				t.Errorf("seed %d: pod %s in namespace %s on node %s", i, p.Name, p.Namespace, p.Node)
+			}
+			if !strings.Contains(list, `"`+p.Name+`"`) {
+				t.Errorf("seed %d: kubectl get pods lacks %s", i, p.Name)
+			}
+			if r := get("/api/v1/namespaces/"+p.Namespace+"/pods/"+p.Name, false); r.Status != 200 || !strings.Contains(string(r.Body), p.IP) || !strings.Contains(string(r.Body), p.Node) {
+				t.Errorf("seed %d: pod %s: %d\n%s", i, p.Name, r.Status, r.Body)
+			}
+			app := p.Labels["app"]
+			if r := get("/apis/apps/v1/namespaces/"+p.Namespace+"/deployments/"+app, false); r.Status != 200 {
+				t.Errorf("seed %d: pod %s has no Deployment %s: %d", i, p.Name, app, r.Status)
+			}
+			if r := get("/apis/apps/v1/namespaces/"+p.Namespace+"/daemonsets/"+app, false); r.Status == 200 {
+				t.Errorf("seed %d: pod %s has a DaemonSet", i, p.Name)
+			}
+		}
+	}
+	if len(counts) < 2 || added == 0 {
+		t.Errorf("twelve seeds: pod counts %v, %d added", counts, added)
+	}
+}
+
+// varyMazeRole is a plug-in's Linux maze role with an optional service that owns a file and has a
+// child process.
+const varyMazeRole = `
+role: varyopt
+template: linux
+tier: 1
+names: [varyopt]
+host:
+  procs:
+    - {pid: 1201, ppid: 1, user: root, cmd: /usr/sbin/varyd-core}
+    - {pid: 1210, ppid: 1, user: root, cmd: /usr/sbin/varyd-opt -c /etc/varyd-opt.conf, optional: 50, owns: [/etc/varyd-opt.conf]}
+    - {pid: 1211, ppid: 1210, user: root, cmd: "varyd-opt: worker"}
+  listen:
+    - {proto: tcp, local: "0.0.0.0:9561", pid: 1201, prog: varyd-core}
+    - {proto: tcp, local: "0.0.0.0:9562", pid: 1210, prog: varyd-opt}
+  files:
+    /etc/varyd-opt.conf: "listen 9562\n"
+`
+
+// The maze's Linux copies draw extras of their own, on which ps, ss, systemctl and pid files agree,
+// and roll their role's optional services: one left out takes its child, socket and file with it.
+func TestVaryMazeLinux(t *testing.T) {
+	defer salt.Set(nil)
+	extras, with, without := 0, 0, 0
+	for i := range 3 {
+		salt.Set([]byte(fmt.Sprintf("vary-maze-linux-%02d-0123456789", i)))
+		c, err := LoadChoices("../../personas/brindlewood", RootOpts())
+		raw, _ := os.ReadFile(varyPersona)
+		if err == nil {
+			raw, err = c.Expand(varyPersona, raw)
+		}
+		var role MazeRole // a fresh one each load: a load takes the markers out of its role
+		if err == nil {
+			err = yaml.Unmarshal([]byte(varyMazeRole), &role)
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		role.From = "x/plugin.yaml"
+		w, err := Parse(varyPersona, raw, role)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, k := range w.maze.kinds {
+			if k.lin == nil {
+				continue
+			}
+			var tmpl shell.Host // the template as copies start from it, before the persona's own extras
+			if err := yaml.Unmarshal(k.raw, &tmpl); err != nil {
+				t.Fatal(err)
+			}
+			for n := 2; n < 6; n++ {
+				name := w.mazeNamed(k.prefix, n)
+				h := w.MazeLinux(name)
+				if h == nil {
+					t.Fatalf("seed %d: no copy %s", i, name)
+				}
+				h.User = "root" // ss shows root every socket's process
+				ps, ss := shell.Run(h.Clone(), "ps auxww", "").Stdout, shell.Run(h.Clone(), "ss -tulnp", "").Stdout
+				units := shell.Run(h.Clone(), "systemctl list-units --type=service --no-pager", "").Stdout
+				pid := func(procs []shell.Proc, cmd string) (int, int) {
+					for _, p := range procs {
+						if p.Cmd == cmd {
+							return p.PID, p.PPID
+						}
+					}
+					return 0, 0
+				}
+				for _, e := range linPool {
+					if p, _ := pid(h.Procs, e.procs[0].cmd); p == 0 {
+						continue
+					}
+					if p, _ := pid(tmpl.Procs, e.procs[0].cmd); p != 0 {
+						continue
+					}
+					extras++
+					first, _ := pid(h.Procs, e.procs[0].cmd)
+					for _, q := range e.procs {
+						p, pp := pid(h.Procs, q.cmd)
+						if p == 0 || !strings.Contains(ps, q.cmd) {
+							t.Errorf("seed %d: %s: extra %s: ps lacks %q", i, name, e.name, q.cmd)
+						}
+						if q.parent >= 0 {
+							if want, _ := pid(h.Procs, e.procs[q.parent].cmd); pp != want {
+								t.Errorf("seed %d: %s: extra %s: %q has parent %d, not %d", i, name, e.name, q.cmd, pp, want)
+							}
+						}
+					}
+					for _, l := range e.listen {
+						_, lo, _ := strings.Cut(l, " ")
+						if !strings.Contains(ss, ":"+portOf(lo)+" ") || !strings.Contains(ss, "pid="+strconv.Itoa(first)+",") {
+							t.Errorf("seed %d: %s: extra %s: ss lacks %s for pid %d:\n%s", i, name, e.name, lo, first, ss)
+						}
+					}
+					if !strings.Contains(units, e.name+".service") {
+						t.Errorf("seed %d: %s: systemctl lacks %s.service", i, name, e.name)
+					}
+					for f := range e.files {
+						if strings.HasSuffix(f, ".pid") && h.Files[f] != strconv.Itoa(first)+"\n" {
+							t.Errorf("seed %d: %s: %s says %q, the process is %d", i, name, f, h.Files[f], first)
+						}
+					}
+				}
+				if k.role != "varyopt" {
+					continue
+				}
+				run, sock, conf := strings.Contains(ps, "varyd-opt"), strings.Contains(ss, ":9562 "), h.Files["/etc/varyd-opt.conf"] != ""
+				if !strings.Contains(ps, "varyd-core") || !strings.Contains(ss, ":9561 ") {
+					t.Errorf("seed %d: %s: the role's core service is missing", i, name)
+				}
+				switch {
+				case run && sock && conf && strings.Contains(ps, "varyd-opt: worker"):
+					with++
+				case !run && !sock && !conf:
+					without++
+				default:
+					t.Errorf("seed %d: %s: varyd-opt in ps %v, ss %v, its file %v", i, name, run, sock, conf)
+				}
+			}
+		}
+	}
+	if extras == 0 || with == 0 || without == 0 {
+		t.Errorf("Linux maze copies: %d extras; the optional service on %d, off %d", extras, with, without)
 	}
 }

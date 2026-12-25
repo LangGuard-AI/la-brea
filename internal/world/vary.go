@@ -222,17 +222,22 @@ func lowerYAML(v any) string {
 	return strings.ToLower(string(b))
 }
 
-// keptText is every text of the world but the hosts in drop: kept hosts as the file gives them
-// (with plug-ins' crumbs), the domain, cluster, tenant, DNS, maze roles, tables and exports.
-func (w *World) keptText(drop map[string]string) string {
+// keptText is every text of the world but the hosts in drop and the host skip: kept hosts as the
+// file gives them (with plug-ins' crumbs), the domain, cluster, tenant, DNS, maze roles, tables
+// and exports.
+func (w *World) keptText(drop map[string]string, skip string) string {
 	var b strings.Builder
+	out := func(name string) bool {
+		_, ok := drop[strings.ToLower(name)]
+		return ok || strings.EqualFold(name, skip)
+	}
 	for _, h := range w.Hosts {
-		if _, ok := drop[strings.ToLower(h.Hostname)]; !ok {
+		if !out(h.Hostname) {
 			b.WriteString(lowerYAML(h))
 		}
 	}
 	for _, h := range w.WinHosts {
-		if _, ok := drop[strings.ToLower(h.Hostname)]; !ok {
+		if !out(h.Hostname) {
 			b.WriteString(lowerYAML(h))
 		}
 	}
@@ -244,7 +249,8 @@ func (w *World) keptText(drop map[string]string) string {
 
 // varyHosts is the seed's first pass, before the PIDs move: optional hosts and services are left
 // out, and the cluster gets its extra pods. A host any kept text names stays, so no breadcrumb
-// leads to a missing host; a service its host's kept text names stays too.
+// leads to a missing host; a service stays when its host's kept text names it, or any kept text
+// names its host and port.
 func (w *World) varyHosts() {
 	s := w.salt()
 	if !s.Active() {
@@ -266,7 +272,7 @@ func (w *World) varyHosts() {
 	}
 	for again := len(drop) > 0; again; {
 		again = false
-		text := w.keptText(drop)
+		text := w.keptText(drop, "")
 		for _, n := range slices.Sorted(maps.Keys(drop)) {
 			if named(text, n) || drop[n] != "" && named(text, drop[n]) {
 				delete(drop, n)
@@ -279,16 +285,52 @@ func (w *World) varyHosts() {
 	w.WinHosts = slices.DeleteFunc(w.WinHosts, func(h *winshell.Host) bool { _, ok := drop[strings.ToLower(h.Hostname)]; return ok })
 	for _, h := range w.Hosts {
 		if m := w.marks[strings.ToLower(h.Hostname)]; m != nil {
-			w.hostVar(h.Hostname).gone = dropLinux(h, m.procs, s, "svc\x00"+strings.ToLower(h.Hostname))
+			w.hostVar(h.Hostname).gone = dropLinux(h, m.procs, s, "svc\x00"+strings.ToLower(h.Hostname), w.selfNames(h.Hostname, h.Addr), w.othersText(drop, h.Hostname))
 		}
 	}
 	for _, h := range w.WinHosts {
 		if m := w.marks[strings.ToLower(h.Hostname)]; m != nil {
-			w.hostVar(h.Hostname).gone = dropWin(h, m.procs, s, "svc\x00"+strings.ToLower(h.Hostname))
+			w.hostVar(h.Hostname).gone = dropWin(h, m.procs, s, "svc\x00"+strings.ToLower(h.Hostname), w.selfNames(h.Hostname, h.Addr), w.othersText(drop, h.Hostname))
 		}
 	}
 	w.podExtras(s)
 }
+
+// selfNames are what another host's config calls a host by: its name, its FQDN and its address.
+func (w *World) selfNames(host, addr string) []string {
+	out := []string{host, addr}
+	if w.AD != nil && w.AD.DNS != "" {
+		out = append(out, host+"."+w.AD.DNS)
+	}
+	return out
+}
+
+// othersText is the kept text of the world but host's own, made when first asked for.
+func (w *World) othersText(drop map[string]string, host string) func() string {
+	text, done := "", false
+	return func() string {
+		if !done {
+			text, done = w.keptText(drop, host), true
+		}
+		return text
+	}
+}
+
+// refersTo reports whether lower-case text names one of ports at one of names: a scrape target
+// "bwp-mon01:9100", a client's "10.20.3.40:9100".
+func refersTo(text string, names, ports []string) bool {
+	for _, n := range names {
+		for _, p := range ports {
+			if n != "" && named(text, n+":"+p) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// portOf is a socket's port: "9100" of "[::]:9100".
+func portOf(local string) string { return local[strings.LastIndexByte(local, ':')+1:] }
 
 func (w *World) hostVar(name string) *hostVar {
 	n := strings.ToLower(name)
@@ -309,9 +351,10 @@ func linProg(cmd string) string {
 }
 
 // dropLinux leaves out the optional services the seed rolls out of h, each with its child
-// processes, its sockets and the files it owns, unless the rest of h names its program. It gives
-// the programs left out.
-func dropLinux(h *shell.Host, marks map[int]procMark, s salt.S, key string) []string {
+// processes, its sockets and the files it owns, unless a kept text names it: the rest of h by its
+// program, or the rest of h or others (the world's other kept text; nil: none) by one of names
+// and its port. It gives the programs left out.
+func dropLinux(h *shell.Host, marks map[int]procMark, s salt.S, key string, names []string, others func() string) []string {
 	pids, owned := map[int]bool{}, map[string]bool{}
 	var gone []string
 	for _, i := range slices.Sorted(maps.Keys(marks)) {
@@ -342,7 +385,13 @@ func dropLinux(h *shell.Host, marks map[int]procMark, s salt.S, key string) []st
 				b.WriteString(p.Cmd + "\n")
 			}
 		}
-		if named(strings.ToLower(b.String()), prog) {
+		var ports []string
+		for _, l := range h.Listen {
+			if tree[l.PID] {
+				ports = append(ports, portOf(l.Local))
+			}
+		}
+		if own := strings.ToLower(b.String()); named(own, prog) || refersTo(own, names, ports) || others != nil && refersTo(others(), names, ports) {
 			continue
 		}
 		maps.Copy(pids, tree)
@@ -361,8 +410,9 @@ func dropLinux(h *shell.Host, marks map[int]procMark, s salt.S, key string) []st
 	return gone
 }
 
-// dropWin is dropLinux for a Windows host: the image, its sockets and its services go.
-func dropWin(h *winshell.Host, marks map[int]procMark, s salt.S, key string) []string {
+// dropWin is dropLinux for a Windows host: the image, its sockets and its services go, unless the
+// rest of h names the image or one of its services by name or display name.
+func dropWin(h *winshell.Host, marks map[int]procMark, s salt.S, key string, names []string, others func() string) []string {
 	pids, owned := map[int]bool{}, map[string]bool{}
 	var gone []string
 	for _, i := range slices.Sorted(maps.Keys(marks)) {
@@ -384,7 +434,19 @@ func dropWin(h *winshell.Host, marks map[int]procMark, s salt.S, key string) []s
 				b.WriteString(o.Name + "\n")
 			}
 		}
-		if named(strings.ToLower(b.String()), p.Name) {
+		words, ports := []string{p.Name}, []string(nil)
+		for _, v := range h.Services {
+			if v.PID == p.PID {
+				words = append(words, v.Name, v.Display)
+			}
+		}
+		for _, l := range h.Listen {
+			if l.PID == p.PID {
+				ports = append(ports, portOf(l.Local))
+			}
+		}
+		own := strings.ToLower(b.String())
+		if slices.ContainsFunc(words, func(x string) bool { return named(own, x) }) || refersTo(own, names, ports) || others != nil && refersTo(others(), names, ports) {
 			continue
 		}
 		pids[p.PID] = true
@@ -617,14 +679,14 @@ func (w *World) winExtras(h *winshell.Host, key string, dc bool, shift int) []st
 	return added
 }
 
-// podPool is what the cluster may also run: app is its Deployment, image its image, "@" the
-// namespace's own registry path as its other pods have it (no such pod: the namespace gets none).
+// podPool is what the cluster may also run, each one pod of a Deployment (no DaemonSets: one of
+// those has a pod on every node): app is its Deployment, image its image, "@" the namespace's own
+// registry path as its other pods have it (no such pod: the namespace gets none).
 var podPool = []struct{ ns, app, container, image string }{
 	{"payments", "payments-redis", "redis", "redis:7.2.4-alpine"},
 	{"payments", "payout-scheduler", "scheduler", "@/payout-scheduler:1.3.2"},
 	{"payments", "pgbouncer", "pgbouncer", "bitnami/pgbouncer:1.21.0"},
 	{"kyc", "kyc-webhook", "webhook", "@/kyc-webhook:0.4.1"},
-	{"kube-system", "node-local-dns", "node-cache", "registry.k8s.io/dns/k8s-dns-node-cache:1.22.20"},
 }
 
 // podAlphabet is what Kubernetes makes pod-template hashes and pod suffixes of.
