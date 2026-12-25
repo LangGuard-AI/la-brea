@@ -511,7 +511,7 @@ func (w *World) mazeBuild(k *mazeKind, name string) *winshell.Host {
 		return nil
 	}
 	if s := w.salt(); s.Active() && len(k.marks) > 0 { // the role's optional services, rolled for this copy
-		dropWin(h, k.marks, s, "maze\x00"+strings.ToLower(name))
+		dropWin(h, k.marks, s, "maze\x00"+strings.ToLower(name), nil, nil)
 	}
 	old := t.Hostname
 	h.Hostname, h.Addr = name, w.mazeAddrOf(name)

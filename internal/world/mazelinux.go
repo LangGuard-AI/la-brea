@@ -124,7 +124,7 @@ func (w *World) mazeLinuxBuild(k *mazeKind, name string) *shell.Host {
 		return nil
 	}
 	if s := w.salt(); s.Active() && len(k.marks) > 0 { // the role's optional services, rolled for this copy
-		dropLinux(h, k.marks, s, "maze\x00"+strings.ToLower(name))
+		dropLinux(h, k.marks, s, "maze\x00"+strings.ToLower(name), nil, nil)
 	}
 	old := t.host.Hostname
 	h.Hostname, h.Addr = name, w.mazeAddrOf(name)
