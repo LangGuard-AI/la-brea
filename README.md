@@ -202,7 +202,9 @@ Related adversaries share a cluster (`cluster_id`). A cluster joins adversaries 
 these (the rule name is in brackets):
 
 - the same address within 24 hours, not over DNS or Kerberos (`ip`);
-- the same exploit payload from one AS (or /16) within 24 hours (`tpl`);
+- the same exploit payload from one AS (or /16) within 24 hours (`tpl`). An SSH exec command counts
+  too: its template links within one AS (or /16), or from any network when the command is 1 KB or
+  more (a script one tool runs as written);
 - the same request byte for byte, from any network, within 24 hours, when its target or body holds
   an encoded run: 512 or more base64, base64url, hex or percent-encoded characters with an entropy
   of 3.5 bits a character or more (`payload`). Its value is the SHA-256 of the target, a newline and
