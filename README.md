@@ -633,8 +633,9 @@ fuzz targets (`go test -fuzz`).
   `version_mismatch: true` when the client claims OpenSSH 8.5 or later but offers no sntrup761 or
   mlkem768 key exchange, or offers a CBC or arcfour cipher: a tool that gives a false version. `cred_tried` has `honeypot_check: true` for a honeypot check: a
   refused try from an address that logged on in the last 60 s, with a made-up account (`hk` and 10
-  lowercase letters or digits) or a made-up password (10 to 64 letters and digits with an uppercase
-  letter, a lowercase letter and a digit, not a common password). It records T1497.001 and stage 3.
+  lowercase letters or digits) or a made-up password (not a common password: 10 to 64 letters and
+  digits with an uppercase letter, a lowercase letter and a digit, or 12 to 64 letters only whose
+  case changes at least 4 times and not as CamelCase words). It records T1497.001 and stage 3.
 - **SSH commands.** `ssh_cmd` has `adversary`, `host`, `user`, `cmd` (cut at 4 KiB), `exit`,
   `uncovered`, `targets`, `out_bytes` and `class`. `missing` lists the reads under `/proc`, `/sys`
   and `/etc` that found no file: what a checker looked for that the host does not have. It holds at
