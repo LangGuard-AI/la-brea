@@ -309,11 +309,13 @@ d = min(Dmax, L · w · (b + k · ln(1 + n))) · (1 − 0.25 · u)
 
 The floor also holds the replies the scheduler does not time: protocol greetings and errors,
 banners, hang-ups, HTTP.sys's error pages, and SSH's and TLS's own messages, failed handshakes
-included. On every listener a reply
-or a close leaves at the earliest Dmin, with the same jitter, after the request's last bytes came in.
+included. On every listener a reply, a close or a reset leaves at the earliest Dmin, with the same
+jitter, after the request's last bytes came in (or after the connection opened). A vite or node
+service that is down (it crashed) accepts, holds to the floor, then resets; the session's first
+connection of each down window logs a `down` event (`adversary`, `ip`, `service`, `until`).
 A UDP answer (DNS, Kerberos) waits the floor from the datagram's arrival; past 2048 answers waiting,
 a new one is dropped. Not held: a listener's refusal when it is full, so a flood holds no more
-sockets than the limits, and the reset a down vite or node service gives for a refused connection.
+sockets than the limits.
 The limits are 512 raw connections, 1024 HTTP ones, and on the TCP TLS listeners 256 handshakes in
 progress, 16 from one address, each to end in 10 s. RDP's TLS handshake runs inside its raw
 connection, so the raw limits apply to it and the TLS ones do not: 512 connections, 32 from one
@@ -517,7 +519,7 @@ fuzz targets (`go test -fuzz`).
   `maze`, `listener`, `dns_query`, `dns_limit`, `accept_error`, `ioc`, `attack`, `cluster_link`,
   `cluster_shared`, `tracker_load`, `model`, `world_load`, `world_evict`, `world_enter`,
   `world_error`, `whitelist` (an operator's change on the status page), and the plug-ins' `vite`,
-  `drupal`, `vmdir`, `node`, `mcp` and `nemesiis`. The bullets below give their fields. Events from
+  `drupal`, `vmdir`, `node`, `mcp`, `nemesiis` and `down` (vite and node). The bullets below give their fields. Events from
   a world inside the maze carry its `world` ID. `request` carries the client's User-Agent (`ua`, cut at 512 bytes). A request that no module handled (a
   404, a POST to a page) also carries its body: `body_len` (`declared`, -1 if unknown, and `read`),
   `body_sha256` of the bytes read, `body_truncated`, and `body`, cleaned and cut at 2 KiB. At most

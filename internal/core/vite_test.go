@@ -148,7 +148,7 @@ func TestViteRestart(t *testing.T) {
 	c1, c2 := net.Pipe()
 	defer c1.Close()
 	defer c2.Close()
-	if v.isDown(c1, vs) || vs.token == tok || len(vs.st.Allow) > 0 || !strings.Contains(string(vs.site["/@vite/client"].Body), `"`+vs.token+`"`) {
+	if v.isDown(c1, vs, nil) || vs.token == tok || len(vs.st.Allow) > 0 || !strings.Contains(string(vs.site["/@vite/client"].Body), `"`+vs.token+`"`) {
 		t.Fatalf("not restarted: %q %q %v", tok, vs.token, vs.st.Allow)
 	}
 }

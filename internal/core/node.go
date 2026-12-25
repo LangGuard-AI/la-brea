@@ -48,6 +48,8 @@ type nodeState struct {
 	sync.Mutex
 	down time.Time              // crashed: nothing listens until systemd starts it again
 	mcp  map[string]*mcpSession // the MCP server's sessions by id (nodemcp.go)
+	// the down window whose down event is logged
+	downLogged time.Time
 }
 
 func (n *NodeSpec) prepare(p *Persona, pl *Plugin, sv *Service) error {
@@ -89,11 +91,17 @@ func (s *Server) nodeConn(c net.Conn, a *Adversary, ip, from string, m *Module) 
 	a = s.T.Root(a)
 	st := n.state(a)
 	st.Lock()
-	down := !st.down.IsZero() && time.Now().Before(st.down)
+	until := st.down
+	down := !until.IsZero() && time.Now().Before(until)
+	first := down && !st.downLogged.Equal(until)
+	if first {
+		st.downLogged = until
+	}
 	st.Unlock()
-	if down { // connection refused, as near as an accepted socket gets
-		if tc, ok := c.(linger); ok {
-			tc.SetLinger(0)
+	if down { // connection refused, as near as an accepted socket gets: a reset, held to the floor
+		reset(c)
+		if first {
+			s.downLog(a, ip, m.Match.Listener, until)
 		}
 		return
 	}

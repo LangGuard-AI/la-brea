@@ -58,6 +58,8 @@ type viteState struct {
 	hmr   map[net.Conn]struct{} // the connected HMR clients: errors are pushed to them, a restart drops them
 	held  int                   // the memory of st's global data (vite.GlobalCost), counted in viteGlobals
 	chunk map[string]bool       // the hashes of the chunk texts logged (chunkTexts), viteChunkLogs at most
+
+	downLogged time.Time // the down window whose down event is logged
 }
 
 // globalBudget bounds the memory of the global data (vite.State.Globals, as vite.GlobalCost
@@ -336,7 +338,7 @@ func (s *Server) viteConn(c net.Conn, a *Adversary, ip, from string, m *Module) 
 	v := m.Respond.Vite
 	a = s.T.Root(a)
 	vs := v.state(a)
-	if v.isDown(c, vs) {
+	if v.isDown(c, vs, func(until time.Time) { s.downLog(a, ip, m.Match.Listener, until) }) {
 		return
 	}
 	br := bufio.NewReaderSize(c, 4096)
@@ -455,9 +457,7 @@ func (s *Server) viteConn(c net.Conn, a *Adversary, ip, from string, m *Module) 
 		}
 		if rep.Crash { // the process died mid-request: its sockets are reset
 			for _, x := range append(drop, c) {
-				if tc, ok := x.(linger); ok {
-					tc.SetLinger(0)
-				}
+				reset(x)
 			}
 			closeAll(drop)
 			return
@@ -487,22 +487,43 @@ func closeAll(cs []net.Conn) {
 	}
 }
 
-// isDown drops c with a TCP reset while the dev server is down; after that it starts afresh.
-func (v *ViteSpec) isDown(c net.Conn, vs *viteState) bool {
+// isDown drops c with a TCP reset while the dev server is down, and calls first (nil for none)
+// for the session's first connection of the window; after the window it starts afresh.
+func (v *ViteSpec) isDown(c net.Conn, vs *viteState, first func(until time.Time)) bool {
 	vs.Lock()
-	defer vs.Unlock()
-	if vs.down.IsZero() {
-		return false
-	}
-	if time.Now().After(vs.down) {
-		vs.down = time.Time{}
+	until, note := vs.down, false
+	switch {
+	case until.IsZero():
+	case time.Now().After(until):
+		vs.down, until = time.Time{}, time.Time{}
 		v.start(vs)
+	default:
+		note = !vs.downLogged.Equal(until)
+		vs.downLogged = until
+	}
+	vs.Unlock()
+	if until.IsZero() {
 		return false
 	}
+	reset(c)
+	if note && first != nil {
+		first(until)
+	}
+	return true
+}
+
+// reset ends c with a TCP reset, as a port with no process behind it does. On a floored listener
+// the reset waits for the floor (floorConn.SetLinger), so it holds no lock.
+func reset(c net.Conn) {
 	if tc, ok := c.(linger); ok {
 		tc.SetLinger(0)
 	}
-	return true
+}
+
+// downLog logs a connection reset because its process is down (vite, node): once per session and
+// down window, until it starts again.
+func (s *Server) downLog(a *Adversary, ip, service string, until time.Time) {
+	s.Tel.Log("down", map[string]any{"adversary": s.T.Root(a).ID, "ip": ip, "service": service, "until": until.UTC().Format(time.RFC3339)})
 }
 
 // viteServe runs the emulation in the parser sandbox, on the dev host as this session sees it.
