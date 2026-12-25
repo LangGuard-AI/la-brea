@@ -646,14 +646,16 @@ func (vs *viteState) chunkTexts(calls []vite.Call) []string {
 		}
 		text, ok := shell.InflatedText(b, true)
 		sum := Hash(text)
-		if !ok || vs.chunk[sum] || slices.ContainsFunc(calls, func(c vite.Call) bool { return c.Arg != "" && callSum(c) == sum }) {
+		if !ok || vs.chunk[sum] {
 			continue
 		}
 		if vs.chunk == nil {
 			vs.chunk = map[string]bool{}
 		}
 		vs.chunk[sum] = true
-		out = append(out, text)
+		if !slices.ContainsFunc(calls, func(c vite.Call) bool { return c.Arg != "" && callSum(c) == sum }) {
+			out = append(out, text)
+		}
 	}
 	return out
 }
@@ -686,12 +688,16 @@ func (s *Server) uriIntel(a *Adversary, service, target string, calls []vite.Cal
 		return string(b)
 	})
 	s.textIOCs(a, service, text)
+	sums := make([]string, len(calls))
+	for i, c := range calls {
+		sums[i] = callSum(c)
+	}
 	read := func(l string) bool {
 		sum := Hash(l)
-		for _, c := range calls {
+		for i, c := range calls {
 			switch {
 			case c.Arg == "":
-			case callSum(c) == sum,
+			case sums[i] == sum,
 				len(l) >= 1<<10 && strings.HasPrefix(c.Arg, l), // the layer is cut (at 64 KiB)
 				c.Sum != "" && strings.HasPrefix(l, c.Arg):     // the call's argument is cut
 				return true
