@@ -35,10 +35,13 @@ func TestPSWrite(t *testing.T) {
 		`[Convert]::FromBase64String('AAEC')`,
 		`$z = [Convert]::FromBase64String('AAEC')`,
 		`"z=$z"`,
+		`whoami > C:\ProgramData\who.txt`,
+		`'b' 1>> "$env:ProgramData\who.txt"`,
+		`hostname 2>&1`,
 	}, "\n")
 	o := Run(h, psEnc(script), nil)
 	out := strings.ReplaceAll(o.Stdout, "\r\n", "\n")
-	if want := "PSRUN\nx=BWP-WEB01!\none\ntwo\nthree\nC:\\ProgramData\ndone\nC:\\ProgramData\\Agent\nC:\\ProgramData\\Agent\\cfg.ini\n0\n1\n2\nz=0 1 2\n"; out != want || o.Stderr != "" || o.Exit != 0 {
+	if want := "PSRUN\nx=BWP-WEB01!\none\ntwo\nthree\nC:\\ProgramData\ndone\nC:\\ProgramData\\Agent\nC:\\ProgramData\\Agent\\cfg.ini\n0\n1\n2\nz=0 1 2\nBWP-WEB01\n"; out != want || o.Stderr != "" || o.Exit != 0 {
 		t.Fatalf("exit %d\nstdout %q\nwant   %q\nstderr %s", o.Exit, out, want, o.Stderr)
 	}
 	for p, want := range map[string]struct {
@@ -53,6 +56,9 @@ func TestPSWrite(t *testing.T) {
 		if c := h.Changes[p]; c.Data != want.data || c.Size != want.size || !strings.EqualFold(c.Meta, `iis apppool\bwpay`) {
 			t.Errorf("%s: %q size %d owner %q, want %q size %d", p, c.Data, c.Size, c.Meta, want.data, want.size)
 		}
+	}
+	if c := h.Changes[`C:\ProgramData\who.txt`]; c.Data != "iis apppool\\bwpay\r\nb\r\n" || c.Size != 46 { // > and >> are Out-File
+		t.Errorf("who.txt: %q size %d", c.Data, c.Size)
 	}
 	if c := h.Changes[`C:\ProgramData\u.bin`]; c.Data != "" || c.Size != 32 || c.SHA256 == "" || c.Exe == nil || c.Exe.Kind != "pe" {
 		t.Errorf("u.bin: %+v", c)

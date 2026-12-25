@@ -337,7 +337,7 @@ still capped at Dmax. Each adversary gets at most 2 requests served at once. Pas
   answers `net use`, `winrs`, `nltest`, `ntdsutil`, mimikatz, Rubeus and Certify. As on a stock
   Windows Server, the app pool identity can add files and folders to `C:\ProgramData` and change
   what it added, also in later requests; the vendor folders already there stay read-only.
-  PowerShell writes files with `Out-File`, `Set-Content`, `Add-Content` and
+  PowerShell writes files with `Out-File` (and `>`, `>>`), `Set-Content`, `Add-Content` and
   `[IO.File]::WriteAllText`/`AppendAllText`/`WriteAllBytes`, with the size each encoding gives, and
   reads them back with `Get-Content` and `[IO.File]::ReadAllText`. It knows `Join-Path`,
   `[IO.Path]::Combine`, `$env:` values, `[Convert]::FromBase64String` and
