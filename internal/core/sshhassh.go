@@ -54,15 +54,24 @@ func sshClientFields(ev map[string]any, st sshPeekState) {
 // program built on it has its HASSH, so the HASSH names the library, not a tool.
 var sshLibClient = regexp.MustCompile(`(?i)^SSH-2\.0-(Go\b|paramiko|libssh|JSCH|AsyncSSH|Twisted|Conch|ssh2js|russh|thrussh|SSHJ|SSH\.NET|Renci|phpseclib|net-ssh|Ruby|Erlang|dropbear|WinSCP|ZGrab|Nmap|Granados)`)
 
-// hasshRare reports whether a client's HASSH is an IOC: a tool's own, not that of a library
-// (sshLibClient) nor of a mainstream OpenSSH or PuTTY build that offers what that build offers.
-// A mainstream version string with another client's algorithms (version_mismatch) is a tool that
-// lies about what it is, so its HASSH is one.
-// shortcut: decided from the identification line, not from how many networks share the HASSH; a
-// library client that sends a custom or spoofed line is recorded.
+// sshGenericHASSH are the HASSH values of SSH libraries' default client algorithms. Every program
+// built on the library has one, whatever identification line it sends, so it is never an IOC.
+var sshGenericHASSH = map[string]bool{
+	"98ddc5604ef6a1006a2b49a58759fbe6": true, // Go x/crypto: the IOC-25 SSH-2.0-Go sprayer
+	"16443846184eafde36765c9bab2f4397": true, // Go x/crypto v0.40.0 (go.mod) client defaults; TestSSHGenericHASSH checks it
+}
+
+// hasshRare reports whether a client's HASSH is an IOC: a tool's own, not a library's default
+// (sshGenericHASSH, or any HASSH under a library's line, sshLibClient) nor that of a mainstream
+// OpenSSH or PuTTY build that offers what that build offers. A mainstream version string with
+// another client's algorithms (version_mismatch) is a tool that lies about what it is, so its
+// HASSH is one.
+// shortcut: apart from sshGenericHASSH, decided from the identification line, not from how many
+// networks share the HASSH; a library client with non-default algorithms and a custom or spoofed
+// line is recorded.
 func hasshRare(client, hash string, mismatch bool) bool {
 	switch {
-	case hash == "" || sshLibClient.MatchString(client):
+	case hash == "" || sshGenericHASSH[hash] || sshLibClient.MatchString(client):
 		return false
 	case sshMainstream.MatchString(client):
 		return mismatch
