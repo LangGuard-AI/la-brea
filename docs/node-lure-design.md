@@ -390,7 +390,7 @@ A pass on one runtime does not prove another: the TLS stacks differ in what they
 | Next.js | the build route manifests (`routes-manifest.json`, `app-path-routes-manifest.json`) |
 | raw node:http | none: a declared list, or a static scan of the source |
 
-SPA client routes come from the client router's route config, for example react-router route objects, vue-router `getRoutes()`, the Angular Router config, or a wouter path list.
+SPA client routes come from the client router's route config, for example react-router route objects, vue-router `getRoutes()` or the Angular Router config.
 
 ## 13. Telemetry and feed
 
