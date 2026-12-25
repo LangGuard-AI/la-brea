@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"crypto/rand"
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -412,6 +413,13 @@ func (s *Server) viteConn(c net.Conn, a *Adversary, ip, from string, m *Module) 
 			tech = mergeIDs(tech, s.payloadIntel(a, m.plugin, trigger, m.Match.Listener, rep.Res.Calls))
 			tech = mergeIDs(tech, s.inflatedIntel(a, m.plugin, trigger, m.Match.Listener, rep.Res.Calls))
 		}
+		if stage >= 1 {
+			var calls []vite.Call
+			if rep.Res != nil {
+				calls = rep.Res.Calls
+			}
+			s.uriIntel(a, m.Match.Listener, r.Target, calls)
+		}
 		s.viteLog(a, ip, m.Match.Listener, r, rep, trigger, tech, out, tpl)
 		sleep := 0.0
 		for _, o := range out.Outs {
@@ -570,11 +578,57 @@ func (s *Server) inflatedIntel(a *Adversary, pl *Plugin, trigger, service string
 	return ids
 }
 
+// uriLayers bounds the layers uriIntel logs for one request.
+const uriLayers = 16
+
+// uriIntel reads the target of a request that went as far as an exploit, percent-decoded as Vite
+// reads it (a malformed escape stays): its addresses, and those of the layers it carries encoded,
+// go to the IOC feed. A layer that a call of the request has as its argument (a Function body, an
+// inflated text) was read there with its own layers; the others are logged (payload_decoded, api
+// "uri"): what the payload carries but did not run.
+func (s *Server) uriIntel(a *Adversary, service, target string, calls []vite.Call) {
+	text := formEscape.ReplaceAllStringFunc(target, func(e string) string {
+		b, _ := hex.DecodeString(e[1:])
+		return string(b)
+	})
+	s.textIOCs(a, service, text)
+	read := func(l string) bool {
+		sum := Hash(l)
+		for _, c := range calls {
+			switch {
+			case c.Arg == "":
+			case callSum(c) == sum,
+				len(l) >= 1<<10 && strings.HasPrefix(c.Arg, l), // the layer is cut (at 64 KiB)
+				c.Sum != "" && strings.HasPrefix(l, c.Arg):     // the call's argument is cut
+				return true
+			}
+		}
+		return false
+	}
+	var fresh []string
+	for _, l := range shell.DecodeLayers(text, 1) {
+		if read(l) {
+			continue
+		}
+		for _, x := range append([]string{l}, shell.DecodeLayers(l, 2)...) {
+			if len(fresh) < uriLayers && !slices.Contains(fresh, x) {
+				fresh = append(fresh, x)
+				s.textIOCs(a, service, x)
+			}
+		}
+	}
+	s.logDecoded(a, service, "uri", fresh, nil)
+}
+
+// viteURILog is the most of a target a vite event logs: all of it, as Node reads 16 KiB of head
+// at most.
+const viteURILog = 16 << 10
+
 // viteLog is the request's telemetry: what was asked, what the payload called, never file contents.
 // A request no middleware answered (Vite's 404) adds its body (unmatched). tpl is its payload
 // template (tplSignal), "" for none.
 func (s *Server) viteLog(a *Adversary, ip, service string, r *vite.HTTPRequest, rep vite.Reply, trigger string, tech []string, out vite.ShellResult, tpl string) {
-	ev := map[string]any{"adversary": a.ID, "ip": ip, "method": r.Method, "uri": truncate(r.Target, 4096), "trigger": trigger}
+	ev := map[string]any{"adversary": a.ID, "ip": ip, "method": r.Method, "uri": truncate(r.Target, viteURILog), "trigger": trigger}
 	if len(tech) > 0 {
 		ev["attack"] = tech
 	}

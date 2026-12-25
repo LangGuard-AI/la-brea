@@ -78,12 +78,19 @@ func InflateAny(b []byte, max int) ([]byte, error) {
 // most: a payload that carries its next stage compressed (zlib.inflateRawSync). A stream cut short
 // gives the text before the cut.
 func InflatedText(b []byte) (string, bool) {
-	out, err := InflateAny(b, layerMax)
+	s, ok, _ := inflatedText(b, layerMax)
+	return s, ok
+}
+
+// inflatedText is InflatedText with at most max bytes out; n is the bytes the inflate made.
+func inflatedText(b []byte, max int) (s string, ok bool, n int) {
+	out, err := InflateAny(b, max)
 	if err != nil && !errors.Is(err, io.ErrUnexpectedEOF) && !errors.Is(err, ErrInflateLong) {
-		return "", false
+		return "", false, len(out)
 	}
+	n = len(out)
 	out = wholeRunes(out)
-	return string(out), text(out)
+	return string(out), text(out), n
 }
 
 // wholeRunes is b without a UTF-8 character that a cut split at its end.
