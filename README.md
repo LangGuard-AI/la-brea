@@ -244,7 +244,8 @@ these (the rule name is in brackets):
 - the same address within 24 hours, not over DNS or Kerberos (`ip`);
 - the same exploit payload from one AS (or /16) within 24 hours (`tpl`). An SSH exec command counts
   too: its template links within one AS (or /16), or from any network when the command is 1 KB or
-  more (a script one tool runs as written);
+  more (a tool's script). A template replaces addresses, numbers and long tokens, so two commands
+  that differ only in those (a key, a base64 blob) link too;
 - the same request byte for byte, from any network, within 24 hours, when its target or body holds
   an encoded run: 512 or more base64, base64url, hex or percent-encoded characters with an entropy
   of 3.5 bits a character or more (`payload`). Its value is the SHA-256 of the target, a newline and
@@ -650,8 +651,8 @@ fuzz targets (`go test -fuzz`).
   `via: use`.
 - **Feed records.** What the threat intelligence feed records is logged too. `ioc` is logged the
   first time an observable is recorded for an adversary: `adversary`, `kind` (`ip`, `ua`, `ssh`,
-  `hassh`, `file`, `url`, `domain`, `addr`, `wallet`, and the cluster kinds `payload_sha256`,
-  `rdp_cookie` and `ja4`), `value` (cut at 512 bytes), `service`, and `feed`, whether the
+  `hassh`, `file`, `url`, `domain`, `addr`, `wallet`, the cluster kinds `payload_sha256`,
+  `rdp_cookie` and `ja4`, and `targets`, described below), `value` (cut at 512 bytes), `service`, and `feed`, whether the
   feed reports it at that time, with the stage and the logins, lures and payloads its adversaries
   have so far. An adversary's first request is often a page view: its address shows `feed: false`,
   and the feed reports it later, when the adversary goes past recon (no new `ioc` event is logged
@@ -660,8 +661,9 @@ fuzz targets (`go test -fuzz`).
   `plugin` and `service`. Both are logged once per adversary and value or technique, so a busy
   scanner does not flood the log, and both carry `world` inside the maze. The store's bounds apply to
   `ioc` too: a value is recorded, and logged, for its first 32 adversaries only, and a client network
-  (a /24, an IPv6 /48) adds at most 256 new addresses, 32 User-Agents, 16 SSH client strings and
-  16 HASSH values; past these, nothing more is logged for them. `ioc_dropped` counts the new values a full share
+  (a /24, an IPv6 /48) adds at most 256 new addresses, 32 User-Agents, 64 attack request hashes,
+  and 16 each of SSH client strings, HASSH values, RDP cookies and JA4s; past these, nothing more is
+  logged for them. `ioc_dropped` counts the new values a full share
   left out: `adversary`, `kind`, `src` (the client network, or the adversary for what a payload
   holds), `service` and `dropped`, logged at the 1st, 2nd, 4th, 8th... drop of that kind and source.
   A payload's text with more than 3 bare IPv4 addresses (no port) holds a list of targets, such as a
@@ -674,7 +676,10 @@ fuzz targets (`go test -fuzz`).
   (kind `hassh`) only when it names a tool: not when the identification line is an SSH library's
   or scanner's (Go, paramiko, libssh, JSch, AsyncSSH and others), not when the HASSH is a library's
   default (Go x/crypto's, whatever line the client sends), and not for a mainstream OpenSSH or
-  PuTTY build unless the client has `version_mismatch`. The events of a trigger
+  PuTTY build unless the client has `version_mismatch`. An RDP cookie (kind `rdp_cookie`) and the
+  JA4 of its client (kind `ja4`) are recorded only for a cookie that is not common (not empty,
+  `administrator` or its cut form `administr`, `admin`, `user`, `test`, `guest` or `root`). The
+  events of a trigger
   that shows techniques (`request`, `vite`, `node`, `mcp`, `vmdir`, `drupal`, `cloud`, `world_enter`) carry
   their IDs in `attack`; the other plug-in events (`webshell`, `k8s`, `sql`...) are side records of
   a `request`, which carries them. Add `ioc` or `attack` to `-webhook-events` to have them posted.
