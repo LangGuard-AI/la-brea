@@ -636,9 +636,9 @@ fuzz targets (`go test -fuzz`).
   `body_len` (`declared`, -1 if unsized, and `read`), `body_sha256` of the bytes read,
   `body_truncated`, `body_kind` (`kind`, `arch`, `dotnet`) for a program, and `body` for text
   (tasks, forms), cleaned and cut at 16 KiB. `logged_truncated` is true exactly when the logged
-  `body` does not hold all the body read. A program sent as base64 text, as the whole body or as an
-  urlencoded form field, is decoded (at most 4 a request) and listed in `decoded`: `source` (`body`
-  or `form:<name>`), `size`, `sha256` of the decoded bytes, `kind`, `arch` and `dotnet`. Each one
+  `body` does not hold all the body read. A program sent as base64 text, as the whole body, a
+  multipart form part or an urlencoded form field, is decoded (at most 4 a request) and listed in
+  `decoded`: `source` (`body` or `form:<name>`), `size`, `sha256` of the decoded bytes, `kind`, `arch` and `dotnet`. Each one
   is a hostile file IOC with the note `pe <arch>`, as a loaded program is. In `body` the base64 of
   a program shows as `[program sha256:<hash>]`, and a body that is only that base64 has no `body`.
   At most 4 MiB is read. The bytes are never logged or kept. `loads`
