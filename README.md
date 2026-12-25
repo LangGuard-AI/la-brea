@@ -141,6 +141,39 @@ some servers when it upgrades: up to two of its own, and generated hosts not yet
 the zone has given away keep their names). Output that real software prints the same everywhere (IIS error
 pages, `kubectl` layouts, Ubuntu's base files) stays as the software prints it.
 
+**Hosts and services vary per deployment.** The seed also decides which hosts the world has and
+what runs on them (`internal/world/vary.go`):
+
+- `world.yaml` marks a host, or one entry of a host's or a maze role's `procs`, with
+  `optional: <per cent>`, the chance a deployment keeps it. An optional service can list the files
+  that exist only for it (`owns: [paths]`). Brindlewood's optional parts: the host `bwp-mon01` (50)
+  and its node exporter (70), and on the maze's SQL copies SQL Server Agent (85) and the VSS writer
+  (70), on its build copies `java.exe` (60).
+- A host is core when it has no marker, when any kept text names it by name or address (another
+  host's files, environment or processes, the domain, cluster, tenant, DNS, maze roles, tables or a
+  plug-in's crumbs), or when a plug-in leaves crumbs on it. A host that only a left-out host names
+  is left out too. A service is core when it has no marker, when the rest of its host names its
+  program (on Windows also its service name or display name), or when any kept text names its
+  host (name, FQDN or address) and port, as a scrape target does. La Brea computes this at load,
+  so no breadcrumb points to a host or service that is not there. Plug-in hosts stay as their
+  products ship.
+- Each persona server also gets 0 to 2 extra services from a pool for its kind: Ubuntu servers
+  (node exporter, Redis, Zabbix agent, snmpd, Docker), Windows member servers (Zabbix agent,
+  windows_exporter, SNMP, Splunk forwarder, Microsoft Monitoring Agent) and DCs (DHCP Server, NPS,
+  and the agents). The cluster gets 0 to 2 extra pods without a shell, each a Deployment's. Each
+  extra has its process, PID, account, port and config file; a Windows extra is a service too, in
+  `sc`, `net start` and `Get-Service`.
+- One host record feeds `ps`, `tasklist`, `ss`, `netstat`, `systemctl`, `sc`, `Get-Service` and
+  `ssh -L` forwards, and the host lists feed `/etc/hosts`, DNS and the AD computers, so all of
+  them show the same set. A service left out leaves no process, socket, service or owned file.
+  Connects from a shell (`nc`, `curl`, `/dev/tcp`) do not read the set yet (IMPROVEMENTS.md).
+- Each maze copy rolls its role's optional services and draws its extras from its own name.
+  Each world inside the maze varies with its own seed. A restart with the same `-seed-file` gives
+  the same world. Without a seed nothing changes: the markers are taken out and the files load as
+  written. Public listeners do not change; only the world behind them does.
+- `labrea -identity` lists the chosen set under `world`, one line a host: its own services, what
+  the seed left out, and what it added.
+
 The site shows a phone number only if you pass `-phone` with a number you own and answer. An
 invented number could be a real person's.
 

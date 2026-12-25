@@ -479,6 +479,9 @@ func LoadPersonaWith(path, pluginDir string, o world.Opts) (*Persona, error) {
 	if p.world, err = world.ParseWith(wpath, wraw, add); err != nil {
 		return nil, err
 	}
+	if p.gen != nil {
+		p.gen.World = p.world.Chosen
+	}
 	if cl := p.world.Cluster; cl != nil { // a kubeconfig on a host trusts the cluster's own CA
 		if _, _, err := kubeCA(cl); err != nil {
 			return nil, err

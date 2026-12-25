@@ -32,7 +32,7 @@ var unitNames = map[string][2]string{
 	"hv_kvp_daemon": {"hv-kvp-daemon", "Hyper-V KVP Protocol Daemon"}, "vmtoolsd": {"open-vm-tools", "Service for virtual machines hosted on VMware"},
 	"VGAuthService": {"vgauth", "Authentication service for virtual machines hosted on VMware"},
 	"prometheus":    {"prometheus", "Monitoring system and time series database"}, "prometheus-node-exporter": {"prometheus-node-exporter", "Prometheus exporter for machine metrics"},
-	"prometheus-blackbox-exporter": {"prometheus-blackbox-exporter", "Blackbox exporter for Prometheus"}, "grafana": {"grafana-server", "Grafana instance"},
+	"prometheus-blackbox-exporter": {"prometheus-blackbox-exporter", "Blackbox exporter for Prometheus"}, "grafana": {"grafana-server", "Grafana instance"}, "zabbix_agentd": {"zabbix-agent", "Zabbix Agent"}, "snmpd": {"snmpd", "Simple Network Management Protocol (SNMP) Daemon."},
 }
 
 // stockUnits are the units a stock Ubuntu 22.04 server has besides its services: name, state,
