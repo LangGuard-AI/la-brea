@@ -412,7 +412,15 @@ func (s *Server) viteConn(c net.Conn, a *Adversary, ip, from string, m *Module) 
 		if rep.Res != nil {
 			trigger = "vite." + s.viteResults(a, v, rep.Res, out)
 		}
+		implant := trigger == "vite.probe" && implantPost(r)
+		if implant {
+			trigger = "vite.exploit"
+		}
 		stage, tech := s.trigger(a, m.plugin, trigger, m.Match.Listener)
+		if implant {
+			s.recordAttack(a, m.plugin, trigger, m.Match.Listener, []string{"T1505.003"})
+			tech = mergeIDs(tech, []string{"T1505.003"})
+		}
 		tpl := s.tplSignal(a, ip, r.Method, r.Target, r.Body, stage)
 		if rep.Res != nil {
 			tech = mergeIDs(tech, s.payloadIntel(a, m.plugin, trigger, m.Match.Listener, rep.Res.Calls))
@@ -585,6 +593,14 @@ func (s *Server) inflatedIntel(a *Adversary, pl *Plugin, trigger, service string
 	}
 	s.recordAttack(a, pl, trigger, service, ids)
 	return ids
+}
+
+// implantPost reports whether r is a POST with a body to a path that ends in /_sw_rpc: the hook a
+// payload's implant installs in the dev server (a web shell, T1505.003). Vite still answers 404:
+// the implant's protocol is not known, so it is not emulated.
+func implantPost(r *vite.HTTPRequest) bool {
+	p, _, _ := strings.Cut(r.Target, "?")
+	return r.Method == "POST" && len(r.Body) > 0 && strings.HasSuffix(p, "/_sw_rpc")
 }
 
 // viteChunkLogs bounds the chunk texts one session logs until its dev server starts again.

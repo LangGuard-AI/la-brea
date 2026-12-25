@@ -197,6 +197,54 @@ func postRaw(t *testing.T, s *Server, engine, path string, body []byte) {
 	}
 }
 
+// A POST with a body to a path that ends in /_sw_rpc (the implant's hook) is an exploit (stage 1)
+// with T1505.003, and still gets Vite's 404 and keeps its body; without a body, or as a GET, it
+// stays a probe.
+func TestViteImplantPost(t *testing.T) {
+	p, err := LoadPersona("../../personas/brindlewood/persona.yaml", "../../plugins")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var log intelLog
+	s := NewServer(p, NewTelemetry(&log))
+	s.Pool, s.NoDelay = pool, true
+	body := []byte{0x78, 0x9c, 0x01, 0x02, 0xfe, 0x80}
+	postRaw(t, s, "vite", "/_sw_rpc", body)
+	postRaw(t, s, "vite", "/src/_sw_rpc?x=1", body)
+	postRaw(t, s, "vite", "/_sw_rpc?empty", nil)
+	viteEvents(t, s, &log, "/_sw_rpc?get")
+	got := map[string]map[string]any{}
+	webShell := false
+	for _, l := range strings.Split(log.String(), "\n") {
+		var ev map[string]any
+		if json.Unmarshal([]byte(l), &ev) != nil {
+			continue
+		}
+		switch ev["event"] {
+		case "vite":
+			got[ev["uri"].(string)] = ev
+		case "attack":
+			webShell = webShell || ev["technique"] == "T1505.003" && ev["trigger"] == "vite.exploit"
+		}
+	}
+	for _, uri := range []string{"/_sw_rpc", "/src/_sw_rpc?x=1"} {
+		ev := got[uri]
+		attack, _ := ev["attack"].([]any)
+		if ev["trigger"] != "vite.exploit" || ev["status"] != 404.0 || !slices.Contains(attack, any("T1505.003")) || !slices.Contains(attack, any("T1190")) ||
+			ev["body_b64"] != base64.StdEncoding.EncodeToString(body) {
+			t.Errorf("%s: trigger %v status %v attack %v body_b64 %v", uri, ev["trigger"], ev["status"], ev["attack"], ev["body_b64"])
+		}
+	}
+	for _, uri := range []string{"/_sw_rpc?empty", "/_sw_rpc?get"} {
+		if ev := got[uri]; ev["trigger"] != "vite.probe" || ev["attack"] != nil {
+			t.Errorf("%s: trigger %v attack %v", uri, ev["trigger"], ev["attack"])
+		}
+	}
+	if !webShell {
+		t.Error("no attack event T1505.003")
+	}
+}
+
 // The raw engines (vite, node) keep 64 KiB of a body no module handled, and a body that is not
 // UTF-8 adds its first 12 KiB as base64 (body_b64).
 func TestRawBodyKept(t *testing.T) {
