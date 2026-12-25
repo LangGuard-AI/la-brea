@@ -236,7 +236,7 @@ func TestVaryConsistent(t *testing.T) {
 						t.Errorf("seed %d: %s: extra %s: ps lacks %q", i, h.Hostname, e, p.cmd)
 					}
 				}
-				if unit := strings.Fields(e)[0] + ".service"; x.name != "docker" && !strings.Contains(units, unit) {
+				if unit := strings.Fields(e)[0] + ".service"; !strings.Contains(units, unit) {
 					t.Errorf("seed %d: %s: systemctl lacks %s:\n%s", i, h.Hostname, unit, units)
 				}
 			}
