@@ -186,6 +186,44 @@ func TestVBLoaderForms(t *testing.T) {
 	}
 }
 
+// Any member chain after Assembly.Load is read: the load is recorded, and a call on what
+// CreateInstance made is logged and gives Nothing. A member that is not emulated leaves the
+// statement unparsed, but the load stays recorded.
+func TestVBLoaderTail(t *testing.T) {
+	asm := dotnetPE(0x8664, "lab-tail")
+	sum := sha256.Sum256(asm)
+	sha := hex.EncodeToString(sum[:])
+	form := map[string]string{"a": base64.StdEncoding.EncodeToString(asm)}
+	load := `Assembly.Load(Convert.FromBase64String(Request.Form("a")))`
+	tails := map[string][]string{
+		`.CreateInstance("U").Equals(HttpContext.Current)`: {"CreateInstance(U)", "U.Equals"},
+		`.CreateInstance("U").Run()`:                       {"CreateInstance(U)", "U.Run"},
+	}
+	for tail, want := range tails {
+		r := injectBody(t, nil, form, load+tail, `Response.Write("ok")`)
+		var calls []string
+		for _, v := range r.Invokes {
+			if v.SHA256 != sha {
+				t.Errorf("%s: call %s hash %s", tail, v.Call, v.SHA256)
+			}
+			calls = append(calls, v.Call)
+		}
+		if r.Error != "" || r.Class != "loader" || r.Body != "ok" || len(r.Unparsed) > 0 || len(r.Loads) != 1 || !r.Loads[0].OK || !slices.Equal(calls, want) {
+			t.Errorf("%s: calls %q, %+v", tail, calls, r)
+		}
+	}
+	r := injectBody(t, nil, form, load+`.GetType("A.B").GetMethods()`, `Response.Write("ok")`)
+	if r.Error != "" || r.Class != "loader" || r.Body != "ok" || len(r.Unparsed) != 1 || len(r.Loads) != 1 || r.Loads[0].SHA256 != sha {
+		t.Errorf("member not emulated: %+v", r)
+	}
+	// bytes that are no assembly fail to load, whatever the tail
+	r = injectBody(t, nil, map[string]string{"a": base64.StdEncoding.EncodeToString([]byte("junk"))}, load+`.CreateInstance("U").Run()`)
+	badImage(t, r, "4")
+	if r.Class != "loader" || len(r.Loads) != 1 || len(r.Invokes) > 0 {
+		t.Errorf("junk: %+v", r)
+	}
+}
+
 func FuzzInjectLoader(f *testing.F) {
 	for _, s := range []string{strings.Join(observedLoader, "\u2028"),
 		"Dim b As Byte() = Request.BinaryRead(Request.TotalBytes)\u2028Assembly.Load(b).EntryPoint.Invoke(Nothing, Nothing)",

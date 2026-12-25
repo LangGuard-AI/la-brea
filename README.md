@@ -787,9 +787,14 @@ fuzz targets (`go test -fuzz`).
   a program shows as `[program sha256:<hash>]`, and a body that is only that base64 has no `body`.
   At most 4 MiB is read. The bytes are never logged or kept. `loads`
   lists the code's `Assembly.Load` calls: `source` (`body` or `code`), `size`, `sha256`, `kind`,
-  `dotnet` and `ok`. Code that loads an assembly and also runs a command (in either order) fires the
+  `dotnet`, `ok`, and `cache` (the `HttpRuntime.Cache` key) for bytes an earlier request stored.
+  Code that loads an assembly and also runs a command (in either order) fires the
   command's trigger (`nemesiis.command`, `nemesiis.discover` or `nemesiis.lateral`), not
-  `nemesiis.loader`: `loads` still lists the loads, and T1620 is still recorded.
+  `nemesiis.loader`: `loads` still lists the loads, and T1620 is still recorded. `inputs` maps each
+  request value the code read (`header:x-k`, `query:c`, `form:d`, `cookie:k`, or `param:x` when
+  `Request("x")` found it nowhere) to its value, cleaned and cut at 512 bytes, in clear. `invokes`
+  lists the calls the code made on a loaded assembly or on what it made (`call`, `sha256`); none of
+  them runs. `recycled: true` says the session's app pool had recycled before the request.
 - **Export.** `-export-url` sends every event to a collector as batched NDJSON, with the bearer token
   in `LABREA_EXPORT_TOKEN`.
 - **Webhook.** `-webhook-url` posts selected events (`-webhook-events`, default `adversary_detected`)
@@ -1766,9 +1771,23 @@ attacker may tell it from the real product:
   layers it carries encoded. The injected code reads the body through `HttpContext.Current`,
   `Items`, `Request.BinaryRead`, `InputStream`, `ContentLength` and `TotalBytes`. `Assembly.Load` of
   the body, or of bytes the code decoded, answers as .NET does: a .NET assembly loads and its code
-  does not run; anything else raises `BadImageFormatException` (the 500 page). Such a request fires
+  does not run; anything else raises `BadImageFormatException` (the 500 page). The load is logged
+  whatever members follow it: a call on what `CreateInstance` made is logged in `invokes` and gives
+  `Nothing`. Such a request fires
   `nemesiis.loader` (stage 2, T1190 and T1620). When the code also runs a command, the command's
-  trigger fires instead, and the loads are still logged.
+  trigger fires instead, and the loads are still logged. Each session has its own app domain on the
+  site, kept in memory: `HttpRuntime.Cache` (and `HttpContext.Current.Cache`) keeps strings, bytes
+  (their hash, size and inspection only) and objects between requests, at most 64 items and 128 KiB a
+  session, for at most 128 sessions. A `ProcessStartInfo` stored there can be changed and started
+  later, and `Assembly.Load` of stored bytes loads as above. The type initialiser of a built page
+  runs once per app domain. After `idle_timeout` (in the respond block; a Go duration, default
+  `20m` as in IIS, `0` for never) without a request from the session to the site (any page), the
+  app pool has recycled:
+  the cache is empty and the initialiser runs again from the built assembly, with no compile. A
+  restart of La Brea is an app pool restart. VB's `Shell` gives the new process ID at once (0 with
+  `Wait` set) and the program shows in `tasklist` until it would have ended. A session's process
+  table keeps at most 64 started programs; past that a `Shell` program runs and is logged, but does
+  not show.
 - `drupal-newsroom`: pages are recordings, but filtered JSON:API documents are composed from
   recorded objects. It answers on its vhost, `ssh -L` to port 80 of its host, or `-plugin-listen cms=ADDR`.
 - `vcenter-vmdir`: the SRP exchange replays lab recordings; the HTTPS and VAMI replies are not
