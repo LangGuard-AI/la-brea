@@ -274,7 +274,7 @@ func (s *Server) serveFwd(nc ssh.NewChannel, a *Adversary, from, host string, wi
 			return
 		}
 		serve = func(c *fwdConn) {
-			s.rdpConn(c, &tls.Config{Certificates: []tls.Certificate{cert}, MaxVersion: tls.VersionTLS12})
+			s.rdpConn(c, rdpTLS(cert))
 		}
 	case win && port == 445 && s.ADEnabled():
 		serve = func(c *fwdConn) { s.smbConn(c) }

@@ -1607,6 +1607,9 @@ Decisions taken while building:
   replies: the real ones are Go. Through an `ssh -L` tunnel the same services offer the same key
   exchanges and replies (the IIS sites give HTTP.sys's pages), but keep no JA4 and log no
   `tls_failed` or `tls_only`.
+- RDP takes TLS 1.0 to 1.2, as Windows Server 2019 does, also with the RSA key exchange suites
+  `TLS_RSA_WITH_AES_128_CBC_SHA` and `TLS_RSA_WITH_AES_256_CBC_SHA` that TLS 1.0 clients ask for.
+  The other TLS listeners keep TLS 1.2 as their minimum.
 - A failed handshake, a certificate grab and a refused request make no adversary: scanners would
   inflate the counts.
 - Attackers are not users: all passwords are logged in plaintext, outside the feed. This includes

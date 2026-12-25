@@ -79,6 +79,56 @@ func TestRDPTLSFailed(t *testing.T) {
 	}
 }
 
+// RDP takes TLS 1.0, as Schannel on Windows Server 2019 does, also with only the RSA key exchange
+// CBC suites a TLS 1.0 client offers; the TLS listeners keep TLS 1.2 as their minimum.
+func TestRDPTLS10(t *testing.T) {
+	for _, c := range []struct {
+		suites []uint16
+		cipher string
+	}{
+		{nil, "TLS_ECDHE_RSA_WITH_AES_128_CBC_SHA"},
+		{[]uint16{tls.TLS_RSA_WITH_AES_128_CBC_SHA}, "TLS_RSA_WITH_AES_128_CBC_SHA"},
+		{[]uint16{tls.TLS_RSA_WITH_AES_256_CBC_SHA}, "TLS_RSA_WITH_AES_256_CBC_SHA"},
+	} {
+		s, log := netServer(t)
+		rdpTry(t, s, func(conn net.Conn) {
+			tc := tls.Client(conn, &tls.Config{InsecureSkipVerify: true, MinVersion: tls.VersionTLS10, MaxVersion: tls.VersionTLS10, CipherSuites: c.suites})
+			if err := tc.Handshake(); err != nil {
+				t.Fatalf("TLS 1.0 %v: %v", c.suites, err)
+			}
+		})
+		var tl map[string]any
+		netWait(t, "rdp tls", func() bool {
+			for _, e := range netEvents(log, "listener", "") {
+				if e["service"] == "rdp" && e["phase"] == "tls" {
+					tl = e
+				}
+			}
+			return tl != nil
+		})
+		if ja4, _ := tl["ja4"].(string); tl["tls_version"] != "0301" || tl["cipher"] != c.cipher || !strings.HasPrefix(ja4, "t10") {
+			t.Fatalf("TLS 1.0 %v: %v", c.suites, tl)
+		}
+	}
+	if cfg := rdpTLS(tls.Certificate{}); cfg.MinVersion != tls.VersionTLS10 || cfg.MaxVersion != tls.VersionTLS12 {
+		t.Fatalf("versions %x to %x", cfg.MinVersion, cfg.MaxVersion)
+	}
+	s, log := netServer(t)
+	ln := netListen(t)
+	netDrain(s.TLSListener(ln, &tls.Config{Certificates: []tls.Certificate{netCert(t)}}, "vcenter", false), nil)
+	c, err := net.Dial("tcp", ln.Addr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	tc := tls.Client(c, &tls.Config{InsecureSkipVerify: true, MinVersion: tls.VersionTLS10, MaxVersion: tls.VersionTLS10})
+	tc.SetDeadline(time.Now().Add(5 * time.Second))
+	if tc.Handshake() == nil {
+		t.Fatal("a TLS listener took TLS 1.0")
+	}
+	netEvent(t, log, "tls_failed", "version")
+}
+
 // The RDP front offers Schannel's curves only: no P-521, which Go's own default adds.
 func TestRDPCurves(t *testing.T) {
 	s, _ := netServer(t)
