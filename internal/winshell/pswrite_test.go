@@ -42,10 +42,10 @@ func TestPSWrite(t *testing.T) {
 		data string
 		size int64
 	}{
-		`C:\ProgramData\wuauclt.ack`: {"PSRUN\r\n", 16},           // Out-File: UTF-16LE with a BOM
+		`C:\ProgramData\wuauclt.ack`: {"PSRUN\r\n", 16},               // Out-File: UTF-16LE with a BOM
 		`C:\ProgramData\s.txt`:       {"one\r\ntwo\r\nthree\r\n", 17}, // Set-Content and Add-Content: ANSI
-		`C:\ProgramData\w.txt`:       {"x=BWP-WEB01!", 12},          // File.WriteAllText: UTF-8, no BOM
-		`C:\ProgramData\u8.txt`:      {"abc\r\n", 8},                // -Encoding UTF8: with a BOM
+		`C:\ProgramData\w.txt`:       {"x=BWP-WEB01!", 12},            // File.WriteAllText: UTF-8, no BOM
+		`C:\ProgramData\u8.txt`:      {"abc\r\n", 8},                  // -Encoding UTF8: with a BOM
 	} {
 		if c := h.Changes[p]; c.Data != want.data || c.Size != want.size || !strings.EqualFold(c.Meta, `iis apppool\bwpay`) {
 			t.Errorf("%s: %q size %d owner %q, want %q size %d", p, c.Data, c.Size, c.Meta, want.data, want.size)
