@@ -92,6 +92,10 @@ type advIOC struct {
 	// Cluster is the tracker's cluster it is in, when not its own ID: the feed makes one grouping per
 	// cluster. Follow clusterJoins from it for a join made since the last save.
 	Cluster string `json:"cluster,omitempty"`
+	// ResearchUA and OtherUA say it sent a research scanner's user agent (feed-ua.txt), or another
+	// one (noteUA). ioc lane.
+	ResearchUA bool `json:"research_ua,omitempty"`
+	OtherUA    bool `json:"other_ua,omitempty"`
 }
 
 // iocCaps bounds each kind of observable: how many the store keeps, and how many new ones one source
@@ -273,6 +277,9 @@ func (c *IOCs) see(kind, value, service, adv, from, why, note string) (ev, drop 
 	value = clean(value, iocTextMax)
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	if kind == "ua" && adv != "" {
+		c.noteUA(adv, uaClass(value) == "research")
+	}
 	if kind == "url" && urlOrigin(value) != value && c.ownURL(value) {
 		return // a URL's path that names the world is the world's: never recorded
 	}
@@ -535,6 +542,7 @@ func (c *IOCs) merge(from, to string) {
 		for _, id := range slices.Sorted(maps.Keys(f.Attack)) {
 			addAttack(t, id, f.Attack[id])
 		}
+		t.ResearchUA, t.OtherUA = t.ResearchUA || f.ResearchUA, t.OtherUA || f.OtherUA
 		delete(c.adv, from)
 	}
 	for _, o := range c.obs {
@@ -578,8 +586,8 @@ func (c *IOCs) trim(kind string) {
 	}
 }
 
-// trimAdv drops a tenth of the adversaries: first those not hostile (only the techniques of a recon
-// trigger, such as a failed logon), then those no observable names (a flood of one-request clients),
+// trimAdv drops a tenth of the adversaries: first those not hostile (only a user agent, or only the
+// techniques of a recon trigger, such as a failed logon), then those no observable names (a flood of one-request clients),
 // then the oldest. Caller holds c.mu.
 func (c *IOCs) trimAdv() {
 	c.flattenClusters()
