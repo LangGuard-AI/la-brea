@@ -5,6 +5,8 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"maps"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"slices"
@@ -265,6 +267,146 @@ func TestCleanADProbe(t *testing.T) {
 	}
 	if d, err := LoadIOCs(writeStore(t, obs, advs, "victim-lists", "url-paths", "ad-probe"), nil); err != nil || stages(d) != "1 1 1 1 1 2 1 1 2 2 2 2 2" {
 		t.Errorf("a cleaned store: %v", err)
+	}
+}
+
+// The feed leaves out internet scanning services' ranges, research scanners that name themselves
+// (unless they tried a login, lure or payload) and empty user agents; a client library's user agent
+// is context, a software object in the grouping. The ioc event's feed flag uses the real stage.
+// Feed tests use 11.0.0.0/8 for attackers, as the others do: documentation ranges are never reported.
+func TestFeedScannersAndClients(t *testing.T) {
+	c, _ := LoadIOCs("", nil)
+	c.scanNets = append(c.scanNets, netip.MustParsePrefix("11.90.0.0/16")) // stands for a service's published range
+	tr := NewTracker(DefaultBudget, nil)
+	tr.IOC = c
+	const censys = "Mozilla/5.0 (compatible; CensysInspect/1.1; +https://research.example.org/)"
+	evs := map[string]map[string]any{}
+	seen := func(ip, ua, why string) {
+		a, _ := tr.Resolve(nil, "fp|"+ip)
+		evs[ip] = c.See("ip", ip, "http", a.ID, ip, why, "")
+		c.See("ua", ua, "http", a.ID, ip, "", "")
+		tr.Advance(a, 1)
+	}
+	seen("11.90.0.5", "sqlmap/1.7", "")                                             // from a scanning service's range
+	seen("11.91.0.5", censys, "")                                                   // a research scanner
+	seen("11.92.0.5", "research-scanner/1.0 (+https://scan.example.net/)", "login") // one that tried a login
+	seen("11.93.0.5", "", "")
+	seen("11.94.0.5", "python-httpx/0.28.1", "")
+	seen("11.95.0.5", "sqlmap/1.7", "")
+	b := must(c.Bundle())
+	objs := checkBundle(t, b)
+	patterns := map[string]bool{}
+	for _, o := range objs {
+		if p, ok := o["pattern"].(string); ok {
+			patterns[p] = true
+		}
+	}
+	ua := func(v string) string {
+		return "[network-traffic:extensions.'http-request-ext'.request_header.'User-Agent' = " + quote(v) + "]"
+	}
+	for p, want := range map[string]bool{"[ipv4-addr:value = '11.90.0.5']": false, "[ipv4-addr:value = '11.91.0.5']": false, "[ipv4-addr:value = '11.92.0.5']": true,
+		"[ipv4-addr:value = '11.93.0.5']": true, "[ipv4-addr:value = '11.94.0.5']": true, "[ipv4-addr:value = '11.95.0.5']": true, ua("sqlmap/1.7"): true,
+		ua(censys): false, ua("research-scanner/1.0 (+https://scan.example.net/)"): false, ua(""): false, ua("python-httpx/0.28.1"): false} {
+		if patterns[p] != want {
+			t.Errorf("%s: %v", p, patterns[p])
+		}
+	}
+	if strings.Contains(string(b), "CensysInspect") || strings.Contains(string(b), "11.90.0.5") {
+		t.Error("the feed names the scanners")
+	}
+	sw := scoID("software", `{"name":"python-httpx/0.28.1"}`)
+	var held bool
+	for _, o := range objs {
+		if refs, _ := o["object_refs"].([]any); o["type"] == "grouping" && slices.Contains(refs, any(sw)) {
+			held = true
+		}
+	}
+	if !held || !strings.Contains(string(b), `"name":"python-httpx/0.28.1"`) {
+		t.Error("the client library's user agent is not context in its grouping")
+	}
+
+	// the feed flag: false at stage 0, then what the feed would do now
+	if evs["11.95.0.5"]["feed"] != false {
+		t.Errorf("a first sight at stage 0: %v", evs["11.95.0.5"])
+	}
+	c.mu.Lock()
+	for k, want := range map[string]bool{"ip\x0011.95.0.5": true, "ua\x00sqlmap/1.7": true, "ip\x0011.90.0.5": false, "ua\x00python-httpx/0.28.1": false, "ua\x00": false} {
+		o := c.obs[k]
+		from := strings.TrimPrefix(k, "ip\x00")
+		if o == nil || c.wouldReport(o, from) != want {
+			t.Errorf("wouldReport(%q) != %v", k, want)
+		}
+	}
+	c.mu.Unlock()
+	a, _ := tr.Resolve(nil, "fp|11.95.0.5")
+	if ev := c.See("ua", "nikto/2.5", "http", a.ID, "11.95.0.5", "", ""); ev == nil || ev["feed"] != true {
+		t.Errorf("an attack tool past recon: %v", ev)
+	}
+
+	if got, want := jcsString("a\"b\\c\u2028\x01\n\x7fé"), "\"a\\\"b\\\\c\u2028\\u0001\\n\x7fé\""; got != want {
+		t.Errorf("jcsString = %q, want %q", got, want)
+	}
+}
+
+// What only the operator's addresses sent leaves the store once, when the operator's addresses are
+// known; observables shared with others keep those others' stage and flag. A new store, and a store
+// already pruned, are left as they are.
+func TestPruneOperator(t *testing.T) {
+	when := time.Date(2026, 12, 18, 2, 0, 0, 0, time.UTC)
+	ob := func(kind, v string, stage int, hostile bool, advs ...string) *Observable {
+		return &Observable{Kind: kind, Value: v, First: when, Last: when, Count: 1, Services: []string{"http"}, Advs: advs, Stage: stage, Hostile: hostile, Src: "x"}
+	}
+	obs := []*Observable{
+		ob("ip", "10.0.1.10", 3, false, "op1", "op2", "mixed"),
+		ob("ip", "198.51.100.60", 1, false, "x1"),
+		ob("ip", "198.51.100.61", 2, true, "x2"),
+		ob("ip", "198.51.100.62", 1, false, "mixed"),
+		ob("ua", "OperatorTool/1.0", 3, false, "op1"),
+		ob("ua", "", 3, false, "op1", "x1"),
+		ob("ua", "flagged/1.0", 3, true, "op1", "x1"),
+		ob("ssh", "SSH-2.0-shared", 2, true, "op2", "x2"),
+	}
+	advs := map[string]*advIOC{"op1": {Stage: 3, Last: when}, "op2": {Stage: 2, Why: []string{"login"}, Last: when}, "x1": {Stage: 1, Last: when},
+		"x2": {Stage: 2, Why: []string{"login"}, Last: when}, "mixed": {Stage: 1, Last: when}}
+	path := writeStore(t, obs, advs, "victim-lists", "url-paths", "ad-probe")
+	c, err := LoadIOCs(path, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.PruneOperator(nil) // no operator: nothing, and nothing recorded
+	if len(c.obs) != len(obs) || slices.Contains(c.cleaned, "operator") {
+		t.Fatalf("without nets: %d observables, cleaned %q", len(c.obs), c.cleaned)
+	}
+	c.PruneOperator([]netip.Prefix{netip.MustParsePrefix("10.0.1.10/32")})
+	state := func(c *IOCs) string {
+		var s []string
+		for _, k := range slices.Sorted(maps.Keys(c.obs)) {
+			o := c.obs[k]
+			s = append(s, fmt.Sprintf("%s=%s/%d/%v", strings.ReplaceAll(k, "\x00", ":"), strings.Join(o.Advs, "+"), o.Stage, o.Hostile))
+		}
+		return strings.Join(s, " ") + " | " + strings.Join(slices.Sorted(maps.Keys(c.adv)), " ")
+	}
+	const want = "ip:198.51.100.60=x1/1/false ip:198.51.100.61=x2/2/true ip:198.51.100.62=mixed/1/false ssh:SSH-2.0-shared=x2/2/true " +
+		"ua:=x1/1/false ua:flagged/1.0=x1/1/false | mixed x1 x2"
+	if got := state(c); got != want || !slices.Contains(c.cleaned, "operator") {
+		t.Fatalf("pruned:\n%s\nwant\n%s\ncleaned %q", got, want, c.cleaned)
+	}
+	if err := c.Save(); err != nil {
+		t.Fatal(err)
+	}
+	d, err := LoadIOCs(path, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	d.PruneOperator([]netip.Prefix{netip.MustParsePrefix("198.51.100.62/32")}) // already done: once only
+	if got := state(d); got != want {
+		t.Errorf("pruned again: %s", got)
+	}
+	e, _ := LoadIOCs("", nil)
+	e.See("ip", "10.0.1.10", "http", "op9", "10.0.1.10", "", "")
+	e.PruneOperator([]netip.Prefix{netip.MustParsePrefix("10.0.1.10/32")}) // a new store: born pruned
+	if len(e.obs) != 1 {
+		t.Errorf("a new store was pruned: %d observables", len(e.obs))
 	}
 }
 

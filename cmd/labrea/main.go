@@ -268,6 +268,7 @@ func main() {
 	if err != nil {
 		log.Fatalf("-operator-nets: %v", err)
 	}
+	iocs.PruneOperator(opNets) // once: what an older version recorded of the operator's tests
 	opList := make([]string, len(opNets))
 	for i, p := range opNets {
 		opList[i] = p.String()

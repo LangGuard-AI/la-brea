@@ -199,10 +199,12 @@ func inAny(a netip.Addr, ps []netip.Prefix) bool {
 	return slices.ContainsFunc(ps, func(p netip.Prefix) bool { return p.Contains(a) })
 }
 
-// reportableIP: a public address, none of the world's own, none the operator ignores.
+// reportableIP: a public address, none of the world's own, none the operator ignores, none of an
+// internet scanning service's published ranges (scanners.txt).
 func (c *IOCs) reportableIP(a netip.Addr) bool {
 	a = a.Unmap()
-	return a.IsGlobalUnicast() && !a.IsPrivate() && !inAny(a, specialNets) && !inAny(a, c.ownNets) && !inAny(a, c.Ignore) && !inAny(a, c.allow)
+	return a.IsGlobalUnicast() && !a.IsPrivate() && !inAny(a, specialNets) && !inAny(a, c.ownNets) && !inAny(a, c.Ignore) && !inAny(a, c.allow) &&
+		!inAny(a, c.scanNets)
 }
 
 // reportableHost says whether a host a program names is reported: an address as reportableIP says,
@@ -240,7 +242,7 @@ var uaTokens = func() (t [][2]string) {
 	return t
 }()
 
-// uaClass is "attack" or "client" for a string naming a token of feed-ua.txt, "" for none.
+// uaClass is "research", "attack" or "client" for a string naming a token of feed-ua.txt, "" for none.
 func uaClass(v string) string {
 	l := strings.ToLower(v)
 	for _, t := range uaTokens {
@@ -343,12 +345,12 @@ func (c *IOCs) reportable(o *Observable, stage int, why []string, onlyHostile bo
 		var what string
 		ind := indicator{types: []string{"anomalous-activity"}, ttl: durableTTL}
 		switch cls := uaClass(v); {
+		case v == "" || cls == "research" || cls == "client":
+			return indicator{}, false // none says nothing; a research scanner's is no attacker's; a client library's is context (build)
 		case cls == "attack":
 			what, ind.types, ind.conf = "an attack tool's", []string{"malicious-activity"}, 70
-		case cls == "client":
-			what, ind.conf = "a scripting client's or library's", 40
-		case v == "" || strings.ContainsRune(v, utf8.RuneError) || len(v) >= iocTextMax:
-			what, ind.conf = "empty or malformed", 35
+		case strings.ContainsRune(v, utf8.RuneError) || len(v) >= iocTextMax:
+			what, ind.conf = "malformed", 35
 		case !browserUA.MatchString(v) && onlyHostile:
 			what, ind.conf = "not a browser's, and used only by hostile clients", 30
 		default:
@@ -625,7 +627,24 @@ func (c *IOCs) build(s iocFile, now time.Time) (out []feedObj, changed bool) {
 			}
 		}
 	}
-	ignored := func(x string) bool { return ign[x] && !other[x] }
+	// One whose user agents all name a research scanner (feed-ua.txt) and that tried no login, lure or
+	// payload is no attacker either.
+	research, otherUA := map[string]bool{}, map[string]bool{}
+	for _, o := range s.Observables {
+		if o.Kind == "ua" {
+			m := otherUA
+			if uaClass(o.Value) == "research" {
+				m = research
+			}
+			for _, x := range o.Advs {
+				m[x] = true
+			}
+		}
+	}
+	ignored := func(x string) bool {
+		a := s.Adversaries[x]
+		return ign[x] && !other[x] || research[x] && !otherUA[x] && (a == nil || len(a.Why) == 0)
+	}
 	hostile := func(x string) bool {
 		a := s.Adversaries[x]
 		return a != nil && (a.Stage >= 1 || len(a.Why) > 0) && !ignored(x)
@@ -660,6 +679,11 @@ func (c *IOCs) build(s iocFile, now time.Time) (out []feedObj, changed bool) {
 		return c
 	}
 	asAdded := map[string]int{} // autonomous-system ID -> its index in out
+	type clientUA struct {
+		o   *Observable
+		mod time.Time
+	}
+	var clients []clientUA // hostile clients' scripting-library user agents
 	for _, o := range s.Observables {
 		stage, mod, why := o.Stage, o.Last, []string(nil)
 		some, all, allIgn := false, len(o.Advs) > 0 && !o.More, len(o.Advs) > 0
@@ -676,6 +700,10 @@ func (c *IOCs) build(s iocFile, now time.Time) (out []feedObj, changed bool) {
 			some, all, allIgn = some || h, all && h, allIgn && ignored(x)
 		}
 		if !some && !(o.Hostile && !allIgn) {
+			continue
+		}
+		if o.Kind == "ua" && uaClass(o.Value) == "client" && !c.holdsSelf(o.Value) {
+			clients = append(clients, clientUA{o, at(mod)}) // context, after the indicators
 			continue
 		}
 		ind, ok := c.reportable(o, stage, why, all)
@@ -729,6 +757,23 @@ func (c *IOCs) build(s iocFile, now time.Time) (out []feedObj, changed bool) {
 				}
 				ctime[c] = [2]time.Time{ct[0], maxTime(ct[1], mod)}
 			}
+		}
+	}
+
+	// A scripting library's user agent (python-requests, undici) tells nothing on its own: legitimate
+	// tools send it too. It goes out as context only: a software object (STIX 2.1 has no user-agent
+	// object; the feed writes SSH client strings as software too) in the groupings of the hostile
+	// adversaries that sent it, when they have one.
+	for _, u := range clients {
+		sid := scoID("software", `{"name":`+jcsString(u.o.Value)+`}`)
+		used := false
+		for _, x := range u.o.Advs {
+			if g := cl(x); hostile(x) && len(groups[g]) > 0 && !slices.Contains(groups[g], sid) {
+				groups[g], used = append(groups[g], sid), true
+			}
+		}
+		if used {
+			add(map[string]any{"type": "software", "spec_version": "2.1", "id": sid, "name": u.o.Value, "object_marking_refs": marks}, u.mod)
 		}
 	}
 

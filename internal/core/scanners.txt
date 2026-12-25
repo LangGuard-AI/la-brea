@@ -1,5 +1,5 @@
 # Internet scanning services' own published scanner ranges, for the status page's labels (Shodan,
-# Censys and the like). Copied from each vendor's list on 2026-12-21; they change, so copy them again
+# Censys and the like); the feed never reports an address in them. Copied from each vendor's list on 2026-12-21; they change, so copy them again
 # now and then. Services that publish no list (Shodan, FOFA, ZoomEye) are labelled by their reverse
 # DNS instead (app.js). One CIDR and the service's name per line.
 #   Censys: https://docs.censys.com/docs/opt-out-of-data-collection

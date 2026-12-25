@@ -75,8 +75,13 @@ func TestTelemetryAttackEvents(t *testing.T) {
 	ioc := func(kind, v string) []map[string]any {
 		return find("ioc", func(ev map[string]any) bool { return ev["kind"] == kind && ev["value"] == v })
 	}
-	if l := ioc("ip", "11.40.0.9"); len(l) != 1 || l[0]["service"] != "vite" || l[0]["feed"] != true {
+	// feed is what the feed reports when the event is logged (P3-17): the first request, a page view,
+	// is not reported; the exploit that follows makes the address an indicator
+	if l := ioc("ip", "11.40.0.9"); len(l) != 1 || l[0]["service"] != "vite" || l[0]["feed"] != false {
 		t.Errorf("ioc ip %v", l)
+	}
+	if !strings.Contains(string(must(c.Bundle())), "[ipv4-addr:value = '11.40.0.9']") {
+		t.Error("the exploiting address is not in the feed")
 	}
 	if l := ioc("ua", "python-requests/2.31.0"); len(l) != 3 { // its three adversaries: 11.40.0.9's, 11.77.0.9's and 11.40.0.10's
 		t.Errorf("ioc ua %v", l)
@@ -90,7 +95,8 @@ func TestTelemetryAttackEvents(t *testing.T) {
 	if l := ioc("ip", "11.40.0.9"); len(l) == 1 && l[0]["world"] != nil {
 		t.Errorf("a root event has a world: %v", l)
 	}
-	if l := find("ioc", func(ev map[string]any) bool { return ev["kind"] == "ua" && ev["feed"] == true }); len(l) != 2 {
+	// a client library's user agent is context, never an indicator (P3-17), whoever sends it
+	if l := find("ioc", func(ev map[string]any) bool { return ev["kind"] == "ua" && ev["feed"] == true }); len(l) != 0 {
 		t.Errorf("the ignored client's ua is reported: %v", l)
 	}
 	att := find("attack", func(map[string]any) bool { return true })

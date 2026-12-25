@@ -58,11 +58,13 @@ type IOCs struct {
 
 	// ioc lane (iocintel.go): new observables a full share dropped, per kind\x00source; target lists
 	// already logged, per adversary\x00SHA-256; the load-time cleanups this store has had; the
-	// sensor's own addresses (SetSelf).
-	drops   map[string]int
-	targets map[string]bool
-	cleaned []string
-	self    []string
+	// sensor's own addresses (SetSelf); internet scanning services' ranges (scanners.txt), never
+	// reported.
+	drops    map[string]int
+	targets  map[string]bool
+	cleaned  []string
+	self     []string
+	scanNets []netip.Prefix
 }
 
 // Observable is one value attackers showed, with when, where and by whom.
@@ -162,6 +164,7 @@ func LoadIOCs(path string, p *Persona) (*IOCs, error) {
 		c.ownNets, c.ownNames = p.world.Own()
 	}
 	c.cleaned = allCleaned() // a new store has nothing to clean up
+	c.scanNets = scannerPrefixes()
 	if path == "" {
 		return c, nil
 	}
@@ -327,14 +330,29 @@ func (c *IOCs) see(kind, value, service, adv, from, why, note string) (ev, drop 
 	return ev, nil
 }
 
-// wouldReport says whether the feed reports o once an adversary that used it is past recon, for
-// the "ioc" event: an adversary's first request is often a page view, which is not reported yet.
-// Caller holds c.mu.
+// wouldReport says whether the feed reports o now, for the "ioc" event: with the stage and the
+// logins, lures and payloads its adversaries have so far. An adversary's first request is often a
+// page view, which is not reported (yet). shortcut: an adversary that is ignored only in the
+// feed's build (all its user agents a research scanner's) still shows true here. Caller holds c.mu.
 func (c *IOCs) wouldReport(o *Observable, from string) bool {
 	if a, err := netip.ParseAddr(from); err == nil && !c.reportableIP(a) {
-		return false // its client is one the feed never reports: an ignored or an inside address
+		return false // its client is one the feed never reports: an ignored, inside or scanner address
 	}
-	_, ok := c.reportable(o, max(o.Stage, 1), nil, true)
+	stage, why := o.Stage, []string(nil)
+	for _, x := range o.Advs {
+		if a := c.adv[x]; a != nil {
+			stage = max(stage, a.Stage)
+			for _, w := range a.Why {
+				if !slices.Contains(why, w) {
+					why = append(why, w)
+				}
+			}
+		}
+	}
+	if stage < 1 && len(why) == 0 && !o.Hostile {
+		return false
+	}
+	_, ok := c.reportable(o, stage, why, true)
 	return ok
 }
 
