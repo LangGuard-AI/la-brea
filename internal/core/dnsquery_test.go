@@ -1,10 +1,13 @@
 package core
 
 import (
+	"encoding/binary"
 	"fmt"
+	"net"
 	"net/netip"
 	"strings"
 	"testing"
+	"time"
 
 	"labrea/internal/dnsz"
 )
@@ -64,5 +67,89 @@ func TestDNSQueryEvent(t *testing.T) {
 	}
 	if f["edns"] != false {
 		t.Fatalf("no EDNS: %v", f)
+	}
+	if f["delay_ms"] != nil {
+		t.Fatalf("a reply not sent has delay_ms: %v", f)
+	}
+}
+
+// A refused UDP query (out of zone, a transfer) makes and names no adversary: its source can be
+// spoofed. Over TCP, and for a query the zone answers, the adversary stays.
+func TestDNSRefusedNoAdversary(t *testing.T) {
+	s := load(t)
+	tel := &lockedBuf{}
+	s.Tel = NewTelemetry(tel)
+	pub := netip.MustParseAddr("198.51.100.7")
+	last := func() map[string]any {
+		ev := dnsTelEvents(t, tel.String(), "dns_query")
+		return ev[len(ev)-1]
+	}
+	n := len(s.T.Snapshot())
+	for _, q := range [][]byte{dnsQuery("example.org", dnsz.A, -1), dnsQuery(strings.ToLower(s.P.world.AD.DNS), dnsz.AXFR, -1)} {
+		s.dnsAnswer("192.0.2.19", q, pub, true)
+		if f := last(); f["rcode"] != 5.0 || f["adversary"] != nil {
+			t.Fatalf("refused over UDP: %v", f)
+		}
+	}
+	if m := len(s.T.Snapshot()); m != n {
+		t.Fatalf("%d adversaries made by refused UDP queries", m-n)
+	}
+	s.dnsAnswer("192.0.2.19", dnsQuery("example.org", dnsz.A, -1), pub, false)
+	if f := last(); f["rcode"] != 5.0 || f["adversary"] == nil {
+		t.Fatalf("refused over TCP: %v", f)
+	}
+	s.dnsAnswer("192.0.2.20", dnsQuery("bwp-dc01."+strings.ToLower(s.P.world.AD.DNS), dnsz.A, -1), pub, true)
+	if f := last(); f["rcode"] != 0.0 || f["adversary"] == nil {
+		t.Fatalf("answered over UDP: %v", f)
+	}
+}
+
+// dns_query is logged once the reply has left, after its hold, with the hold as delay_ms: over UDP
+// (sendLater) and over TCP (the floor listener).
+func TestDNSQueryDelay(t *testing.T) {
+	s := load(t)
+	tel := &lockedBuf{}
+	s.Tel = NewTelemetry(tel)
+	pc, err := net.ListenPacket("udp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pc.Close()
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	go s.ServeDNS(s.Floor(ln), pc, "192.0.2.53")
+	q := dnsQuery("bwp-dc01."+strings.ToLower(s.P.world.AD.DNS), dnsz.A, -1)
+	for _, tr := range []string{"udp", "tcp"} {
+		addr := pc.LocalAddr().String()
+		msg := q
+		if tr == "tcp" {
+			addr, msg = ln.Addr().String(), append(binary.BigEndian.AppendUint16(nil, uint16(len(q))), q...)
+		}
+		c, err := net.Dial(tr, addr)
+		if err != nil {
+			t.Fatal(err)
+		}
+		start := time.Now()
+		c.Write(msg)
+		c.SetReadDeadline(time.Now().Add(5 * time.Second))
+		if _, err := c.Read(make([]byte, 512)); err != nil {
+			t.Fatalf("%s: %v", tr, err)
+		}
+		took := time.Since(start)
+		c.Close()
+		var f map[string]any
+		for end := time.Now().Add(2 * time.Second); f == nil && time.Now().Before(end); time.Sleep(10 * time.Millisecond) {
+			for _, e := range dnsTelEvents(t, tel.String(), "dns_query") {
+				if e["transport"] == tr {
+					f = e
+				}
+			}
+		}
+		if d, _ := f["delay_ms"].(float64); d < 500 || time.Duration(d)*time.Millisecond > took+50*time.Millisecond {
+			t.Fatalf("%s: delay_ms %v, reply in %v: %v", tr, f["delay_ms"], took, f)
+		}
 	}
 }

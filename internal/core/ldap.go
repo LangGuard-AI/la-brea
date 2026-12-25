@@ -189,7 +189,7 @@ func (s *Server) ldapBind(st *ldapState, m *proto.LDAPMsg, res func(byte, string
 	a, b := st.a, m.Bind
 	fields := map[string]any{"event": "bind", "auth": b.Auth, "mech": truncate(b.Mech, 64), "user": truncate(b.Name, 256)}
 	done := func(r authResult) ([]byte, bool) {
-		if !s.pause(a) {
+		if !s.pauseLog(a, fields) {
 			return nil, true
 		}
 		s.logon(a, "ldap", st.ip, fields, &r)
@@ -310,7 +310,8 @@ func (s *Server) ldapSearch(st *ldapState, m *proto.LDAPMsg) []byte {
 	done := func(code byte, matched, diag string, ctl []byte) []byte {
 		return proto.LDAPResult(m.ID, 0x65, code, []byte(matched), []byte(diag), nil, ctl)
 	}
-	if !s.pause(a) {
+	held := map[string]any{} // delay_ms, for the search's events
+	if !s.pauseLog(a, held) {
 		return nil
 	}
 	if q.Base == "" && q.Scope == 0 {
@@ -345,8 +346,8 @@ func (s *Server) ldapSearch(st *ldapState, m *proto.LDAPMsg) []byte {
 		}
 	}
 	s.Tel.Log("ldap_search", map[string]any{"adversary": s.T.Root(a).ID, "ip": st.ip, "user": userName(st.user), "base": truncate(q.Base, 512),
-		"scope": q.Scope, "filter": truncate(q.Filter.String(), 2048), "attrs": len(q.Attrs), "entries": len(hits), "paged": m.Paged})
-	s.cloudResults(s.T.Root(a), []shell.Cloud{{Service: "ad", Class: "discover", Principal: st.user.Name, Call: "ldap " + truncate(q.Filter.String(), 256)}}, nil)
+		"scope": q.Scope, "filter": truncate(q.Filter.String(), 2048), "attrs": len(q.Attrs), "entries": len(hits), "paged": m.Paged, "delay_ms": held["delay_ms"]})
+	s.cloudResults(s.T.Root(a), []shell.Cloud{{Service: "ad", Class: "discover", Principal: st.user.Name, Call: "ldap " + truncate(q.Filter.String(), 256)}}, nil, held)
 	from, to, code := 0, len(hits), byte(0)
 	var ctl []byte
 	if m.Paged {

@@ -190,6 +190,8 @@ func (s *Server) handle(w http.ResponseWriter, r *http.Request) *Adversary {
 		tokens = append(tokens, c.Value)
 	}
 	a, isNew := s.T.Resolve(tokens, fp+"|"+ip)
+	r, sink := withCloudSink(r)
+	defer sink.flush() // the shell runs' cloud events, once the reply's hold is over
 
 	var resp *Response
 	lis := listenerOf(r)
@@ -267,6 +269,7 @@ func (s *Server) handle(w http.ResponseWriter, r *http.Request) *Adversary {
 		dd = Delay(dp, cur, n, cost, Load(s.root().inflight.Load()), rand.Float64(), s.Lim)
 		d = min(dd+resp.sleep, time.Duration(s.Lim.DMax*float64(time.Second)))
 	}
+	sink.hold(d)
 	ev := map[string]any{
 		"adversary": a.ID, "ip": ip, "fp": fp, "ua": truncate(r.UserAgent(), 512), "method": r.Method, "uri": truncate(r.RequestURI, 32<<10),
 		"status": resp.Status, "trigger": resp.trigger, "listener": lis, "stage": cur, "step": n, "delay_ms": d.Milliseconds(),

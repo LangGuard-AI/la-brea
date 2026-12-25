@@ -225,7 +225,7 @@ func (s *Server) sql(m *Module, a *Adversary, r *http.Request, out outFn) *Respo
 	if len(res.Uncovered) > 0 && s.fallback(r.Context(), a, s.P.world.DB.Host, res.Uncovered, s.linuxModel(a, s.P.world.DB.Host)) {
 		res = run()
 	}
-	s.applySQL(a, &res)
+	s.applySQLHTTP(r, a, &res)
 	outcome := "view"
 	if res.Injected {
 		outcome = "inject"

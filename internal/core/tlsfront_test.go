@@ -131,6 +131,47 @@ func TestTLSFrontRateLimit(t *testing.T) {
 	}
 }
 
+// The limiter counts the events it held back, and the next event of the key reports them
+// (suppressed); a key with none held back reports none.
+func TestTLSFailedSuppressed(t *testing.T) {
+	var l eventLimit
+	now := time.Now()
+	for i, c := range []struct {
+		at   time.Duration
+		ok   bool
+		held int
+	}{{0, true, 0}, {time.Minute, false, 0}, {2 * time.Minute, false, 0}, {tlsEventWindow + time.Second, true, 2}, {2*tlsEventWindow + 2*time.Second, true, 0}} {
+		if ok, held := l.allowN("k", now.Add(c.at)); ok != c.ok || held != c.held {
+			t.Fatalf("%d: %v %d, want %v %d", i, ok, held, c.ok, c.held)
+		}
+	}
+
+	s, log := netServer(t)
+	ln := netListen(t)
+	netDrain(s.TLSListener(ln, &tls.Config{Certificates: []tls.Certificate{netCert(t)}}, "svc", false), nil)
+	s.root().tlsLim.mu.Lock()
+	s.root().tlsLim.seen = map[string]limitEntry{"127.0.0.1|svc|not_tls": {t: time.Now().Add(-tlsEventWindow - time.Second), held: 3}}
+	s.root().tlsLim.mu.Unlock()
+	c, err := net.Dial("tcp", ln.Addr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	io.WriteString(c, "\x00\x00\x00\x00\x05hello")
+	netReadAll(t, c)
+	c.Close()
+	if e := netEvent(t, log, "tls_failed", "not_tls"); e["suppressed"] != 3.0 {
+		t.Fatalf("%v", e)
+	}
+	c, err = net.Dial("tcp", ln.Addr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.Close()
+	if e := netEvent(t, log, "tls_failed", "closed"); e["suppressed"] != nil {
+		t.Fatalf("a first event: %v", e)
+	}
+}
+
 // fps loses each connection's entry when it closes: raw engines (vite) never pass ConnState, and
 // failed handshakes store nothing.
 func TestFPSNoLeak(t *testing.T) {

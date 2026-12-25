@@ -247,11 +247,12 @@ func (s *Server) smbTreeConnect(st *smbState, m *proto.SMB) []byte {
 			ev["access"], access = "read", 0x001200a9
 		}
 	}
+	held := s.pauseLog(a, ev) // the events come after the hold, also when the session is over its budget
 	s.Tel.Log("listener", ev)
 	if status == 0 && !t.ipc {
-		s.cloudResults(s.T.Root(a), []shell.Cloud{{Service: "ad", Class: "lateral", Principal: st.user.Name, Call: `smb \\` + t.host + `\` + share}}, nil)
+		s.cloudResults(s.T.Root(a), []shell.Cloud{{Service: "ad", Class: "lateral", Principal: st.user.Name, Call: `smb \\` + t.host + `\` + share}}, nil, cloudFields(ev))
 	}
-	if !s.pause(a) {
+	if !held {
 		return nil
 	}
 	if status != 0 {
