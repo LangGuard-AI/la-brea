@@ -22,6 +22,11 @@
 #                     -floor in labrea.conf and keeps the other flags. Unset, it writes or changes nothing.
 #                     To change it later, edit -floor in labrea.conf and systemctl restart labrea; the
 #                     start log (journalctl -u labrea) shows it: floor 750ms (to 937.5ms with jitter).
+# The ASN table (optional): a package built with ASN_DB=<ip2asn-combined.tsv.gz> (package.sh) holds
+#   the IP-to-ASN table. install.sh checks it with labrea's own parser before it changes anything,
+#   installs it as /var/lib/labrea/ip2asn.tsv.gz (an upgrade replaces it only with a newer one) and
+#   adds -asn-db=/var/lib/labrea/ip2asn.tsv.gz to labrea.conf when that has no -asn-db. The start log
+#   shows it: ASN table /var/lib/labrea/ip2asn.tsv.gz: <n> ranges. A package without one changes nothing.
 # Every plug-in is on (-enable-plugins=all, the gated and the off ones too); to run fewer, edit
 # -enable-plugins and -plugin-listen in /etc/labrea/labrea.conf. Only the services a company commonly
 # leaves open get a listener on the tarpit address; the rest are reached from inside (below).
@@ -32,12 +37,17 @@ command -v nft >/dev/null || { echo "needs nftables: apt-get install nftables, o
 die() { echo "$*" >&2; exit 1; }
 conf=/etc/labrea/labrea.conf
 . ./flags.sh
+. ./asn.sh
 
 # every check before anything changes
 if [ -n "${LABREA_FLOOR:-}" ]; then # labrea's own flag parser checks it, and exits at -h
 	case $LABREA_FLOOR in *[!0-9.a-z]*) die "LABREA_FLOOR=$LABREA_FLOOR: a Go duration such as 750ms or 1s" ;; esac
 	err=$(./bin/labrea -floor="$LABREA_FLOOR" -h 2>&1 >/dev/null) ||
 		die "LABREA_FLOOR: $(printf '%s\n' "$err" | head -n 1)"
+fi
+if [ -e "$asn_pkg" ]; then # the package holds an ASN table (package.sh, ASN_DB)
+	asn_check "$asn_pkg" && asn_verify ./bin/labrea "$asn_pkg" ||
+		die "the package's ASN table cannot be used (above): build the package again with a new download"
 fi
 if [ -f "$conf" ]; then # an upgrade: the addresses chosen at the first install
 	pub=$(sed -n 's/.*["[:space:]]-listen=\([^:" ]*\):.*/\1/p' "$conf" | head -n 1)
@@ -157,6 +167,10 @@ fi
 
 # the company this deployment is, made (with its seed) as the service's user, so the seed stays its own
 install -d -o labrea -g labrea -m 0700 /var/lib/labrea
+if [ -e "$asn_pkg" ]; then
+	asn_install "$asn_pkg" "$asn_dst"
+	asn_conf "$conf" "$asn_dst"
+fi
 . "$conf"
 identity=$(cd /opt/labrea && runuser -u labrea -- /opt/labrea/bin/labrea $LABREA_FLAGS -identity) ||
 	die "labrea -identity failed (above): correct $conf, then run install.sh again"

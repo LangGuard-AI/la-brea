@@ -42,7 +42,8 @@ Example addresses: `10.0.1.10` and `10.0.2.10`. Use your own.
 The tarpit is one static binary, so the instance needs nothing installed and nothing downloaded.
 `deploy/package.sh` builds one archive per architecture in `dist/` (amd64, and arm64 for Graviton
 such as t4g.small; 2 GiB of memory is plenty). Each holds the binary, the personas and plug-ins,
-the licence files, `install.sh` (with `flags.sh`, which it reads), the systemd unit and the firewall.
+the licence files, `install.sh` (with `flags.sh` and `asn.sh`, which it reads), the systemd unit and
+the firewall, and the IP-to-ASN table when you build it with `ASN_DB` (The ASN table, below).
 `install.sh` then:
 
 - adds a `labrea` system user and copies the program to `/opt/labrea`;
@@ -86,6 +87,28 @@ LABREA_PUBLIC_IP=10.0.1.10 LABREA_ADMIN_IP=10.0.2.10 LABREA_DNS_ADDR=<Elastic IP
 `LABREA_DNS_ADDR` is the address DNS gives the DC's name; without it, the DNS listener stays off,
 since the ENI's own address is private (see DNS, below).
 
+The ASN table (optional): with iptoasn.com's IP-to-ASN table, the threat intelligence feed gives each
+address its AS and hosting provider, and the `tpl` and `rdp` cluster rules link within one AS.
+Without it, the feed has no AS data and those rules link within one /16. The instance has no egress,
+so download the table on your machine, check that it is whole, and build the package with it:
+
+```
+curl -fsSL -o ip2asn-combined.tsv.gz https://iptoasn.com/data/ip2asn-combined.tsv.gz
+gzip -t ip2asn-combined.tsv.gz
+ASN_DB=ip2asn-combined.tsv.gz deploy/package.sh
+```
+
+The package holds it as `asn/ip2asn.tsv.gz`; without `ASN_DB` it holds no table. Never commit the
+table (`.gitignore` keeps `ip2asn*` out). `install.sh` checks it with labrea's own parser before it
+changes anything, installs it as `/var/lib/labrea/ip2asn.tsv.gz` (mode 0644, so the `labrea` user
+reads it) and adds `-asn-db=/var/lib/labrea/ip2asn.tsv.gz` to `LABREA_FLAGS` in
+`/etc/labrea/labrea.conf` when that has no `-asn-db`; an `-asn-db` that is there stays as it is.
+Check that it loaded: `journalctl -u labrea -o cat | grep 'ASN table'` shows, for example,
+`ASN table /var/lib/labrea/ip2asn.tsv.gz: 584893 ranges`. Refresh it about once a month: download it
+again, build a new package with `ASN_DB` and upgrade (below). An upgrade replaces the installed table
+only with a newer one (by file time: a download's time is when you made it), and the restart reads
+it. A package without a table keeps the installed table and flag.
+
 The floor: no reply, error, reset or close on a tarpit listener comes sooner than `-floor`, 750 ms by
 default, with up to 25% jitter on top (750 ms to 937.5 ms). To set another value, add
 `LABREA_FLOOR=<Go duration>` (more than 0 s, at most 10 s, e.g. `LABREA_FLOOR=1s`) to the
@@ -99,10 +122,11 @@ floor in use: `journalctl -u labrea -o cat | grep 'with jitter'` shows, for exam
 `-floor` held every reply to 500 ms: an upgraded install with no `-floor` in `labrea.conf` gets the
 new 750 ms default (install with `LABREA_FLOOR=500ms` to keep the old value).
 
-To upgrade, run a newer package's `install.sh`: it replaces the program and keeps `/etc/labrea` and
-`/var/lib/labrea`, so the deployment stays the same company with the same host keys. It keeps the
-listener flags in `labrea.conf` too: a listener a newer `install.sh` no longer writes stays on until you
-remove it there and its rule in `labrea-tarpit` (ec2.md, Ports). Before an upgrade, copy
+To upgrade, run a newer package's `install.sh` (built with `ASN_DB` to refresh the ASN table): it
+replaces the program and keeps `/etc/labrea` and `/var/lib/labrea`, so the deployment stays the same
+company with the same host keys. It keeps the listener flags in `labrea.conf` too: a listener a
+newer `install.sh` no longer writes stays on until you remove it there and its rule in
+`labrea-tarpit` (ec2.md, Ports). Before an upgrade, copy
 `/var/lib/labrea/iocs.json` (the feed store). To go back to an older build, stop the service and
 restore that copy first: an older build misreads the feed records a newer one wrote and sends
 invalid withdrawals. `/var/lib/labrea/tracker.jsonl` keeps the tracked adversaries across a restart

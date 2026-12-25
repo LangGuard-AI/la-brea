@@ -153,6 +153,13 @@ func main() {
 	if err != nil {
 		log.Fatal(err)
 	}
+	var asn *core.ASNTable // read before -identity too, so that install.sh's -identity run checks it
+	if *asnDB != "" {
+		if asn, err = core.LoadASN(*asnDB); err != nil {
+			log.Fatal(err)
+		}
+		log.Printf("ASN table %s: %d ranges", *asnDB, asn.Rows())
+	}
 	if *showIdentity {
 		g := p.Generated()
 		if g == nil {
@@ -292,12 +299,7 @@ func main() {
 	iocs.SetSelf(own...)
 
 	iocs.Fresh = 30 * time.Second // a platform paging through the feed reads one build
-	if *asnDB != "" {
-		if iocs.ASN, err = core.LoadASN(*asnDB); err != nil {
-			log.Fatal(err)
-		}
-		log.Printf("ASN table %s: %d ranges", *asnDB, iocs.ASN.Rows())
-	}
+	iocs.ASN = asn                // the feed's AS data, and the AS scope of the cluster rules
 	if *feedExport != "" {
 		if *seedFile == "" {
 			log.Fatal("-feed-export needs the -seed-file whose feed store it reads")

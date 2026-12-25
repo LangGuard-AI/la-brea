@@ -262,6 +262,9 @@ these (the rule name is in brackets):
   `root`) only within one /24 (`rdp`);
 - one secret: a link (`cred`).
 
+The AS comes from the `-asn-db` table (see Threat intelligence feed). Without the table, or for an
+address that no row of it holds, the AS scope is the address's /16 (IPv6 /32).
+
 A value that more than 64 clients share, or an address with more than 6 TLS clients, stops joining.
 Such an address does not join by its JA4 either. A cluster groups adversaries. It does not merge
 them. Its ID is the ID of its first adversary. When two clusters join, the older one keeps its ID (a
@@ -997,8 +1000,11 @@ their target put your sensor in the feed.
 
 - **AS and hosting provider.** `-asn-db FILE` reads iptoasn.com's table (`ip2asn-combined.tsv.gz`
   for IPv4 and IPv6, or `ip2asn-v4.tsv.gz`), plain or gzipped, from https://iptoasn.com. It is read
-  from disk at start. La Brea makes no whois, RDAP or DNS lookups. Download it again now and then and
-  restart. Without the file, the feed has no AS data.
+  from disk at start, and the start log shows `ASN table FILE: <n> ranges`. La Brea makes no whois,
+  RDAP or DNS lookups. The table also gives the AS scope of the `tpl` and `rdp` cluster rules. It is
+  optional: without it, the feed has no AS data and those rules link within one /16. The tarpit has
+  no egress, so you download the table on your machine and ship it in the package (Deploy, AWS EC2,
+  The ASN table). Download it again about once a month and upgrade.
 - **TLP.** `-feed-tlp` sets the marking on every object. The default is `white`: anyone may share
   the feed without restriction, so every address, user agent and hash in it can end up in public
   blocklists. Set `amber` (or stricter) if the feed should not say where your sensors are or what
@@ -1234,8 +1240,9 @@ and installs La Brea; runbook in [deploy/ec2.md](deploy/ec2.md). In short:
   (a Vite dev server). Nothing else: the company's other services are reached from inside
   ([deploy/ec2.md](deploy/ec2.md), Ports). No outbound rules.
 - **Package.** `deploy/package.sh` builds `dist/labrea-<version>-linux-<arch>.tar.gz` for amd64 and
-  arm64 from the last commit. It holds the binary, personas, plug-ins, `install.sh` (with `flags.sh`,
-  which it reads), the systemd unit, the firewall and `aws.md`. The instance downloads nothing.
+  arm64 from the last commit. It holds the binary, personas, plug-ins, `install.sh` (with `flags.sh`
+  and `asn.sh`, which it reads), the systemd unit, the firewall and `aws.md`. With `ASN_DB=<file>` it
+  also holds that IP-to-ASN table (The ASN table, below). The instance downloads nothing.
 - **Install.** `sudo ./install.sh` in the unpacked package. It adds a `labrea` user, installs to
   `/opt/labrea`, writes the flags to `/etc/labrea/labrea.conf` and new `LABREA_ADMIN_TOKEN` and
   `LABREA_LURE_KEY` values to `/etc/labrea/secrets.env` (root only). It turns on every plug-in, the
@@ -1267,6 +1274,31 @@ and installs La Brea; runbook in [deploy/ec2.md](deploy/ec2.md). In short:
   `sudo systemctl restart labrea`. The start log shows the floor in use:
   `journalctl -u labrea -o cat | grep 'with jitter'` gives, for example,
   `floor 750ms (to 937.5ms with jitter)`.
+- **The ASN table (optional).** With iptoasn.com's IP-to-ASN table, the feed gives each address its AS
+  and hosting provider, and the `tpl` and `rdp` cluster rules link within one AS. Without it, the feed
+  has no AS data and those rules link within one /16. The tarpit has no egress, so you get the table
+  on your machine and ship it in the package:
+  1. Download it (public domain, about 11 MB) and check that it is whole:
+
+     ```
+     curl -fsSL -o ip2asn-combined.tsv.gz https://iptoasn.com/data/ip2asn-combined.tsv.gz
+     gzip -t ip2asn-combined.tsv.gz
+     ```
+
+  2. Build the package with it: `ASN_DB=ip2asn-combined.tsv.gz deploy/package.sh` (or
+     `ASN_DB=ip2asn-combined.tsv.gz deploy/ec2.sh up`). The package holds it as `asn/ip2asn.tsv.gz`.
+     Without `ASN_DB` the package holds no table, as before. Never commit the table (`.gitignore`
+     keeps `ip2asn*` out).
+  3. `install.sh` checks the table with labrea's own parser before it changes anything. It installs
+     it as `/var/lib/labrea/ip2asn.tsv.gz` (mode 0644, so the `labrea` user reads it) and adds
+     `-asn-db=/var/lib/labrea/ip2asn.tsv.gz` to `LABREA_FLAGS` in `labrea.conf` when that has no
+     `-asn-db`. An `-asn-db` that is there stays as it is.
+  4. Check that it loaded: `journalctl -u labrea -o cat | grep 'ASN table'` shows, for example,
+     `ASN table /var/lib/labrea/ip2asn.tsv.gz: 584893 ranges`. `install.sh` prints the same line.
+  5. Refresh it about once a month: download it again, build a new package with `ASN_DB` and run its
+     `install.sh`. An upgrade replaces the installed table only with a newer one (by file time: a
+     download's time is when you made it), then restarts the service, which reads the table at start.
+     A package without a table keeps the installed table and flag.
 - **The systemd unit.** The same confinement as the container: its own user, read-only system, only
   `CAP_NET_BIND_SERVICE`, no new privileges. It is bound to `nftables.service`: no firewall, no tarpit.
 - **The egress lock.** `deploy/nftables.conf` drops all new outbound traffic. It allows only DHCP,
@@ -1437,7 +1469,7 @@ All flags, from `labrea -h`:
 | | `-webhook-format FORMAT` | `json` (default), `text`, `pagerduty` or `teams` |
 | | `-telemetry-spool DIR` | Keep refused batches and resend them every 30 s |
 | | `-admin-listen ADDR` | The operator's status page, and the TAXII feed with `LABREA_FEED_TOKEN` |
-| Threat intelligence feed | `-asn-db FILE` | iptoasn.com's IP-to-ASN table, plain or `.gz`, for AS and hosting provider |
+| Threat intelligence feed | `-asn-db FILE` | iptoasn.com's IP-to-ASN table, plain or `.gz`, read at start: AS and hosting provider in the feed, and the AS scope of the `tpl` and `rdp` cluster rules (without it, a /16). `-identity` reads it too, and exits on a table it cannot read |
 | | `-feed-ignore LIST` | Never report these: addresses, CIDRs (your own scanners) and domain suffixes |
 | | `-operator-nets LIST` | Operator addresses: `own` (default: this host's addresses, loopback, listen addresses, `-public-ip`, `-dns-dc-addr`), IPs and CIDRs, comma separated; `none` turns it off. Their events get `operator: true` and stay out of the feed, the counts and the webhook |
 | | `-feed-tlp TLP` | `white` (default; `clear` is the same), `green`, `amber`, `amber+strict` or `red` |
@@ -1477,6 +1509,7 @@ Environment variables. Secrets are read only from the environment, never from fl
 | `LABREA_DNS_ADDR` | install.sh | The public address DNS gives the DC |
 | `LABREA_FLOOR` | install.sh, ec2.sh | Writes `-floor` to `labrea.conf` (first install and upgrade); unset changes nothing |
 | `ARCHES` | package.sh | Architectures to build (default `amd64 arm64`) |
+| `ASN_DB` | package.sh, ec2.sh | An IP-to-ASN table (`ip2asn-combined.tsv.gz`) to put in the package; `install.sh` installs it and adds `-asn-db` when `labrea.conf` has none |
 | `SUBNET` | docker-egress.sh | The compose network (default `172.30.53.0/24`) |
 
 ## Extending La Brea with modules
