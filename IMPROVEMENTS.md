@@ -30,6 +30,7 @@ Every known limit is listed here as blocked on data we don't have, or kept on pu
 - Cluster rules are heuristics, not yet measured against real traffic. A shared address (CGNAT, VPN exit, cloud NAT) can join unrelated clients within 24 hours; the JA4 guard sees only TLS clients. A cloud address given to another tenant within a day joins them too. Clusters never split. DNS and Kerberos over UDP never join by address, because their source address can be forged.
 - The SSH rule joins by HASSH, which every client built on one SSH library version shares (Go's x/crypto, libssh, paramiko); the /24 and the hour keep it narrow. A client whose KEXINIT La Brea did not read joins by its version string, which many tools share too.
 - Plain-HTTP clients have no JA4: they join only by address, payload or secret.
+- The ja4 rule joins one TLS client from one /24 within an hour whatever its User-Agent, so that a scanner that rotates User-Agents and sends the server name on some connections only stays one cluster. Every client built on one TLS stack (Go's crypto/tls, one curl or OpenSSL build) shares a JA4, so two unrelated tools from one cloud /24 within an hour join. An address the ip rule found shared (more than 6 TLS clients) does not join by its JA4.
 - The payload rule needs the same AS (with `-asn-db`) or /16: one botnet's nodes in many networks stay in many clusters.
 
 ## Kept on purpose
