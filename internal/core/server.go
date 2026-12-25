@@ -62,6 +62,8 @@ type Server struct {
 	// net lane: the TLS front (tlsfront.go) and the bad-request events (httpsys.go)
 	fpsN   atomic.Int64 // entries in fps (storeFP, dropFP)
 	tlsLim eventLimit   // one tls_failed, tls_only or bad_request event per address, service and reason a window
+	// vb lane: the NemesIIS site's app domain per session (appdomain.go)
+	apps appDomains
 
 	// A world inside the maze is served by a server of its own (worlds.go): top is the root
 	// company's, which keeps the state that outlives the world's eviction; nil at the root.

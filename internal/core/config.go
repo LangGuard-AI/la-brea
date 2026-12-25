@@ -250,6 +250,10 @@ type Respond struct {
 	Drupal      *DrupalSpec         `yaml:"drupal"`     // drupal: the CMS
 	VMDir       *VMDirSpec          `yaml:"vmdir"`      // vmdir: the vCenter directory
 	VCenter     *VCenterWeb         `yaml:"vcenter"`    // vcenter: which of vCenter's web front ends
+	// IdleTimeout is vbinject's app pool idle time-out (a Go duration; IIS's default, 20m, when
+	// empty; 0 turns it off): a session idle longer than it finds its app domain recycled.
+	IdleTimeout string `yaml:"idle_timeout"`
+	idle        time.Duration
 	errorPage   []byte
 	body        []byte
 	tmpl        *template.Template
@@ -727,6 +731,11 @@ func (m *Module) prepare(p *Persona) error {
 		need(w.Web.Host != "" && r.ErrorFile != "", "vbinject needs the world's web block and error_file")
 		if r.ErrorFile != "" && err == nil {
 			r.errorPage, err = p.read(filepath.Join(m.plugin.dir, r.ErrorFile))
+		}
+		r.idle = appIdleDefault
+		if r.IdleTimeout != "" && err == nil {
+			r.idle, err = time.ParseDuration(r.IdleTimeout)
+			need(err != nil || r.idle >= 0, "vbinject idle_timeout must not be negative")
 		}
 	case "upload", "webshell":
 		need(w.Web.Host != "", r.Kind+" needs the world's web block")
