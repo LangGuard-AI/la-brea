@@ -106,6 +106,7 @@ func (s *Server) passwords(u *winshell.DomainUser) (realm, user string, pws []st
 type authResult struct {
 	user   *winshell.DomainUser
 	key    []byte // the NTLM session key, for SMB signing
+	pw     string // the password that verified an NTLM logon
 	ok     bool
 	reason string // unknown, disabled, bad_password, ok
 }
@@ -162,6 +163,7 @@ func (s *Server) ntlmCheck(a *Adversary, m *proto.NTLM, ch [8]byte) authResult {
 		return authResult{reason: "unknown"}
 	}
 	var key []byte
+	var matched string
 	check := s.check
 	if s.localLogon(m.Domain, m.User) {
 		check = s.checkLocal
@@ -170,10 +172,14 @@ func (s *Server) ntlmCheck(a *Adversary, m *proto.NTLM, ch [8]byte) authResult {
 		ok := proto.VerifyV2(proto.NTHash(pw), m.User, m.Domain, ch, m.NTResp)
 		if ok {
 			key = proto.SessionKeyV2(proto.NTHash(pw), m.User, m.Domain, m.NTResp, m.EncKey, m.Flags)
+			matched = pw
 		}
 		return ok
 	})
 	res.key = key
+	if res.ok {
+		res.pw = matched
+	}
 	return res
 }
 
@@ -1102,10 +1108,16 @@ func (s *Server) rdpConn(c net.Conn, cfg *tls.Config) {
 			tc.Write(proto.TSChallenge(ts.Version, wrap(proto.Challenge(ts.NTLM.Flags, ch, s.names(), time.Now()))))
 		case 3:
 			res := s.ntlmCheck(a, ts.NTLM, ch)
+			crack := s.ntlmRecover(ip, ts.NTLM, ch, res) // telemetry only: the logon's outcome stays res
+			fields := map[string]any{"event": "logon", "user": ts.NTLM.User, "domain": ts.NTLM.Domain, "workstation": ts.NTLM.Workstation, "ja4": ja4}
+			crack.fields(fields)
 			if !s.pause(a) {
 				return
 			}
-			s.logon(a, "rdp", ip, map[string]any{"event": "logon", "user": ts.NTLM.User, "domain": ts.NTLM.Domain, "workstation": ts.NTLM.Workstation, "ja4": ja4}, &res)
+			s.logon(a, "rdp", ip, fields, &res)
+			if crack.found() {
+				s.rdpCredTried(a, ts.NTLM, crack, res.ok, ja4)
+			}
 			if !res.ok {
 				if ts.Version >= 3 {
 					// Older clients get a TLS access_denied alert from Windows; Go's TLS cannot
