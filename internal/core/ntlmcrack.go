@@ -144,7 +144,7 @@ func (s *Server) ntlmRecover(ip string, m *proto.NTLM, ch [8]byte, res authResul
 			}
 		}
 	}
-	for _, x := range s.T.issuedSample(ntlmIssuedMax) {
+	for _, x := range s.T.issuedSample(ntlmIssuedMax, m.User) {
 		if try(x.secret, proto.NTHash(x.secret), "issued") {
 			c.issuedRealm, c.issuedUser = x.realm, x.user
 			return c
@@ -174,20 +174,30 @@ func hashcat5600(m *proto.NTLM, ch [8]byte) string {
 type issuedSecret struct{ realm, user, secret string }
 
 // issuedSample lists at most n of the secrets issued in any realm to any session, none longer than
-// credMax (a token, not a password).
-// shortcut: past n, the map's order picks which secrets are tried.
-func (t *Tracker) issuedSample(n int) []issuedSecret {
+// credMax (a token, not a password). The secrets issued for user (any case, also as user@host) come
+// first, so a logon's own account is always tried.
+// shortcut: past n, the map's order picks which of the other accounts' secrets are tried.
+func (t *Tracker) issuedSample(n int, user string) []issuedSecret {
 	t.mu.Lock()
 	defer t.mu.Unlock()
+	own := func(u string) bool {
+		name, _, _ := strings.Cut(u, "@")
+		return strings.EqualFold(u, user) || strings.EqualFold(name, user)
+	}
 	var out []issuedSecret
-	for k, set := range t.byUser {
-		realm, user, _ := strings.Cut(k, "\x00")
-		for sec := range set {
-			if len(out) >= n {
-				return out
+	for _, first := range []bool{true, false} {
+		for k, set := range t.byUser {
+			realm, u, _ := strings.Cut(k, "\x00")
+			if own(u) != first {
+				continue
 			}
-			if sec != "" && len(sec) <= credMax {
-				out = append(out, issuedSecret{realm, user, sec})
+			for sec := range set {
+				if len(out) >= n {
+					return out
+				}
+				if sec != "" && len(sec) <= credMax {
+					out = append(out, issuedSecret{realm, u, sec})
+				}
 			}
 		}
 	}

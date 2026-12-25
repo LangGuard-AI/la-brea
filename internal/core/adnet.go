@@ -766,10 +766,23 @@ func (s *Server) tgs(a *Adversary, ip string, r *proto.KDCReq, fields map[string
 	if r.TicketEType == proto.ETypeAES256 {
 		tk, ok = proto.OpenTicket(r.TicketEType, s.tgtKey(), r.TicketCipher)
 	}
+	// A forged TGT's record comes just before the step's logon event: after the reply's hold, with
+	// delay_ms, or at once on a refusal, which has no hold.
+	golden := ""
+	goldenLog := func() {
+		if golden != "" {
+			s.cloudResults(s.T.Root(a), []shell.Cloud{{Service: "ad", Class: "golden", Principal: golden, Call: "golden ticket"}}, nil, cloudFields(fields))
+			golden = ""
+		}
+	}
+	refuse := fail
+	fail = func(code int, reason string, etypes []int, salt string) []byte {
+		goldenLog()
+		return refuse(code, reason, etypes, salt)
+	}
 	if !ok {
 		if tk, ok = s.goldenTicket(a, r, realm); ok {
-			fields["golden"] = true
-			s.cloudResults(s.T.Root(a), []shell.Cloud{{Service: "ad", Class: "golden", Principal: strings.Join(tk.CName, "/"), Call: "golden ticket"}}, nil)
+			fields["golden"], golden = true, strings.Join(tk.CName, "/")
 		}
 	}
 	if !ok || len(r.TicketSName) == 0 || !strings.EqualFold(r.TicketSName[0], "krbtgt") {
@@ -864,7 +877,9 @@ func (s *Server) tgs(a *Adversary, ip string, r *proto.KDCReq, fields map[string
 	if sessEType == 0 {
 		return fail(proto.ErrETypeNoSupp, "etype", nil, "")
 	}
-	if !s.pauseLog(a, fields) {
+	held := s.pauseLog(a, fields)
+	goldenLog() // also when the session is over its budget, as before the hold
+	if !held {
 		return nil
 	}
 	replyKey, usage := tk.SessKey, uint32(8)
@@ -1332,10 +1347,7 @@ func (s *Server) rdpSession(a *Adversary, ip string, tc *tls.Conn, ts *proto.TSR
 			tc.Write(proto.MCSChannelJoinConfirm(m.Channel))
 		case "info":
 			s.rdpCreds(a, ip, "client_info", ja4, 1, m.Domain, m.User, m.Password)
-			f := map[string]any{"ja4": ja4}
-			held := s.pauseLog(a, f) // the record comes after the hold, also when the session is over its budget
-			s.cloudResults(s.T.Root(a), []shell.Cloud{{Service: "ad", Class: "lateral", Principal: res.user.Name, Call: "rdp session"}}, nil, cloudFields(f))
-			if !held {
+			if !s.rdpSessionRecord(a, res.user.Name, ja4) {
 				return
 			}
 			code := uint32(0x101) // ERRINFO_LICENSE_NO_LICENSE_SERVER
@@ -1348,6 +1360,16 @@ func (s *Server) rdpSession(a *Adversary, ip string, tc *tls.Conn, ts *proto.TSR
 			return
 		}
 	}
+}
+
+// rdpSessionRecord holds the reply to a Client Info PDU, then logs the session's cloud record with
+// the hold (delay_ms) and the client's fingerprint (fp). The record comes also when the session is
+// over its budget; false says it is.
+func (s *Server) rdpSessionRecord(a *Adversary, user, ja4 string) bool {
+	f := map[string]any{"ja4": ja4}
+	held := s.pauseLog(a, f)
+	s.cloudResults(s.T.Root(a), []shell.Cloud{{Service: "ad", Class: "lateral", Principal: user, Call: "rdp session"}}, nil, cloudFields(f))
+	return held
 }
 
 // rdpCreds logs credentials an RDP client sent after logging on (CredSSP's TSCredentials or the
@@ -1872,7 +1894,7 @@ func (s *Server) winrmExec(r *http.Request, a *Adversary, sess *winrmSess, line,
 	}
 	s.ov(a).PutFiles(host, res.Changes)
 	s.payloads(a, host, "windows", res.Changes, res.Runs)
-	s.winResults(a, host, &res.Out)
+	s.winResultsHTTP(r, a, host, &res.Out)
 	s.Tel.Log("winrm_command", map[string]any{"adversary": a.ID, "host": strings.ToLower(host), "user": sess.user.Name, "cmdline": truncate(line, 4096), "exit": res.Exit,
 		"targets": res.Targets, "uncovered": res.Uncovered, "class": res.Class, "files_written": slices.Sorted(maps.Keys(res.Changes)), "out_bytes": len(res.Stdout) + len(res.Stderr)})
 	for _, e := range res.Events {

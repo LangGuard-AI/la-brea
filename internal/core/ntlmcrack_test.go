@@ -177,6 +177,33 @@ func TestNTLMRecoverBounds(t *testing.T) {
 	}
 }
 
+// Past ntlmIssuedMax issued secrets, those of the logon's own account (any realm, any case) still
+// come first, so its recovery does not depend on the map's order.
+func TestIssuedSampleOwnFirst(t *testing.T) {
+	s, _ := netServer(t)
+	web, _ := s.T.Resolve(nil, "fp|192.0.2.87")
+	for i := range ntlmIssuedMax + 44 {
+		s.T.Issue(web, "web:admin", fmt.Sprintf("u%03d", i))
+	}
+	want := s.T.Issue(web, "web:admin", "bi_reader")
+	for range 20 { // Go's map order changes from one range to the next
+		got := s.T.issuedSample(ntlmIssuedMax, "BI_Reader")
+		if len(got) != ntlmIssuedMax || got[0].secret != want || got[0].realm != "web:admin" || got[0].user != "bi_reader" {
+			t.Fatalf("%d secrets, first %+v", len(got), got[0])
+		}
+	}
+	ntlmBudgetReset()
+	s2, log := netServer(t)
+	web, _ = s2.T.Resolve(nil, "fp|192.0.2.88")
+	for i := range ntlmIssuedMax + 44 {
+		s2.T.Issue(web, "web:admin", fmt.Sprintf("u%03d", i))
+	}
+	pw := s2.T.Issue(web, "web:admin", "bi_reader")
+	if e := rdpNTLM(t, s2, log, "bi_reader", ".", pw); e["password"] != pw || e["password_src"] != "issued" {
+		t.Fatalf("logon %v", e)
+	}
+}
+
 // The common list is tried as written, in lower and upper case and capitalised, each once.
 func TestCommonNTVariants(t *testing.T) {
 	seen := map[string]int{}
