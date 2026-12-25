@@ -955,7 +955,7 @@ listener, used a lure or dropped a payload):
   described as attacker-controlled and unverified: the program never ran, and they may be decoys. A
   URL is recorded as its origin (scheme, host and port) and, when it has a path, as the URL without
   its user name, password, query and fragment (`http://203.0.113.80/ps/ball_b64.ps1`): those are free
-  text and may hold what the attacker read. A URL that holds a secret issued to the session (as
+  text and may hold what the attacker read. A URL that holds a secret issued to any session (as
   written or percent-encoded), or a path URL that names one of the world's hosts or addresses, is not recorded. Well-known infrastructure (`internal/core/feed-benign.txt`: code
   and package hosts, public resolvers, address checks) is never reported from a program. .NET type
   names (`System.Net`, `ASP.NET`: a name that starts with `System.`, `Microsoft.`, `ASP.` or
