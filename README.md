@@ -1533,7 +1533,10 @@ again. Past a limit the payload gets Vite's "not static" error. A restart, a cra
 `process.exit` clears them; a failed sandbox request does not. Each Function body a payload builds
 at run time (`Function` or `new Function`), and the code it gives `eval`, is logged as a decoded
 layer (`payload_decoded`, T1059.007), with the IOCs in its first 256 KiB. `eval` itself still gets
-the "not static" error. A body that only stores a chunk gives no IOCs, because a URL cut at the
+the "not static" error. The reader follows what payload stages use: `?:`, `==` and `===`, `if` and
+`else`, `try` and `catch`, function expressions, arrow functions and `.bind`. `zlib`'s inflate and
+gunzip decode a compressed stage as text with Go's decoders (at most 1 MiB), and the text is logged
+as a decoded layer, also when the reader does not follow the stage (loops). A body that only stores a chunk gives no IOCs, because a URL cut at the
 chunk's end would be a false one; the joined payload gives them. Its replay test checks
 it against four lab runs of the real server; the few replies that still differ are listed there
 with the reason. Serve it with `-plugin-listen vite=ADDR`, or reach it with `ssh -L` to the dev

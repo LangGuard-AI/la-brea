@@ -410,6 +410,7 @@ func (s *Server) viteConn(c net.Conn, a *Adversary, ip, from string, m *Module) 
 		tpl := s.tplSignal(a, ip, r.Method, r.Target, r.Body, stage)
 		if rep.Res != nil {
 			tech = mergeIDs(tech, s.payloadIntel(a, m.plugin, trigger, m.Match.Listener, rep.Res.Calls))
+			tech = mergeIDs(tech, s.inflatedIntel(a, m.plugin, trigger, m.Match.Listener, rep.Res.Calls))
 		}
 		s.viteLog(a, ip, m.Match.Listener, r, rep, trigger, tech, out, tpl)
 		sleep := 0.0
@@ -537,6 +538,36 @@ func (s *Server) shellResults(a *Adversary, host string, files map[string]shell.
 		}
 	}
 	return class
+}
+
+// inflatedIntel reads the texts a payload inflated with zlib (vite.IsDecoded), which payloadIntel
+// does not read: the next stage, JavaScript a dev server would run. Each is logged (payload_decoded)
+// with the layers it carries, and its addresses go to the IOC feed. A text that a Function body
+// of the same request holds is read there, once; the bot's stub runs each body twice.
+func (s *Server) inflatedIntel(a *Adversary, pl *Plugin, trigger, service string, calls []vite.Call) []string {
+	read := map[string]bool{}
+	for _, c := range calls {
+		if vite.IsCode(c.API) {
+			read[callSum(c)] = true
+		}
+	}
+	var ids []string
+	for _, c := range calls {
+		if !vite.IsDecoded(c.API) || c.Arg == "" {
+			continue
+		}
+		sum := callSum(c)
+		if read[sum] {
+			continue
+		}
+		read[sum] = true
+		text := keptArg(c)
+		lids, layers := s.layerIntel(a, service, text, sum, codeTechniques)
+		s.logDecoded(a, service, c.API, append([]string{text}, layers...), []string{sum})
+		ids = mergeIDs(ids, lids)
+	}
+	s.recordAttack(a, pl, trigger, service, ids)
+	return ids
 }
 
 // viteLog is the request's telemetry: what was asked, what the payload called, never file contents.
