@@ -50,6 +50,8 @@ type sshPeek struct {
 	in     atomic.Int64 // bytes read in all
 	done   atomic.Bool  // nothing more to record: reads pass through
 	banner atomic.Int64 // when the server's identification line went out, in Unix nanoseconds; 0: not yet
+	wrote  atomic.Bool  // the first write (the banner) started
+	gone   atomic.Bool  // the client had hung up before the banner went out
 
 	mu      sync.Mutex
 	ident   []byte // the identification line so far, without CR LF
@@ -77,13 +79,43 @@ type sshPeekState struct {
 }
 
 // Write passes x/crypto's writes on. The first is the server's identification line (the banner);
-// the time its write returns, after the floor's hold, is kept for banner_sent and banner_ms.
+// the time its write returns, after the floor's hold, is kept for banner_sent and banner_ms. A write
+// to a client that already hung up still returns no error, so the first write waits out the floor
+// first and then looks at the socket: a client gone by then never saw the banner (gone).
 func (p *sshPeek) Write(b []byte) (int, error) {
+	if !p.wrote.Swap(true) {
+		fc, sc := sockOf(p.Conn)
+		if fc != nil {
+			fc.hold()
+		}
+		if sc != nil && peerGone(sc) {
+			p.gone.Store(true)
+		}
+	}
 	n, err := p.Conn.Write(b)
-	if n > 0 && err == nil {
+	if n > 0 && err == nil && !p.gone.Load() {
 		p.banner.CompareAndSwap(0, time.Now().UnixNano())
 	}
 	return n, err
+}
+
+// sockOf finds, under the wrappers of sshConn's conn (idleConn over floorConn over the socket), the
+// floor that holds its writes and the socket. Either is nil when not there: a hop (fwdConn) has no
+// socket of its own.
+func sockOf(c net.Conn) (fc *floorConn, sc syscall.Conn) {
+	for range 4 {
+		switch y := c.(type) {
+		case *idleConn:
+			c = y.Conn
+		case *floorConn:
+			fc, c = y, y.Conn
+		case syscall.Conn:
+			return fc, y
+		default:
+			return fc, nil
+		}
+	}
+	return fc, nil
 }
 
 func (p *sshPeek) Read(b []byte) (int, error) {

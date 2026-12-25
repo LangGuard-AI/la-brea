@@ -179,14 +179,20 @@ func (c *floorConn) Read(b []byte) (int, error) {
 // Write holds the reply to the floor. The wait does not count against the handler's write deadline: a
 // request that came in before the deadline gets its reply.
 func (c *floorConn) Write(b []byte) (int, error) {
-	if !c.now.Load() {
-		until := time.Unix(0, c.until.Load())
-		if wd := c.wd.Load(); wd > time.Now().UnixNano() && wd < until.Add(time.Second).UnixNano() {
-			c.Conn.SetWriteDeadline(until.Add(time.Second))
-		}
-		c.s.floorUntil(c.ip, until)
-	}
+	c.hold()
 	return c.Conn.Write(b)
+}
+
+// hold waits until the floor has passed, as a write does.
+func (c *floorConn) hold() {
+	if c.now.Load() {
+		return
+	}
+	until := time.Unix(0, c.until.Load())
+	if wd := c.wd.Load(); wd > time.Now().UnixNano() && wd < until.Add(time.Second).UnixNano() {
+		c.Conn.SetWriteDeadline(until.Add(time.Second))
+	}
+	c.s.floorUntil(c.ip, until)
 }
 
 // Close holds a hang-up as Write holds a reply: an error that ends the connection comes no sooner.

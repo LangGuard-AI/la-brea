@@ -690,8 +690,10 @@ fuzz targets (`go test -fuzz`).
   recorded, up to 16. Addresses with a port (a URL's, `IP:port`) have a share of their own, so a list cannot
   crowd them out. A login attempt's HASSH is recorded
   (kind `hassh`) only when it names a tool: not when the identification line is an SSH library's
-  or scanner's (Go, paramiko, libssh, JSch, AsyncSSH and others), not when the HASSH is a library's
-  default (Go x/crypto's, whatever line the client sends), and not for a mainstream OpenSSH or
+  or scanner's (Go, paramiko, libssh, JSch, AsyncSSH and others), not when the HASSH is one of
+  the listed Go x/crypto defaults (the IOC-25 sprayer's and the vendored version's, whatever line the
+  client sends; another x/crypto version's or another library's default HASSH under a custom line is
+  recorded), and not for a mainstream OpenSSH or
   PuTTY build unless the client has `version_mismatch`. An RDP cookie (kind `rdp_cookie`) and the
   JA4 of its client (kind `ja4`) are recorded only for a cookie that is not common (not empty,
   `administrator` or its cut form `administr`, `admin`, `user`, `test`, `guest` or `root`). The
@@ -770,8 +772,10 @@ fuzz targets (`go test -fuzz`).
   `wait_ms`), at most once a minute per listener. The listener keeps trying.
 - **SSH listener events.** The SSH listener's `listener` events carry more fields. A connection that
   ends before a logon has `result` `failed` with `reason`, `stage`, `bytes_in`, `dur_ms` and
-  `banner_sent` (whether the server's identification line went out: the floor holds it, so a client
-  that leaves sooner never saw it), `banner_ms` (from the connection to the banner, when sent) and,
+  `banner_sent` (whether the server's identification line went out to a client still there: the
+  floor holds it, and a client whose end of stream or reset waits in the socket when the floor ends
+  never saw it, so it is false; a client that only half-closed counts as gone too), `banner_ms`
+  (from the connection to the banner, when sent) and,
   when known, `err` (x/crypto's error, cut at 256 bytes), `client` (the identification line),
   `hassh`, `hassh_algorithms` (cut at 2 KiB) and `tries`. `reason` is `no_data` (no byte),
   `no_version` (no valid identification line), `bad_version` (SSH 1), `closed_after_version`,
@@ -789,8 +793,10 @@ fuzz targets (`go test -fuzz`).
   digits with an uppercase letter, a lowercase letter and a digit, or 12 to 64 letters only whose
   case changes at least 4 times and not as CamelCase words). It records T1497.001 and stage 3.
 - **SSH commands.** `ssh_cmd` has `adversary`, `host`, `user`, `cmd` (cut at 4 KiB), `exit`,
-  `uncovered`, `targets`, `out_bytes` and `class`. `missing` lists the reads under `/proc`, `/sys`
-  and `/etc` that found no file: what a checker looked for that the host does not have. It holds at
+  `uncovered`, `targets`, `out_bytes` and `class`. `missing` lists the paths under `/proc`, `/sys`
+  and `/etc` that found no file (reads by `cat`, `grep` and others, `ls`, `stat`, the file tests of
+  `test` and `[`, `readlink`, `realpath` and a `find` start path): what a checker looked for that the
+  host does not have. It holds at
   most 32 paths, each cut at 256 bytes. `class` is `ssh.cmd` for any command (stage 2, T1059.004),
   `ssh.discover` for `uname`, `id`, `hostname` and reads under `/proc` or `/etc` (stage 3, T1082 and
   T1033), and `ssh.sandbox` for `/proc/1/exe`, `boot_id` and a search of files (`grep -r`,
@@ -967,7 +973,7 @@ listener, used a lure or dropped a payload):
   `software` (STIX 2.1 section 11.1), as the SSH client string is `software:name`:
   `[software:x_labrea_hassh = '...']`, `[software:x_labrea_ja4 = '...']`,
   `[software:x_labrea_rdp_cookie = '...']`. Only rare values are recorded (see the `ioc` events
-  under Telemetry), and the feed checks again: a library's default HASSH, a common cookie, and a
+  under Telemetry), and the feed checks again: a listed library default HASSH, a common cookie, and a
   cookie that names the world (a host, the domain, or an account name, whole or cut to 9 characters
   as mstsc cuts it) are not reported.
 

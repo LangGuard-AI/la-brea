@@ -453,11 +453,15 @@ func cmdReadlink(c *call) int {
 				c.out.WriteString(r + nl)
 				continue
 			}
+			c.h.miss(p)
 			code = 1
 			continue
 		}
 		r := c.h.resolve(p, false)
-		if c.h.kindOf(r) != link {
+		if k := c.h.kindOf(r); k != link {
+			if k == none {
+				c.h.miss(p)
+			}
 			code = 1
 			continue
 		}
@@ -494,6 +498,7 @@ func cmdRealpath(c *call) int {
 	for _, f := range files {
 		r, ok := c.h.canonical(c.path(f), mode)
 		if !ok {
+			c.h.miss(c.path(f))
 			if !quiet {
 				fmt.Fprintf(&c.err, "realpath: %s: No such file or directory\n", f)
 			}

@@ -57,3 +57,50 @@ func TestSSHFailedBanner(t *testing.T) {
 		t.Errorf("no banner: %v", e)
 	}
 }
+
+// TestSSHBannerGone: a client that hangs up before the floor lets the banner out never saw it. The
+// write to it still returns no error, so banner_sent must come from the socket, not the write.
+func TestSSHBannerGone(t *testing.T) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	c, err := net.Dial("tcp", ln.Addr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv, err := ln.Accept()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer srv.Close()
+	c.Close()
+	time.Sleep(50 * time.Millisecond) // the client's FIN reaches the socket
+	p := &sshPeek{Conn: &idleConn{srv}}
+	if _, err := p.Write([]byte("SSH-2.0-x\r\n")); err != nil {
+		t.Fatalf("the write failed (%v): the test needs the kernel to take it", err)
+	}
+	if !p.State().Banner.IsZero() {
+		t.Error("a client gone before the banner counted as seeing it")
+	}
+
+	// the listener, floor on: the client dials and hangs up at once
+	l := newSSHLab(t)
+	l.s.NoDelay = false
+	sl, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { sl.Close() })
+	go l.s.ServeSSH(l.s.Floor(sl), "bwp-db01")
+	c, err = net.Dial("tcp", sl.Addr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.Close()
+	e := l.failed("127.0.0.1")
+	if e["banner_sent"] != false || e["banner_ms"] != nil || e["reason"] != "no_data" {
+		t.Errorf("gone before the floor: %v", e)
+	}
+}

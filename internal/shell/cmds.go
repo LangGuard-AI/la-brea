@@ -458,6 +458,16 @@ func (c *call) testExpr(a []string) (bool, bool) {
 		p := c.path(a[1])
 		r, k := c.h.stat(p)
 		vis := k != none && c.h.reachable(r)
+		switch a[0] { // a file test that finds nothing is a checker's probe: the missing list
+		case "-e", "-f", "-d", "-s", "-r", "-w", "-x":
+			if k == none {
+				c.h.miss(p)
+			}
+		case "-L", "-h":
+			if c.h.kindOf(c.h.resolve(p, false)) == none {
+				c.h.miss(p)
+			}
+		}
 		switch a[0] {
 		case "-n":
 			return a[1] != "", true
@@ -1224,6 +1234,7 @@ func cmdFind(c *call) int {
 	code := 0
 	for _, root := range roots {
 		if _, k := c.h.stat(c.path(root)); k == none {
+			c.h.miss(c.path(root))
 			fmt.Fprintf(&c.err, "find: ‘%s’: No such file or directory\n", root)
 			code = 1
 			continue
