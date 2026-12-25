@@ -555,14 +555,17 @@ fuzz targets (`go test -fuzz`).
   `via: use`.
 - **Feed records.** What the threat intelligence feed records is logged too. `ioc` is logged the
   first time an observable is recorded for an adversary: `adversary`, `kind` (`ip`, `ua`, `ssh`,
-  `file`, `url`, `domain`, `addr`), `value` (cut at 512 bytes), `service`, and `feed`, whether the
+  `hassh`, `file`, `url`, `domain`, `addr`), `value` (cut at 512 bytes), `service`, and `feed`, whether the
   feed reports it once the adversary is past recon. `attack` is logged the first time an adversary
   shows an ATT&CK technique (its first 32): `adversary`, `technique`, `name`, `tactics`, `trigger`,
   `plugin` and `service`. Both are logged once per adversary and value or technique, so a busy
   scanner does not flood the log, and both carry `world` inside the maze. The store's bounds apply to
   `ioc` too: a value is recorded, and logged, for its first 32 adversaries only, and a client network
-  (a /24, an IPv6 /48) adds at most 256 new addresses, 32 User-Agents and 16 SSH client strings;
-  past these, nothing more is logged for them. The events of a trigger
+  (a /24, an IPv6 /48) adds at most 256 new addresses, 32 User-Agents, 16 SSH client strings and
+  16 HASSH values; past these, nothing more is logged for them. A login attempt's HASSH is recorded
+  (kind `hassh`) only when it names a tool: not when the identification line is an SSH library's
+  or scanner's (Go, paramiko, libssh, JSch, AsyncSSH and others), and not for a mainstream OpenSSH
+  or PuTTY build unless the client has `version_mismatch`. The events of a trigger
   that shows techniques (`request`, `vite`, `node`, `mcp`, `vmdir`, `drupal`, `cloud`, `world_enter`) carry
   their IDs in `attack`; the other plug-in events (`webshell`, `k8s`, `sql`...) are side records of
   a `request`, which carries them. Add `ioc` or `attack` to `-webhook-events` to have them posted.
@@ -620,7 +623,9 @@ fuzz targets (`go test -fuzz`).
   `kexinit`, `newkeys` or `auth`. `hassh` is the client's HASSH: the MD5 of the key exchange, cipher,
   MAC and compression lists of its KEXINIT, client to server. `hassh_algorithms` is that string. For
   SSH, `cred_tried` also has `client` and `hassh`, the `publickey` result has `client` and `hassh`,
-  and the `ok` result has `hassh`. `cred_tried` has `honeypot_check: true` for a honeypot check: a
+  and the `ok` result has `hassh`. These events (the `failed` result too) have
+  `version_mismatch: true` when the client claims OpenSSH 8.5 or later but offers no sntrup761 or
+  mlkem768 key exchange, or offers a CBC or arcfour cipher: a tool that gives a false version. `cred_tried` has `honeypot_check: true` for a honeypot check: a
   refused try from an address that logged on in the last 60 s, with a made-up account (`hk` and 10
   lowercase letters or digits) or a made-up password (10 to 64 letters and digits with an uppercase
   letter, a lowercase letter and a digit, not a common password). It records T1497.001 and stage 3.
