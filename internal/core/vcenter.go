@@ -893,10 +893,12 @@ func vcHost(r *http.Request, fqdn string) string {
 	return fqdn
 }
 
-// vcPath reports whether p is under one of the appliance's own front ends, so a request for it
-// probes vCenter; any other path is a scanner's guess.
+// vcPath reports whether p is under one of the appliance's own front ends or API roots, so a request
+// for it probes vCenter; any other path is a scanner's guess. Other /api and /rest paths are any web
+// API's (/api/v1/config), not vCenter's.
 func vcPath(p string) bool {
-	for _, d := range []string{"/ui", "/websso", "/rest", "/api", "/sdk", "/mob", "/folder"} {
+	for _, d := range []string{"/ui", "/websso", "/sdk", "/mob", "/folder", "/api/session", "/api/vcenter", "/api/appliance",
+		"/api/cis", "/api/content", "/rest/com/vmware", "/rest/vcenter"} {
 		if vcUnder(p, d) {
 			return true
 		}

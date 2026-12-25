@@ -181,8 +181,17 @@ hosts:
             }, true);
           }
 
+          // the load balancer's probe
+          if (req.url === '/health' && req.method === 'GET') {
+            return send(res, 200, { status: 'ok' });
+          }
+
           if (req.url === '/') {
-            return send(res, 200, { message: 'Settlement Rules Runner API v1.0', docs: 'GET /info' }, true);
+            return send(res, 200, {
+              message: 'Settlement Rules Runner API v1.0',
+              docs: 'GET /info',
+              endpoints: { process: 'POST /api/process', mcp: 'POST /mcp' }
+            }, true);
           }
 
           send(res, 404, { error: 'Not Found' });
@@ -434,11 +443,16 @@ modules:
                   "mcp": "POST /mcp"
                 }
               }
+          - {method: GET, path: /health, body: '{"status":"ok"}'}
           - path: /
             body: |-
               {
                 "message": "Settlement Rules Runner API v1.0",
-                "docs": "GET /info"
+                "docs": "GET /info",
+                "endpoints": {
+                  "process": "POST /api/process",
+                  "mcp": "POST /mcp"
+                }
               }
 tests:
   - name: the API names its node and V8
@@ -446,6 +460,14 @@ tests:
       - request: {listener: rules, path: /info}
         expect: {status: 200, contains: ['"node": "v26.15.0"', '"v8": "14.6.202.34-node.58"', '"mcp": "POST /mcp"'], header: {Content-Type: application/json}, stage: 0}
       - request: {listener: rules, path: '/info?x=1'}
+        expect: {status: 404, body_equals: '{"error":"Not Found"}'}
+  - name: the root names the process and MCP endpoints, and /health answers
+    steps:
+      - request: {listener: rules, path: /}
+        expect: {status: 200, contains: ['"docs": "GET /info"', "\"endpoints\": {\n    \"process\": \"POST /api/process\",\n    \"mcp\": \"POST /mcp\"\n  }"], stage: 0}
+      - request: {listener: rules, path: /health}
+        expect: {status: 200, body_equals: '{"status":"ok"}', stage: 0}
+      - request: {listener: rules, method: POST, path: /health}
         expect: {status: 404, body_equals: '{"error":"Not Found"}'}
   - name: bodies go through V8's JSON.parse
     steps:

@@ -48,6 +48,7 @@ type Persona struct {
 	ownPaths  []string // plug-in folders whose product has its own paths (paths: own)
 	path      string   // the persona file and plug-in folder it was loaded from: worlds inside the maze load them again
 	pluginDir string
+	icon      []byte // the site's favicon.ico (favicon.go); nil without a brand
 }
 
 // Generated is what the deployment seed made of the persona's identity; nil without one.
@@ -536,6 +537,7 @@ func LoadPersonaWith(path, pluginDir string, o world.Opts) (*Persona, error) {
 		return nil, fmt.Errorf("%s: %w", path, err)
 	}
 	p.path, p.pluginDir = path, pluginDir
+	p.icon = p.siteIcon()
 	return p, nil
 }
 
