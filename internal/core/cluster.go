@@ -1,7 +1,11 @@
 package core
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
+	"fmt"
 	"maps"
+	"math"
 	"net/netip"
 	"regexp"
 	"slices"
@@ -33,12 +37,17 @@ const (
 	fpWindow          = time.Hour
 	ja4Window         = time.Hour
 	tplWindow         = 24 * time.Hour
+	payloadWindow     = 24 * time.Hour
 	sshWindow         = time.Hour
 	tplMin            = 64 // normalized bytes; shorter templates (GET /.env) are too common
 	tplURIMax         = 8 << 10
 	tplBodyMax        = 2 << 10
 	annJoinMax        = 1 << 16
 	clusterHops       = 64
+
+	payloadRunMin     = 512      // characters in one encoded run: shorter runs are tokens and IDs, which unrelated clients share
+	payloadEntropyMin = 3.5      // bits a character over the run: random hex has 4, base64 about 6, one repeated character 0
+	payloadScanMax    = 64 << 10 // bytes of the target, and of the body, scanned for a run: a bound on the work per request
 )
 
 // sigMax bounds the signals kept, about 10 MB at most. A variable for the tests.
@@ -46,7 +55,7 @@ var sigMax = 50000
 
 // sigWindows is how long each rule's signal links after its last sighting. A rule another lane
 // adds without an entry gets an hour.
-var sigWindows = map[string]time.Duration{"ip": ipWindow, "fp": fpWindow, "ja4": ja4Window, "tpl": tplWindow, "ssh": sshWindow}
+var sigWindows = map[string]time.Duration{"ip": ipWindow, "fp": fpWindow, "ja4": ja4Window, "tpl": tplWindow, "payload": payloadWindow, "ssh": sshWindow}
 
 func sigWindow(rule string) time.Duration {
 	if w, ok := sigWindows[rule]; ok {
@@ -416,8 +425,10 @@ func payloadTemplate(method, target string, body []byte) string {
 
 // tplSignal makes the payload template of a request and records it as a tpl signal within the
 // address's AS or /16. A request counts when its trigger has a stage, or when it carries a body no
-// module read (unmatched). It returns the template, "" for none.
+// module read (unmatched). It returns the template, "" for none. Any request that carries an
+// encoded payload also records a payload signal (payloadSignal).
 func (s *Server) tplSignal(a *Adversary, ip, method, target string, body []byte, stage int) string {
+	s.payloadSignal(a, ip, target, body)
 	if stage < 1 && len(body) == 0 {
 		return ""
 	}
@@ -426,6 +437,74 @@ func (s *Server) tplSignal(a *Adversary, ip, method, target string, body []byte,
 		s.T.Signal(a, "tpl", key+"|"+s.T.scope(ip), ip)
 	}
 	return key
+}
+
+// payloadSum is the payload rule's value for a request: the SHA-256 of its target, a newline and
+// its body, as 64 hex characters. "" when neither the target nor the body holds an encoded run
+// (payloadRun).
+func payloadSum(target string, body []byte) string {
+	if len(target)+len(body) < payloadRunMin {
+		return ""
+	}
+	if !payloadRun(target[:min(len(target), payloadScanMax)]) && !payloadRun(string(body[:min(len(body), payloadScanMax)])) {
+		return ""
+	}
+	h := sha256.New()
+	h.Write([]byte(target))
+	h.Write([]byte{'\n'})
+	h.Write(body)
+	return hex.EncodeToString(h.Sum(nil))
+}
+
+// payloadRun reports whether s holds a run of payloadRunMin or more base64, base64url, hex or
+// percent-encoded characters whose entropy is payloadEntropyMin bits a character or more.
+func payloadRun(s string) bool {
+	start := -1
+	for i := 0; i <= len(s); i++ {
+		if i < len(s) && payloadChar(s[i]) {
+			if start < 0 {
+				start = i
+			}
+			continue
+		}
+		if start >= 0 && i-start >= payloadRunMin && payloadEntropy(s[start:i]) >= payloadEntropyMin {
+			return true
+		}
+		start = -1
+	}
+	return false
+}
+
+func payloadChar(c byte) bool {
+	return c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '+' || c == '/' || c == '=' || c == '-' || c == '_' || c == '%'
+}
+
+// payloadEntropy is the Shannon entropy of s's bytes, in bits a byte.
+func payloadEntropy(s string) float64 {
+	var n [256]int
+	for i := 0; i < len(s); i++ {
+		n[s[i]]++
+	}
+	h := 0.0
+	for _, c := range n {
+		if c > 0 {
+			p := float64(c) / float64(len(s))
+			h -= p * math.Log2(p)
+		}
+	}
+	return h
+}
+
+// payloadSignal records a request that carries an encoded payload as a payload signal anywhere,
+// for 24 hours: its exact bytes (payloadSum), which one campaign's tool sends unchanged from every
+// address, so no network scope applies. The sum is an observable too (payload_sha256).
+func (s *Server) payloadSignal(a *Adversary, ip, target string, body []byte) {
+	sum := payloadSum(target, body)
+	if sum == "" {
+		return
+	}
+	s.T.Signal(a, "payload", sum, ip)
+	s.T.See("payload_sha256", sum, "http", s.T.Root(a).ID, ip, "", fmt.Sprintf("request target and body, %d bytes", len(target)+len(body)))
 }
 
 // sshSignal records an SSH client as an ssh signal within its /24: its HASSH (sshpeek.go) when
