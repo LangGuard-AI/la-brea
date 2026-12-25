@@ -26,7 +26,7 @@ for arch in ${ARCHES:-amd64 arm64}; do
 	(cd "$src" && CGO_ENABLED=0 GOOS=linux GOARCH=$arch go build -trimpath -ldflags="-s -w" -o "$d/$n/bin/labrea" ./cmd/labrea)
 	cp -R "$src/personas" "$src/plugins" "$src/LICENSE" "$src/LICENSES" "$src/THIRD_PARTY_NOTICES.md" "$d/$n/"
 	find "$d/$n" -path '*/testdata/fuzz' -prune -exec rm -rf {} + # fuzz corpora: build-time only
-	(cd "$src/deploy" && cp install.sh flags.sh asn.sh public.sh labrea.service nftables.conf aws.md "$d/$n/")
+	(cd "$src/deploy" && cp install.sh flags.sh asn.sh public.sh public-start.sh labrea.service nftables.conf aws.md "$d/$n/")
 	[ -z "$asn" ] || asn_pack "$asn" "$d/$n"
 	# shellcheck disable=SC2086
 	tar -C "$d" -czf "dist/$n.tar.gz" $own "$n"

@@ -67,7 +67,7 @@ func main() {
 	tld := flag.String("domain-tld", "", "end the generated company's domain in this TLD (e.g. co.uk), for a domain you have registered (-identity prints it); unset, each deployment takes one of the persona's TLDs, a name that may be someone else's")
 	dnsZone := flag.String("dns-zone", "", "the AD (internal DNS) domain, a subdomain of the company's domain you delegate to -dns-listen, as labels under it: e.g. ad for ad.<domain> (default: the persona's, corp)")
 	dnsRecords := flag.Bool("dns-records", false, "print the records to publish for the company's domain (public names, mail, and the delegation of -dns-zone with its glue) as a BIND zone file, and exit; needs -public-ip. Given the listener flags, it lists what they serve, and the delegation only with -dns-listen")
-	publicIP := flag.String("public-ip", "", "the public address La Brea is reached on, for -dns-records")
+	publicIP := flag.String("public-ip", "", "the public address La Brea is reached on (on EC2 the Elastic IP; install.sh writes it): for -dns-records, and a value that holds it names the sensor, so the feed never reports it")
 	sshKey := flag.String("ssh-key", "", "keep the seed every SSH host key is made from in this file (created if missing), so host keys survive restarts; empty makes new keys each start")
 	sshHost := flag.String("ssh-host", "", "the world Linux host the SSH listener poses as (default: the database host)")
 	adminL := flag.String("admin-listen", "", "serve the operator's status page on this address, e.g. 127.0.0.1:9090 or the management interface's IP (never one a tarpit listener uses); needs $LABREA_ADMIN_TOKEN")
@@ -132,7 +132,23 @@ func main() {
 		})
 		return on
 	}
+	// every -plugin-tls service is in -plugin-listen. -public-ports and -identity check it too, so
+	// install.sh stops before the firewall and the restart when a re-plan drops a service -plugin-tls
+	// names (the service would not start).
+	checkTLS := func() {
+		tlsFor, err := core.ParsePairs(*pluginTLS)
+		if err != nil {
+			log.Fatalf("-plugin-tls: %v", err)
+		}
+		svcs := tarpit().Plugins
+		for _, name := range slices.Sorted(maps.Keys(tlsFor)) {
+			if svcs[name] == "" {
+				log.Fatalf("-plugin-tls: %s is not in -plugin-listen (remove its -plugin-tls entry)", name)
+			}
+		}
+	}
 	if *publicPorts { // before the seed: install.sh runs it for the firewall, and it needs none
+		checkTLS()
 		a, err := netip.ParseAddr(*publicAddr)
 		if err != nil {
 			log.Fatal("-public-ports needs -public-addr, the tarpit address")
@@ -205,8 +221,12 @@ func main() {
 		}
 		plan := p.PublicPlan(salt.Key(core.PublicPlanKey), *publicSSH, dns != "")
 		fmt.Printf("flags=%s\nservices=%s\n", strings.Join(core.PublicListen(plan, a.String(), dns).Args(), " "), core.PublicLine(plan))
+		if dns != "" { // install.sh writes it as -public-ip whatever the plan: the sensor's own address, kept out of the feed
+			fmt.Printf("public-ip=%s\n", dns)
+		}
 		return
 	}
+	checkTLS()
 	var asn *core.ASNTable // read before -identity too, so that install.sh's -identity run checks it
 	if *asnDB != "" {
 		if asn, err = core.LoadASN(*asnDB); err != nil {
@@ -332,13 +352,13 @@ func main() {
 	if err := iocs.SetTLP(*feedTLP); err != nil {
 		log.Fatal(err)
 	}
-	own := []string{*feedIgnore, *dnsAddr, *publicIP} // the tarpit's own addresses too
+	own := []string{*dnsAddr, *publicIP} // the tarpit's own addresses
 	for _, l := range []string{*listen, *sshL, *smbL, *krbL, *ldapL, *gcL, *dnsL, *rdpL, *winrmL, *k8sAPI, *kubelet} {
 		if h, _, err := net.SplitHostPort(l); err == nil {
 			own = append(own, h)
 		}
 	}
-	opNets, err := core.OperatorNets(*operatorNets, own[1:])
+	opNets, err := core.OperatorNets(*operatorNets, own)
 	if err != nil {
 		log.Fatalf("-operator-nets: %v", err)
 	}
@@ -351,11 +371,12 @@ func main() {
 		log.Printf("operator addresses: %s", strings.Join(opList, ", "))
 		own = append(own, opList...)
 	}
-	if err := iocs.SetIgnore(strings.Join(own, ",")); err != nil {
+	if err := iocs.SetIgnore(strings.Join(append(slices.Clone(own), *feedIgnore), ",")); err != nil {
 		log.Fatal(err)
 	}
-	// a value holding one of these addresses names the sensor: never an IOC
-	iocs.SetSelf(own...)
+	// a value holding one of these addresses names the sensor: never an IOC. The sensor's own come
+	// before -feed-ignore's, so a long -feed-ignore never pushes them out.
+	iocs.SetSelf(own, *feedIgnore)
 
 	iocs.Fresh = 30 * time.Second // a platform paging through the feed reads one build
 	iocs.ASN = asn                // the feed's AS data, and the AS scope of the cluster rules
@@ -585,15 +606,7 @@ func main() {
 	if err != nil {
 		log.Fatalf("-plugin-listen: %v", err)
 	}
-	svcTLS, err := core.ParsePairs(*pluginTLS)
-	if err != nil {
-		log.Fatalf("-plugin-tls: %v", err)
-	}
-	for name := range svcTLS {
-		if svcL[name] == "" {
-			log.Fatalf("-plugin-tls: %s is not in -plugin-listen", name)
-		}
-	}
+	svcTLS, _ := core.ParsePairs(*pluginTLS) // checked before -identity
 	for _, name := range slices.Sorted(maps.Keys(svcL)) {
 		if !slices.Contains(s.Services(), name) {
 			log.Fatalf("-plugin-listen: no serving plug-in has a service %q (serving: %v; a plug-in that failed its tests or needs the sandbox is not)", name, s.Services())
