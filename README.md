@@ -1563,6 +1563,10 @@ attacker may tell it from the real product:
   captured from an appliance yet. Its services are `vmdir`, `vmdir-ldaps`, `vcenter` and
   `vcenter-vami` (`-plugin-listen vmdir=:389,vmdir-ldaps=:636,vcenter=:443,vcenter-vami=:5480`).
   Its backup script on BWP-FS01 holds the [canary](#canaries) `svc-vcbackup@vsphere.local`.
+  The landing page's links answer: `/css/default.css`, and `/certs/download.zip` with the VMCA
+  root for each platform (`certs/lin`, `certs/mac`, `certs/win`), named by its OpenSSL subject hash.
+  `/favicon.ico` is the proxy's empty 404. A vCenter trigger fires only for vCenter's own paths
+  (`/ui`, `/websso`, `/sdk`, `/mob`, `/folder` and the API roots under `/api` and `/rest`).
 
 `worlds` is off, not gated: it emulates no product, but its far sides have not had a realism round
 yet (do they read as two companies, side by side?). Enable it the same way, with `-seed-file`; see

@@ -71,6 +71,10 @@ type VMDirSpec struct {
 	caKey  *rsa.PrivateKey
 	caErr  error
 	tlsC   tls.Certificate
+
+	zipOnce sync.Once // certsZip
+	zip     []byte
+	zipErr  error
 }
 
 // planter is a session that set an account's password, and the address it did so from.
@@ -816,6 +820,13 @@ func (s *Server) vcenter(m *Module, a *Adversary, r *http.Request) *Response {
 			return resp(vcJSON(200, map[string]any{"value": list}))
 		}
 		return resp(vcJSON(200, list))
+	case w.Mode == "client" && p == "/certs/download.zip" && (r.Method == http.MethodGet || r.Method == http.MethodHead):
+		b, err := v.certsZip()
+		if err != nil {
+			return notFound()
+		}
+		outcome = "page"
+		return resp(200, http.Header{"Content-Type": {"application/zip"}}, b)
 	case w.Mode == "client" && (vcUnder(p, "/mob") || vcUnder(p, "/folder")):
 		// the managed object browser and the datastore browser: vpxd's own Basic logon before any
 		// page. The logons that open the API open it; what is behind it is not emulated.
