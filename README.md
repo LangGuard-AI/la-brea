@@ -394,6 +394,13 @@ still capped at Dmax. Each adversary gets at most 2 requests served at once. Pas
   file, SQL injection, the KYC upload filter and the web shells uploaded through it. `robots.txt`
   names the admin and backup folders. A folder the site has gets IIS's replies: a 301 to the path
   with its slash, a directory listing for the backup folder, and a 403 page for the rest.
+  `/favicon.ico` is the company's initial on its brand colour, made from the deployment seed.
+  The `.env` gives each session its own secrets, each logged in clear as `cred_issued`: the back
+  office's login and the SSH login, both at the host the client asked for (an address, or a name
+  in the company's domain; else the web server's name), then the nightly export job's database
+  login (`DB_*`, for `psql` through the SSH login), mail login (`MAIL_*`) and the world's made-up
+  AWS key (`AWS_*`). No SMTP or AWS endpoint answers, so a use of those two is not seen.
+  `/.aws/credentials` stays a 404.
 - **Linux shell.** A `sh -c` parser over an Ubuntu 22.04 base and over 100 commands, answered from
   the host's records. File writes, permissions and umask are kept per session. `/proc` has a
   directory for each process `ps` shows (`cmdline`, `comm`, `cwd`, `environ`, `exe`, `root`,
@@ -593,12 +600,17 @@ fuzz targets (`go test -fuzz`).
   `cluster_shared`, `tracker_load`, `model`, `world_load`, `world_evict`, `world_enter`,
   `world_error`, `whitelist` (an operator's change on the status page), and the plug-ins' `vite`,
   `drupal`, `vmdir`, `node`, `mcp` and `nemesiis`. The bullets below give their fields. Events from
-  a world inside the maze carry its `world` ID. `request` carries the client's User-Agent (`ua`, cut at 512 bytes). A request that no module handled (a
+  a world inside the maze carry its `world` ID. `request` carries the client's User-Agent (`ua`, cut at 512 bytes),
+  its fingerprint (`fp`), `delay_ms`, and `module`, the plug-in and module that answered
+  (`vcenter-vmdir/sdk`; none for the site's own pages and 404s). A request that no module handled (a
   404, a POST to a page) also carries its body: `body_len` (`declared`, -1 if unknown, and `read`),
   `body_sha256` of the bytes read, `body_truncated`, and `body`, cleaned and cut at 2 KiB. At most
-  8 KiB is read. A body declared larger than 256 KiB is not read. A logged body can hold
-  credentials in clear text. The `vite` and `node` events of their 404s carry the same, and so do the
-  `mcp` events of POSTs the MCP server refuses. The URLs and addresses in the query and the body
+  8 KiB is read. A body declared larger than 256 KiB is not read. An API module that answers a POST
+  with its recorded reply (`POST /sdk`) logs the first 512 bytes of the body in the same fields. A
+  logged body can hold credentials in clear text. The `vite` and `node` events of their 404s carry
+  the same, and so do the `mcp` events of POSTs the MCP server refuses. `node` and `mcp` events are
+  logged after the reply's hold, with `ua`, `fp` and `delay_ms`, and `dropped: true` when the hold
+  gave up and no reply went out. The URLs and addresses in the query and the body
   become IOCs, also those of every POST to the MCP server. The stage does not change. Credentials an attacker tries are logged
   in plaintext, in `cred_tried` and the protocol events (`vcenter_logon`, `listener`), as
   `user` and `password`, cleaned of control characters and cut at 256 bytes. A logon that a guess
@@ -1415,7 +1427,7 @@ only. The persona enables it by listing its name in `plugins:`. The top-level ke
 - `category`: `attack-type` (a weakness: SQL injection, uploads, AD), `web-service` (a product with
   its own CVE) or `hosts` (only adds kinds of host to the maze).
 - `modules`: each has a `match` (`listener`, `methods`, `path` or `path_regex`), a `respond` (a core
-  responder `kind` such as `static`, `dump`, `env`, `login`, `page`, `sql`, `upload`, `webshell`,
+  responder `kind` such as `static`, `dump`, `env`, `login`, `page`, `redirect`, `sql`, `upload`, `webshell`,
   `k8s`, `winrm`, `vite`, `drupal`, `vmdir`, `vcenter` or `node`, with its settings), a `trigger`, and optionally
   `cost` or `cost_per_mb`.
 - `stage_map`: trigger and outcome to stage, e.g. `backup.download: 3`.
@@ -1661,10 +1673,10 @@ attacker can find.
 
 | Plug-in | Category | What it emulates | State in the shipped persona |
 |---|---|---|---|
-| `exposed-backups` | attack-type | A database dump left in the site's backup folder; `web.config` refused | enabled |
+| `exposed-backups` | attack-type | A database dump left in the site's backup folder; `web.config`, `trace.axd` and `elmah.axd` refused | enabled |
 | `node-rules-runner` | web-service | A Node 26.15.0 rules API that crashes on CVE-2026-143945's `JSON.parse` bug | enabled |
 | `vite-dev-server` | web-service | A Vite 7.3.7 dev server, CVE-2026-140097 | enabled |
-| `login-bruteforce` | attack-type | The back-office login: issued or leaked passwords, and uncommon guesses, work. A `.env` in the site's root leaks a login per session | enabled |
+| `login-bruteforce` | attack-type | The back-office login: issued or leaked passwords, and uncommon guesses, work. Old login addresses (`/login.aspx`, `/Account/Login`) redirect to it. A `.env` in the site's root leaks a login per session | enabled |
 | `sqli-os-command` | attack-type | SQL injection in the tracking page, to `COPY FROM PROGRAM` on the database host | enabled |
 | `upload-webshell` | attack-type | The KYC upload's case-sensitive filter and the web shells uploaded through it | enabled |
 | `kubernetes` | attack-type | The k3s API server and kubelet, `kubectl` from the database host | enabled |
@@ -1689,7 +1701,8 @@ maze, a cron script on `bwp-db01` posts rules to `10.20.5.42:3000`; `curl` from 
 
 The same port also serves an MCP server, as the official TypeScript SDK does. `POST /mcp` (also
 `/mcp/` and `/api/mcp`) is Streamable HTTP with sessions. `GET /sse` and `POST /messages` are the
-older HTTP+SSE transport. `GET /info` names the endpoint. The tools wrap the app: `validate_rule`
+older HTTP+SSE transport. `GET /` and `GET /info` name the endpoint; `GET /health` answers
+`{"status":"ok"}`. The tools wrap the app: `validate_rule`
 and `run_rule` call its two routes, `read_rule_file` reads under the rules directory (`../` gets
 out), and `query_ledger` runs a `SELECT` on the ledger database through the SQL emulator, with no
 write kept. A tool call fires the same trigger, stage and command intel as its route. Each event
@@ -1742,6 +1755,10 @@ attacker may tell it from the real product:
   captured from an appliance yet. Its services are `vmdir`, `vmdir-ldaps`, `vcenter` and
   `vcenter-vami` (`-plugin-listen vmdir=:389,vmdir-ldaps=:636,vcenter=:443,vcenter-vami=:5480`).
   Its backup script on BWP-FS01 holds the [canary](#canaries) `svc-vcbackup@vsphere.local`.
+  The landing page's links answer: `/css/default.css`, and `/certs/download.zip` with the VMCA
+  root for each platform (`certs/lin`, `certs/mac`, `certs/win`), named by its OpenSSL subject hash.
+  `/favicon.ico` is the proxy's empty 404. A vCenter trigger fires only for vCenter's own paths
+  (`/ui`, `/websso`, `/sdk`, `/mob`, `/folder` and the API roots under `/api` and `/rest`).
 
 `worlds` is off, not gated: it emulates no product, but its far sides have not had a realism round
 yet (do they read as two companies, side by side?). Enable it the same way, with `-seed-file`; see

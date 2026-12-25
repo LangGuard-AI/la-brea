@@ -153,6 +153,12 @@ modules:
     match: {listener: vcenter, path_regex: '^/en/welcomeRes\.js$'}
     trigger: vcenter.page
     respond: {kind: static, body_file: pages/welcomeRes.js, content_type: application/javascript}
+  # written from the classes the landing page uses, not a recording; /favicon.ico stays the proxy's
+  # 404 until a VCSA's own icon is recorded (a made one would not match its hash)
+  - name: landing-css
+    match: {listener: vcenter, path_regex: '^/css/default\.css$'}
+    trigger: vcenter.page
+    respond: {kind: static, body_file: pages/default.css, content_type: text/css}
   - name: sdk
     match: {listener: vcenter, methods: [POST], path_regex: '^/sdk/?$'}
     trigger: vcenter.page
@@ -190,6 +196,14 @@ tests:
         expect: {status: 200, contains: [<name>VMware vCenter Server</name>, <apiType>VirtualCenter</apiType>, "<fullName>VMware vCenter Server 8.0.3 build-"], header: {Content-Type: text/xml}}
       - request: {listener: vcenter, path: /sdk/vimServiceVersions.xml}
         expect: {status: 200, contains: [<name>urn:vim25</name>]}
+  - name: the files the landing page links
+    steps:
+      - request: {listener: vcenter, path: /css/default.css}
+        expect: {status: 200, contains: [.main-container, .btn-primary], header: {Content-Type: text/css}, stage: 0}
+      - request: {listener: vcenter, path: /certs/download.zip}
+        expect: {status: 200, contains: [certs/win/], header: {Content-Type: application/zip}, stage: 0}
+      - request: {listener: vcenter, path: /favicon.ico}
+        expect: {status: 404, body_equals: ""}
   - name: the API refuses a missing logon or a common guess
     steps:
       - request: {listener: vcenter, method: POST, path: /rest/com/vmware/cis/session}

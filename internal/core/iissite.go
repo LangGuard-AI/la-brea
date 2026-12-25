@@ -11,8 +11,11 @@ import (
 	"path/filepath"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
+
+	"labrea/internal/world"
 )
 
 // IIS answers a request for one of the site's folders itself when no page or module takes it. The
@@ -114,6 +117,17 @@ func (s *Server) moved(r *http.Request) *Response {
 	return &Response{Status: http.StatusMovedPermanently, Header: h, Body: []byte(body), own: true, unmatched: true}
 }
 
+// redirect is a retired login address's Response.Redirect to the back office's login (respond
+// login): ASP.NET's 302 with its "Object moved" body. A posted body (a bot's logon) is read for
+// telemetry, as the page reads no form.
+func redirect(m *Module, r *http.Request, out outFn) *Response {
+	loc := m.Respond.Login
+	resp := out(302, "", []byte(fmt.Sprintf("<html><head><title>Object moved</title></head><body>\r\n<h2>Object moved to <a href=\"%s\">here</a>.</h2>\r\n</body></html>\r\n", htmlpkg.EscapeString(loc))), "text/html; charset=utf-8")
+	resp.Header.Set("Location", loc)
+	resp.unmatched = notGet(r)
+	return resp
+}
+
 // listing is IIS's directory listing of dir: its folders and the files its modules serve, each with
 // its date, time and size. A dump's size is this session's copy's, with its secrets peeked, not
 // issued: a listing shows no password.
@@ -213,34 +227,117 @@ func (s *Server) staticHeader(ctype string, t time.Time) http.Header {
 	return h
 }
 
-// envFile is the dotenv file a front-end build left in the site's root (siteEnv): the same settings
-// in every session, and this session's own issued passwords for the account its plug-in's login
-// module names, at the back office and, where this deployment serves SSH, on the SSH listener's
-// host. It names hosts by their short internal names, never by a name in the company's domain. IIS
-// serves it as a static file.
+// envFile is the dotenv file a front-end build left in the site's root (siteEnv), which the nightly
+// export script reads too (siteJobs): the same settings in every session, and this session's own
+// issued secrets. The back office and, where this deployment serves SSH, the SSH login are at the
+// host the client reached (publicHost), so the pairs work there. IIS serves it as a static file.
 // shortcut: stock IIS may answer 404.3 for .env without a mimeMap; confirm in a lab (IMPROVEMENTS).
-func (s *Server) envFile(m *Module, a *Adversary, out outFn) *Response {
+func (s *Server) envFile(m *Module, a *Adversary, r *http.Request, out outFn) *Response {
 	lm := m.plugin.lureLogin()
 	t := s.P.world.Table(lm.Respond.Table)
-	k := &LureKit{Name: "site", Realm: t.Credential.Realm, User: lm.Respond.LureUser,
-		LoginURL: "http://" + strings.ToLower(s.P.world.Web.Host) + lm.Respond.Login}
+	host, port := s.publicHost(r)
+	scheme, urlHost := "http", host
+	if r.TLS != nil {
+		scheme = "https"
+	}
+	if strings.Contains(host, ":") {
+		urlHost = "[" + host + "]"
+	}
+	k := &LureKit{Name: "site", Realm: t.Credential.Realm, User: lm.Respond.LureUser, LoginURL: scheme + "://" + urlHost + port + lm.Respond.Login}
 	k.Pass = s.T.Issue(a, k.Realm, k.User)
 	if s.SSHHost != "" {
 		if u, err := s.P.sshLogin(s.SSHHost); err == nil {
-			k.Host, k.SSHPort, k.SSHUser = strings.ToLower(s.SSHHost), s.SSHPort, u
-			k.SSHPass = s.T.Issue(a, "ssh", u+"@"+k.Host) // the SSH listener's realm and user (sshConn)
+			k.Host, k.SSHPort, k.SSHUser = host, s.SSHPort, u
+			k.SSHPass = s.T.Issue(a, "ssh", u+"@"+strings.ToLower(s.SSHHost)) // the SSH listener's realm and user (sshConn)
 		}
 	}
 	key := s.salt().Key("site env")
-	resp := out(200, "", []byte(s.P.siteEnv(key[:], k)), "text/plain")
+	resp := out(200, "", []byte(s.P.siteEnv(key[:], k)+s.siteJobs(a, key[:], host, t, k.User)), "text/plain")
 	resp.Header, resp.own = s.staticHeader("text/plain", s.P.siteTime()), true
 	return resp
 }
 
+// publicHost is the host the client reached the site by, as the .env names it: the address or name
+// in its Host header when that is an IP address or a name in the company's domain, else the web
+// server's own name (a Host a scanner made up is not echoed). port is ":n" when the Host names a
+// port other than its scheme's.
+func (s *Server) publicHost(r *http.Request) (host, port string) {
+	h, p := r.Host, ""
+	if hh, pp, err := net.SplitHostPort(h); err == nil {
+		h, p = hh, pp
+	}
+	h = strings.TrimSuffix(strings.ToLower(strings.Trim(h, "[]")), ".")
+	def := "80"
+	if r.TLS != nil {
+		def = "443"
+	}
+	if n, err := strconv.Atoi(p); err == nil && n > 0 && n < 65536 && strings.Trim(p, "0123456789") == "" && strconv.Itoa(n) != def {
+		port = ":" + strconv.Itoa(n)
+	}
+	dom := strings.ToLower(s.P.world.Domain)
+	switch ip := net.ParseIP(h); {
+	case ip != nil:
+		return ip.String(), port
+	case dom != "" && (h == dom || strings.HasSuffix(h, "."+dom)) && len(h) <= 253:
+		return h, port
+	}
+	return strings.ToLower(s.P.world.Web.Host), ""
+}
+
+// siteJobs is the .env's settings for the nightly settlement export, a script on the web server
+// that reads the same file: the ledger database (its issued password works with psql through the
+// SSH login), the mail account it sends the export with, at the host the client reached, and the
+// S3 key it copies it with (the world's made-up AWS key, the cluster's etcd backup key). Each
+// secret is this session's own, issued as it is shown. "" when the world has none of them.
+// shortcut: no SMTP listener or S3 endpoint answers, so a use of the mail or AWS pair is not seen (IMPROVEMENTS).
+func (s *Server) siteJobs(a *Adversary, key []byte, host string, t *world.Table, user string) string {
+	w := s.P.world
+	r := lureRand(key, "site", "jobs") // its own stream: the file's other choices stay as they were
+	pick := func(opts ...string) string { return opts[r.IntN(len(opts))] }
+	var b strings.Builder
+	b.WriteString("\n" + pick("# settlement export (scheduled task, 02:15): reads the ledger, mails finance, copies to S3",
+		"# nightly export job (scripts\\export-settlements.js reads this file too)", "# reports job: ledger -> CSV -> mail to finance + S3 copy") + "\n")
+	if w.DB.User != "" && w.DB.Host != "" {
+		short, _, _ := strings.Cut(strings.ToLower(w.DB.Host), ".")
+		envLines(&b, "DB_HOST", short, "DB_PORT", "5432", "DB_DATABASE", w.DBName, "DB_USERNAME", w.DB.User, "DB_PASSWORD", s.T.Issue(a, "postgres", w.DB.User))
+	}
+	mail := user
+	if ui, ei := t.Col(t.Credential.UserColumn), t.Col("email"); ei >= 0 {
+		for _, row := range t.Rows {
+			if row[ui] == user && strings.Contains(row[ei], "@") {
+				mail = row[ei]
+			}
+		}
+	}
+	envLines(&b, "MAIL_HOST", host, "MAIL_PORT", "587", "MAIL_USERNAME", mail, "MAIL_PASSWORD", s.T.Issue(a, "smtp", mail))
+	if u := s.awsKeyUser(); u != "" {
+		envLines(&b, "AWS_ACCESS_KEY_ID", s.T.Issue(a, "awskey", u), "AWS_SECRET_ACCESS_KEY", s.T.Issue(a, "awssecret", u), "AWS_DEFAULT_REGION", "eu-west-2")
+	}
+	return b.String()
+}
+
+var reAWSKey = regexp.MustCompile(`\$\{issued:awskey:([^}]+)\}`)
+
+// awsKeyUser is the user of the world's made-up AWS key, as a cluster secret names it
+// (${issued:awskey:USER}); "" when the world has none.
+func (s *Server) awsKeyUser() string {
+	cl := s.P.world.Cluster
+	if cl == nil {
+		return ""
+	}
+	for _, sec := range cl.Secrets {
+		for _, k := range slices.Sorted(maps.Keys(sec.Data)) {
+			if m := reAWSKey.FindStringSubmatch(sec.Data[k]); m != nil {
+				return m[1]
+			}
+		}
+	}
+	return ""
+}
+
 // siteEnv is the site's .env: the front-end build's settings and where it deploys, then what a lure
-// kit's file gives away (envLeak). Unlike a kit's file it has no web framework's settings and no
-// database: on an IIS site only the front-end build reads a .env. Its comments and names vary by
-// deployment.
+// kit's file gives away (envLeak). Unlike a kit's file it has no web framework's settings: on an IIS
+// site a front-end build and scripts read a .env. Its comments and names vary by deployment.
 func (p *Persona) siteEnv(key []byte, k *LureKit) string {
 	r := lureRand(key, "site", "env")
 	pick := func(opts ...string) string { return opts[r.IntN(len(opts))] }

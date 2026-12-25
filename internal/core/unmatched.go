@@ -21,6 +21,9 @@ const (
 	// A body declared larger is not read: net/http replies without reading it, and a client that
 	// sends none of it would otherwise hold the reply until the body's deadline.
 	unmatchedSkip = 256 << 10
+	// apiBodyRead is what is kept of the body of a request an API module answers without reading
+	// it (a static reply to POST /sdk): enough to name the call.
+	apiBodyRead = 512
 )
 
 // notGet reports whether a request is neither GET nor HEAD: a page that answers any method has
@@ -32,14 +35,17 @@ func notGet(r *http.Request) bool { return r.Method != http.MethodGet && r.Metho
 // expects 100-continue is not read: reading would send the interim reply, which these paths never
 // sent; nor is one declared over unmatchedSkip. cut says the body was longer than what was read;
 // an unsized body that fills the buffer, or that the deadline ends, counts as cut.
-func readUnmatched(r *http.Request) (body []byte, cut bool) {
+func readUnmatched(r *http.Request) (body []byte, cut bool) { return readBody(r, unmatchedRead) }
+
+// readBody is readUnmatched with at most limit bytes read.
+func readBody(r *http.Request, limit int64) (body []byte, cut bool) {
 	if r.Body == nil || r.Body == http.NoBody || r.ContentLength == 0 {
 		return nil, false
 	}
 	if strings.Contains(strings.ToLower(r.Header.Get("Expect")), "100-continue") || r.ContentLength > unmatchedSkip {
 		return nil, true
 	}
-	n := int64(unmatchedRead)
+	n := limit
 	if r.ContentLength > 0 {
 		n = min(n, r.ContentLength)
 	}
