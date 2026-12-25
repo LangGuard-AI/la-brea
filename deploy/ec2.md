@@ -36,7 +36,7 @@ On your machine, in a checkout of this repository:
 | `NAME` | no | Default `labrea`. Tags every resource (`labrea-deploy=<NAME>`). One deployment for each name and region. |
 | `INSTANCE_TYPE` | no | Default `t4g.small` (Graviton, arm64). The script builds the package for the type's architecture. |
 | `AZ` | no | Availability Zone. Default: the first zone that offers `INSTANCE_TYPE`. |
-| `LABREA_SSH=1` | no | Serve the tarpit's SSH on port 22 of the public address. The host's sshd moves to the management address. |
+| `LABREA_SSH=1` | no | Let the public plan serve the tarpit's SSH on port 22 of the public address (Ports, below). The host's sshd moves to the management address. |
 | `LABREA_DOMAIN_TLD` | no | Top-level domain (TLD) of a domain you registered for the company (`-domain-tld`). |
 | `LABREA_DNS_ZONE` | no | The Active Directory (AD) zone label under the company's domain (`-dns-zone`). Default `corp`. |
 | `LABREA_FLOOR` | no | The floor (`-floor`): no reply, error, reset or close on a tarpit listener comes sooner. A Go duration, more than 0 s and at most 10 s, e.g. `1s`. Default `750ms` (750 ms to 937.5 ms with jitter). The script checks it before it creates anything. |
@@ -98,8 +98,8 @@ ASN_DB=ip2asn-combined.tsv.gz deploy/ec2.sh up    # without the ASN table: deplo
    Creates an S3 gateway endpoint on the public subnet's route table. Its policy allows only
    `s3:GetObject` on the package.
 3. Creates three security groups, all without outbound rules except where shown:
-   - `<NAME>-tarpit`: the tarpit ports, below, from `0.0.0.0/0`. During the first boot only, outbound
-     TCP 443 to the S3 prefix list.
+   - `<NAME>-tarpit`: the whole public pool (Ports, below; TCP 22 later, step 8), from `0.0.0.0/0`.
+     During the first boot only, outbound TCP 443 to the S3 prefix list.
    - `<NAME>-admin`: TCP 22 from the Instance Connect Endpoint.
    - `<NAME>-eice`: outbound TCP 22 to `<NAME>-admin`.
 4. Creates an EC2 Instance Connect Endpoint (EICE) in the private subnet. You reach the management
@@ -122,24 +122,52 @@ If `up` fails, run `deploy/ec2.sh down` to delete what it created, then run `up`
 
 ## Ports
 
-On the Elastic IP (`<NAME>-tarpit`), from anywhere:
+The same open ports on every deployment would be a fingerprint. So each deployment serves a subset
+of one pool of common ports, chosen by its seed (the public plan, `labrea -public-plan`). The pool,
+on the Elastic IP (`<NAME>-tarpit` opens all of it, from anywhere):
 
-| Port | Listener (install.sh flag) |
-|---|---|
-| TCP 80 | web site (`-listen`) |
-| TCP 3389 | Remote Desktop Protocol, RDP (`-rdp-listen`) |
-| TCP and UDP 53 | DNS for the AD zone (`-dns-listen`) |
-| TCP 22 | SSH (`-ssh-listen`), only with `LABREA_SSH=1` |
-| TCP 443 | vCenter web client, TLS (`-plugin-listen vcenter=`, vcenter-vmdir) |
-| TCP 3000 | the payout rules API, Node.js (`rules=`, node-rules-runner) |
-| TCP 5173 | the Vite dev server (`vite=`, vite-dev-server) |
+| Port | Service (install.sh flag) | In the plan |
+|---|---|---|
+| TCP 80 | web site (`-listen`) | always |
+| TCP 3389 | Remote Desktop Protocol, RDP (`-rdp-listen`) | in about 70% of deployments |
+| TCP 443 | vCenter web client, TLS (`-plugin-listen vcenter=`, vcenter-vmdir) | about 50% |
+| TCP and UDP 53 | DNS for the AD zone (`-dns-listen`) | about 65%, only with a public `LABREA_DNS_ADDR` (`ec2.sh` gives the Elastic IP) |
+| TCP 22 | SSH (`-ssh-listen`) | about 70%, only with `LABREA_SSH=1` |
+| TCP 3000 or 8080 | the payout rules API, Node.js (`rules=`, node-rules-runner) | about 55%; 3000 more often |
+| TCP 5173 or 3000 | the Vite dev server (`vite=`, vite-dev-server) | about 55%; 5173 more often |
+
+At least two services besides the site are on when two or more are available, and two never share
+a port. The same seed always gives the same plan. The host drops the pool's other ports on the
+tarpit address, with no answer and no reset, as the security group drops every port it does not
+open: `install.sh` writes `/etc/labrea/nftables.d/public.nft` from `labrea.conf` on each run, and the
+firewall file includes it. It never touches the management address or outbound traffic. Inside the
+company each service keeps its own port: the rules API listens on 3000 on its host, and a public
+8080 is a NAT forward to it; a Vite dev server on public 3000 names 3000 as its HMR port.
+
+To see the plan of an instance:
+
+- the start log: `journalctl -u labrea -o cat | grep 'public services'` shows, for example,
+  `public services: site tcp/80, vite tcp/3000, rdp tcp/3389, rules tcp/8080`;
+- `-identity` (aws.md, DNS) prints the plan and the host each service poses as, and says so when the
+  listener flags serve another set;
+- the status page's Listeners table and map show what is served.
+
+To re-plan, run a package's `install.sh` with `LABREA_PUBLIC_REPLAN=1` (Upgrade, below). It writes
+the seed's plan in place of the listener flags (`-listen`, `-rdp-listen`, `-plugin-listen`,
+`-ssh-listen`, `-dns-listen`, `-dns-dc-addr`) and keeps every other flag. Without it, an upgrade
+keeps the listener flags as they are.
+
+To pin a set by hand, edit those flags in `LABREA_FLAGS` in `/etc/labrea/labrea.conf`, run
+`sudo systemctl restart labrea`, then run `install.sh` again without `LABREA_PUBLIC_REPLAN` (on EC2
+the first boot left the package in `/root/labrea-<version>-linux-<arch>/`), so the drop file follows
+the flags. Use only the pool's ports: the security group opens no other. An upgrade keeps your flags.
 
 These are ports a real company commonly leaves open. The company's other services get no listener on
 the internet: the DC's SMB, Kerberos, LDAP, global catalog and WinRM, the Kubernetes API and kubelet,
 and vCenter's appliance management (VAMI) and directory (vmdir). One address that shows them all reads
-as a honeypot. An attacker reaches most of them from inside. With `LABREA_SSH=1`, the SSH listener's
-tunnels (`ssh -L`) reach the DC's SMB, Kerberos, LDAP and WinRM, and VAMI and vmdir. The shells
-answer `kubectl` and `curl` for the Kubernetes API and kubelet. The global catalog has no inside path.
+as a honeypot. An attacker reaches most of them from inside. With the SSH listener, its tunnels
+(`ssh -L`) reach the DC's SMB, Kerberos, LDAP and WinRM, and VAMI and vmdir. The shells answer
+`kubectl` and `curl` for the Kubernetes API and kubelet. The global catalog has no inside path.
 Port 22 is one a company leaves open, but `ec2.sh` and `install.sh` open it only with `LABREA_SSH=1`,
 since that moves the host's own sshd; without it there are no tunnels.
 
@@ -148,7 +176,11 @@ too (README, gated plug-ins). The Drupal newsroom answers on port 80 by its own 
 `-dns-records` lists with the site's. To run fewer, edit `-enable-plugins` and `-plugin-listen` there
 and restart; the security group can keep its rules.
 
-An instance installed before this keeps its flags and its security group: `install.sh` writes
+An instance installed before the public plan serves the old fixed set (80, 3389, 53, 443, 3000, 5173,
+and 22 with `LABREA_SSH=1`) until you upgrade it with `LABREA_PUBLIC_REPLAN=1`, and its security
+group has no TCP 8080 rule: add it (Upgrade, below).
+
+An instance installed before that keeps its flags and its security group: `install.sh` writes
 `labrea.conf` only on the first install, and on an upgrade warns about the flags below. To close the
 other ports on it, remove `-smb-listen`,
 `-kerberos-listen`, `-ldap-listen`, `-gc-listen`, `-winrm-listen`, `-k8s-api-listen`, `-kubelet-listen`
@@ -218,6 +250,26 @@ journalctl -u labrea -o cat | grep 'ASN table'
 
 Leave out the two download lines and `ASN_DB` to upgrade without the table: the instance keeps the
 table it has.
+
+The first upgrade to a package with the public plan: run `install.sh` with `LABREA_PUBLIC_REPLAN=1`
+so the instance gets its plan, and add TCP 8080 to `<NAME>-tarpit` on your machine:
+
+```
+sudo LABREA_PUBLIC_REPLAN=1 labrea-<version>-linux-arm64/install.sh
+journalctl -u labrea -o cat | grep 'public services'
+```
+
+```
+NAME=labrea   # as given to ec2.sh
+sg=$(aws ec2 describe-security-groups --region "$AWS_REGION" --output text \
+  --filters "Name=tag:labrea-deploy,Values=$NAME" "Name=group-name,Values=$NAME-tarpit" --query 'SecurityGroups[0].GroupId')
+aws ec2 authorize-security-group-ingress --region "$AWS_REGION" --group-id "$sg" \
+  --ip-permissions 'IpProtocol=tcp,FromPort=8080,ToPort=8080,IpRanges=[{CidrIp=0.0.0.0/0}]'
+```
+
+The re-plan reads the DNS address from `-dns-dc-addr` in `labrea.conf` (or `LABREA_DNS_ADDR`), and
+lets the plan serve SSH when the host's sshd already moved (`LABREA_SSH=1` at the install). It prints
+`public services: ...`; the drop file follows at once.
 
 ## DNS
 

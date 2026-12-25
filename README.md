@@ -553,7 +553,8 @@ answered from a recording, as non-authoritative answers.
   asks again.
 - **The records to publish.** `-dns-records -public-ip ADDR` prints a BIND zone file for your DNS
   provider: the site's names, MX (fill in your mail host), SPF, DMARC, and the AD zone's delegation
-  with its glue.
+  with its glue. Given the deployment's listener flags, it lists the delegation only when they serve
+  DNS (`-dns-listen`), and a comment names the services and ports they serve.
 - **The registry of revealed hosts.** A generated host enters the zone only once the maze has given
   it to a real adversary. After that it resolves for everyone. The registry is kept in `dns-hosts`
   beside the seed file. Self-tests and replays add nothing to it. Other names get NXDOMAIN, zone
@@ -1235,24 +1236,39 @@ and installs La Brea; runbook in [deploy/ec2.md](deploy/ec2.md). In short:
 - **Two network interfaces.** The tarpit's interface is in a public subnet with an Elastic IP. The
   management interface is in a private subnet and carries only the status page and your SSH. Each has
   its own security group.
-- **Security group ports.** Inbound on the tarpit interface: 80, 3389, 53 TCP and UDP, 22 if you
-  serve SSH, and for the plug-ins' services 443 (vCenter's web client), 3000 (a Node.js API) and 5173
-  (a Vite dev server). Nothing else: the company's other services are reached from inside
+- **Security group ports.** Inbound on the tarpit interface: the whole public pool, 80, 3389, 53 TCP
+  and UDP, 443 (vCenter's web client), 3000 and 8080 (a Node.js API) and 5173 (a Vite dev server),
+  and 22 if you serve SSH. Nothing else: the company's other services are reached from inside
   ([deploy/ec2.md](deploy/ec2.md), Ports). No outbound rules.
+- **Public services per deployment.** The same open ports on every deployment would be a
+  fingerprint, so the deployment seed chooses which services of the pool the tarpit address serves,
+  and on which of their common ports: the site on 80 always, and at least two of RDP 3389, vCenter
+  443, DNS 53 (only with a public `LABREA_DNS_ADDR`), SSH 22 (only with `LABREA_SSH=1`), the rules
+  API on 3000 or 8080 and the Vite dev server on 5173 or 3000 (`labrea -public-plan`). The first
+  install writes the plan's listener flags into `labrea.conf`. The host drops the pool's other ports
+  on the tarpit address (`/etc/labrea/nftables.d/public.nft`), with no answer and no reset, as the
+  security group does with every port it does not open. `-identity` and the status page's Listeners
+  table show what is served; the start log has a `public services:` line. Everything that names a
+  public port follows the plan: the lure kit, `-dns-records` (the AD zone's delegation only with the
+  DNS listener) and the Vite client's HMR port. Inside the world each service keeps its own port
+  (the rules API listens on 3000 on its host; a public 8080 is a NAT forward to it).
 - **Package.** `deploy/package.sh` builds `dist/labrea-<version>-linux-<arch>.tar.gz` for amd64 and
-  arm64 from the last commit. It holds the binary, personas, plug-ins, `install.sh` (with `flags.sh`
-  and `asn.sh`, which it reads), the systemd unit, the firewall and `aws.md`. With `ASN_DB=<file>` it
-  also holds that IP-to-ASN table (The ASN table, below). The instance downloads nothing.
+  arm64 from the last commit. It holds the binary, personas, plug-ins, `install.sh` (with `flags.sh`,
+  `asn.sh` and `public.sh`, which it reads), the systemd unit, the firewall and `aws.md`. With
+  `ASN_DB=<file>` it also holds that IP-to-ASN table (The ASN table, below). The instance downloads
+  nothing.
 - **Install.** `sudo ./install.sh` in the unpacked package. It adds a `labrea` user, installs to
   `/opt/labrea`, writes the flags to `/etc/labrea/labrea.conf` and new `LABREA_ADMIN_TOKEN` and
   `LABREA_LURE_KEY` values to `/etc/labrea/secrets.env` (root only). It turns on every plug-in, the
-  gated and the off ones too (`-enable-plugins=all`), and serves the rules API, the Vite dev server
-  and vCenter's web client on the tarpit address (`-plugin-listen`); to run fewer, edit
-  `-enable-plugins` and `-plugin-listen` in `labrea.conf` ([Shipped plug-ins](#shipped-plug-ins)).
-  It loads the no-egress firewall, then starts `labrea.service`. State is in `/var/lib/labrea`.
-  Running a newer package's `install.sh` upgrades the program and keeps the configuration, the seed
-  and the firewall as you left them. An older install's listener flags stay on until you remove them
-  ([deploy/ec2.md](deploy/ec2.md), Ports); `install.sh` warns about them.
+  gated and the off ones too (`-enable-plugins=all`), and writes the seed's public plan as the
+  listener flags (`-listen`, `-rdp-listen`, `-plugin-listen`, `-ssh-listen`, `-dns-listen`); to run
+  fewer plug-ins, edit `-enable-plugins` and `-plugin-listen` in `labrea.conf`
+  ([Shipped plug-ins](#shipped-plug-ins)). It writes the drop file for the pool's unused ports, loads
+  the firewall, then starts `labrea.service`. State is in `/var/lib/labrea`. Running a newer
+  package's `install.sh` upgrades the program and keeps the configuration, the seed and the firewall
+  as you left them; with `LABREA_PUBLIC_REPLAN=1` it writes the listener flags again from the seed
+  and keeps every other flag. An older install's listener flags stay on until you remove them or
+  re-plan ([deploy/ec2.md](deploy/ec2.md), Ports); `install.sh` warns about them.
 - **SSH after an upgrade.** With `LABREA_SSH=1`, the Ed25519 host key does not change, so old
   known_hosts entries still match. The server also offers RSA 3072 and ECDSA P-256 host keys from the
   same seed file (`/var/lib/labrea/ssh_host_seed`), and OpenSSH 8.9's algorithm lists. Clients that
@@ -1264,9 +1280,10 @@ and installs La Brea; runbook in [deploy/ec2.md](deploy/ec2.md). In short:
   one a second for all (bursts of 16); past that the hop times out. `/etc/labrea/labrea.conf` does
   not change.
 - **Install variables.** `LABREA_PUBLIC_IP` and `LABREA_ADMIN_IP` name the two interfaces' addresses.
-  `LABREA_SSH=1` serves SSH on the tarpit address and moves the host's sshd to the management address.
-  `LABREA_DNS_ADDR` is the public address DNS gives the DC: set it to the Elastic IP, or the DNS
-  listener stays off. `LABREA_DOMAIN_TLD` and `LABREA_DNS_ZONE` become `-domain-tld` and `-dns-zone`.
+  `LABREA_SSH=1` lets the plan serve SSH on the tarpit address and moves the host's sshd to the
+  management address. `LABREA_DNS_ADDR` is the public address DNS gives the DC: set it to the Elastic
+  IP, or the plan has no DNS listener. `LABREA_PUBLIC_REPLAN=1` on an upgrade writes the plan's
+  listener flags again (above). `LABREA_DOMAIN_TLD` and `LABREA_DNS_ZONE` become `-domain-tld` and `-dns-zone`.
   `LABREA_FLOOR` (a Go duration, e.g. `1s`) becomes `-floor`: a first install writes it, an upgrade
   adds it or replaces the `-floor` in `labrea.conf` and keeps the other flags. Unset, the first
   install writes no `-floor` (the default, 750 ms) and an upgrade changes nothing.
@@ -1303,7 +1320,9 @@ and installs La Brea; runbook in [deploy/ec2.md](deploy/ec2.md). In short:
   `CAP_NET_BIND_SERVICE`, no new privileges. It is bound to `nftables.service`: no firewall, no tarpit.
 - **The egress lock.** `deploy/nftables.conf` drops all new outbound traffic. It allows only DHCP,
   IPv6 neighbour discovery, AWS's time service and instance metadata for root. Add one rule per fixed
-  address for a collector, a webhook or a model gateway.
+  address for a collector, a webhook or a model gateway. It includes `/etc/labrea/nftables.d/*.nft`:
+  `install.sh` puts the drop of the public pool's unused ports there (an input chain on the tarpit
+  address only; it opens nothing).
 - **Telemetry** goes to the journal: `journalctl -u labrea -o cat -f`. A failed TLS handshake is a
   `tls_failed` event, not an `http: TLS handshake error` line.
 - **Upgrading to the TLS front.** No flag, port or `labrea.conf` change. Each RDP host's certificate
@@ -1318,8 +1337,12 @@ The company needs real DNS to be believed. La Brea serves the AD zone; you publi
 2. Print the records with the deployment's own flags and seed, and your public address:
 
    ```
-   labrea -seed-file deploy_seed -dns-records -public-ip 203.0.113.10
+   labrea -seed-file deploy_seed -listen 192.0.2.10:80 -dns-listen 192.0.2.10:53 -dns-records -public-ip 203.0.113.10
    ```
+
+   With the listener flags it lists only what they serve: the site's names (always), and the AD
+   zone's delegation only with `-dns-listen`; a comment names the services and their ports. Without
+   listener flags it lists the delegation too.
 
    ```
    $ORIGIN marlworthpay.co.uk.
@@ -1411,7 +1434,8 @@ A kit password that `-lures` does not list logs no `lure_used`; it logs on only 
 would, and it is logged as any password tried. The SSH credentials log in, but SFTP is not served.
 
 **The vulnerable API lure.** Add `-plugin-listen rules=:3000` (and `-plugin-tls rules=CERT:KEY` for
-HTTPS) to the `-lure` command, as La Brea runs with it. The kit then also holds:
+HTTPS) to the `-lure` command, as La Brea runs with it: on an installed host, the plan's
+`-plugin-listen` in `$LABREA_FLAGS` (the rules API may be on 3000 or 8080, or off). The kit then also holds:
 
 - two more lines in `env`: the rules API's URL at your lure host, and an API key;
 - `rules-client.js`, a browser client for the API that names its endpoints, the server's Node.js
@@ -1445,8 +1469,13 @@ All flags, from `labrea -h`:
 | | `-worlds-max N` | Worlds inside the maze kept loaded at once (default 16; 0 loads none) |
 | | `-domain-tld TLD` | End the company's domain in this TLD (falls back to `LABREA_DOMAIN_TLD`) |
 | | `-dns-zone LABELS` | The AD zone, as labels under the domain, e.g. `ad` (falls back to `LABREA_DNS_ZONE`; default `corp`) |
-| | `-dns-records` | Print the records to publish as a BIND zone file, and exit. Needs `-public-ip` |
+| | `-dns-records` | Print the records to publish as a BIND zone file, and exit. Needs `-public-ip`. With listener flags, only the names of what they serve (the delegation only with `-dns-listen`) |
 | | `-public-ip ADDR` | The public address, for `-dns-records` |
+| Public plan | `-public-plan` | Print the seed's public plan (which pool services the tarpit address serves, on which common port) as listener flags (`flags=` line) and a `services=` line, and exit. Needs `-seed-file` (created if missing) and `-public-addr` |
+| | `-public-addr ADDR` | The tarpit address, for `-public-plan` and `-public-ports` |
+| | `-public-ssh` | The plan may serve SSH (`install.sh`'s `LABREA_SSH=1`); also for `-public-ports` and `-identity` |
+| | `-public-dns ADDR` | The DC's public address: the plan may serve DNS only with a public one |
+| | `-public-ports` | Print the ports the listener flags serve on `-public-addr` and the pool ports they leave unused (`tcp=`, `udp=`, `drop-tcp=`, `drop-udp=`), and exit |
 | | `-dns-listen ADDR` | Serve the domain's DNS, TCP and UDP |
 | | `-dns-dc-addr ADDR` | The public address the DC's name resolves to |
 | AD listeners | `-smb-listen ADDR` | SMB2 logons and shares |
@@ -1505,8 +1534,9 @@ Environment variables. Secrets are read only from the environment, never from fl
 | `LABREA_DNS_ZONE` | labrea, install.sh | Used when `-dns-zone` is unset |
 | `LABREA_MODEL_BODY` | labrea | Used when `-model-body` is unset |
 | `LABREA_PUBLIC_IP`, `LABREA_ADMIN_IP` | compose.yaml, install.sh | The tarpit's and the management interface's addresses |
-| `LABREA_SSH` | install.sh | `1` serves SSH on the tarpit address |
-| `LABREA_DNS_ADDR` | install.sh | The public address DNS gives the DC |
+| `LABREA_SSH` | install.sh | `1` lets the public plan serve SSH on the tarpit address |
+| `LABREA_DNS_ADDR` | install.sh | The public address DNS gives the DC; with a public one the plan may serve DNS |
+| `LABREA_PUBLIC_REPLAN` | install.sh | `1` on an upgrade: write the seed's listener flags again, keep every other flag |
 | `LABREA_FLOOR` | install.sh, ec2.sh | Writes `-floor` to `labrea.conf` (first install and upgrade); unset changes nothing |
 | `ARCHES` | package.sh | Architectures to build (default `amd64 arm64`) |
 | `ASN_DB` | package.sh, ec2.sh | An IP-to-ASN table (`ip2asn-combined.tsv.gz`) to put in the package; `install.sh` installs it and adds `-asn-db` when `labrea.conf` has none |
