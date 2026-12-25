@@ -191,6 +191,83 @@ func TestCleanURLPaths(t *testing.T) {
 	}
 }
 
+// A value that holds one of the sensor's own addresses names the sensor: SetSelf drops it from the
+// store, and it is never recorded or reported again. An address that only starts the same is kept.
+func TestSelfAddrIOCs(t *testing.T) {
+	c, _ := LoadIOCs("", nil)
+	banner, near := "SSH-2.0-MGLNDD_203.0.113.250_22", "SSH-2.0-MGLNDD_203.0.113.25_22"
+	c.See("ssh", banner, "ssh", "a", "198.51.100.9", "login", "")
+	c.See("ssh", near, "ssh", "a", "198.51.100.9", "login", "")
+	c.See("ip", "2001:db8::25", "http", "a", "2001:db8::25", "", "")
+	old := *c.obs["ssh\x00"+banner]
+	c.SetSelf("labrea-test-ignored.net, 11.77.0.0/16", "203.0.113.250", "10.0.1.10/32", "2001:DB8::25", "0.0.0.0", "")
+	if fmt.Sprint(c.self) != "[203.0.113.250 10.0.1.10 2001:db8::25]" {
+		t.Fatalf("self %q", c.self)
+	}
+	if c.obs["ssh\x00"+banner] != nil || c.obs["ip\x002001:db8::25"] != nil || c.obs["ssh\x00"+near] == nil {
+		t.Errorf("after SetSelf: %d observables", len(c.obs))
+	}
+	for _, v := range []string{"203.0.113.250:22", "scan of 203.0.113.250.", "ping 10.0.1.10;"} {
+		if ev := c.See("addr", v, "payload", "a", "", "", "n"); ev != nil {
+			t.Errorf("%s recorded", v)
+		}
+	}
+	for _, v := range []string{"203.0.113.2501", "1203.0.113.250", "203.0.113.250.7"} { // other numbers
+		if ev := c.See("ua", v, "http", "a", "198.51.100.9", "", ""); ev == nil {
+			t.Errorf("%s not recorded", v)
+		}
+	}
+	if _, ok := c.reportable(&old, 1, []string{"login"}, true); ok {
+		t.Error("an old entry holding the sensor's address is reported")
+	}
+	if _, ok := c.reportable(c.obs["ssh\x00"+near], 1, []string{"login"}, true); !ok {
+		t.Error("another client string is not reported")
+	}
+}
+
+// Adversaries an older La Brea put at stage 1 for bare connections to the Active Directory
+// listeners (ad.probe) go back to stage 0 when the store loads, once; so do their addresses, unless
+// another adversary of theirs is further on. Any other stage 1 stays.
+func TestCleanADProbe(t *testing.T) {
+	when := time.Date(2026, 12, 19, 4, 0, 0, 0, time.UTC)
+	ip := func(v string, svc []string, advs ...string) *Observable {
+		return &Observable{Kind: "ip", Value: v, First: when, Last: when, Count: 2, Services: svc, Advs: advs, Stage: 2, Src: "198.51.100.0/24"}
+	}
+	obs := []*Observable{
+		ip("198.51.100.50", []string{"rdp"}, "probe1", "gone1"),
+		ip("198.51.100.51", []string{"rdp", "http"}, "web1"),
+		ip("198.51.100.52", []string{"smb"}, "login1"),
+		ip("198.51.100.53", []string{"ldap"}, "att1"),
+		ip("198.51.100.54", []string{"rdp", "kerberos"}, "probe2", "real1"),
+		ip("198.51.100.55", []string{"rdp"}, "ua1"),
+		{Kind: "ua", Value: "rdp-probe/1.0", First: when, Last: when, Count: 1, Services: []string{"http"}, Advs: []string{"ua1"}, Stage: 1, Src: "198.51.100.0/24"},
+	}
+	obs[0].Stage = 1
+	advs := map[string]*advIOC{"probe1": {Stage: 1, Last: when}, "web1": {Stage: 1, Last: when}, "login1": {Stage: 1, Why: []string{"login"}, Last: when},
+		"att1": {Stage: 1, Attack: map[string]time.Time{"T1110": when}, Last: when}, "probe2": {Stage: 1, Last: when}, "real1": {Stage: 2, Why: []string{"login"}, Last: when},
+		"ua1": {Stage: 1, Last: when}}
+	c, err := LoadIOCs(writeStore(t, obs, advs, "victim-lists", "url-paths"), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	stages := func(c *IOCs) string {
+		var s []string
+		for _, id := range []string{"probe1", "web1", "login1", "att1", "probe2", "real1", "ua1"} {
+			s = append(s, fmt.Sprint(c.adv[id].Stage))
+		}
+		for i := 50; i <= 55; i++ {
+			s = append(s, fmt.Sprint(c.obs[fmt.Sprintf("ip\x00198.51.100.%d", i)].Stage))
+		}
+		return strings.Join(s, " ")
+	}
+	if got := stages(c); got != "0 1 1 1 0 2 1 0 2 2 2 2 2" || !slices.Contains(c.cleaned, "ad-probe") {
+		t.Errorf("stages %s, cleaned %q", got, c.cleaned)
+	}
+	if d, err := LoadIOCs(writeStore(t, obs, advs, "victim-lists", "url-paths", "ad-probe"), nil); err != nil || stages(d) != "1 1 1 1 1 2 1 1 2 2 2 2 2" {
+		t.Errorf("a cleaned store: %v", err)
+	}
+}
+
 // writeStore writes a store file of observables and adversaries, as an older La Brea did (no
 // cleanups recorded unless cleaned is given).
 func writeStore(t *testing.T, obs []*Observable, advs map[string]*advIOC, cleaned ...string) string {

@@ -713,6 +713,10 @@ the cleanups done (a new store starts with all of them done). No manual step is 
   list of targets, see Feed records under Telemetry).
 - `url-paths`: URLs with a path that a store from before the origin-only rule holds. They were kept
   without the filters that path URLs now pass.
+- `ad-probe`: adversaries that an older version put at stage 1 for a bare connection to an Active
+  Directory listener (`ad.probe`, now `ad.connect` at stage 0) go back to stage 0: stage 1 with no
+  login, lure, payload or ATT&CK technique, named only by addresses seen on RDP, SMB, LDAP or
+  Kerberos. Their addresses take the highest stage of their other adversaries.
 
 What is reported, only for hostile adversaries (past recon, or one that tried a login on any
 listener, used a lure or dropped a payload):
@@ -770,8 +774,10 @@ flooding the tarpit with made-up user agents or programs does not push out the r
 Never reported: private, loopback, link-local, multicast, documentation, shared, benchmarking and
 other reserved ranges; the world's own addresses and names; anything in `-feed-ignore` or on the
 status page's whitelist, the
-`-public-ip` and `-dns-dc-addr` addresses and those the tarpit's listeners are bound to; anything
-only those sources sent; passwords, password hashes, issued fake credentials, world or persona data,
+`-public-ip` and `-dns-dc-addr` addresses and those the tarpit's listeners are bound to; any value
+that holds one of these addresses or a single address of `-feed-ignore` or the operator's (a
+scanner's SSH banner `MGLNDD_<address>_22`, a script that names its target), which is not even
+recorded, and is dropped from the store at start; anything only those sources sent; passwords, password hashes, issued fake credentials, world or persona data,
 and tracker IDs. Behind NAT (an EC2 Elastic IP) the tarpit does not know its public address: add it
 to `-feed-ignore`, with any name you point at it (a lure host), or attackers' scripts that name
 their target put your sensor in the feed.

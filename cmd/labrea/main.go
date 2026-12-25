@@ -279,6 +279,9 @@ func main() {
 	if err := iocs.SetIgnore(strings.Join(own, ",")); err != nil {
 		log.Fatal(err)
 	}
+	// a value holding one of these addresses names the sensor: never an IOC
+	iocs.SetSelf(own...)
+
 	iocs.Fresh = 30 * time.Second // a platform paging through the feed reads one build
 	if *asnDB != "" {
 		if iocs.ASN, err = core.LoadASN(*asnDB); err != nil {

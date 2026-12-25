@@ -82,6 +82,7 @@ var loadCleanups = []struct {
 }{
 	{"victim-lists", (*IOCs).cleanVictimLists},
 	{"url-paths", (*IOCs).cleanURLPaths},
+	{"ad-probe", (*IOCs).cleanADProbe},
 }
 
 // cleanAtLoad runs the cleanups done lists as not yet run. Caller holds c.mu or owns c.
@@ -143,6 +144,121 @@ func (c *IOCs) cleanVictimLists() int {
 		}
 	}
 	return n
+}
+
+// adServices are the Active Directory listeners' services: older versions put a bare connection to
+// one at stage 1 (ad.probe), where it is now ad.connect at stage 0.
+var adServices = []string{"rdp", "smb", "ldap", "kerberos"}
+
+// cleanADProbe resets to stage 0 the adversaries that older versions put at stage 1 for bare
+// connections to Active Directory listeners: stage 1, no login, lure or payload, no ATT&CK
+// technique, and named only by addresses seen on those listeners. Their addresses' stage is then
+// the highest of the adversaries that remain on record. shortcut: an adversary this version put at
+// stage 1 for a probe with no user (an SMB negotiate) on the same terms is reset too.
+func (c *IOCs) cleanADProbe() int {
+	named := map[string][]*Observable{}
+	for _, o := range c.obs {
+		for _, x := range o.Advs {
+			named[x] = append(named[x], o)
+		}
+	}
+	adOnly := func(o *Observable) bool {
+		return o.Kind == "ip" && len(o.Services) > 0 && !slices.ContainsFunc(o.Services, func(s string) bool { return !slices.Contains(adServices, s) })
+	}
+	reset := map[string]bool{}
+	for id, a := range c.adv {
+		if a.Stage == 1 && len(a.Why) == 0 && len(a.Attack) == 0 && len(named[id]) > 0 && !slices.ContainsFunc(named[id], func(o *Observable) bool { return !adOnly(o) }) {
+			a.Stage, reset[id] = 0, true
+		}
+	}
+	for _, o := range c.obs {
+		if !slices.ContainsFunc(o.Advs, func(x string) bool { return reset[x] }) {
+			continue
+		}
+		st := 0
+		for _, x := range o.Advs {
+			if a := c.adv[x]; a != nil {
+				st = max(st, a.Stage)
+			}
+		}
+		o.Stage = min(o.Stage, st)
+	}
+	return len(reset)
+}
+
+// selfMax bounds the sensor's own addresses SetSelf keeps.
+const selfMax = 64
+
+// SetSelf sets the sensor's own addresses: entries are comma-separated lists (-public-ip,
+// -dns-dc-addr, -feed-ignore, the listeners' and the operator's), of which single addresses count. A
+// value that holds one (a scanner's SSH banner MGLNDD_<address>_22, a script naming its target)
+// names the sensor, not the attacker: it is never recorded or reported, and SetSelf drops what the
+// store holds of them. Call it before serving.
+func (c *IOCs) SetSelf(entries ...string) {
+	if c == nil {
+		return
+	}
+	var self []string
+	for _, f := range strings.Split(strings.Join(entries, ","), ",") {
+		f = strings.TrimSpace(f)
+		a, err := netip.ParseAddr(f)
+		if p, perr := netip.ParsePrefix(f); perr == nil && p.IsSingleIP() {
+			a, err = p.Addr(), nil
+		}
+		if a = a.Unmap().WithZone(""); err == nil && !a.IsLoopback() && !a.IsUnspecified() && len(self) < selfMax && !slices.Contains(self, a.String()) {
+			self = append(self, a.String())
+		}
+	}
+	c.buildMu.Lock() // the feed's build reads them outside c.mu
+	defer c.buildMu.Unlock()
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.self = self
+	n := 0
+	for k, o := range c.obs {
+		if c.holdsSelf(o.Value) {
+			c.dropObs(k)
+			n++
+		}
+	}
+	if n > 0 {
+		log.Printf("feed store: dropped %d entries that hold the sensor's own addresses", n)
+		c.dirty()
+	}
+}
+
+// holdsSelf says whether v holds one of the sensor's own addresses as a whole address (not 1.2.3.45
+// for 1.2.3.4). Caller holds c.mu or c.buildMu.
+func (c *IOCs) holdsSelf(v string) bool {
+	digit := func(b byte) bool { return b >= '0' && b <= '9' }
+	hexc := func(b byte) bool { return digit(b) || b >= 'a' && b <= 'f' || b == ':' }
+	for _, s := range c.self {
+		v4 := !strings.Contains(s, ":")
+		l := v
+		if !v4 {
+			l = strings.ToLower(v)
+		}
+		for i := 0; i < len(l); {
+			j := strings.Index(l[i:], s)
+			if j < 0 {
+				break
+			}
+			j += i
+			end := j + len(s)
+			var before, after bool // the address goes on before or after
+			if v4 {
+				before = j > 0 && (digit(l[j-1]) || l[j-1] == '.')
+				after = end < len(l) && (digit(l[end]) || l[end] == '.' && end+1 < len(l) && digit(l[end+1]))
+			} else {
+				before, after = j > 0 && hexc(l[j-1]), end < len(l) && hexc(l[end])
+			}
+			if !before && !after {
+				return true
+			}
+			i = j + 1
+		}
+	}
+	return false
 }
 
 // cleanURLPaths drops the URLs with a path that a store older than the origin-only rule may hold:
