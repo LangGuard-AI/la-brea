@@ -246,15 +246,16 @@ func (s *Server) logDecoded(a *Adversary, service, api string, layers, sums []st
 }
 
 // textIOCs records the network addresses written in a payload's text as the adversary's: each
-// URL's origin and its host (an IPv4 address with the port it dials, or a DNS name), and the bare
-// IPv4 addresses and DNS names. The note is the text's SHA-256.
+// URL's origin, its path (urlPath) and its host (an IPv4 address with the port it dials, or a DNS name), IPv4 addresses
+// with a port, bare ones (all of them in a text with at most targetListMin, else only those it
+// dials), DNS names and wallets. The note is the text's SHA-256.
 func (s *Server) textIOCs(a *Adversary, service, text string) { s.noteIOCs(a, service, text, "") }
 
 // noteIOCs is textIOCs with note in place of the text's SHA-256 when it is not "": the hash of a
 // whole payload of which text is the start.
 func (s *Server) noteIOCs(a *Adversary, service, text, note string) {
 	e := shell.ScanText([]byte(text))
-	if len(e.URLs)+len(e.IPs)+len(e.Hosts) == 0 {
+	if len(e.URLs)+len(e.IPs)+len(e.Hosts)+len(e.Wallets)+len(e.Bare)+len(e.Dial) == 0 {
 		return
 	}
 	adv := s.T.Root(a).ID
@@ -263,12 +264,13 @@ func (s *Server) noteIOCs(a *Adversary, service, text, note string) {
 		note = hex.EncodeToString(sum[:])
 	}
 	see := func(kind, v string) {
-		if v != "" && !s.T.Holds(a, v) {
+		if v != "" && !holdsIssued(s.T, a, v) {
 			s.T.See(kind, v, service, adv, "", "", note)
 		}
 	}
 	for _, raw := range e.URLs {
 		see("url", urlOrigin(raw))
+		see("url", urlPath(raw))
 		u, err := url.Parse(raw)
 		if err != nil || u.Hostname() == "" {
 			continue
@@ -292,7 +294,56 @@ func (s *Server) noteIOCs(a *Adversary, service, text, note string) {
 		h, _, _ = strings.Cut(h, ":")
 		see("domain", h)
 	}
-	for _, ip := range e.IPs {
+	// A text with more than targetListMin bare addresses holds a list of targets (a scan task, a
+	// victim list): its bare addresses are recorded only where the text dials them, and the list as
+	// one "targets" event, which the feed never reports.
+	list := len(e.Bare) > targetListMin
+	addrs := slices.Concat(e.IPs, e.Dial) // with a port, a URL's host, or dialled
+	if !list {
+		addrs = append(addrs, e.Bare...)
+	}
+	for _, ip := range slices.Compact(slices.Sorted(slices.Values(addrs))) {
 		see("addr", ip)
+	}
+	if list {
+		s.T.SeeTargets(adv, service, note, e.Bare, e.BareMore)
+	}
+	seeWallets(s.T, a, e, service, adv, note)
+}
+
+// targetListMin is the most bare addresses a text may hold and still have them all recorded.
+const targetListMin = 3
+
+// unescapeMax bounds the percent-decodings holdsIssued tries: a secret encoded more times than
+// that is not found.
+const unescapeMax = 4
+
+// holdsIssued says whether v holds a secret issued or shown to a (Tracker.Holds), as written or
+// percent-decoded (a URL's path keeps its escapes, and a secret can be written encoded).
+func holdsIssued(t *Tracker, a *Adversary, v string) bool {
+	for range unescapeMax {
+		if t.Holds(a, v) {
+			return true
+		}
+		u, err := url.PathUnescape(v)
+		if err != nil || u == v {
+			return false
+		}
+		v = u
+	}
+	return t.Holds(a, v)
+}
+
+// seeWallets records the cryptocurrency wallets in e as adv's. A wallet next to a mining pool or
+// stratum key is a miner's payout address: it makes the adversary hostile ("payload").
+func seeWallets(t *Tracker, a *Adversary, e *shell.Exe, service, adv, note string) {
+	why := ""
+	if e.Mining {
+		why = "payload"
+	}
+	for _, w := range e.Wallets {
+		if !t.Holds(a, w) {
+			t.See("wallet", w, service, adv, "", why, note)
+		}
 	}
 }
