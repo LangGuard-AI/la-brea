@@ -158,4 +158,16 @@ func TestJA4(t *testing.T) {
 	if got := helloFP(h); got != "t13d1516h2_8daaf6152771_e5627efa2ab1" {
 		t.Fatal(got)
 	}
+	// the same client with no server name: another JA4, the same ja4 rule key
+	bare := *h
+	bare.Extensions = slices.DeleteFunc(slices.Clone(h.Extensions), func(e uint16) bool { return e == 0 })
+	if got := helloFP(&bare); got != "t13i1515h2_8daaf6152771_e5627efa2ab1" {
+		t.Fatal(got)
+	}
+	if ja4Key(helloFP(h), "198.51.100.7") != ja4Key(helloFP(&bare), "198.51.100.9") {
+		t.Error("the server name changed the ja4 rule key")
+	}
+	if ja4Key(helloFP(h), "198.51.100.7") == ja4Key("t13d1516h2_8daaf6152771_000000000000", "198.51.100.7") {
+		t.Error("another client got the same key")
+	}
 }

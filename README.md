@@ -253,13 +253,16 @@ these (the rule name is in brackets):
   the body;
 - the same TLS client and User-Agent from one /24 within an hour (`fp`);
 - the same TLS client from one /24 within an hour, whatever its User-Agent and whether it sends a
-  server name: its JA4 without the SNI flag (`ja4`);
+  server name: its JA4 without the SNI flag and the extension count, which counts the server name
+  extension (`ja4`);
 - the same SSH client from one /24 within an hour: its HASSH, or its version string when La Brea has
   no HASSH for it (`ssh`);
 - the same RDP client within 24 hours: its cookie (the `mstshash` user name), requested protocols
   and JA4, at the TLS step whether the handshake works or not. A rare cookie links within one AS
   (or /16); a common one (empty, `administrator`, `administr`, `admin`, `user`, `test`, `guest`,
-  `root`) only within one /24 (`rdp`);
+  `root`) and one that names the world (a host, the domain or an account name, as the feed checks
+  it: the world shows these to every attacker) only within one /24, and neither is recorded as an
+  observable (`rdp`);
 - one secret: a link (`cred`).
 
 The AS comes from the `-asn-db` table (see Threat intelligence feed). Without the table, or for an
@@ -696,7 +699,8 @@ fuzz targets (`go test -fuzz`).
   recorded), and not for a mainstream OpenSSH or
   PuTTY build unless the client has `version_mismatch`. An RDP cookie (kind `rdp_cookie`) and the
   JA4 of its client (kind `ja4`) are recorded only for a cookie that is not common (not empty,
-  `administrator` or its cut form `administr`, `admin`, `user`, `test`, `guest` or `root`). The
+  `administrator` or its cut form `administr`, `admin`, `user`, `test`, `guest` or `root`) and that
+  does not name the world. The
   events of a trigger
   that shows techniques (`request`, `vite`, `node`, `mcp`, `vmdir`, `drupal`, `cloud`, `world_enter`) carry
   their IDs in `attack`; the other plug-in events (`webshell`, `k8s`, `sql`...) are side records of

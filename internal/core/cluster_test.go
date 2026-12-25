@@ -138,7 +138,8 @@ func TestClusterFPRule(t *testing.T) {
 // does not. An address the ip rule found shared does not join by its JA4 either.
 func TestClusterJA4Rule(t *testing.T) {
 	tr, buf, clk := trackTracker(t)
-	const sni, bare, other = "t13d1516h2_8daaf6152771_02713d6af862", "t13i1516h2_8daaf6152771_02713d6af862", "t13d1516h2_8daaf6152771_b1ff8ab2d16f"
+	// without a server name a client sends one extension fewer: t13i1515h2 to t13d1516h2
+	const sni, bare, other = "t13d1516h2_8daaf6152771_02713d6af862", "t13i1515h2_8daaf6152771_02713d6af862", "t13d1516h2_8daaf6152771_b1ff8ab2d16f"
 	x, _ := tr.Resolve(nil, "tls:"+sni+"|ua:Mozilla/5.0 (Macintosh; Intel Mac OS X 10.15; rv:128.0) Gecko/20100101 Firefox/128.0|198.51.100.137")
 	clk.add(time.Second)
 	y, _ := tr.Resolve(nil, "tls:"+bare+"|ua:Mozilla/5.0 zgrab/0.x|198.51.100.140")
@@ -859,11 +860,12 @@ func trackRDP(t *testing.T, s *Server, cookie string, protocols uint32, step fun
 
 // TestClusterRDPFromListener: the RDP listener records the rdp signal and the rare cookie's
 // observables at its TLS step, both when the handshake works and when it fails after the hello.
+// The cookie is no world account: one (k.haddad) counts as common.
 func TestClusterRDPFromListener(t *testing.T) {
 	for _, fail := range []bool{false, true} {
 		s, buf := trackServer(t)
 		s.T.IOC, _ = LoadIOCs("", s.P)
-		trackRDP(t, s, "k.haddad", 3, func(c net.Conn) {
+		trackRDP(t, s, "scanbot7", 3, func(c net.Conn) {
 			cfg := &tls.Config{InsecureSkipVerify: true}
 			if fail { // the client refuses the certificate after its hello: tls_failed
 				cfg.VerifyPeerCertificate = func([][]byte, [][]*x509.Certificate) error { return errors.New("refused") }
@@ -881,13 +883,13 @@ func TestClusterRDPFromListener(t *testing.T) {
 				}
 			}
 		}
-		client := "k.haddad\x003\x00" + ja4
+		client := "scanbot7\x003\x00" + ja4
 		key := "rdp\x00" + Hash(client)[:32] + "|" + s.T.scope("127.0.0.1")
 		s.T.mu.Lock()
 		_, sig := s.T.sigs[key]
 		s.T.mu.Unlock()
 		s.T.IOC.mu.Lock()
-		ck, j := s.T.IOC.obs["rdp_cookie\x00k.haddad"], s.T.IOC.obs["ja4\x00"+ja4]
+		ck, j := s.T.IOC.obs["rdp_cookie\x00scanbot7"], s.T.IOC.obs["ja4\x00"+ja4]
 		s.T.IOC.mu.Unlock()
 		if !sig || ck == nil || j == nil {
 			t.Fatalf("fail %v: signal %v, cookie %v, ja4 %v", fail, sig, ck != nil, j != nil)

@@ -49,6 +49,7 @@ func TestFeedNewKinds(t *testing.T) {
 	s.T.See("hassh", generic, "ssh", id, "11.80.1.2", "login", "") // a library's default: stored by an old store, never reported
 	s.rdpSignal(a, "11.80.1.2", "hello", 11, ja4)
 	s.rdpSignal(a, "11.80.1.3", "Administr", 11, "t13d1516h2_8daaf6152771_aaaaaaaaaaaa") // a common cookie: neither it nor its JA4 is recorded
+	s.rdpSignal(a, "11.80.1.4", "svc_settl", 11, "t13d1616h2_8daaf6152771_cccccccccccc") // a world account, cut: as a common cookie
 	w := s.P.world
 	worldCookie := strings.ToLower(w.WinHosts[0].Hostname)
 	s.T.See("rdp_cookie", worldCookie, "rdp", id, "11.80.1.2", "", "")     // names a world host
