@@ -83,6 +83,7 @@ const (
 	removesMax    = 256       // removals one request reports
 	blobsMax      = 64        // cache bytes read as values a request
 	reflectDepth  = 16        // object expressions read inside one another (CType(CType(...)))
+	shellProcsMax = 64        // started programs in the session's process table a Shell call adds to (session state)
 )
 
 // cost is what an item counts against AppCacheBytes.
@@ -537,11 +538,6 @@ func noCalls(ms []vbMember) bool {
 	return !slices.ContainsFunc(ms, func(m vbMember) bool { return !reNoCall.MatchString(m.args) })
 }
 
-// asmMembers are the members read on what Assembly.Load gives; another stops the load being read
-// at all, so a load is never recorded for a chain that is not.
-var asmMembers = map[string]bool{"": true, "createinstance": true, "gettype": true, "gettypes": true, "getexportedtypes": true,
-	"entrypoint": true, "getmethod": true, "invoke": true, "invokemember": true, "name": true, "fullname": true, "tostring": true}
-
 // reflected are the kinds of object whose members reflect reads on a variable holding one.
 var reflected = map[string]bool{"asm": true, "types": true, "type": true, "method": true, "instance": true, "writer": true,
 	"identity": true, "self": true, "sid": true, "module": true, "nothing": true, "bytes": true}
@@ -609,10 +605,7 @@ func (e *vbEval) reflect(s string) (o vbObj, ok, done bool) {
 			return vbObj{}, false, true
 		}
 		o = e.cacheGet(k)
-	case loaders[name]:
-		if slices.ContainsFunc(tail, func(m vbMember) bool { return !asmMembers[strings.ToLower(m.name)] }) {
-			return vbObj{}, false, false
-		}
+	case loaders[name]: // the load is recorded whatever the tail; a member not emulated leaves the statement unparsed
 		if o, ok = e.loadAsm(ms[f].args); !ok {
 			return vbObj{}, false, true
 		}
@@ -1014,6 +1007,8 @@ func (e *vbEval) input(src, name string) {
 // vbShell answers VB's Shell(PathName[, Style[, Wait[, Timeout]]]): the program starts and Shell
 // gives its process ID at once, so the reply does not wait for it; with Wait True it gives 0 once
 // the program has ended. The program stays in the process table until it would have ended.
+// shortcut: past shellProcsMax started programs in the session, a Shell program is not added to the
+// process table (it still runs and is logged).
 func (e *vbEval) vbShell(vals []string) string {
 	wait := len(vals) >= 3 && vbTrue(vals[2])
 	sleep := e.resp.Sleep
@@ -1024,6 +1019,9 @@ func (e *vbEval) vbShell(vals []string) string {
 	}
 	e.resp.Sleep = sleep
 	pid := (&run{h: e.h}).newPID(vals[0])
+	if len(e.h.Started) >= shellProcsMax {
+		return strconv.Itoa(pid)
+	}
 	now := time.Now()
 	st := shell.Started{Proc: shell.Proc{PID: pid, User: e.h.identity().Name, Cmd: imageName(vals[0])}, Start: now.Unix(),
 		End: now.Add(time.Duration(max(2, took) * float64(time.Second))).Unix()}

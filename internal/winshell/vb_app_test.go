@@ -343,4 +343,18 @@ func TestVBShell(t *testing.T) {
 	if r.Body != "0" || r.Sleep == 0 {
 		t.Errorf("wait: %q sleep %v", r.Body, r.Sleep)
 	}
+	// Past shellProcsMax started programs the session keeps no more, but each Shell still gives a PID.
+	h = testHost(t)
+	n := shellProcsMax - len(h.Started) + 2
+	r = Inject(InjectRequest{Host: h, Tools: tools, Path: path(strings.Join(slices.Repeat([]string{`HttpContext.Current.Response.Write(Shell("whoami") & ",")`}, n), "\u2028"))})
+	kept := 0
+	for p := range r.Changes {
+		if strings.HasPrefix(p, procKey) {
+			kept++
+		}
+	}
+	pids := strings.Split(strings.TrimSuffix(r.Body, ","), ",")
+	if kept != n-2 || len(h.Started) != shellProcsMax || len(pids) != n || slices.ContainsFunc(pids, func(p string) bool { v, err := strconv.Atoi(p); return err != nil || v <= 0 }) {
+		t.Errorf("cap: %d kept, %d started, pids %q", kept, len(h.Started), pids)
+	}
 }
