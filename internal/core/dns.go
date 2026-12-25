@@ -158,22 +158,6 @@ func dnsQueryShape(b []byte) bool {
 	return len(b) >= 17 && b[2]&0x80 == 0 && binary.BigEndian.Uint16(b[4:]) == 1
 }
 
-// dnsAnswer answers one query and logs it; nil drops it. udp bounds the reply to 512 bytes (TC
-// past it).
-func (s *Server) dnsAnswer(ip string, msg []byte, dc netip.Addr, udp bool) []byte {
-	d := s.dnsBuild(msg, dc, udp)
-	if d == nil {
-		return nil
-	}
-	out := dnsz.Encode(d.dq, d.r)
-	transport := "tcp"
-	if udp {
-		transport = "udp"
-	}
-	s.dnsLog(ip, d, msg, out, transport, -1)
-	return out
-}
-
 // dnsReq is one parsed query and the reply built for it.
 type dnsReq struct {
 	q  *proto.DNSQuery
