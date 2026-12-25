@@ -306,6 +306,10 @@ func (h *Host) Fill() error {
 		h.Links["/usr/bin/"+t] = target
 		delete(h.Sizes, "/usr/bin/"+t)
 	}
+	if _, ok := h.Links["/usr/sbin/init"]; !ok { // pid 1: /proc/1/exe
+		h.tool("/usr/lib/systemd/systemd", 1849336)
+		h.Links["/usr/sbin/init"] = "../lib/systemd/systemd"
+	}
 	varRun := true
 	for p := range h.Files {
 		varRun = varRun && !strings.HasPrefix(p, "/var/run/") // a container's secrets mount keeps its own
@@ -400,6 +404,7 @@ func (h *Host) Fill() error {
 		"/etc/hostname": h.Hostname + "\n", "/etc/hosts": hosts, "/etc/machine-id": fmt.Sprintf("%016x%016x\n", h.hash("machine-id"), h.hash("machine-id#")), "/etc/os-release": osRelease, "/usr/lib/os-release": osRelease,
 		"/etc/lsb-release":         "DISTRIB_ID=Ubuntu\nDISTRIB_RELEASE=22.04\nDISTRIB_CODENAME=jammy\nDISTRIB_DESCRIPTION=\"Ubuntu 22.04.5 LTS\"\n",
 		"/etc/issue":               "Ubuntu 22.04.5 LTS \\n \\l\n\n",
+		"/etc/debian_version":      "bookworm/sid\n", // jammy's base-files
 		"/etc/resolv.conf":         stubResolv + "search " + h.searchDomain() + "\n",
 		"/etc/shells":              "# /etc/shells: valid login shells\n/bin/sh\n/bin/bash\n/usr/bin/bash\n/bin/rbash\n/usr/bin/rbash\n/usr/bin/sh\n/bin/dash\n/usr/bin/dash\n",
 		"/etc/cron.d/e2scrub_all":  "30 3 * * 0 root test -e /run/systemd/system || SERVICE_MODE=1 /usr/lib/x86_64-linux-gnu/e2fsprogs/e2scrub_all_cron\n10 3 * * * root test -e /run/systemd/system || SERVICE_MODE=1 /sbin/e2scrub_all -A -r\n",

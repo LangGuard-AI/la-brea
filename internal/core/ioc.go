@@ -107,6 +107,7 @@ var iocCaps = map[string][2]int{"ip": {30000, 256}, "ua": {2000, 32}, "ssh": {10
 	"url": {4000, 256}, "domain": {4000, 256}, "addr": {4000, 256},
 	"payload_sha256": {4000, 64}, "rdp_cookie": {1000, 16}, "ja4": {2000, 16}, // track lane: the cluster signals' own kinds (cluster.go)
 	"wallet": {2000, 64}, // ioc lane: cryptocurrency wallets in payloads (a miner's payout address)
+	"hassh":  {1000, 16}, // shell lane: a tool's HASSH (sshhassh.go), as many as the ssh client strings
 }
 
 // shortcut: past advMax the adversaries not hostile go first, then those no observable names, then

@@ -911,6 +911,11 @@ func (c *run) sirvSend(abs, name string, info Info, mw string) (Response, bool) 
 	}
 	if c.req.Method == "GET" {
 		data, _ := c.h.Read(abs)
+		if info.Size == 0 && c.req.Range == "" {
+			// A procfs file reports size 0: sirv sends Content-Length: 0, and fs.createReadStream still
+			// reads the file to its end. Node does not check the length, so the bytes follow the head.
+			to = int64(len(data))
+		}
 		r.Body = data[min(int(from), len(data)):min(int(to), len(data))]
 	}
 	if !strings.HasPrefix(abs, c.root+"/") {
