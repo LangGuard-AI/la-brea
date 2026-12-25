@@ -562,6 +562,8 @@ fuzz targets (`go test -fuzz`).
   `edns_opts`), `transport` (`udp` or `tcp`) and `qsize`, and the reply's `rcode` (16 is BADVERS),
   `answers`, `rsize` and `tc`. `ecs` is the EDNS Client Subnet that a public resolver sends: the end
   client's network, not the resolver's. On UDP, `dns_query` is logged only for replies sent in full.
+  It is logged once the reply has left, and `delay_ms` is the time from the query to the reply (the
+  hold included).
   `dns_limit` sums, at most once a minute, the UDP queries that got TC=1 or no reply, and why:
   `replies` and `bytes` sent in full, `slipped`, `dropped`, `by_source`, `by_rate`, `by_bytes`,
   `by_slots`, `by_queue`, `by_parse` (datagrams that are not a query), `sources`, and `top` (at
@@ -586,6 +588,9 @@ fuzz targets (`go test -fuzz`).
   in hashcat's NetNTLMv2 form (mode 5600: `user::domain:challenge:NTProofStr:blob`).
   `crack_skipped` is `busy` (past 120 tries a minute, or 20 from one address; the line is still
   logged) or `size` (a response longer than 2048 bytes; no line).
+  A logon step that holds its reply (SMB, Kerberos and RDP) is logged after the hold, with the hold
+  in `delay_ms`. WinRM's logon events have the request's `ua` and `fp`. The `cloud` record of an AD
+  step carries the step's `ua`, `fp` (`tls:<ja4>` on RDP) and `delay_ms` where it has them.
   The SSH and PostgreSQL events have no `phase`; their `result` names the step (see the SSH bullet
   below). Three results are not about a session:
   - `tls_failed`: a TLS handshake failed, on any TLS listener or on RDP. `reason` is one of
@@ -603,7 +608,8 @@ fuzz targets (`go test -fuzz`).
 
   These three make no adversary, so scanners do not add to the adversary counts. Only an RDP
   `tls_failed` names one: the adversary its `connect` made. Each is logged once per address, service
-  and reason in 10 minutes.
+  and reason in 10 minutes. A `tls_failed` or `tls_only` has `suppressed`, the number of the same
+  events held back since the last one logged, when that is not 0.
 
   `accept_error` reports a listener's accept or read errors (`listener`, `err`, `count`,
   `wait_ms`), at most once a minute per listener. The listener keeps trying.

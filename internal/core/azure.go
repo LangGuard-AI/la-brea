@@ -76,7 +76,8 @@ func (s *Server) vmHosts(a *Adversary) map[string]*shell.Host {
 
 // cloudResults keeps what a shell run did to the emulated cloud: tenant changes and minted
 // secrets in the session, one telemetry event per call, and the plug-ins' stages for the calls.
-func (s *Server) cloudResults(a *Adversary, calls []shell.Cloud, changes []*azure.Changes) {
+// extra adds fields (ua, fp, delay_ms) to each cloud event; it does not replace the event's own.
+func (s *Server) cloudResults(a *Adversary, calls []shell.Cloud, changes []*azure.Changes, extra ...map[string]any) {
 	a = s.T.Root(a)
 	for _, c := range changes {
 		for _, is := range c.Issued {
@@ -132,6 +133,13 @@ func (s *Server) cloudResults(a *Adversary, calls []shell.Cloud, changes []*azur
 		ev := map[string]any{"adversary": a.ID, "service": c.Service, "class": c.Class, "principal": c.Principal, "call": c.Call, "status": c.Status}
 		if len(tech) > 0 {
 			ev["attack"] = tech
+		}
+		for _, x := range extra {
+			for k, v := range x {
+				if _, ok := ev[k]; !ok {
+					ev[k] = v
+				}
+			}
 		}
 		s.Tel.Log("cloud", ev)
 		if pl != nil {

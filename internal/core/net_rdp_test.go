@@ -4,6 +4,8 @@ import (
 	"crypto/tls"
 	"io"
 	"net"
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
@@ -63,6 +65,55 @@ func TestRDPJA4(t *testing.T) {
 	}
 	if n := len(netEvents(log, "cloud", "")); n != 2 {
 		t.Fatalf("%d cloud events: the tls step must make none", n)
+	}
+}
+
+// An RDP logon's cloud record comes after the reply's hold, with the hold (delay_ms) and the client's
+// fingerprint (fp, tls:<ja4>); a WinRM logon's has the request's ua and fp.
+func TestLogonCloudFields(t *testing.T) {
+	s, log := netServer(t)
+	s.NoDelay, s.Lim.Jitter = false, 0
+	s.adPlugin().Delay = DelayParams{Base: map[int]float64{0: 0.1, 1: 0.1}}
+	rdpTry(t, s, func(c net.Conn) {
+		tc := tls.Client(c, &tls.Config{InsecureSkipVerify: true})
+		tc.Write(proto.TSChallenge(6, proto.ClientNegotiate()))
+		ch, err := readDER(tc)
+		if err != nil {
+			t.Fatal(err)
+		}
+		tc.Write(proto.TSChallenge(6, proto.ClientAuthenticate(ch, "k.haddad", "BWPAY", proto.NTHash("Not-Issued-78"))))
+		readDER(tc)
+	})
+	var lo, cl map[string]any
+	netWait(t, "rdp logon cloud record", func() bool {
+		for _, e := range netEvents(log, "listener", "") {
+			if e["service"] == "rdp" && e["phase"] == "logon" {
+				lo = e
+			}
+		}
+		for _, e := range netEvents(log, "cloud", "") {
+			if e["class"] == "fail" {
+				cl = e
+			}
+		}
+		return lo != nil && cl != nil
+	})
+	if d, _ := cl["delay_ms"].(float64); d < 490 || cl["fp"] != "tls:"+lo["ja4"].(string) || lo["delay_ms"] != cl["delay_ms"] {
+		t.Fatalf("cloud %v, logon %v", cl, lo)
+	}
+
+	s, log = netServer(t)
+	req := httptest.NewRequest(http.MethodPost, "/wsman", strings.NewReader("<s:Envelope/>"))
+	req.RemoteAddr = "192.0.2.93:50000"
+	req.Header.Set("User-Agent", "Microsoft WinRM Client")
+	req.SetBasicAuth("administrator", "Winter2026!")
+	s.Listener("winrm").ServeHTTP(httptest.NewRecorder(), req)
+	cl = nil
+	for _, e := range netEvents(log, "cloud", "") {
+		cl = e
+	}
+	if cl["ua"] != "Microsoft WinRM Client" || cl["fp"] != "ua:Microsoft WinRM Client" || cl["class"] != "fail" {
+		t.Fatalf("winrm cloud %v", cl)
 	}
 }
 

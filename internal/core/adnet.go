@@ -211,12 +211,46 @@ func (s *Server) logon(a *Adversary, service, ip string, fields map[string]any, 
 		why = "login"
 	}
 	s.T.See("ip", ip, service, a.ID, ip, why, "")
-	s.cloudResults(a, []shell.Cloud{{Service: "ad", Class: class, Principal: strField(fields, "user"), Call: service}}, nil)
+	s.cloudResults(a, []shell.Cloud{{Service: "ad", Class: class, Principal: strField(fields, "user"), Call: service}}, nil, cloudFields(fields))
 }
 
 func strField(m map[string]any, k string) string {
 	v, _ := m[k].(string)
 	return v
+}
+
+// cloudFields are the fields of a listener event that its cloud record carries too, where the
+// listener has them: ua, fp and delay_ms. fp is tls:<ja4> for a listener with only a JA4, as the
+// request event writes it.
+func cloudFields(fields map[string]any) map[string]any {
+	out := map[string]any{}
+	for _, k := range []string{"ua", "fp", "delay_ms"} {
+		if v, ok := fields[k]; ok {
+			out[k] = v
+		}
+	}
+	if j := strField(fields, "ja4"); j != "" && out["fp"] == nil {
+		out["fp"] = "tls:" + j
+	}
+	return out
+}
+
+// pauseLog is pause, and puts the time it held the reply in fields as delay_ms.
+func (s *Server) pauseLog(a *Adversary, fields map[string]any) bool {
+	t0 := time.Now()
+	ok := s.pause(a)
+	fields["delay_ms"] = time.Since(t0).Milliseconds()
+	return ok
+}
+
+// reqFP is an HTTP request's fingerprint, as the request event writes it: ua:<user agent>, after
+// tls:<ja4> on TLS.
+func (s *Server) reqFP(r *http.Request) string {
+	fp := "ua:" + truncate(r.UserAgent(), 512)
+	if v, ok := s.fps.Load(r.RemoteAddr); ok {
+		fp = "tls:" + v.(string) + "|" + fp
+	}
+	return fp
 }
 
 // pause holds a reply for the core's delay at the session's stage, as the HTTP path does.
@@ -480,10 +514,11 @@ func (s *Server) smbCmd(st *smbState, m *proto.SMB, raw []byte) (out []byte, end
 			return srv.SessionSetup(m, raw, proto.StatusMoreProcessing, st.sessID, wrap(1, proto.Challenge(m.NTLM.Flags, st.ch, s.names(), time.Now())), nil), false
 		case m.NTLM != nil && m.NTLM.Type == 3 && st.sessID != 0:
 			res := s.ntlmCheck(a, m.NTLM, st.ch)
-			if !s.pause(a) {
+			fields := map[string]any{"event": "logon", "user": m.NTLM.User, "domain": m.NTLM.Domain, "workstation": m.NTLM.Workstation}
+			if !s.pauseLog(a, fields) {
 				return nil, true
 			}
-			s.logon(a, "smb", ip, map[string]any{"event": "logon", "user": m.NTLM.User, "domain": m.NTLM.Domain, "workstation": m.NTLM.Workstation}, &res)
+			s.logon(a, "smb", ip, fields, &res)
 			if res.ok {
 				st.user = res.user
 				tok := []byte(nil)
@@ -499,10 +534,11 @@ func (s *Server) smbCmd(st *smbState, m *proto.SMB, raw []byte) (out []byte, end
 			return srv.SessionSetup(m, raw, proto.StatusLogonFailure, st.sessID, nil, nil), true
 		case m.APReq != nil && m.APReq.HasAPReq:
 			res, apRep := s.smbKerberos(st, m.APReq)
-			if !s.pause(a) {
+			fields := map[string]any{"event": "logon", "mech": "kerberos", "spn": strings.Join(m.APReq.TicketSName, "/")}
+			if !s.pauseLog(a, fields) {
 				return nil, true
 			}
-			s.logon(a, "smb", ip, map[string]any{"event": "logon", "mech": "kerberos", "spn": strings.Join(m.APReq.TicketSName, "/")}, &res)
+			s.logon(a, "smb", ip, fields, &res)
 			if !res.ok {
 				return srv.SessionSetup(m, raw, proto.StatusLogonFailure, m.SessionID, nil, nil), true
 			}
@@ -640,12 +676,12 @@ func (s *Server) kdc(ip string, msg []byte) []byte {
 		if pr != "" {
 			pw = s.T.Issue(a, pr, pu)
 		}
-		if !s.pause(a) {
+		if !s.pauseLog(a, fields) {
 			return nil
 		}
 		fields["event"] = "as_rep_roast"
 		s.logon(a, "kerberos", ip, fields, nil)
-		s.cloudResults(s.T.Root(a), []shell.Cloud{{Service: "ad", Class: "asrep", Principal: u.Name, Call: "asreproast"}}, nil)
+		s.cloudResults(s.T.Root(a), []shell.Cloud{{Service: "ad", Class: "asrep", Principal: u.Name, Call: "asreproast"}}, nil, cloudFields(fields))
 		rep, _ := proto.KDCReply(11, etype, s.krbKey(etype, pw, salt), 3, realm, []string{u.Name}, krbtgt, r, salt, now, proto.ETypeAES256, s.tgtKey(), etype)
 		return rep
 	}
@@ -657,7 +693,7 @@ func (s *Server) kdc(ip string, msg []byte) []byte {
 		return fail(proto.ErrETypeNoSupp, "etype", nil, "")
 	}
 	var key, plain []byte
-	if !s.pause(a) {
+	if !s.pauseLog(a, fields) {
 		return nil
 	}
 	res := s.check(a, user, func(pw string) bool {
@@ -820,7 +856,7 @@ func (s *Server) tgs(a *Adversary, ip string, r *proto.KDCReq, fields map[string
 	if sessEType == 0 {
 		return fail(proto.ErrETypeNoSupp, "etype", nil, "")
 	}
-	if !s.pause(a) {
+	if !s.pauseLog(a, fields) {
 		return nil
 	}
 	replyKey, usage := tk.SessKey, uint32(8)
@@ -830,10 +866,10 @@ func (s *Server) tgs(a *Adversary, ip string, r *proto.KDCReq, fields map[string
 	}
 	s.logon(a, "kerberos", ip, fields, &authResult{user: u, ok: true, reason: "ok"})
 	if class == "kerberoast" {
-		s.cloudResults(s.T.Root(a), []shell.Cloud{{Service: "ad", Class: "kerberoast", Principal: u.Name, Call: "kerberoast " + strings.Join(sname, "/")}}, nil)
+		s.cloudResults(s.T.Root(a), []shell.Cloud{{Service: "ad", Class: "kerberoast", Principal: u.Name, Call: "kerberoast " + strings.Join(sname, "/")}}, nil, cloudFields(fields))
 	}
 	if r.S4UProxy {
-		s.cloudResults(s.T.Root(a), []shell.Cloud{{Service: "ad", Class: "s4u", Principal: u.Name, Call: "s4u " + strings.Join(cname, "/") + " " + strings.Join(sname, "/")}}, nil)
+		s.cloudResults(s.T.Root(a), []shell.Cloud{{Service: "ad", Class: "s4u", Principal: u.Name, Call: "s4u " + strings.Join(cname, "/") + " " + strings.Join(sname, "/")}}, nil, cloudFields(fields))
 	}
 	rep, sessKey := proto.KDCReply(13, replyEType, replyKey, usage, realm, cname, sname, r, "", now, svcEType, svcKey, sessEType)
 	if s.ownService(sname) != "" { // the SMB listener links the session presenting this ticket back here
@@ -1111,7 +1147,7 @@ func (s *Server) rdpConn(c net.Conn, cfg *tls.Config) {
 			crack := s.ntlmRecover(ip, ts.NTLM, ch, res) // telemetry only: the logon's outcome stays res
 			fields := map[string]any{"event": "logon", "user": ts.NTLM.User, "domain": ts.NTLM.Domain, "workstation": ts.NTLM.Workstation, "ja4": ja4}
 			crack.fields(fields)
-			if !s.pause(a) {
+			if !s.pauseLog(a, fields) {
 				return
 			}
 			s.logon(a, "rdp", ip, fields, &res)
@@ -1152,10 +1188,11 @@ func (s *Server) rdpConn(c net.Conn, cfg *tls.Config) {
 // in the first TSRequest, the AP-REP back, then the key binding sealed with the context.
 func (s *Server) rdpKerberos(a *Adversary, ip string, tc *tls.Conn, ts *proto.TSRequest, x *proto.X224, certDER []byte) {
 	k := s.krbAccept(a, ts.KDC)
-	if !s.pause(a) {
+	fields := map[string]any{"event": "logon", "mech": "kerberos", "spn": strings.Join(ts.KDC.TicketSName, "/"), "ja4": connJA4(tc)}
+	if !s.pauseLog(a, fields) {
 		return
 	}
-	s.logon(a, "rdp", ip, map[string]any{"event": "logon", "mech": "kerberos", "spn": strings.Join(ts.KDC.TicketSName, "/"), "ja4": connJA4(tc)}, &k.res)
+	s.logon(a, "rdp", ip, fields, &k.res)
 	if !k.res.ok {
 		if ts.Version >= 3 {
 			tc.Write(proto.TSError(ts.Version, proto.StatusLogonFailure))
@@ -1257,8 +1294,10 @@ func (s *Server) rdpSession(a *Adversary, ip string, tc *tls.Conn, ts *proto.TSR
 			tc.Write(proto.MCSChannelJoinConfirm(m.Channel))
 		case "info":
 			s.rdpCreds(a, ip, "client_info", ja4, 1, m.Domain, m.User, m.Password)
-			s.cloudResults(s.T.Root(a), []shell.Cloud{{Service: "ad", Class: "lateral", Principal: res.user.Name, Call: "rdp session"}}, nil)
-			if !s.pause(a) {
+			f := map[string]any{"ja4": ja4}
+			held := s.pauseLog(a, f) // the record comes after the hold, also when the session is over its budget
+			s.cloudResults(s.T.Root(a), []shell.Cloud{{Service: "ad", Class: "lateral", Principal: res.user.Name, Call: "rdp session"}}, nil, cloudFields(f))
+			if !held {
 				return
 			}
 			code := uint32(0x101) // ERRINFO_LICENSE_NO_LICENSE_SERVER
@@ -1361,6 +1400,13 @@ func (s *Server) winrm(m *Module, a *Adversary, r *http.Request) *Response {
 	if err != nil || r.Method != http.MethodPost {
 		return deny()
 	}
+	// The logon events carry the request's ua and fp; the reply's hold comes after them, so they have
+	// no delay_ms (the request event has it).
+	ua, fp := truncate(r.UserAgent(), 512), s.reqFP(r)
+	logon := func(fields map[string]any, res *authResult) {
+		fields["ua"], fields["fp"] = ua, fp
+		s.logon(a, "winrm", ip, fields, res)
+	}
 	auth := r.Header.Get("Authorization")
 	scheme, tok, _ := strings.Cut(auth, " ")
 	if auth == "" {
@@ -1377,7 +1423,7 @@ func (s *Server) winrm(m *Module, a *Adversary, r *http.Request) *Response {
 				res = &authResult{reason: "bad_password"}
 			}
 		}
-		s.logon(a, "winrm", ip, fields, res)
+		logon(fields, res)
 		return deny()
 	}
 	raw, err := base64.StdEncoding.DecodeString(strings.TrimSpace(tok))
@@ -1387,7 +1433,7 @@ func (s *Server) winrm(m *Module, a *Adversary, r *http.Request) *Response {
 	p, ok := s.parse("ntlm", raw)
 	if ok && p.NTLM == nil && p.KDC != nil && p.KDC.HasAPReq {
 		k := s.krbAccept(a, p.KDC)
-		s.logon(a, "winrm", ip, map[string]any{"event": "logon", "mech": "kerberos", "spn": strings.Join(p.KDC.TicketSName, "/")}, &k.res)
+		logon(map[string]any{"event": "logon", "mech": "kerberos", "spn": strings.Join(p.KDC.TicketSName, "/")}, &k.res)
 		if !k.res.ok {
 			return deny()
 		}
@@ -1402,7 +1448,7 @@ func (s *Server) winrm(m *Module, a *Adversary, r *http.Request) *Response {
 		return s.winrmLogon(m, a, r, body, k.res.user, k.host, proto.NewKrbWrap(k.etype, k.key, k.seq), strings.EqualFold(scheme, "Kerberos"), h)
 	}
 	if !ok || p.NTLM == nil {
-		s.logon(a, "winrm", ip, map[string]any{"event": "logon", "mech": "other"}, &authResult{reason: "unsupported"})
+		logon(map[string]any{"event": "logon", "mech": "other"}, &authResult{reason: "unsupported"})
 		return deny()
 	}
 	spnego := len(raw) > 0 && (raw[0] == 0x60 || raw[0] == 0xa1)
@@ -1422,7 +1468,7 @@ func (s *Server) winrm(m *Module, a *Adversary, r *http.Request) *Response {
 		}
 		pend := v.(winrmPending)
 		res := s.ntlmCheck(a, p.NTLM, pend.ch)
-		s.logon(a, "winrm", ip, map[string]any{"event": "logon", "user": p.NTLM.User, "domain": p.NTLM.Domain, "workstation": p.NTLM.Workstation}, &res)
+		logon(map[string]any{"event": "logon", "user": p.NTLM.User, "domain": p.NTLM.Domain, "workstation": p.NTLM.Workstation}, &res)
 		if !res.ok {
 			return deny()
 		}
