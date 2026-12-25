@@ -176,6 +176,64 @@ func TestViteChunkIntel(t *testing.T) {
 	}
 }
 
+// A vite event is logged after the hold: delay_ms is the hold, with ua (cut at 512 bytes), fp as
+// request events write it, bytes (the request body's length) and, on a 500 reply, err: the first
+// 200 characters of its error's message.
+func TestViteEventFields(t *testing.T) {
+	p, err := LoadPersona("../../personas/brindlewood/persona.yaml", "../../plugins")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var log intelLog
+	s := NewServer(p, NewTelemetry(&log))
+	s.Pool = pool // the scheduler holds each reply
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	go s.ServePlugin("vite", ln)
+	send := func(req string) {
+		c, err := net.Dial("tcp", ln.Addr().String())
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer c.Close()
+		c.SetDeadline(time.Now().Add(60 * time.Second))
+		c.Write([]byte(req))
+		if l, err := bufio.NewReader(c).ReadString('\n'); err != nil || !strings.HasPrefix(l, "HTTP/1.1 ") {
+			t.Fatalf("%.60q: %q %v", req, l, err)
+		}
+	}
+	long := strings.Repeat("y", 300)
+	exploit := viteBreakout("import.meta.glob('/*',{[Function`return '" + long + "'```]:1})")
+	send("GET " + exploit + " HTTP/1.1\r\nHost: 127.0.0.1:5173\r\nUser-Agent: doc-agent/1.0\r\nConnection: close\r\n\r\n")
+	longUA := strings.Repeat("u", 600)
+	send("POST /x-fields HTTP/1.1\r\nHost: 127.0.0.1:5173\r\nUser-Agent: " + longUA + "\r\nContent-Length: 5\r\nConnection: close\r\n\r\nhello")
+	got := map[string]map[string]any{}
+	for _, l := range strings.Split(log.String(), "\n") {
+		var ev map[string]any
+		if json.Unmarshal([]byte(l), &ev) == nil && ev["event"] == "vite" {
+			got[ev["uri"].(string)] = ev
+		}
+	}
+	ev := got[exploit]
+	wantErr := (`Unknown glob option "` + long)[:viteErrLog]
+	if ev["status"] != 500.0 || ev["err"] != wantErr || ev["ua"] != "doc-agent/1.0" || ev["fp"] != "ua:doc-agent/1.0" || ev["bytes"] != 0.0 {
+		t.Errorf("500 reply: status %v err %q ua %v fp %v bytes %v", ev["status"], ev["err"], ev["ua"], ev["fp"], ev["bytes"])
+	}
+	if d, _ := ev["delay_ms"].(float64); d < 500 {
+		t.Errorf("500 reply: delay_ms %v, want the hold (500 at least)", ev["delay_ms"])
+	}
+	ev = got["/x-fields"]
+	if ev["status"] != 404.0 || ev["err"] != nil || ev["ua"] != longUA[:512] || ev["fp"] != "ua:"+longUA[:512] || ev["bytes"] != 5.0 {
+		t.Errorf("404 reply: status %v err %v ua %.20v fp %.20v bytes %v", ev["status"], ev["err"], ev["ua"], ev["fp"], ev["bytes"])
+	}
+	if d, _ := ev["delay_ms"].(float64); d < 500 {
+		t.Errorf("404 reply: delay_ms %v, want the hold (500 at least)", ev["delay_ms"])
+	}
+}
+
 // postRaw posts body to path on a raw engine's listener of s (vite, rules) and reads the reply.
 func postRaw(t *testing.T, s *Server, engine, path string, body []byte) {
 	t.Helper()

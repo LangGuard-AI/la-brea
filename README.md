@@ -1540,7 +1540,9 @@ the "not static" error. The reader follows what payload stages use: `?:`, `==` a
 `else`, `try` and `catch`, function expressions, arrow functions and `.bind`. `zlib`'s inflate and
 gunzip decode a compressed stage as text with Go's decoders (at most 1 MiB), and the text is logged
 as a decoded layer, also when the reader does not follow the stage (loops). A `vite` event logs the
-whole target (16 KiB at most). For a request that went as far as an exploit, the target is read
+whole target (16 KiB at most). It is logged after the hold, with `delay_ms`, `ua` (cut at 512
+bytes), `fp` (as `request` events write it), `bytes` (the request body's length) and, on a 500
+reply, `err`: the first 200 characters of the error's message. For a request that went as far as an exploit, the target is read
 percent-decoded: its URLs and addresses become IOCs, and a layer it carries encoded (base64 or hex,
 also deflated) that no call of the request read is logged (`payload_decoded`, api `uri`). When the
 chunks of an upload join to the base64 of a whole deflate, zlib or gzip stream of text, the text is
