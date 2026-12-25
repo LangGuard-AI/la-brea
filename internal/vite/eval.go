@@ -17,16 +17,20 @@ import (
 
 // A reader for the JavaScript that Vite's evalValue runs: glob and Worker options. It does not
 // run JavaScript. It understands literals, objects (computed keys too, and their own toString and
-// valueOf where JavaScript calls them), arrays, + and the Node calls exploits make with literal
-// arguments (child_process, fs, os, through process.getBuiltinModule and Function tagged
-// templates), and emulates their effects on the dev host. The decoders payloads wrap their
-// commands in (Buffer.from and toString, atob, btoa, String.fromCharCode) work as in Node, since a
-// real dev server runs them. A Function body runs its statements: var, let and const, return,
-// assignments (=, +=, ||=, &&=, ??=) to locals and to global properties, which persist for the
-// process (globals.go), and delete of a global; a body built at run time (Function or new
-// Function) is recorded as a call, and so is the code given to eval. An array reads by index and
-// the global object by a computed name. Anything else (other computed member names, eval itself,
-// loops, method bodies) is "unsupported": Vite answers it as an options value that threw.
+// valueOf where JavaScript calls them), arrays, + == != === !==, && || ?? and ?: (the side that
+// does not run is passed as tokens), function expressions and arrow functions (rest parameters,
+// spread arguments, arguments, .bind), and the Node calls exploits make (child_process, fs, os,
+// zlib, through process.getBuiltinModule and Function tagged templates), and emulates their
+// effects on the dev host. The decoders payloads wrap their commands in (Buffer.from and
+// toString, atob, btoa, String.fromCharCode, zlib's inflate and gunzip) work as in Node, since a
+// real dev server runs them. A function body runs its statements: var, let and const, return,
+// blocks, if and else (the branch that does not run is passed as tokens), try, catch and finally,
+// throw, assignments (=, +=, ||=, &&=, ??=) to locals and to global properties, which persist for
+// the process (globals.go), and delete of a global; a body built at run time (Function or new
+// Function) is recorded as a call, and so are the code given to eval and the text zlib inflates.
+// An array reads by index and the global object by a computed name. Anything else (other computed
+// member names, eval itself, loops, method bodies, this) is "unsupported": Vite answers it as an
+// options value that threw.
 
 type vkind int
 
@@ -101,11 +105,27 @@ func arrayIndex(k string) (uint64, bool) {
 }
 
 type fn struct {
-	name   string
-	body   []token // a Function's body
-	src    string  // and its text
-	native func(this value, args []value) (value, error)
-	props  *object // a native function's own properties: Buffer.from, String.fromCharCode
+	name       string
+	body       []token // the token list a function is in: its body is body[start:end]
+	start, end int
+	match      []int32 // body's brackets (brackets)
+	src        string  // a Function's text
+	built      bool    // made by the Function constructor
+	native     func(this value, args []value) (value, error)
+	props      *object // a native function's own properties: Buffer.from, String.fromCharCode
+	params     []string
+	rest       string // the rest parameter (...r)
+	arrow      bool   // no arguments of its own
+	expr       bool   // an arrow function whose body is an expression
+	global     bool   // made in a Function body: process and the rest are the real globals
+	scope      *scope // the variables it closes over
+}
+
+// scope is the variables of a running function, and the scope it was made in.
+type scope struct {
+	vars  map[string]value
+	up    *scope
+	depth int
 }
 
 var undef = value{}
@@ -122,12 +142,40 @@ func native(name string, f func(this value, args []value) (value, error)) value 
 type jsErr struct {
 	msg         string
 	unsupported bool
+	val         *value // what a throw statement threw
 }
 
 func (e *jsErr) Error() string { return e.msg }
 
 func throwf(msg string) error       { return &jsErr{msg: msg} }
 func unsupported(what string) error { return &jsErr{msg: what, unsupported: true} }
+
+// caught is err as a catch clause takes it: an error thrown in JavaScript, not a construct the
+// reader does not follow (nor process.exit, nor a bound).
+func caught(err error) (*jsErr, bool) {
+	var e *jsErr
+	return e, errors.As(err, &e) && !e.unsupported
+}
+
+// value is the error a catch binds: what a throw threw, or an Error object whose String is the
+// message as Node prints it. Its name and message are not enumerable, as in Node; its code is.
+func (e *jsErr) value() value {
+	if e.val != nil {
+		return *e.val
+	}
+	o := newObj()
+	o.tag = e.msg
+	name, text, ok := strings.Cut(e.msg, ": ")
+	if !ok {
+		name, text = e.msg, ""
+	}
+	if n, code, ok := strings.Cut(name, " ["); ok {
+		name = n
+		o.set("code", str(strings.TrimSuffix(code, "]")))
+	}
+	o.m["name"], o.m["message"] = str(name), str(text)
+	return objv(o)
+}
 
 func (v value) typeOf() string {
 	switch v.k {
@@ -169,8 +217,11 @@ func (v value) toStr() string {
 	case vBuf:
 		return toValid(string(v.buf))
 	case vFn:
-		if v.f.native == nil { // V8 keeps a Function's source
+		switch {
+		case v.f.built: // V8 keeps a Function's source
 			return "function anonymous(\n) {\n" + v.f.src + "\n}"
+		case v.f.native == nil: // shortcut: a function expression's text is not kept
+			return "function " + v.f.name + "() {}"
 		}
 		return "function " + v.f.name + "() { [native code] }"
 	case vObj:
@@ -246,8 +297,24 @@ type evaluator struct {
 	nfx    int  // the other calls (effects) recorded in calls
 	global bool // inside a Function body: process and the rest are the real globals
 	vars   map[string]value
+	up     *scope   // the scopes the running function closes over
+	depth  int      // the calls running now, one in another
 	exit   string   // "exit": process.exit() ended the process mid-request; "kill": it signalled itself
 	g      *globals // the process's global properties
+}
+
+// local finds the variable n: in the running function, then in the scopes it closes over. It
+// answers the map that holds it.
+func (ev *evaluator) local(n string) (map[string]value, bool) {
+	if _, ok := ev.vars[n]; ok {
+		return ev.vars, true
+	}
+	for s := ev.up; s != nil; s = s.up {
+		if _, ok := s.vars[n]; ok {
+			return s.vars, true
+		}
+	}
+	return nil, false
 }
 
 // store is the process's global properties: an empty set when none was given.
@@ -270,8 +337,10 @@ func (c *run) store() *globals {
 var errProcessExit = unsupported("process.exit")
 
 // maxCalls bounds the effects (commands, file reads) one evaluation records, maxFuncs the
-// Function bodies it builds at run time and the code it gives eval: each bound has its own count.
-const maxSteps, maxCalls, maxFuncs = 4000, 8, 8
+// Function bodies it builds at run time, the code it gives eval and the texts zlib inflates: each
+// bound has its own count. maxDepth bounds the calls that run one in another, and the functions
+// made one in another: a function that calls itself ends there.
+const maxSteps, maxCalls, maxFuncs, maxDepth = 4000, 8, 8, 32
 
 func (ev *evaluator) step() error {
 	ev.steps++
@@ -281,11 +350,62 @@ func (ev *evaluator) step() error {
 	return nil
 }
 
-// parser walks a token list.
+// parser walks a token list. A block's parser walks a part of its function's list: ts ends where
+// the block does, and indexes stay those of the whole list, so they share match.
 type parser struct {
-	ts []token
-	i  int
-	ev *evaluator
+	ts    []token
+	i     int
+	ev    *evaluator
+	match []int32 // brackets(ts), found when first needed
+}
+
+// close is the index of the bracket that closes the one at i, or -1 when it does not close in ts.
+func (p *parser) close(i int) int {
+	p.brackets()
+	if i < 0 || i >= len(p.ts) {
+		return -1
+	}
+	if j := int(p.match[i]); j > i && j < len(p.ts) {
+		return j
+	}
+	return -1
+}
+
+// brackets finds the matching brackets of p's token list once, a step for each 64 tokens.
+func (p *parser) brackets() {
+	if p.match == nil {
+		p.match = brackets(p.ts)
+		if p.ev != nil {
+			p.ev.steps += len(p.ts) >> 6
+		}
+	}
+}
+
+// brackets gives each ( [ { in ts the index of the bracket that closes it, and each closer the
+// index of its opener; -1 for a bracket that does not match.
+func brackets(ts []token) []int32 {
+	m := make([]int32, len(ts))
+	var open []int32
+	for i, t := range ts {
+		m[i] = -1
+		if t.kind != tPunct {
+			continue
+		}
+		switch t.text {
+		case "(", "[", "{":
+			open = append(open, int32(i))
+		case ")", "]", "}":
+			if n := len(open); n > 0 && pairs(ts[open[n-1]].text, t.text) {
+				m[open[n-1]], m[i] = int32(i), open[n-1]
+				open = open[:n-1]
+			}
+		}
+	}
+	return m
+}
+
+func pairs(open, close string) bool {
+	return open == "(" && close == ")" || open == "[" && close == "]" || open == "{" && close == "}"
 }
 
 func (p *parser) peek() token {
@@ -322,16 +442,45 @@ func (ev *evaluator) evalOptions(raw string) (value, error) {
 	return v, nil
 }
 
-// expr is an expression: an assignment, or a logical one. An assignment is a step, as an
-// operand is, so a chain (a=a=...=1) and a body that runs many times stay in maxSteps.
+// expr is an expression: an arrow function, an assignment, or a conditional one. An assignment is
+// a step, as an operand is, so a chain (a=a=...=1) and a body that runs many times stay in
+// maxSteps.
 func (p *parser) expr() (value, error) {
+	if f, ok, err := p.arrow(); ok || err != nil {
+		return f, err
+	}
 	if at := p.target(); at >= 0 {
 		if err := p.ev.step(); err != nil {
 			return undef, err
 		}
 		return p.assign(at)
 	}
-	return p.logical()
+	return p.conditional()
+}
+
+// conditional is c ? a : b; the branch that does not run is passed as tokens.
+func (p *parser) conditional() (value, error) {
+	c, err := p.logical()
+	if err != nil || !p.eat("?") {
+		return c, err
+	}
+	if !c.truthy() {
+		if err := p.skipExpr(skipThen); err != nil {
+			return undef, err
+		}
+		if !p.eat(":") {
+			return undef, throwf("SyntaxError: Unexpected token")
+		}
+		return p.expr()
+	}
+	v, err := p.expr()
+	if err != nil {
+		return undef, err
+	}
+	if !p.eat(":") {
+		return undef, throwf("SyntaxError: Unexpected token")
+	}
+	return v, p.skipExpr(skipElse)
 }
 
 // sequence is an expression with the comma operator: each part runs, the last is the value.
@@ -345,40 +494,188 @@ func (p *parser) sequence() (value, error) {
 
 // ended passes the end of a statement: a semicolon, the end of the body, or a line break before
 // a token that cannot go on with the expression (automatic semicolon insertion). False when other
-// code follows: an operator the reader does not know (? : === in) after a line break goes on with
-// the statement, as in JavaScript.
+// code follows: an operator the reader does not know (< in) after a line break goes on with the
+// statement, as in JavaScript.
 func (p *parser) ended() bool {
 	return p.eat(";") || p.peek().kind == tEOF || p.peek().nl && !continues(p.peek())
 }
 
+// logical is a || b and a ?? b, then and: the right side runs only when JavaScript runs it.
 func (p *parser) logical() (value, error) {
-	v, err := p.additive()
-	if err != nil {
-		return v, err
+	v, err := p.and()
+	for err == nil && (p.is("||") || p.is("??")) {
+		take := !v.truthy()
+		if p.peek().text == "??" {
+			take = v.k == vUndef || v.k == vNull
+		}
+		p.i++
+		if take {
+			v, err = p.and()
+		} else {
+			err = p.skipExpr(skipOr)
+		}
 	}
-	for p.is("||") || p.is("&&") || p.is("??") {
+	return v, err
+}
+
+// and is a && b; the right side runs only when a is truthy.
+func (p *parser) and() (value, error) {
+	v, err := p.equality()
+	for err == nil && p.eat("&&") {
+		if v.truthy() {
+			v, err = p.equality()
+		} else {
+			err = p.skipExpr(skipAnd)
+		}
+	}
+	return v, err
+}
+
+// equality is == != === !==.
+func (p *parser) equality() (value, error) {
+	v, err := p.additive()
+	for err == nil && (p.is("===") || p.is("!==") || p.is("==") || p.is("!=")) {
 		op := p.peek().text
 		p.i++
-		r, err := p.additive()
-		if err != nil {
-			return r, err
+		var r value
+		if r, err = p.additive(); err != nil {
+			break
 		}
-		switch op {
-		case "||":
-			if !v.truthy() {
-				v = r
-			}
-		case "&&":
-			if v.truthy() {
-				v = r
-			}
-		default:
-			if v.k == vUndef || v.k == vNull {
-				v = r
-			}
+		eq := strictEq(v, r)
+		if op == "==" || op == "!=" {
+			eq, err = p.ev.looseEq(v, r)
+		}
+		v = boolean(eq == (op == "===" || op == "=="))
+	}
+	return v, err
+}
+
+// strictEq is a === b. An object, a function, an array or a Buffer equals only itself: an array or
+// an object read from a global is the same one when the same global holds it (the reader copies
+// them; shortcut: two copies of one local array are not equal).
+func strictEq(a, b value) bool {
+	if a.k != b.k {
+		return false
+	}
+	switch a.k {
+	case vUndef, vNull:
+		return true
+	case vBool:
+		return a.b == b.b
+	case vNum:
+		return a.n == b.n
+	case vStr:
+		return a.s == b.s
+	case vFn:
+		return a.f == b.f
+	}
+	if a.ref != nil || b.ref != nil {
+		return a.ref != nil && b.ref != nil && a.ref.g == b.ref.g
+	}
+	switch a.k {
+	case vObj: // the reader makes the global object and process again at each read
+		return a.o == b.o || a.o.tag == b.o.tag && (a.o.tag == globalTag || a.o.tag == "[object process]")
+	case vArr:
+		return len(a.a) > 0 && len(a.a) == len(b.a) && &a.a[0] == &b.a[0]
+	case vBuf:
+		return len(a.buf) > 0 && len(a.buf) == len(b.buf) && &a.buf[0] == &b.buf[0]
+	}
+	return false
+}
+
+// looseEq is a == b (IsLooselyEqual): null and undefined equal each other and nothing else, a
+// boolean is a number, a number and a string compare as numbers, and an object is its primitive
+// value.
+func (ev *evaluator) looseEq(a, b value) (bool, error) {
+	nullish := func(v value) bool { return v.k == vUndef || v.k == vNull }
+	prim := func(v value) (value, error) {
+		p, err := ev.toPrimitive(v, "default")
+		if p.k >= vObj { // a Buffer or a function: its String
+			p = str(p.toStr())
+		}
+		return p, err
+	}
+	var err error
+	for range 6 { // each turn makes one side a primitive or a number
+		switch {
+		case a.k == b.k:
+			return strictEq(a, b), nil
+		case nullish(a) || nullish(b):
+			return nullish(a) && nullish(b), nil
+		case a.k >= vObj && b.k >= vObj:
+			return false, nil
+		case a.k == vBool:
+			a = num(a.toNum())
+		case b.k == vBool:
+			b = num(b.toNum())
+		case a.k >= vObj:
+			a, err = prim(a)
+		case b.k >= vObj:
+			b, err = prim(b)
+		default: // a number and a string
+			return a.toNum() == b.toNum(), nil
+		}
+		if err != nil {
+			return false, err
 		}
 	}
-	return v, nil
+	return false, nil
+}
+
+// What skipExpr passes: the right side of || or ?? (skipOr) or of && (skipAnd), a ?: branch before
+// its : (skipThen) or after it (skipElse, also an arrow function's expression body).
+const (
+	skipOr = iota
+	skipAnd
+	skipThen
+	skipElse
+)
+
+// skipExpr passes an operand that does not run, as JavaScript skips it: up to what ends it outside
+// brackets. A bracketed group is passed at once; each other token is a step.
+func (p *parser) skipExpr(mode int) error {
+	start, nest := p.i, 0
+	for ; ; p.i++ {
+		if err := p.ev.step(); err != nil {
+			return err
+		}
+		t := p.peek()
+		punct := t.kind == tPunct
+		end := false
+		switch {
+		case punct && (t.text == "(" || t.text == "[" || t.text == "{"):
+			e := p.close(p.i)
+			if e < 0 {
+				return throwf("SyntaxError: Unexpected end of input")
+			}
+			p.i = e
+			continue
+		case t.kind == tEOF, punct && (t.text == ")" || t.text == "]" || t.text == "}" || t.text == "," || t.text == ";"):
+			end = true
+		case p.i > start && t.nl && !continues(t):
+			end = true
+		case punct && t.text == "?":
+			if mode == skipOr || mode == skipAnd {
+				end = true
+			}
+			nest++
+		case punct && t.text == ":":
+			if nest == 0 {
+				end = true
+			}
+			nest--
+		case punct && (t.text == "||" || t.text == "??"):
+			end = mode == skipOr || mode == skipAnd
+		case punct && t.text == "&&":
+			end = mode == skipAnd
+		}
+		if end {
+			if p.i == start {
+				return throwf("SyntaxError: Unexpected token")
+			}
+			return nil
+		}
+	}
 }
 
 func (p *parser) additive() (value, error) {
@@ -485,7 +782,7 @@ func (p *parser) remove() (value, error) {
 	if t.kind != tIdent || reserved[t.text] {
 		return undef, unsupported("delete")
 	}
-	if _, local := ev.vars[t.text]; local { // a var is not deleted: delete answers false
+	if _, local := ev.local(t.text); local { // a var is not deleted: delete answers false
 		return undef, unsupported("delete")
 	}
 	p.i++
@@ -680,8 +977,11 @@ func (p *parser) primary() (value, error) {
 	case tRegex:
 		return value{k: vObj, o: &object{keys: nil, m: map[string]value{"source": str(t.text), "flags": str(t.val), "\x00regex": boolean(true)}}}, nil
 	case tIdent:
-		if t.text == "new" {
+		switch t.text {
+		case "new":
 			return p.construct()
+		case "function":
+			return p.function()
 		}
 		return p.ev.ident(t.text)
 	case tPunct:
@@ -703,6 +1003,127 @@ func (p *parser) primary() (value, error) {
 		}
 	}
 	return undef, throwf("SyntaxError: Unexpected token")
+}
+
+// function is a function expression, after the function keyword: its name, its parameters and its
+// body, which runs when it is called.
+func (p *parser) function() (value, error) {
+	if p.is("*") {
+		return undef, unsupported("generator")
+	}
+	name := ""
+	if t := p.peek(); t.kind == tIdent {
+		if reserved[t.text] {
+			return undef, throwf("SyntaxError: Unexpected token '" + t.text + "'")
+		}
+		name = t.text
+		p.i++
+	}
+	params, rest, err := p.params()
+	if err != nil {
+		return undef, err
+	}
+	end := p.close(p.i)
+	if !p.is("{") || end < 0 {
+		return undef, throwf("SyntaxError: Unexpected token")
+	}
+	f, err := p.closure(name, params, rest, p.i+1, end, false, false)
+	p.i = end + 1
+	return f, err
+}
+
+// arrow makes an arrow function at p (x => ..., (a, ...r) => ..., () => {...}); ok is false when
+// none starts at p. Its body runs when it is called.
+func (p *parser) arrow() (value, bool, error) {
+	t := p.peek()
+	var params []string
+	rest := ""
+	switch {
+	case t.kind == tIdent && !reserved[t.text] && p.i+1 < len(p.ts) && p.ts[p.i+1].kind == tPunct && p.ts[p.i+1].text == "=>":
+		params = []string{t.text}
+		p.i += 2
+	case t.kind == tPunct && t.text == "(":
+		end := p.close(p.i)
+		if end < 0 || end+1 >= len(p.ts) || p.ts[end+1].kind != tPunct || p.ts[end+1].text != "=>" {
+			return undef, false, nil
+		}
+		var err error
+		if params, rest, err = p.params(); err != nil {
+			return undef, true, err
+		}
+		p.i++ // =>
+	default:
+		return undef, false, nil
+	}
+	if p.is("{") {
+		end := p.close(p.i)
+		if end < 0 {
+			return undef, true, throwf("SyntaxError: Unexpected end of input")
+		}
+		f, err := p.closure("", params, rest, p.i+1, end, true, false)
+		p.i = end + 1
+		return f, true, err
+	}
+	start := p.i
+	if err := p.skipExpr(skipElse); err != nil {
+		return undef, true, err
+	}
+	f, err := p.closure("", params, rest, start, p.i, true, true)
+	return f, true, err
+}
+
+// params passes a parameter list: names, the last maybe a rest parameter (...r). Each is a step.
+func (p *parser) params() ([]string, string, error) {
+	if !p.eat("(") {
+		return nil, "", throwf("SyntaxError: Unexpected token")
+	}
+	var names []string
+	rest := ""
+	for !p.eat(")") {
+		if err := p.ev.step(); err != nil {
+			return nil, "", err
+		}
+		if rest != "" {
+			return nil, "", throwf("SyntaxError: Rest parameter must be last formal parameter")
+		}
+		spread := p.eat("...")
+		t := p.peek()
+		switch {
+		case t.kind == tPunct && (t.text == "{" || t.text == "["):
+			return nil, "", unsupported("destructuring")
+		case t.kind != tIdent || reserved[t.text]:
+			return nil, "", throwf("SyntaxError: Unexpected token")
+		}
+		p.i++
+		if p.is("=") {
+			return nil, "", unsupported("default parameter")
+		}
+		if spread {
+			rest = t.text
+		} else {
+			names = append(names, t.text)
+		}
+		if !p.eat(",") && !p.is(")") {
+			return nil, "", throwf("SyntaxError: Unexpected token")
+		}
+	}
+	return names, rest, nil
+}
+
+// closure is a function whose body is p.ts[start:end], closing over the running function's
+// variables.
+func (p *parser) closure(name string, params []string, rest string, start, end int, arrow, expr bool) (value, error) {
+	ev := p.ev
+	sc := &scope{vars: ev.vars, up: ev.up}
+	if ev.up != nil {
+		sc.depth = ev.up.depth + 1
+	}
+	if sc.depth > maxDepth {
+		return undef, unsupported("too deep")
+	}
+	p.brackets()
+	return value{k: vFn, f: &fn{name: name, body: p.ts, start: start, end: end, match: p.match, params: params, rest: rest,
+		arrow: arrow, expr: expr, global: ev.global, scope: sc}}, nil
 }
 
 // construct is new Function(...), after new: the Function constructor called with new makes the
@@ -918,8 +1339,8 @@ func (ev *evaluator) toString(v value) (string, error) {
 // body sees the real globals, but require is not one of them in an ES module process. Both see
 // the global properties payloads set.
 func (ev *evaluator) ident(n string) (value, error) {
-	if v, ok := ev.vars[n]; ok {
-		return ev.fresh(v)
+	if m, ok := ev.local(n); ok {
+		return ev.fresh(m[n])
 	}
 	switch n {
 	case "undefined":
@@ -1106,9 +1527,15 @@ func (ev *evaluator) makeFn(args []value) (value, error) {
 			return undef, throwf("SyntaxError: Invalid or unexpected token")
 		}
 	}
-	return value{k: vFn, f: &fn{name: "anonymous", body: toks, src: body.s}}, nil
+	p := &parser{ts: toks, ev: ev}
+	p.brackets()
+	return value{k: vFn, f: &fn{name: "anonymous", body: toks, end: len(toks), match: p.match, src: body.s, built: true, global: true}}, nil
 }
 
+// call calls f. A function's body runs its statements in its own scope, which closes over the one
+// it was made in; a Function's body is in the global scope (sloppy mode). Its parameters take
+// args, and a function that is not an arrow function has arguments: an array (shortcut: not an
+// Arguments object).
 func (ev *evaluator) call(f, this value, args []value) (value, error) {
 	if f.k != vFn {
 		return undef, throwf("TypeError: not a function")
@@ -1116,47 +1543,291 @@ func (ev *evaluator) call(f, this value, args []value) (value, error) {
 	if f.f.native != nil {
 		return f.f.native(this, args)
 	}
-	// a Function's body: statements, in the global scope (sloppy mode). A line break ends a
-	// statement where the next token cannot go on with it (automatic semicolon insertion).
-	saved, savedVars := ev.global, ev.vars
-	ev.global, ev.vars = true, map[string]value{}
-	defer func() { ev.global, ev.vars = saved, savedVars }()
-	p := &parser{ts: f.f.body, ev: ev}
-	for p.peek().kind != tEOF {
-		if err := ev.step(); err != nil { // each statement, an empty one too: a body run many times stays bounded
-			return undef, err
-		}
-		if p.eat(";") {
-			continue
-		}
-		if p.eat("return") {
-			if p.is(";") || p.peek().kind == tEOF || p.peek().nl {
-				return undef, nil
-			}
-			v, err := p.sequence()
-			if err != nil {
-				return undef, err
-			}
-			if !p.ended() { // return "C0" "x", or an operator the reader does not know (===)
-				return undef, unsupported("statement")
-			}
-			return v, nil
-		}
-		if p.is("const") || p.is("let") || p.is("var") {
-			p.i++
-			if err := p.declare(); err != nil {
-				return undef, err
-			}
-			continue
-		}
-		if _, err := p.sequence(); err != nil {
-			return undef, err
-		}
-		if !p.ended() {
-			return undef, unsupported("statement")
+	if ev.depth >= maxDepth {
+		return undef, unsupported("too deep")
+	}
+	vars := map[string]value{}
+	if !f.f.arrow {
+		vars["arguments"] = value{k: vArr, a: args}
+	}
+	for i, n := range f.f.params {
+		vars[n] = undef
+		if i < len(args) {
+			vars[n] = args[i]
 		}
 	}
-	return undef, nil
+	if f.f.rest != "" {
+		vars[f.f.rest] = value{k: vArr, a: args[min(len(f.f.params), len(args)):]}
+	}
+	saved, savedVars, savedUp := ev.global, ev.vars, ev.up
+	ev.global, ev.vars, ev.up = f.f.global, vars, f.f.scope
+	ev.depth++
+	defer func() { ev.global, ev.vars, ev.up = saved, savedVars, savedUp; ev.depth-- }()
+	p := &parser{ts: f.f.body[:f.f.end], i: f.f.start, ev: ev, match: f.f.match}
+	if f.f.expr {
+		v, err := p.expr()
+		if err == nil && p.peek().kind != tEOF {
+			err = throwf("SyntaxError: Unexpected token")
+		}
+		return v, err
+	}
+	v, _, err := p.body()
+	return v, err
+}
+
+// body runs statements to the end of p's tokens: ret says a return ended them, with its value.
+func (p *parser) body() (value, bool, error) {
+	for p.peek().kind != tEOF {
+		if v, ret, err := p.statement(); err != nil || ret {
+			return v, ret, err
+		}
+	}
+	return undef, false, nil
+}
+
+// statement runs one statement; ret says it was a return, with its value. A line break ends a
+// statement where the next token cannot go on with it (automatic semicolon insertion).
+func (p *parser) statement() (value, bool, error) {
+	if err := p.ev.step(); err != nil { // each statement, an empty one too: a body run many times stays bounded
+		return undef, false, err
+	}
+	switch {
+	case p.eat(";"):
+		return undef, false, nil
+	case p.is("{"):
+		return p.block()
+	case p.eat("if"):
+		return p.ifStatement()
+	case p.eat("try"):
+		return p.tryStatement()
+	case p.eat("throw"):
+		if p.peek().nl {
+			return undef, false, throwf("SyntaxError: Illegal newline after throw")
+		}
+		v, err := p.sequence()
+		if err != nil {
+			return undef, false, err
+		}
+		if !p.ended() {
+			return undef, false, unsupported("statement")
+		}
+		return undef, false, &jsErr{msg: "Uncaught " + v.toStr(), val: &v}
+	case p.eat("return"):
+		if p.is(";") || p.peek().kind == tEOF || p.peek().nl {
+			return undef, true, nil
+		}
+		v, err := p.sequence()
+		if err != nil {
+			return undef, false, err
+		}
+		if !p.ended() { // return "C0" "x", or an operator the reader does not know (<)
+			return undef, false, unsupported("statement")
+		}
+		return v, true, nil
+	case p.is("const") || p.is("let") || p.is("var"):
+		p.i++
+		return undef, false, p.declare()
+	case p.is("function") && p.i+1 < len(p.ts) && p.ts[p.i+1].kind == tIdent:
+		// shortcut: a function declaration is made where it stands, not hoisted
+		name := p.ts[p.i+1].text
+		p.i++
+		f, err := p.function()
+		if err == nil {
+			p.ev.vars[name] = f
+		}
+		return undef, false, err
+	}
+	if _, err := p.sequence(); err != nil {
+		return undef, false, err
+	}
+	if !p.ended() {
+		return undef, false, unsupported("statement")
+	}
+	return undef, false, nil
+}
+
+// block runs { statements } with a parser that ends at the block's }. shortcut: let and const in
+// a block are variables of the whole function.
+func (p *parser) block() (value, bool, error) {
+	end := p.close(p.i)
+	if !p.is("{") || end < 0 {
+		return undef, false, throwf("SyntaxError: Unexpected end of input")
+	}
+	q := &parser{ts: p.ts[:end], i: p.i + 1, ev: p.ev, match: p.match}
+	v, ret, err := q.body()
+	p.i = end + 1
+	return v, ret, err
+}
+
+// ifStatement runs if (c) a else b, after if: the branch that does not run is passed as tokens.
+func (p *parser) ifStatement() (value, bool, error) {
+	if !p.eat("(") {
+		return undef, false, throwf("SyntaxError: Unexpected token")
+	}
+	c, err := p.sequence()
+	if err != nil {
+		return undef, false, err
+	}
+	if !p.eat(")") {
+		return undef, false, throwf("SyntaxError: Unexpected token")
+	}
+	if c.truthy() {
+		v, ret, err := p.statement()
+		if err != nil || ret {
+			return v, ret, err
+		}
+		if p.eat("else") {
+			return undef, false, p.skipStatement()
+		}
+		return undef, false, nil
+	}
+	if err := p.skipStatement(); err != nil {
+		return undef, false, err
+	}
+	if p.eat("else") {
+		return p.statement()
+	}
+	return undef, false, nil
+}
+
+// tryStatement runs try {...} catch (e) {...} finally {...}, after try. catch takes an error thrown
+// in JavaScript, not a construct the reader does not follow: then the evaluation stops there.
+func (p *parser) tryStatement() (value, bool, error) {
+	if !p.is("{") {
+		return undef, false, throwf("SyntaxError: Unexpected token")
+	}
+	v, ret, err := p.block()
+	je, thrown := caught(err)
+	if err != nil && !thrown {
+		return undef, false, err
+	}
+	hasCatch := p.eat("catch")
+	if hasCatch {
+		name := ""
+		if p.is("(") {
+			end := p.close(p.i)
+			if end != p.i+2 || p.ts[p.i+1].kind != tIdent || reserved[p.ts[p.i+1].text] {
+				return undef, false, unsupported("catch binding")
+			}
+			name, p.i = p.ts[p.i+1].text, end+1
+		}
+		if !p.is("{") {
+			return undef, false, throwf("SyntaxError: Unexpected token")
+		}
+		if !thrown {
+			if err := p.skipGroup(); err != nil {
+				return undef, false, err
+			}
+		} else {
+			vars := p.ev.vars
+			old, had := vars[name]
+			if name != "" {
+				vars[name] = je.value()
+			}
+			v, ret, err = p.block()
+			if name != "" { // the binding is the catch block's own
+				if had {
+					vars[name] = old
+				} else {
+					delete(vars, name)
+				}
+			}
+			if _, ok := caught(err); err != nil && !ok {
+				return undef, false, err
+			}
+		}
+	}
+	if p.eat("finally") {
+		if fv, fret, ferr := p.block(); ferr != nil || fret {
+			return fv, fret, ferr
+		}
+	} else if !hasCatch {
+		return undef, false, throwf("SyntaxError: Missing catch or finally after try")
+	}
+	return v, ret, err
+}
+
+// skipStatement passes a statement that does not run: a bracketed group at once, each other token
+// a step.
+func (p *parser) skipStatement() error {
+	if err := p.ev.step(); err != nil {
+		return err
+	}
+	switch {
+	case p.is("{"):
+		return p.skipGroup()
+	case p.eat("if"):
+		if !p.is("(") {
+			return throwf("SyntaxError: Unexpected token")
+		}
+		if err := p.skipGroup(); err != nil {
+			return err
+		}
+		if err := p.skipStatement(); err != nil {
+			return err
+		}
+		if p.eat("else") {
+			return p.skipStatement()
+		}
+		return nil
+	case p.eat("try"):
+		if err := p.skipGroup(); err != nil {
+			return err
+		}
+		if p.eat("catch") {
+			if p.is("(") {
+				if err := p.skipGroup(); err != nil {
+					return err
+				}
+			}
+			if err := p.skipGroup(); err != nil {
+				return err
+			}
+		}
+		if p.eat("finally") {
+			return p.skipGroup()
+		}
+		return nil
+	case p.is("function") && p.i+1 < len(p.ts) && p.ts[p.i+1].kind == tIdent:
+		p.i += 2
+		if err := p.skipGroup(); err != nil {
+			return err
+		}
+		return p.skipGroup()
+	}
+	for start := p.i; ; {
+		if err := p.ev.step(); err != nil {
+			return err
+		}
+		t := p.peek()
+		switch {
+		case t.kind == tPunct && t.text == ";":
+			p.i++
+			return nil
+		case t.kind == tEOF, t.kind == tPunct && (t.text == ")" || t.text == "]" || t.text == "}"), p.i > start && t.nl && !continues(t):
+			if p.i == start {
+				return throwf("SyntaxError: Unexpected token")
+			}
+			return nil
+		case t.kind == tPunct && (t.text == "(" || t.text == "[" || t.text == "{"):
+			if err := p.skipGroup(); err != nil {
+				return err
+			}
+		default:
+			p.i++
+		}
+	}
+}
+
+// skipGroup passes the bracketed group that starts at p.
+func (p *parser) skipGroup() error {
+	t := p.peek()
+	end := p.close(p.i)
+	if t.kind != tPunct || t.text != "(" && t.text != "[" && t.text != "{" || end < 0 {
+		return throwf("SyntaxError: Unexpected token")
+	}
+	p.i = end + 1
+	return nil
 }
 
 // declare runs the rest of a var, let or const statement: names, each with an optional value.
@@ -1378,7 +2049,8 @@ func (ev *evaluator) place(base string, keys []string) (place, error) {
 	if len(keys) > 2 {
 		return place{}, unsupported("assignment target")
 	}
-	if v, ok := ev.vars[base]; ok {
+	if m, ok := ev.local(base); ok {
+		v := m[base]
 		switch {
 		case len(keys) == 0:
 			return place{local: base}, nil
@@ -1409,7 +2081,8 @@ func (ev *evaluator) place(base string, keys []string) (place, error) {
 // get is the value at t, for a compound assignment.
 func (t place) get(ev *evaluator) (value, error) {
 	if t.local != "" {
-		return ev.fresh(ev.vars[t.local])
+		m, _ := ev.local(t.local)
+		return ev.fresh(m[t.local])
 	}
 	v, ok, err := ev.store().get(t.name)
 	switch {
@@ -1426,7 +2099,9 @@ func (t place) get(ev *evaluator) (value, error) {
 // set writes v at t. A key of a primitive is dropped, as sloppy mode does.
 func (t place) set(ev *evaluator, v value) error {
 	if t.local != "" {
-		ev.vars[t.local] = v
+		if m, ok := ev.local(t.local); ok {
+			m[t.local] = v
+		}
 		return nil
 	}
 	s := ev.store()
@@ -1537,6 +2212,20 @@ func (ev *evaluator) member(v value, name string) (value, error) {
 			if e, ok := v.f.props.get(name); ok {
 				return e, nil
 			}
+		}
+		if name == "bind" { // f.bind(this, ...args): a function that calls f with them first
+			return native("bind", func(_ value, args []value) (value, error) {
+				this, pre := undef, []value(nil)
+				if len(args) > 0 {
+					this, pre = args[0], args[1:]
+				}
+				return native("bound "+v.f.name, func(_ value, more []value) (value, error) {
+					if len(pre)+len(more) > 1024 {
+						return undef, unsupported("too many")
+					}
+					return ev.call(v, this, append(slices.Clip(pre), more...))
+				}), nil
+			}), nil
 		}
 		return undef, nil
 	case vObj:
@@ -2165,6 +2854,8 @@ func (ev *evaluator) module(name string) value {
 		return ev.fs()
 	case "os":
 		return ev.os()
+	case "zlib":
+		return ev.zlib()
 	}
 	return objv(newObj()) // a builtin with nothing the reader follows: its functions are undefined
 }
@@ -2188,10 +2879,11 @@ func (ev *evaluator) recordCode(api, code string, toks []token) error {
 	return nil
 }
 
-// record adds a call; Sum is the hash of all of arg when Arg keeps less.
+// record adds a call; Sum is the hash of all of arg when Arg keeps less. A text zlib inflated is
+// kept as code is: it is the next stage of a payload.
 func (ev *evaluator) record(api, arg string, exit int) error {
 	n := maxArg
-	if IsCode(api) {
+	if IsCode(api) || IsDecoded(api) {
 		if ev.funcs >= maxFuncs {
 			return unsupported("too many Function bodies")
 		}

@@ -164,7 +164,7 @@ func Serve(h Host, r Request) Response {
 			res.Class = "exploit"
 		}
 		for _, k := range c.calls {
-			if k.API != "" && !IsCode(k.API) { // a Function body is JavaScript only: no command ran
+			if k.API != "" && !IsCode(k.API) && !IsDecoded(k.API) { // a Function body or inflated text: no command ran
 				res.Class = "command"
 			}
 		}

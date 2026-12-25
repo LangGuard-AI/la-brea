@@ -112,10 +112,10 @@ func TestChunkedPayload(t *testing.T) {
 	if message(r) != notStatic || !slices.Contains(funcBodies(r), tok+"second") {
 		t.Errorf("assembly: %q %q", message(r), funcBodies(r))
 	}
-	// a line break before ? goes on with the return (no semicolon is inserted there): Node answers
-	// the ack, the reader does not follow ? : and must not answer the array
+	// a line break before ? goes on with the return (no semicolon is inserted there): the ack, as
+	// Node answers it, not the array
 	r = get(h, &st, chunkURI(t, "globalThis._pc[2] = \"b\"\nreturn globalThis._pc\n  ? \"C\" + (globalThis._pc.length - 1)\n  : \"E\""))
-	if message(r) != notStatic {
+	if message(r) != rce("C2") {
 		t.Errorf("? after a line break: %q", message(r))
 	}
 
@@ -244,6 +244,11 @@ func TestGlobalStatements(t *testing.T) {
 		{`globalThis._d = "x"; _e = "y"; var r = delete _d; delete global["_e"]; return r + typeof globalThis._d + typeof globalThis._e`, "trueundefinedundefined"},
 		{`return delete globalThis._nope`, "true"},
 		{`return Function(["return 1", "+2"])()`, "2"},
+		// an operator after a line break goes on with the statement, as in Node (_pc is ["a", "b"])
+		{"return globalThis._pc\n  ? \"C\" + (globalThis._pc.length - 1)\n  : \"E\"", "C1"},
+		{"return _pc.length\n=== 1", "false"},
+		{"return \"C0\"\n? \"x\" : \"y\"", "x"},
+		{"_a4 = 1\n=== 2; return _a4", "false"},
 	} {
 		if got, _, err := runBody(h, g, c.body); err != nil || got != c.want {
 			t.Errorf("%s: %q %v, want %q", c.body, got, err, c.want)
@@ -267,9 +272,8 @@ func TestGlobalStatements(t *testing.T) {
 		// code Node rejects: what follows a value, and keywords as targets
 		`return "C0" "x"`, `_x = 1 2`, `var a1 = 1 2`, `var if = 1`, `this = 1; return "C0"`, `typeof = 1; return "C0"`,
 		`new.target = 1`, `globalThis.this = 1; return this`,
-		// an operator after a line break goes on with the statement: ? : and === stay unsupported
-		"return globalThis._pc\n  ? \"C\" + (globalThis._pc.length - 1)\n  : \"E\"", "return _pc.length\n=== 1",
-		"return \"C0\"\n? \"x\" : \"y\"", "_a4 = 1\n=== 2",
+		// an operator the reader does not know after a line break goes on with the statement
+		"return _pc.length\n< 1", "_a4 = 1\nin x",
 		// delete of what is not a global property, new of what is not Function
 		`var l = 1; delete l`, `delete process`, `delete globalThis.a[0]`, `delete globalThis`, `delete globalThis.o.k`,
 		`delete this.x`, `return new Array()`, `return new Function`,
