@@ -167,11 +167,10 @@ func psLines(v any, formatted bool) []string {
 		}
 		return out
 	case psBytes:
-		out := make([]string, len(x))
-		for i := 0; i < len(x); i++ {
-			out[i] = strconv.Itoa(int(x[i]))
+		if len(x) == 0 {
+			return nil
 		}
-		return out
+		return strings.Split(psByteList(x, "\n"), "\n")
 	case map[string]any:
 		if formatted {
 			return strings.Split(strings.TrimSuffix(psFormatValue(x), "\n"), "\n")
@@ -291,6 +290,19 @@ func (r *run) psWriteCmd(c *call, cmdlet, stage, st string, in *psIn) bool {
 		}
 	}
 	return true
+}
+
+// psByteList is a byte array's numbers joined by sep, at most psTextMax bytes of them: PowerShell
+// prints a byte array one number a line.
+func psByteList(b psBytes, sep string) string {
+	var out strings.Builder
+	for i := 0; i < len(b) && out.Len() < psTextMax; i++ {
+		if i > 0 {
+			out.WriteString(sep)
+		}
+		out.WriteString(strconv.Itoa(int(b[i])))
+	}
+	return out.String()
 }
 
 // psRaw is the bytes a byte array input holds: the values given, or the pipeline's.

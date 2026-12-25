@@ -32,10 +32,13 @@ func TestPSWrite(t *testing.T) {
 		`'done'`,
 		`Join-Path C:/ProgramData/ /Agent`,
 		`[IO.Path]::Combine($env:ProgramData, 'Agent', 'cfg.ini')`,
+		`[Convert]::FromBase64String('AAEC')`,
+		`$z = [Convert]::FromBase64String('AAEC')`,
+		`"z=$z"`,
 	}, "\n")
 	o := Run(h, psEnc(script), nil)
 	out := strings.ReplaceAll(o.Stdout, "\r\n", "\n")
-	if want := "PSRUN\nx=BWP-WEB01!\none\ntwo\nthree\nC:\\ProgramData\ndone\nC:\\ProgramData\\Agent\nC:\\ProgramData\\Agent\\cfg.ini\n"; out != want || o.Stderr != "" || o.Exit != 0 {
+	if want := "PSRUN\nx=BWP-WEB01!\none\ntwo\nthree\nC:\\ProgramData\ndone\nC:\\ProgramData\\Agent\nC:\\ProgramData\\Agent\\cfg.ini\n0\n1\n2\nz=0 1 2\n"; out != want || o.Stderr != "" || o.Exit != 0 {
 		t.Fatalf("exit %d\nstdout %q\nwant   %q\nstderr %s", o.Exit, out, want, o.Stderr)
 	}
 	for p, want := range map[string]struct {
