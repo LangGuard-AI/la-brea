@@ -40,6 +40,7 @@ On your machine, in a checkout of this repository:
 | `LABREA_DOMAIN_TLD` | no | Top-level domain (TLD) of a domain you registered for the company (`-domain-tld`). |
 | `LABREA_DNS_ZONE` | no | The Active Directory (AD) zone label under the company's domain (`-dns-zone`). Default `corp`. |
 | `LABREA_FLOOR` | no | The floor (`-floor`): no reply, error, reset or close on a tarpit listener comes sooner. A Go duration, more than 0 s and at most 10 s, e.g. `1s`. Default `750ms` (750 ms to 937.5 ms with jitter). The script checks it before it creates anything. |
+| `ASN_DB` | no | The IP-to-ASN table you downloaded, `ip2asn-combined.tsv.gz` (The ASN table, below). The package holds it, and `install.sh` installs it and adds `-asn-db`. The script checks that it is a whole gzip file before it creates anything. |
 
 To change the floor on a running instance, edit `-floor` in `LABREA_FLAGS` in
 `/etc/labrea/labrea.conf` (add `-floor=1s` if it is not there), then run
@@ -54,17 +55,44 @@ The script sets no API keys or tokens. `install.sh` writes a new `LABREA_ADMIN_T
 `sudo systemctl restart labrea`. A model gateway, collector or webhook also needs an outbound rule in
 the security group and in `nftables.conf` (README, Deploy).
 
+## The ASN table (optional)
+
+With iptoasn.com's IP-to-ASN table, the threat intelligence feed gives each address its AS and
+hosting provider, and the `tpl` and `rdp` cluster rules link within one AS. Without it, the feed has
+no AS data and those rules link within one /16 (README, Threat intelligence feed). The instance has
+no egress, so you download the table on your machine and the package takes it to the instance.
+
+1. In the checkout, download it (public domain, about 11 MB) and check that it is whole:
+
+   ```
+   curl -fsSL -o ip2asn-combined.tsv.gz https://iptoasn.com/data/ip2asn-combined.tsv.gz
+   gzip -t ip2asn-combined.tsv.gz
+   ```
+
+   `.gitignore` keeps `ip2asn*` out of git. Never commit the table.
+2. Run `up` with `ASN_DB=ip2asn-combined.tsv.gz` (Run, below). `package.sh` puts the table in the
+   package as `asn/ip2asn.tsv.gz`.
+3. `install.sh` checks the table with labrea's own parser before it changes anything, installs it
+   as `/var/lib/labrea/ip2asn.tsv.gz` (mode 0644, so the `labrea` user reads it) and adds
+   `-asn-db=/var/lib/labrea/ip2asn.tsv.gz` to `LABREA_FLAGS` in `/etc/labrea/labrea.conf` when that
+   has no `-asn-db`. An `-asn-db` that is there stays as it is.
+4. Check that it loaded, on the instance: `journalctl -u labrea -o cat | grep 'ASN table'` shows, for
+   example, `ASN table /var/lib/labrea/ip2asn.tsv.gz: 584893 ranges`.
+5. Refresh it about once a month: download it again and upgrade with `ASN_DB` set (Upgrade, below).
+   An upgrade replaces the installed table only with a newer one (by file time: a download's time
+   is when you made it). A package without a table keeps the installed table and flag.
+
 ## Run
 
 ```
 export AWS_REGION=us-east-1 S3_BUCKET=my-deploy-bucket KEY_NAME=labrea-admin
-deploy/ec2.sh up
+ASN_DB=ip2asn-combined.tsv.gz deploy/ec2.sh up    # without the ASN table: deploy/ec2.sh up
 ```
 
 `up` does these steps:
 
-1. Builds the package for the instance type's architecture, uploads it to S3 and makes a presigned
-   URL that is valid for 1 hour.
+1. Builds the package for the instance type's architecture (with the ASN table when `ASN_DB` is
+   set), uploads it to S3 and makes a presigned URL that is valid for 1 hour.
 2. Creates the VPC (`10.0.0.0/16`), an internet gateway, a public subnet (`10.0.1.0/24`) with a route
    to the gateway and a private subnet (`10.0.2.0/24`) with local routes only, both in one zone.
    Creates an S3 gateway endpoint on the public subnet's route table. Its policy allows only
@@ -161,6 +189,35 @@ Your own requests from outside are adversaries too. Add your address to `-operat
 `LABREA_FLAGS` in `/etc/labrea/labrea.conf` (for example `-operator-nets=own,198.51.100.7`), then run
 `sudo systemctl restart labrea`, to log them as the operator's. Requests from the instance itself are
 tagged without a change.
+
+## Upgrade
+
+`up` installs once. To upgrade the program, or to refresh the ASN table (about once a month), build
+a new package and run its `install.sh` on the instance. It keeps `/etc/labrea` and `/var/lib/labrea`
+(aws.md, Installing it from a package). On your machine, in the checkout (`arm64` for the default
+`t4g.small`, `amd64` for an x86 `INSTANCE_TYPE`; `labrea` is the default `NAME`):
+
+```
+curl -fsSL -o ip2asn-combined.tsv.gz https://iptoasn.com/data/ip2asn-combined.tsv.gz
+gzip -t ip2asn-combined.tsv.gz
+pkg=$(ASN_DB=ip2asn-combined.tsv.gz ARCHES=arm64 deploy/package.sh | tail -n 1)
+eice=$(aws ec2 describe-instance-connect-endpoints --region "$AWS_REGION" --output text \
+  --filters Name=tag:labrea-deploy,Values=labrea --query 'InstanceConnectEndpoints[0].InstanceConnectEndpointId')
+scp -i ~/.ssh/labrea-admin.pem -o HostKeyAlias=labrea-admin \
+  -o ProxyCommand="aws ec2-instance-connect open-tunnel --region $AWS_REGION --instance-connect-endpoint-id $eice --private-ip-address 10.0.2.10" \
+  "$pkg" ubuntu@10.0.2.10:
+KEY_FILE=~/.ssh/labrea-admin.pem deploy/ec2.sh ssh
+```
+
+Then, in that session (the package's name is the last part of `$pkg`):
+
+```
+tar -xzf labrea-<version>-linux-arm64.tar.gz && sudo labrea-<version>-linux-arm64/install.sh
+journalctl -u labrea -o cat | grep 'ASN table'
+```
+
+Leave out the two download lines and `ASN_DB` to upgrade without the table: the instance keeps the
+table it has.
 
 ## DNS
 

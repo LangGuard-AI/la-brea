@@ -6,6 +6,8 @@ package deploy
 
 import (
 	"bufio"
+	"bytes"
+	"compress/gzip"
 	"errors"
 	"os"
 	"os/exec"
@@ -152,5 +154,245 @@ func TestFloorFlagBinary(t *testing.T) {
 		}
 		syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
 		cmd.Wait()
+	}
+}
+
+// asnFixture is a small IP-to-ASN table of documentation ranges and AS numbers (RFC 5737, 3849 and
+// 5398), in iptoasn.com's format: 3 ranges. Tests never use the real table.
+const asnFixture = "192.0.2.0\t192.0.2.255\t64496\tZZ\tEXAMPLE-NET-A\n" +
+	"198.51.100.0\t198.51.100.255\t64497\tZZ\tEXAMPLE-NET-B\n" +
+	"2001:db8::\t2001:db8:ffff:ffff:ffff:ffff:ffff:ffff\t64498\tZZ\tEXAMPLE-NET-C\n"
+
+func gzipped(s string) []byte {
+	var b bytes.Buffer
+	zw := gzip.NewWriter(&b)
+	zw.Write([]byte(s))
+	zw.Close()
+	return b.Bytes()
+}
+
+// asnSh runs code with flags.sh and asn.sh sourced, args as $1, $2...
+func asnSh(code string, args ...string) (string, error) {
+	b, err := exec.Command("sh", append([]string{"-c", ". ./flags.sh && . ./asn.sh && " + code, "sh"}, args...)...).CombinedOutput()
+	return string(b), err
+}
+
+func writeFile(t *testing.T, path string, b []byte) {
+	t.Helper()
+	if err := os.WriteFile(path, b, 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// flag_set takes a path (a / in VALUE), and flag_has finds a flag in each form flag_set replaces,
+// never in a comment or in another flag's name.
+func TestFlagSetPathAndHas(t *testing.T) {
+	f := filepath.Join(t.TempDir(), "labrea.conf")
+	const head = "# -asn-db=/srv/x.tsv in a comment\n"
+	writeFile(t, f, []byte(head+`LABREA_FLAGS="-listen=192.0.2.10:80 -floor=1s"`+"\n"))
+	if out, err := asnSh(`flag_set "$1" asn-db /var/lib/labrea/ip2asn.tsv.gz`, f); err != nil {
+		t.Fatalf("%v: %s", err, out)
+	}
+	want := head + `LABREA_FLAGS="-listen=192.0.2.10:80 -floor=1s -asn-db=/var/lib/labrea/ip2asn.tsv.gz"` + "\n"
+	if b, _ := os.ReadFile(f); string(b) != want {
+		t.Errorf("got %q\nwant %q", b, want)
+	}
+	for flags, has := range map[string]bool{
+		`-listen=192.0.2.10:80`:                               false,
+		`-asn-db=/srv/a.tsv -listen=192.0.2.10:80`:            true,
+		`-listen=192.0.2.10:80 -asn-db /srv/a.tsv`:            true,
+		`-listen=192.0.2.10:80 --asn-db=/srv/a.tsv`:           true,
+		`-listen=192.0.2.10:80 --asn-db /srv/a.tsv -floor=1s`: true,
+		`-asn-dbx=1 -xasn-db=1`:                               false,
+		``:                                                    false,
+	} {
+		writeFile(t, f, []byte(head+`LABREA_FLAGS="`+flags+`"`+"\n"))
+		if _, err := asnSh(`flag_has "$1" asn-db`, f); (err == nil) != has {
+			t.Errorf("%q: flag_has %v, want %v", flags, err == nil, has)
+		}
+	}
+}
+
+// asn_check takes only a whole gzip file. asn_pack puts the table in a package with its time.
+// asn_install installs it when it is missing, or newer and different, and keeps the one there
+// otherwise. asn_conf adds -asn-db only when labrea.conf has none.
+func TestASNScripts(t *testing.T) {
+	dir := t.TempDir()
+	gz := gzipped(asnFixture)
+	good, plain, cut, empty := filepath.Join(dir, "ip2asn-combined.tsv.gz"), filepath.Join(dir, "ip2asn-combined.tsv"),
+		filepath.Join(dir, "cut.tsv.gz"), filepath.Join(dir, "empty.tsv.gz")
+	writeFile(t, good, gz)
+	writeFile(t, plain, []byte(asnFixture))
+	writeFile(t, cut, gz[:len(gz)/2])
+	writeFile(t, empty, nil)
+	if out, err := asnSh(`asn_check "$1"`, good); err != nil {
+		t.Fatalf("a good table: %v: %s", err, out)
+	}
+	for _, bad := range []string{plain, cut, empty, filepath.Join(dir, "missing.tsv.gz")} {
+		if out, err := asnSh(`asn_check "$1"`, bad); err == nil || !strings.Contains(out, bad) {
+			t.Errorf("%s: %v %q", filepath.Base(bad), err, out)
+		}
+	}
+
+	t0 := time.Date(2026, 12, 1, 6, 0, 0, 0, time.UTC)
+	if err := os.Chtimes(good, t0, t0); err != nil {
+		t.Fatal(err)
+	}
+	pkg := filepath.Join(dir, "pkg")
+	if out, err := asnSh(`asn_pack "$1" "$2"`, good, pkg); err != nil {
+		t.Fatalf("%v: %s", err, out)
+	}
+	packed := filepath.Join(pkg, "asn", "ip2asn.tsv.gz")
+	same := func(path string, b []byte, at time.Time, mode os.FileMode) {
+		t.Helper()
+		got, err := os.ReadFile(path)
+		fi, _ := os.Stat(path)
+		if err != nil || !bytes.Equal(got, b) || !fi.ModTime().Equal(at) || mode != 0 && fi.Mode().Perm() != mode {
+			t.Fatalf("%s: %v, same bytes %v, time %v (want %v), mode %v", path, err, bytes.Equal(got, b), fi.ModTime(), at, fi.Mode())
+		}
+	}
+	same(packed, gz, t0, 0)
+
+	dst := filepath.Join(dir, "lib", "ip2asn.tsv.gz")
+	if err := os.MkdirAll(filepath.Dir(dst), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	install := func(src, want string) {
+		t.Helper()
+		if out, err := asnSh(`asn_install "$1" "$2"`, src, dst); err != nil || !strings.Contains(out, want) {
+			t.Fatalf("asn_install %s: %v %q, want %q", filepath.Base(src), err, out, want)
+		}
+	}
+	install(packed, ": installed") // none there
+	same(dst, gz, t0, 0o644)
+	install(packed, ": unchanged")
+	newer, older := filepath.Join(dir, "newer.tsv.gz"), filepath.Join(dir, "older.tsv.gz")
+	gz2 := gzipped(asnFixture + "203.0.113.0\t203.0.113.255\t64499\tZZ\tEXAMPLE-NET-D\n")
+	writeFile(t, newer, gz2)
+	writeFile(t, older, gzipped(strings.Replace(asnFixture, "64496", "64511", 1)))
+	t1 := t0.Add(30 * 24 * time.Hour)
+	os.Chtimes(newer, t1, t1)
+	os.Chtimes(older, t0, t0)
+	install(newer, ": installed") // a newer download replaces it
+	same(dst, gz2, t1, 0o644)
+	install(older, ": kept") // an older one does not
+	same(dst, gz2, t1, 0o644)
+	if _, err := os.Stat(dst + ".new"); !os.IsNotExist(err) {
+		t.Errorf("%s.new left: %v", dst, err)
+	}
+
+	conf := filepath.Join(dir, "labrea.conf")
+	for in, want := range map[string]string{
+		`-listen=192.0.2.10:80`:                          `-listen=192.0.2.10:80 -asn-db=/var/lib/labrea/ip2asn.tsv.gz`,
+		`-asn-db=/srv/own.tsv -listen=192.0.2.10:80`:     `-asn-db=/srv/own.tsv -listen=192.0.2.10:80`,
+		`-listen=192.0.2.10:80 --asn-db /srv/own.tsv.gz`: `-listen=192.0.2.10:80 --asn-db /srv/own.tsv.gz`,
+	} {
+		writeFile(t, conf, []byte(`LABREA_FLAGS="`+in+`"`+"\n"))
+		if out, err := asnSh(`asn_conf "$1" "$asn_dst"`, conf); err != nil {
+			t.Fatalf("%v: %s", err, out)
+		}
+		if b, _ := os.ReadFile(conf); string(b) != `LABREA_FLAGS="`+want+`"`+"\n" {
+			t.Errorf("%s: got %q", in, b)
+		}
+	}
+}
+
+// install.sh checks the package's table before it changes anything, and installs it and sets
+// -asn-db after it makes /var/lib/labrea and before it reads labrea.conf. package.sh ships asn.sh,
+// and the table only with ASN_DB. ec2.sh makes ASN_DB an absolute path before its cd and checks it.
+func TestASNWiring(t *testing.T) {
+	read := func(f string) string {
+		b, err := os.ReadFile(f)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(b)
+	}
+	in, pk, ec := read("install.sh"), read("package.sh"), read("ec2.sh")
+	for _, c := range []struct {
+		name, s string
+		wants   []string
+	}{
+		{"install.sh", in, []string{`. ./asn.sh`, `asn_check "$asn_pkg" && asn_verify ./bin/labrea "$asn_pkg" ||`,
+			`asn_install "$asn_pkg" "$asn_dst"`, `asn_conf "$conf" "$asn_dst"`}},
+		{"package.sh", pk, []string{`. deploy/asn.sh`, `[ -z "$asn" ] || asn_check "$asn" || exit 1`,
+			`cp install.sh flags.sh asn.sh `, `[ -z "$asn" ] || asn_pack "$asn" "$d/$n"`}},
+		{"ec2.sh", ec, []string{`export ASN_DB="$PWD/$ASN_DB"`, `asn_check "$ASN_DB" || exit 1`}},
+	} {
+		for _, w := range c.wants {
+			if !strings.Contains(c.s, w) {
+				t.Errorf("%s has no %s", c.name, w)
+			}
+		}
+	}
+	before := func(name, s, a, b string) {
+		t.Helper()
+		if i, j := strings.Index(s, a), strings.Index(s, b); i < 0 || j < 0 || i > j {
+			t.Errorf("%s: %q is not before %q", name, a, b)
+		}
+	}
+	before("install.sh", in, "asn_verify ./bin/labrea", "useradd")
+	before("install.sh", in, "install -d -o labrea -g labrea -m 0700 /var/lib/labrea", "asn_install ")
+	before("install.sh", in, `asn_conf "$conf"`, `. "$conf"`)
+	before("package.sh", pk, "case ${ASN_DB:-}", `cd "$(dirname "$0")/.."`)
+	before("ec2.sh", ec, "case ${ASN_DB:-}", `cd "$(dirname "$0")/.."`)
+}
+
+// labrea -identity reads -asn-db, so install.sh's asn_verify checks a table with labrea's own
+// parser before it changes anything: it logs "ASN table <path>: <n> ranges" for a good table and
+// fails on one it cannot read. Run in a package folder, it writes nothing there.
+func TestASNVerifyBinary(t *testing.T) {
+	gobin, err := exec.LookPath("go")
+	if err != nil {
+		t.Skip("no go command")
+	}
+	deploy, _ := os.Getwd()
+	pkg := t.TempDir()
+	bin := filepath.Join(pkg, "bin", "labrea")
+	if err := os.Mkdir(filepath.Dir(bin), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if b, err := exec.Command(gobin, "build", "-o", bin, "../cmd/labrea").CombinedOutput(); err != nil {
+		t.Fatalf("build: %v: %s", err, b)
+	}
+	for _, d := range []string{"../personas", "../plugins"} {
+		if b, err := exec.Command("cp", "-R", d, pkg).CombinedOutput(); err != nil {
+			t.Fatalf("cp %s: %v: %s", d, err, b)
+		}
+	}
+	if err := os.Mkdir(filepath.Join(pkg, "asn"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	table := filepath.Join(pkg, "asn", "ip2asn.tsv.gz")
+	verify := func() (string, error) {
+		cmd := exec.Command("sh", "-c", `. "$1"/asn.sh && asn_verify ./bin/labrea "$asn_pkg"`, "sh", deploy)
+		cmd.Dir = pkg
+		b, err := cmd.CombinedOutput()
+		return string(b), err
+	}
+
+	writeFile(t, table, gzipped(asnFixture))
+	if out, err := verify(); err != nil {
+		t.Fatalf("a good table: %v: %s", err, out)
+	}
+	cmd := exec.Command(bin, "-asn-db=asn/ip2asn.tsv.gz", "-identity")
+	cmd.Dir = pkg
+	var stderr bytes.Buffer
+	cmd.Stderr = &stderr
+	if err := cmd.Run(); err != nil || !regexp.MustCompile(`(?m) ASN table asn/ip2asn\.tsv\.gz: 3 ranges$`).Match(stderr.Bytes()) {
+		t.Errorf("-identity with a good table: %v: %s", err, stderr.Bytes())
+	}
+
+	writeFile(t, table, gzipped("192.0.2.0\t192.0.2.255\t64496\n"))
+	if out, err := verify(); err == nil || !strings.Contains(out, "asn/ip2asn.tsv.gz: line 1") {
+		t.Errorf("a table labrea cannot read: %v %q", err, out)
+	}
+	ents, _ := os.ReadDir(pkg)
+	var names []string
+	for _, e := range ents {
+		names = append(names, e.Name())
+	}
+	if got := strings.Join(names, " "); got != "asn bin personas plugins" {
+		t.Errorf("the package folder holds %s after -identity", got)
 	}
 }

@@ -4,13 +4,19 @@
 
 # flag_set FILE NAME VALUE gives LABREA_FLAGS in FILE the flag -NAME=VALUE at its end, in place of
 # any -NAME it has (-NAME=V, -NAME V, --NAME=V or --NAME V). The other flags stay as they are.
-# NAME and VALUE must hold no sed or shell special characters: install.sh checks VALUE first.
+# NAME and VALUE must hold no sed or shell special characters (VALUE may be a path: / is allowed):
+# install.sh checks VALUE first.
 flag_set() {
 	sed -i -E \
 		-e '/^LABREA_FLAGS=/{' \
 		-e "s/([\" ])--?$2(=|[[:space:]]+)[^\"[:space:]]*/\\1/g" \
-		-e "s/[[:space:]]*\"[[:space:]]*\$/ -$2=$3\"/" \
+		-e "s|[[:space:]]*\"[[:space:]]*\$| -$2=$3\"|" \
 		-e 's/=" +/="/' \
 		-e 's/  +/ /g' \
 		-e '}' "$1"
+}
+
+# flag_has FILE NAME: LABREA_FLAGS in FILE has -NAME, in any form flag_set replaces.
+flag_has() {
+	grep -Eq -e "^LABREA_FLAGS=.*[\" ]--?$2(=|[[:space:]]|\$)" "$1"
 }
