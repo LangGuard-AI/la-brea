@@ -231,12 +231,30 @@ those past recon last. Near the cap, new DNS and Kerberos sources (whose UDP sou
 forged) share one adversary for each /24. If the file reaches its 32 MiB limit, the adversaries past
 recon are kept first.
 
-Related adversaries share a cluster (`cluster_id`). A cluster joins adversaries that used the same
-address within 24 hours (not over DNS or Kerberos), the same exploit payload from one AS (or /16)
-within 24 hours, the same TLS client and User-Agent from one /24 within an hour, the same SSH client
-from one /24 within an hour (its HASSH, or its version string when La Brea has no HASSH for it), or
-one secret (a link). A value that more than 64 clients share, or an address with more than 6 TLS
-clients, stops joining. A cluster groups adversaries. It does not merge
+Related adversaries share a cluster (`cluster_id`). A cluster joins adversaries that used one of
+these (the rule name is in brackets):
+
+- the same address within 24 hours, not over DNS or Kerberos (`ip`);
+- the same exploit payload from one AS (or /16) within 24 hours (`tpl`). An SSH exec command counts
+  too: its template links within one AS (or /16), or from any network when the command is 1 KB or
+  more (a script one tool runs as written);
+- the same request byte for byte, from any network, within 24 hours, when its target or body holds
+  an encoded run: 512 or more base64, base64url, hex or percent-encoded characters with an entropy
+  of 3.5 bits a character or more (`payload`). Its value is the SHA-256 of the target, a newline and
+  the body;
+- the same TLS client and User-Agent from one /24 within an hour (`fp`);
+- the same TLS client from one /24 within an hour, whatever its User-Agent and whether it sends a
+  server name: its JA4 without the SNI flag (`ja4`);
+- the same SSH client from one /24 within an hour: its HASSH, or its version string when La Brea has
+  no HASSH for it (`ssh`);
+- the same RDP client within 24 hours: its cookie (the `mstshash` user name), requested protocols
+  and JA4, at the TLS step whether the handshake works or not. A rare cookie links within one AS
+  (or /16); a common one (empty, `administrator`, `administr`, `admin`, `user`, `test`, `guest`,
+  `root`) only within one /24 (`rdp`);
+- one secret: a link (`cred`).
+
+A value that more than 64 clients share, or an address with more than 6 TLS clients, stops joining.
+Such an address does not join by its JA4 either. A cluster groups adversaries. It does not merge
 them. Its ID is the ID of its first adversary. When two clusters join, the older one keeps its ID (a
 `cluster_link` event).
 
@@ -646,7 +664,7 @@ fuzz targets (`go test -fuzz`).
   `operator: true`. A `request` (and a `vite` or `node` request) that made a payload template
   carries it as `tpl` (32 hex characters). `cluster_link` is logged when two clusters join:
   `adversary` (whose signal or link caused it), `cluster_id` (the cluster that stays), `merged_cluster`
-  (the one that joined it), `rule` (`ip`, `fp`, `tpl`, `ssh` or `cred`) and `size`. `cluster_shared`
+  (the one that joined it), `rule` (`ip`, `fp`, `ja4`, `tpl`, `payload`, `ssh`, `rdp` or `cred`) and `size`. `cluster_shared`
   is logged when a value stops joining: `adversary`, `rule`, `key` (the address for `ip`, a hash for
   the others), `links` and, for `ip`, `ja4s`. `tracker_load` is logged at start: `path`,
   `adversaries`, `clusters`, `signals`, `expired`, `skipped`, `truncated`, `bytes`, `saved` and
@@ -754,6 +772,12 @@ listener, used a lure or dropped a payload):
   URL is cut to its scheme, host and port: its user name, password, path and query are free text and
   may hold what the attacker read. Well-known infrastructure (`internal/core/feed-benign.txt`: code
   and package hosts, public resolvers, address checks) is never reported from a program.
+
+The store also keeps values that link clusters (see Adversaries, stages and linked sessions), which
+the feed does not report yet: `payload_sha256`, the payload rule's SHA-256 of a request that holds
+an encoded run; `rdp_cookie`, an RDP cookie that is not common (cut at 256 bytes); and `ja4`, the
+JA4 of the RDP client that sent it. Each shows in an `ioc` event (with `feed: false`) and in
+`iocs.json`.
 
 Each is an indicator with a sighting (first seen, last seen, count, this sensor). Indicators expire:
 addresses 30 days after they were last seen, hashes and client strings a year. Each cluster of
