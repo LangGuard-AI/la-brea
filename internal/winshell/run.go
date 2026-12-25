@@ -52,6 +52,8 @@ type run struct {
 	depth   int
 	vars    map[string]any // PowerShell variables of this run (psweb.go)
 	iex     int            // Invoke-Expression nesting (pswrite.go)
+	psBuilt int            // bytes of PowerShell values this run built (pswrite.go psGrow)
+	psNest  int            // PowerShell values inside values being evaluated (psweb.go psValue)
 	cdir    string         // C:'s working directory while another drive is current
 	batch   []string       // lines of the batch file running, for goto and call :label
 	jump    string         // label a goto asked for (lower case, "\x00eof" for the end); the batch loop takes it
@@ -384,7 +386,12 @@ const (
 // from files counts a line too (findstr scans slower than grep), so a loop re-reading a big file stops soon.
 func (r *run) spent() bool {
 	r.out.lines++
-	return r.out.lines+r.h.readB>>11 > maxLines || !r.start.IsZero() && time.Since(r.start) > maxWall
+	return r.out.lines+r.h.readB>>11 > maxLines || r.late()
+}
+
+// late reports whether the run is past maxWall.
+func (r *run) late() bool {
+	return !r.start.IsZero() && time.Since(r.start) > maxWall
 }
 
 // line runs one command line and returns its output and errors.

@@ -21,7 +21,32 @@ import (
 const (
 	psIexDepth = 4       // Invoke-Expression inside Invoke-Expression: stagers use one or two layers
 	psTextMax  = 1 << 20 // a value a script builds, decodes or writes: a stager's text is far smaller
+	psBuildMax = 8 << 20 // bytes of values one run builds in all: a stager decodes its payload two or three times
+	psNestMax  = 32      // values inside values (calls, parentheses, + terms): stagers nest a few deep
+	psStageMax = 16      // pipeline stages in front of a writer or iex: scripts use two or three
+	psOutMax   = 4 << 20 // text a script prints: the reply keeps 4 MiB of a stream (shell.Clip)
 )
+
+// psGrow charges n bytes of a value the script builds to the run. It is false when the value is
+// over psTextMax or the run is over psBuildMax; from then on no value of the run is emulated.
+func (r *run) psGrow(n int) bool {
+	if n > psTextMax {
+		n = psBuildMax + 1
+	}
+	r.psBuilt = min(r.psBuilt+n, psBuildMax+1)
+	return r.psBuilt <= psBuildMax
+}
+
+// psSize is the length of a string or byte array value.
+func psSize(v any) int {
+	switch x := v.(type) {
+	case string:
+		return len(x)
+	case psBytes:
+		return len(x)
+	}
+	return 0
+}
 
 // psBytes is a byte array value ([Convert]::FromBase64String, GetBytes): the string of its bytes.
 type psBytes string
@@ -58,9 +83,15 @@ func (r *run) psFile(c *call, st string) (done, ok bool) {
 		if !ok {
 			return true, false
 		}
+		if strings.EqualFold(target, "$null") { // > $null and >> $null discard the output
+			return true, true
+		}
 		v, ok := r.psArg(c, target)
 		if !ok {
 			return true, false
+		}
+		if psNul(psText(v)) {
+			return true, true
 		}
 		var b strings.Builder
 		for _, l := range in.lines(true) {
@@ -83,6 +114,9 @@ func (r *run) psFile(c *call, st string) (done, ok bool) {
 	if len(stages) > 1 {
 		if !writer && !(iex && last == psHead(last)) {
 			return false, false
+		}
+		if len(stages) > psStageMax { // each stage in front evaluates the ones before it again
+			return true, false
 		}
 		in, ok := r.psInput(c, strings.Join(stages[:len(stages)-1], "|"))
 		switch {
@@ -140,11 +174,20 @@ func (r *run) psScript(c *call, text string) bool {
 	r.iex++
 	defer func() { r.iex-- }()
 	for _, st := range statements(text) {
-		if r.spent() || !r.psStatement(c, st) {
+		if r.spent() || !r.psStatement(c, st) || r.psBuilt > psBuildMax {
 			return false
+		}
+		if psPrinted(c) {
+			break
 		}
 	}
 	return true
+}
+
+// psPrinted reports whether a script printed more than the reply keeps; the script stops there.
+// shortcut: the statements after that point do not run, so their file writes are lost.
+func psPrinted(c *call) bool {
+	return c.out.Len()+c.err.Len() > psOutMax
 }
 
 // psIn is what the left side of a pipeline gives the last stage: a value, or the text a command printed.
@@ -205,9 +248,10 @@ func psLines(v any, formatted bool) []string {
 // (nil when it starts the statement).
 func (r *run) psWriteCmd(c *call, cmdlet, stage, st string, in *psIn) bool {
 	words := psFields(stage)[1:]
-	var path, enc string
+	var path, enc, nullParam string
 	var vals []any
 	hasVal, appendTo, noNL, quiet, pos := false, cmdlet == "Add-Content", false, false, 0
+	pathName := map[bool]string{true: "FilePath", false: "Path"}[cmdlet == "Out-File"]
 	for i := 0; i < len(words); i++ {
 		w := words[i]
 		if len(w) > 1 && w[0] == '-' && !psNum.MatchString(w) {
@@ -223,6 +267,10 @@ func (r *run) psWriteCmd(c *call, cmdlet, stage, st string, in *psIn) bool {
 				}
 				i++
 				a = words[i]
+			}
+			if (p == "filepath" || p == "path" || p == "literalpath") && strings.EqualFold(a, "$null") {
+				nullParam = map[bool]string{true: "LiteralPath", false: pathName}[p == "literalpath"]
+				continue
 			}
 			switch p {
 			case "filepath", "path", "literalpath", "encoding":
@@ -251,6 +299,8 @@ func (r *run) psWriteCmd(c *call, cmdlet, stage, st string, in *psIn) bool {
 			continue
 		}
 		switch {
+		case pos == 0 && strings.EqualFold(w, "$null"):
+			nullParam = pathName
 		case pos == 0:
 			v, ok := r.psArg(c, w)
 			if !ok {
@@ -274,11 +324,21 @@ func (r *run) psWriteCmd(c *call, cmdlet, stage, st string, in *psIn) bool {
 		}
 		pos++
 	}
+	if nullParam != "" { // a binding error: the cmdlet does not run, whatever -ErrorAction says
+		r.last = 1
+		psRecord(c, st, cmdlet+" : Cannot bind argument to parameter '"+nullParam+"' because it is null.", "InvalidData: (:) ["+cmdlet+"], ParameterBindingValidationException",
+			"ParameterArgumentValidationErrorNullNotAllowed,Microsoft.PowerShell.Commands."+strings.ReplaceAll(cmdlet, "-", "")+"Command")
+		return true
+	}
 	if enc == "" {
 		enc = map[bool]string{true: "unicode", false: "default"}[cmdlet == "Out-File"]
 	}
 	if path == "" || !psEncodings[enc] || cmdlet != "Out-File" && !hasVal && in == nil {
 		return false // Set-Content and Add-Content would prompt for the value they need
+	}
+	if psNul(path) { // the NUL device takes the text and keeps nothing
+		// shortcut: Set-Content and Add-Content to nul are taken to act as Out-File; record them on a lab host.
+		return true
 	}
 	var text string
 	if enc == "byte" { // -Encoding Byte writes a byte array's bytes as they are
@@ -388,7 +448,8 @@ func (r *run) psArg(c *call, w string) (any, bool) {
 		}
 	}
 	if strings.Contains(w, "$") {
-		return r.psExpand(w), true
+		s := r.psExpand(w)
+		return s, r.psBuilt <= psBuildMax
 	}
 	return w, true
 }
@@ -537,10 +598,18 @@ func (r *run) psJoinPath(c *call, words []string) (string, bool) {
 		}
 		parts[slot], set[slot] = psText(v), true
 	}
-	if !set[0] || !set[1] {
+	if !set[0] || !set[1] || !r.psGrow(len(parts[0])+len(parts[1])+1) {
 		return "", false
 	}
 	return psJoin(parts[0], parts[1]), true
+}
+
+// psNul reports whether path names the NUL device: Windows takes nul, with any extension, in any folder.
+func psNul(path string) bool {
+	name := strings.TrimRight(strings.ReplaceAll(path, "/", `\`), " ")
+	name = name[strings.LastIndexByte(name, '\\')+1:]
+	name, _, _ = strings.Cut(name, ".")
+	return strings.EqualFold(strings.TrimSpace(name), "nul")
 }
 
 // psJoin joins two path parts with one backslash, as the FileSystem provider does.
@@ -607,7 +676,7 @@ func (r *run) psCall(c *call, st, class, member, args string) (any, bool) {
 	switch class + "::" + member {
 	case "convert::frombase64string":
 		s, ok := str(0)
-		if !ok || len(a) != 1 || len(s) > psTextMax {
+		if !ok || len(a) != 1 || len(s) > psTextMax || !r.psGrow(base64.StdEncoding.DecodedLen(len(s))) {
 			return nil, false
 		}
 		b, err := base64.StdEncoding.DecodeString(strings.Map(func(r rune) rune {
@@ -628,7 +697,10 @@ func (r *run) psCall(c *call, st, class, member, args string) (any, bool) {
 		}
 		v, ok := r.psValue(c, a[0])
 		b, isBytes := v.(psBytes)
-		return base64.StdEncoding.EncodeToString([]byte(b)), ok && isBytes
+		if !ok || !isBytes || !r.psGrow(base64.StdEncoding.EncodedLen(len(b))) {
+			return nil, false
+		}
+		return base64.StdEncoding.EncodeToString([]byte(b)), true
 	case "io.file::readalltext":
 		p, ok := str(0)
 		if !ok || len(a) != 1 {
@@ -641,7 +713,7 @@ func (r *run) psCall(c *call, st, class, member, args string) (any, bool) {
 			r.last = 1
 			return nil, true
 		}
-		return d, true
+		return d, r.psGrow(len(d))
 	case "io.file::writealltext", "io.file::appendalltext", "io.file::writeallbytes":
 		p, ok := str(0)
 		if !ok || len(a) < 2 || len(a) > 3 || len(a) == 3 && member == "writeallbytes" {
@@ -682,6 +754,9 @@ func (r *run) psCall(c *call, st, class, member, args string) (any, bool) {
 			if !ok {
 				return nil, false
 			}
+			if !r.psGrow(len(out) + len(s) + 1) {
+				return nil, false
+			}
 			switch s = strings.ReplaceAll(s, "/", `\`); {
 			case strings.HasPrefix(s, `\`) || len(s) > 1 && s[1] == ':' || out == "":
 				out = s // a rooted part starts again
@@ -693,16 +768,19 @@ func (r *run) psCall(c *call, st, class, member, args string) (any, bool) {
 	}
 	if enc, method, ok := strings.Cut(member, "."); ok && class == "text.encoding" && len(a) == 1 {
 		v, ok := r.psValue(c, a[0])
-		if !ok {
+		if !ok || psSize(v) > psTextMax {
 			return nil, false
 		}
 		b, isBytes := v.(psBytes)
 		switch {
 		case method == "getstring" && isBytes:
-			return psDecode(string(b), enc)
+			v, ok = psDecode(string(b), enc)
 		case method == "getbytes" && !isBytes:
-			return psEncode(psText(v), enc)
+			v, ok = psEncode(psText(v), enc)
+		default:
+			return nil, false
 		}
+		return v, ok && r.psGrow(psSize(v)) // at most three times the input's size
 	}
 	return nil, false
 }
@@ -837,7 +915,10 @@ func (r *run) psGetContent(c *call, st string, words []string) (any, bool) {
 		return nil, true
 	}
 	if raw {
-		return d, true
+		return d, r.psGrow(len(d))
+	}
+	if !r.psGrow(len(d) + 32*strings.Count(d, "\n")) { // each line is a value of its own
+		return nil, false
 	}
 	lines := strings.Split(strings.TrimSuffix(strings.ReplaceAll(d, "\r\n", "\n"), "\n"), "\n")
 	if len(lines) == 1 {
@@ -850,19 +931,40 @@ func (r *run) psGetContent(c *call, st string, words []string) (any, bool) {
 	return out, true
 }
 
-// psExpand expands $x, $($x.prop) and $env:X in the body of a double-quoted string.
+// psExpand expands $x, $($x.prop) and $env:X in the body of a double-quoted string. A result over
+// psTextMax uses up the run's budget (psGrow) and is "".
 func (r *run) psExpand(body string) string {
-	return psSub.ReplaceAllStringFunc(body, func(x string) string {
+	if !strings.Contains(body, "$") {
+		return body
+	}
+	n, over := len(body), false
+	s := psSub.ReplaceAllStringFunc(body, func(x string) string {
+		if over {
+			return ""
+		}
 		m := psSub.FindStringSubmatch(x)
+		var v string
 		switch {
 		case m[3] != "" || m[4] != "":
-			v, _ := r.getenv(m[3] + m[4])
-			return v
+			v, _ = r.getenv(m[3] + m[4])
 		case m[5] != "":
-			return psText(r.vars[strings.ToLower(m[5])])
+			v = psText(r.vars[strings.ToLower(m[5])])
+		default:
+			v = psText(psMember(r.vars[strings.ToLower(m[1])], m[2]))
 		}
-		return psText(psMember(r.vars[strings.ToLower(m[1])], m[2]))
+		if n += len(v); n > psTextMax {
+			over = true
+			return ""
+		}
+		return v
 	})
+	if over {
+		s = ""
+		r.psGrow(psTextMax + 1)
+	} else if !r.psGrow(len(s)) {
+		s = ""
+	}
+	return s
 }
 
 // psArgs splits a method's arguments or an array on commas outside quotes and brackets.

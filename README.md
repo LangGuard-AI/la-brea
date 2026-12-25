@@ -343,7 +343,11 @@ still capped at Dmax. Each adversary gets at most 2 requests served at once. Pas
   `[IO.Path]::Combine`, `$env:` values, `[Convert]::FromBase64String` and
   `[Text.Encoding]::<UTF8|Unicode|ASCII|Default>.GetString`. `Invoke-Expression` (`iex`) of text
   the script holds, for example decoded base64, reads that text statement by statement with the same
-  emulator, at most 4 layers deep. Nothing is executed.
+  emulator, at most 4 layers deep. Nothing is executed. `> $null`, `>> $null` and writes to `nul`
+  discard the output; `Out-File $null` gives PowerShell's binding error. Each value a script builds
+  is at most 1 MiB, one run builds at most 8 MiB of values, values nest at most 32 deep and a
+  pipeline in front of a writer or `iex` has at most 16 stages: a script past a limit goes to the
+  model whole. A script stops when it has printed 4 MiB, which is all the reply shows.
 - **SQL engine.** PostgreSQL 16 emulation: lexer, parser, evaluator, error messages, catalogs and
   `COPY ... FROM PROGRAM`, which goes to the Linux shell on the database host.
 - **AD listeners.** SMB2 (shares, PsExec-style services, DCERPC pipes), Kerberos over TCP and UDP
