@@ -3,7 +3,9 @@ package core
 import (
 	"crypto/sha256"
 	"encoding/hex"
+	"fmt"
 	"log"
+	"maps"
 	"math/bits"
 	"net/netip"
 	"slices"
@@ -101,13 +103,125 @@ func (c *IOCs) cleanAtLoad(done []string) {
 	}
 }
 
-// allCleaned is what a new store starts with: every cleanup done.
+// allCleaned is what a new store starts with: every cleanup done, PruneOperator's too.
 func allCleaned() []string {
-	var out []string
+	out := []string{operatorCleanup}
 	for _, x := range loadCleanups {
 		out = append(out, x.name)
 	}
 	return out
+}
+
+// operatorCleanup is PruneOperator's name in iocFile.Cleaned: it needs the operator's addresses,
+// which LoadIOCs does not have.
+const operatorCleanup = "operator"
+
+// PruneOperator drops from the store, once, what only the operator's addresses (nets) sent: an
+// older version recorded the operator's tests as adversaries. It drops the addresses in nets, the
+// adversaries that only addresses in nets name, and the observables only those used. An observable
+// they shared keeps its other adversaries, the highest stage of these, and its hostile flag only if
+// one of these tried a login, lure or payload. Without nets it does nothing and records nothing.
+// Call it before SetSelf, which drops the operator's addresses but not their adversaries.
+func (c *IOCs) PruneOperator(nets []netip.Prefix) {
+	if c == nil || len(nets) == 0 {
+		return
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if slices.Contains(c.cleaned, operatorCleanup) {
+		return
+	}
+	if n := c.pruneOperator(nets); n > 0 {
+		log.Printf("feed store: cleanup %s changed %d entries", operatorCleanup, n)
+	}
+	c.cleaned = append(c.cleaned, operatorCleanup)
+	c.dirty()
+}
+
+// pruneOperator is PruneOperator's work. Caller holds c.mu.
+func (c *IOCs) pruneOperator(nets []netip.Prefix) int {
+	inNets := func(v string) bool {
+		a, err := netip.ParseAddr(v)
+		return err == nil && inAny(a.Unmap(), nets)
+	}
+	opAdv, otherAdv := map[string]bool{}, map[string]bool{}
+	for _, o := range c.obs {
+		if o.Kind == "ip" {
+			m := otherAdv
+			if inNets(o.Value) {
+				m = opAdv
+			}
+			for _, x := range o.Advs {
+				m[x] = true
+			}
+		}
+	}
+	op := func(x string) bool { return opAdv[x] && !otherAdv[x] }
+	n := 0
+	for k, o := range c.obs {
+		switch {
+		case o.Kind == "ip" && inNets(o.Value):
+			c.dropObs(k)
+		case !slices.ContainsFunc(o.Advs, op):
+			continue
+		default:
+			o.Advs = slices.DeleteFunc(o.Advs, op)
+			if len(o.Advs) == 0 && !o.More {
+				c.dropObs(k)
+			} else if !o.More { // past iocAdvMax the others are not known: keep what it has
+				st, flagged := 0, false
+				for _, x := range o.Advs {
+					if a := c.adv[x]; a != nil {
+						st, flagged = max(st, a.Stage), flagged || len(a.Why) > 0
+					}
+				}
+				o.Stage, o.Hostile = min(o.Stage, st), o.Hostile && flagged
+			}
+		}
+		n++
+	}
+	for _, x := range slices.Sorted(maps.Keys(opAdv)) {
+		if op(x) && c.adv[x] != nil {
+			delete(c.adv, x)
+			n++
+		}
+	}
+	return n
+}
+
+// scannerPrefixes are scannerNets' ranges (admin.go) as a list.
+func scannerPrefixes() []netip.Prefix {
+	return slices.SortedFunc(maps.Keys(scannerNets), func(a, b netip.Prefix) int { return a.Addr().Compare(b.Addr()) })
+}
+
+// jcsString is s as a JSON string in RFC 8785 form, which an SCO's ID is made from (STIX 2.1,
+// 2.9): only '"', '\' and control characters escaped, those with a short form in it.
+func jcsString(s string) string {
+	var b strings.Builder
+	b.WriteByte('"')
+	for _, r := range s {
+		switch {
+		case r == '"' || r == '\\':
+			b.WriteByte('\\')
+			b.WriteRune(r)
+		case r == '\b':
+			b.WriteString(`\b`)
+		case r == '\f':
+			b.WriteString(`\f`)
+		case r == '\n':
+			b.WriteString(`\n`)
+		case r == '\r':
+			b.WriteString(`\r`)
+		case r == '\t':
+			b.WriteString(`\t`)
+		case r < 0x20:
+			fmt.Fprintf(&b, `\u%04x`, r)
+		default:
+			b.WriteRune(r)
+		}
+	}
+	b.WriteByte('"')
+	return b.String()
 }
 
 // dropObs takes observable k out of the store. Caller holds c.mu.

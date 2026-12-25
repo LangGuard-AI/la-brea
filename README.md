@@ -542,7 +542,10 @@ fuzz targets (`go test -fuzz`).
 - **Feed records.** What the threat intelligence feed records is logged too. `ioc` is logged the
   first time an observable is recorded for an adversary: `adversary`, `kind` (`ip`, `ua`, `ssh`,
   `file`, `url`, `domain`, `addr`, `wallet`), `value` (cut at 512 bytes), `service`, and `feed`, whether the
-  feed reports it once the adversary is past recon. `attack` is logged the first time an adversary
+  feed reports it at that time, with the stage and the logins, lures and payloads its adversaries
+  have so far. An adversary's first request is often a page view: its address shows `feed: false`,
+  and the feed reports it later, when the adversary goes past recon (no new `ioc` event is logged
+  then). `attack` is logged the first time an adversary
   shows an ATT&CK technique (its first 32): `adversary`, `technique`, `name`, `tactics`, `trigger`,
   `plugin` and `service`. Both are logged once per adversary and value or technique, so a busy
   scanner does not flood the log, and both carry `world` inside the maze. The store's bounds apply to
@@ -717,16 +720,23 @@ the cleanups done (a new store starts with all of them done). No manual step is 
   Directory listener (`ad.probe`, now `ad.connect` at stage 0) go back to stage 0: stage 1 with no
   login, lure, payload or ATT&CK technique, named only by addresses seen on RDP, SMB, LDAP or
   Kerberos. Their addresses take the highest stage of their other adversaries.
+- `operator`: what only the operator's addresses (`-operator-nets` and the defaults it adds) sent,
+  which an older version recorded as adversaries: those addresses, the adversaries only they name,
+  and the entries only those adversaries used. An entry they shared with others keeps the others,
+  their highest stage, and its hostile flag only if one of them tried a login, lure or payload. This
+  one runs at start, once the operator's addresses are known, and only if there are some.
 
 What is reported, only for hostile adversaries (past recon, or one that tried a login on any
 listener, used a lure or dropped a payload):
 
 - **Source addresses**, IPv4 and IPv6, with their autonomous system and hosting provider when
   `-asn-db` is set. An address indicator expires 30 days after it was last seen.
-- **Unusual User-Agents.** Attack tools and scripting clients (the token list in
-  `internal/core/feed-ua.txt`), empty or malformed strings, and strings that are not a mainstream
-  browser's and that only hostile clients sent. A browser's string is never reported on its own:
-  scanners spoof them.
+- **Unusual User-Agents.** Attack tools (the token list in `internal/core/feed-ua.txt`), malformed
+  strings, and strings that are not a mainstream browser's and that only hostile clients sent. A
+  browser's string is never reported on its own: scanners spoof them. An empty string is never
+  reported. A scripting client's or library's string (`python-requests`, `undici`, `curl/`) is no
+  indicator: legitimate tools send it too. It goes out as context, a `software` object (its `name`
+  is the string) in the grouping of the hostile adversaries that sent it.
 - **SSH client strings** other than mainstream OpenSSH and PuTTY builds, as `software:name`. STIX has
   no SSH object, and the string names the client's software.
 - **SHA-256 of dropped programs** (ELF, PE, `#!` scripts, web shells, uploaded archives) and of
@@ -772,8 +782,12 @@ One client network (a /24, or an IPv6 /48) can add only so many entries of each 
 flooding the tarpit with made-up user agents or programs does not push out the rest.
 
 Never reported: private, loopback, link-local, multicast, documentation, shared, benchmarking and
-other reserved ranges; the world's own addresses and names; anything in `-feed-ignore` or on the
-status page's whitelist, the
+other reserved ranges; the world's own addresses and names; the ranges internet scanning services
+publish (`internal/core/scanners.txt`, the list the status page labels them by); internet research
+scanners that name themselves in their User-Agent (the `research` tokens in
+`internal/core/feed-ua.txt`: Censys, Palo Alto Xpanse, Modat, Infrawatch...) when that is all an
+adversary sent and it tried no login, lure or payload, and their strings in any case; anything in
+`-feed-ignore` or on the status page's whitelist, the
 `-public-ip` and `-dns-dc-addr` addresses and those the tarpit's listeners are bound to; any value
 that holds one of these addresses or a single address of `-feed-ignore` or the operator's (a
 scanner's SSH banner `MGLNDD_<address>_22`, a script that names its target), which is not even
