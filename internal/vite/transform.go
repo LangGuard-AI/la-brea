@@ -232,7 +232,7 @@ func (c *run) workerType(code, clean []uint16, from int, id string) (string, *vi
 	if strings.HasSuffix(t, ",") {
 		raw = str16(code[comma+1 : comma+1+len(u16(cleanOpts[:strings.LastIndex(cleanOpts, ",")]))])
 	}
-	ev := &evaluator{h: c.h, sink: "worker"}
+	ev := &evaluator{h: c.h, sink: "worker", g: c.store()}
 	v, err := ev.evalOptions(raw)
 	c.calls, c.exit = append(c.calls, ev.calls...), max(c.exit, ev.exit)
 	src := str16(code)
@@ -755,7 +755,7 @@ func (c *run) globOptions(raw string, at, index int) (globOpts, *viteErr) {
 	fail := func(line, msg string) *viteErr {
 		return &viteErr{Message: msg, Stack: globOptStack(c.root, line, index)}
 	}
-	ev := &evaluator{h: c.h, sink: "glob"}
+	ev := &evaluator{h: c.h, sink: "glob", g: c.store()}
 	v, err := ev.evalOptions(raw)
 	c.calls, c.exit = append(c.calls, ev.calls...), max(c.exit, ev.exit)
 	c.sink = true // the options ran, whatever they answer

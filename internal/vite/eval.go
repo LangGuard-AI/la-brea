@@ -1,6 +1,7 @@
 package vite
 
 import (
+	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
 	"errors"
@@ -20,8 +21,12 @@ import (
 // arguments (child_process, fs, os, through process.getBuiltinModule and Function tagged
 // templates), and emulates their effects on the dev host. The decoders payloads wrap their
 // commands in (Buffer.from and toString, atob, btoa, String.fromCharCode) work as in Node, since a
-// real dev server runs them. Anything else (computed member names, eval, loops, method bodies) is
-// "unsupported": Vite answers it as an options value that threw.
+// real dev server runs them. A Function body runs its statements: var, let and const, return,
+// assignments (=, +=, ||=, &&=, ??=) to locals and to global properties, which persist for the
+// process (globals.go), and delete of a global; a body built at run time (Function or new
+// Function) is recorded as a call, and so is the code given to eval. An array reads by index and
+// the global object by a computed name. Anything else (other computed member names, eval itself,
+// loops, method bodies) is "unsupported": Vite answers it as an options value that threw.
 
 type vkind int
 
@@ -46,6 +51,10 @@ type value struct {
 	a   []value
 	f   *fn
 	buf []byte
+	ref *gref // an array or object read from a global
+	// quasi marks the strings array a tagged template gives its tag (Function`...`): the reader
+	// cannot tell it from a run-time array by its shape.
+	quasi bool
 }
 
 type object struct {
@@ -67,18 +76,22 @@ func (o *object) get(k string) (value, bool) {
 
 func newObj() *object { return &object{m: map[string]value{}} }
 
-// set adds or changes a property. keys stay in JavaScript's own-key order: array indexes first,
-// ascending, then the other names as they were added.
+// set adds or changes a property.
 func (o *object) set(k string, v value) {
 	if _, ok := o.m[k]; !ok {
-		if n, ok := arrayIndex(k); ok {
-			i := sort.Search(len(o.keys), func(i int) bool { m, ok := arrayIndex(o.keys[i]); return !ok || m > n })
-			o.keys = slices.Insert(o.keys, i, k)
-		} else {
-			o.keys = append(o.keys, k)
-		}
+		o.keys = slices.Insert(o.keys, keyPos(o.keys, k), k)
 	}
 	o.m[k] = v
+}
+
+// keyPos is where a new key k goes in keys, in JavaScript's own-key order: array indexes first,
+// ascending, then the other names as they were added.
+func keyPos(keys []string, k string) int {
+	n, ok := arrayIndex(k)
+	if !ok {
+		return len(keys)
+	}
+	return sort.Search(len(keys), func(i int) bool { m, ok := arrayIndex(keys[i]); return !ok || m > n })
 }
 
 // arrayIndex is k as an array index: the canonical decimal form of an integer below 2^32-1.
@@ -214,9 +227,13 @@ func (v value) truthy() bool {
 // Call is one effect a payload had: a command, a file read or write, a connection.
 type Call struct {
 	Sink string `json:"sink"` // glob | worker
-	API  string `json:"api"`  // e.g. child_process.execSync
+	API  string `json:"api"`  // e.g. child_process.execSync; Function: a body built at run time; eval: its code
 	Arg  string `json:"arg"`
 	Exit int    `json:"exit"`
+	Sum  string `json:"sha256,omitempty"` // the SHA-256 of the whole argument, when Arg is cut
+	// Store marks a Function body that only stores literals in globals (storeOnly): a chunk of
+	// an upload. Its text is data until a later body runs it.
+	Store bool `json:"store,omitempty"`
 }
 
 // evaluator reads one options expression.
@@ -225,15 +242,36 @@ type evaluator struct {
 	sink   string
 	calls  []Call
 	steps  int
+	funcs  int  // the Function bodies recorded in calls
+	nfx    int  // the other calls (effects) recorded in calls
 	global bool // inside a Function body: process and the rest are the real globals
 	vars   map[string]value
-	exit   string // "exit": process.exit() ended the process mid-request; "kill": it signalled itself
+	exit   string   // "exit": process.exit() ended the process mid-request; "kill": it signalled itself
+	g      *globals // the process's global properties
+}
+
+// store is the process's global properties: an empty set when none was given.
+func (ev *evaluator) store() *globals {
+	if ev.g == nil {
+		ev.g = newGlobals(&State{}, MaxGlobalCost)
+	}
+	return ev.g
+}
+
+// store is the dev server's global properties, with this request's bounds.
+func (c *run) store() *globals {
+	if c.g == nil {
+		c.g = newGlobals(c.st, MaxGlobalCost)
+	}
+	return c.g
 }
 
 // errProcessExit stops an evaluation: the process is gone.
 var errProcessExit = unsupported("process.exit")
 
-const maxSteps, maxCalls = 4000, 8
+// maxCalls bounds the effects (commands, file reads) one evaluation records, maxFuncs the
+// Function bodies it builds at run time and the code it gives eval: each bound has its own count.
+const maxSteps, maxCalls, maxFuncs = 4000, 8, 8
 
 func (ev *evaluator) step() error {
 	ev.steps++
@@ -284,7 +322,36 @@ func (ev *evaluator) evalOptions(raw string) (value, error) {
 	return v, nil
 }
 
+// expr is an expression: an assignment, or a logical one. An assignment is a step, as an
+// operand is, so a chain (a=a=...=1) and a body that runs many times stay in maxSteps.
 func (p *parser) expr() (value, error) {
+	if at := p.target(); at >= 0 {
+		if err := p.ev.step(); err != nil {
+			return undef, err
+		}
+		return p.assign(at)
+	}
+	return p.logical()
+}
+
+// sequence is an expression with the comma operator: each part runs, the last is the value.
+func (p *parser) sequence() (value, error) {
+	v, err := p.expr()
+	for err == nil && p.eat(",") {
+		v, err = p.expr()
+	}
+	return v, err
+}
+
+// ended passes the end of a statement: a semicolon, the end of the body, or a line break before
+// a token that cannot go on with the expression (automatic semicolon insertion). False when other
+// code follows: an operator the reader does not know (? : === in) after a line break goes on with
+// the statement, as in JavaScript.
+func (p *parser) ended() bool {
+	return p.eat(";") || p.peek().kind == tEOF || p.peek().nl && !continues(p.peek())
+}
+
+func (p *parser) logical() (value, error) {
 	v, err := p.additive()
 	if err != nil {
 		return v, err
@@ -326,23 +393,34 @@ func (p *parser) additive() (value, error) {
 		if err != nil {
 			return r, err
 		}
-		if op == "+" && (v.k >= vObj || r.k >= vObj) { // ToPrimitive: valueOf, then toString
-			if v, err = p.ev.toPrimitive(v, "default"); err != nil {
-				return undef, err
-			}
-			if r, err = p.ev.toPrimitive(r, "default"); err != nil {
-				return undef, err
-			}
-		}
-		if op == "+" && (v.k == vStr || r.k == vStr || v.k >= vObj || r.k >= vObj) {
-			v = str(v.toStr() + r.toStr())
-		} else if op == "+" {
-			v = num(v.toNum() + r.toNum())
-		} else {
+		if op == "-" {
 			v = num(v.toNum() - r.toNum())
+		} else if v, err = p.ev.plus(v, r); err != nil {
+			return undef, err
 		}
 	}
 	return v, nil
+}
+
+// plus is v + r.
+func (ev *evaluator) plus(v, r value) (value, error) {
+	if v.k >= vObj || r.k >= vObj { // ToPrimitive: valueOf, then toString
+		var err error
+		if v, err = ev.toPrimitive(v, "default"); err != nil {
+			return undef, err
+		}
+		if r, err = ev.toPrimitive(r, "default"); err != nil {
+			return undef, err
+		}
+	}
+	if v.k == vStr || r.k == vStr || v.k >= vObj || r.k >= vObj {
+		a, b := v.toStr(), r.toStr()
+		if len(a)+len(b) > maxDecoded { // x += x doubles it at each statement
+			return undef, unsupported("too long")
+		}
+		return str(a + b), nil
+	}
+	return num(v.toNum() + r.toNum()), nil
 }
 
 func (p *parser) multiplicative() (value, error) {
@@ -390,8 +468,56 @@ func (p *parser) unary() (value, error) {
 	case p.eat("void"):
 		_, err := p.unary()
 		return undef, err
+	case p.eat("delete"):
+		return p.remove()
 	}
 	return p.postfix()
+}
+
+// remove runs a delete of a global property: delete globalThis.x, global.x, globalThis["x"], or
+// a bare name (sloppy mode). A payload can delete its chunk array before it runs the joined code.
+// The name goes, and gives its room in the session's bounds back; the value is true, also for a
+// name that is not set. Other operands (a key of a global's array, a local variable, a host
+// object) are not followed.
+func (p *parser) remove() (value, error) {
+	ev := p.ev
+	t := p.peek()
+	if t.kind != tIdent || reserved[t.text] {
+		return undef, unsupported("delete")
+	}
+	if _, local := ev.vars[t.text]; local { // a var is not deleted: delete answers false
+		return undef, unsupported("delete")
+	}
+	p.i++
+	name := t.text
+	if name == "globalThis" || name == "global" && ev.global {
+		switch {
+		case p.is(".") && p.i+1 < len(p.ts) && p.ts[p.i+1].kind == tIdent:
+			name = p.ts[p.i+1].text
+			p.i += 2
+		case p.eat("["):
+			k, err := p.expr()
+			if err != nil {
+				return undef, err
+			}
+			if !p.eat("]") {
+				return undef, throwf("SyntaxError")
+			}
+			if name, err = ev.toString(k); err != nil {
+				return undef, err
+			}
+		default:
+			return undef, unsupported("delete")
+		}
+	}
+	if n := p.peek(); n.kind == tTmpl || n.kind == tPunct && (n.text == "." || n.text == "?." || n.text == "[" || n.text == "(") {
+		return undef, unsupported("delete")
+	}
+	if builtinNames[name] || protoNames[name] {
+		return undef, unsupported("delete")
+	}
+	ev.store().remove(name)
+	return boolean(true), nil
 }
 
 func (p *parser) postfix() (value, error) {
@@ -424,7 +550,18 @@ func (p *parser) postfix() (value, error) {
 				return v, err
 			}
 		case t.kind == tPunct && t.text == "[":
-			return undef, unsupported("computed member") // obj["exec"+"Sync"]: an obfuscation
+			p.i++
+			k, err := p.expr()
+			if err != nil {
+				return undef, err
+			}
+			if !p.eat("]") {
+				return undef, throwf("SyntaxError")
+			}
+			this = v
+			if v, err = p.ev.index(v, k); err != nil {
+				return v, err
+			}
 		case t.kind == tPunct && t.text == "(":
 			p.i++
 			args, err := p.args(")")
@@ -485,7 +622,7 @@ func (p *parser) args(close string) ([]value, error) {
 
 // tmplArgs are a tagged template's arguments: the cooked strings array, then each expression.
 func (ev *evaluator) tmplArgs(t token) ([]value, error) {
-	strs := value{k: vArr}
+	strs := value{k: vArr, quasi: true}
 	for _, q := range t.tmpl.quasis {
 		strs.a = append(strs.a, str(q))
 	}
@@ -533,6 +670,9 @@ func (p *parser) primary() (value, error) {
 				if err != nil {
 					return undef, err
 				}
+				if b.Len()+len(s) > maxDecoded { // `${s}${s}` doubles it, as += does
+					return undef, unsupported("too long")
+				}
 				b.WriteString(s)
 			}
 		}
@@ -540,14 +680,14 @@ func (p *parser) primary() (value, error) {
 	case tRegex:
 		return value{k: vObj, o: &object{keys: nil, m: map[string]value{"source": str(t.text), "flags": str(t.val), "\x00regex": boolean(true)}}}, nil
 	case tIdent:
+		if t.text == "new" {
+			return p.construct()
+		}
 		return p.ev.ident(t.text)
 	case tPunct:
 		switch t.text {
 		case "(":
-			v, err := p.expr()
-			for err == nil && p.eat(",") { // the comma operator: the last value
-				v, err = p.expr()
-			}
+			v, err := p.sequence()
 			if err != nil {
 				return v, err
 			}
@@ -563,6 +703,27 @@ func (p *parser) primary() (value, error) {
 		}
 	}
 	return undef, throwf("SyntaxError: Unexpected token")
+}
+
+// construct is new Function(...), after new: the Function constructor called with new makes the
+// same function as without it. The reader constructs no other object.
+func (p *parser) construct() (value, error) {
+	if !p.is("Function") || p.i+1 >= len(p.ts) || p.ts[p.i+1].kind != tPunct || p.ts[p.i+1].text != "(" {
+		return undef, unsupported("new")
+	}
+	f, err := p.ev.ident("Function")
+	if err != nil {
+		return undef, err
+	}
+	if f.k != vFn || f.f.native == nil || f.f.name != "Function" { // a local variable named Function
+		return undef, unsupported("new")
+	}
+	p.i += 2
+	args, err := p.args(")")
+	if err != nil {
+		return undef, err
+	}
+	return p.ev.call(f, undef, args)
 }
 
 func (p *parser) object() (value, error) {
@@ -754,10 +915,11 @@ func (ev *evaluator) toString(v value) (string, error) {
 }
 
 // ident resolves a name: evalValue shadows process, require and the CommonJS names; a Function's
-// body sees the real globals, but require is not one of them in an ES module process.
+// body sees the real globals, but require is not one of them in an ES module process. Both see
+// the global properties payloads set.
 func (ev *evaluator) ident(n string) (value, error) {
 	if v, ok := ev.vars[n]; ok {
-		return v, nil
+		return ev.fresh(v)
 	}
 	switch n {
 	case "undefined":
@@ -787,6 +949,18 @@ func (ev *evaluator) ident(n string) (value, error) {
 		return ev.globalThis(), nil
 	case "Function":
 		return native("Function", func(_ value, args []value) (value, error) { return ev.makeFn(args) }), nil
+	case "eval":
+		// not followed, but its code is recorded first, as a Function body is: the URLs in a
+		// payload that a last step runs with eval reach core
+		return native("eval", func(_ value, args []value) (value, error) {
+			if len(args) > 0 && args[0].k == vStr {
+				toks, _ := tokens(u16(args[0].s))
+				if err := ev.recordCode("eval", args[0].s, toks); err != nil {
+					return undef, err
+				}
+			}
+			return undef, unsupported("eval")
+		}), nil
 	case "Object":
 		o := newObj()
 		o.tag = "function Object() { [native code] }"
@@ -830,10 +1004,38 @@ func (ev *evaluator) ident(n string) (value, error) {
 		}))
 		return objv(o), nil
 	}
+	if !reserved[n] { // this is the receiver, not the global named "this"
+		if v, ok, err := ev.store().get(n); ok {
+			return v, err
+		}
+	}
 	if !ev.global {
 		return undef, throwf("ReferenceError: " + n + " is not defined")
 	}
 	return undef, unsupported("global " + n) // eval, setTimeout, ...: not followed
+}
+
+// reserved are the words that sloppy-mode code cannot use as a name.
+var reserved = map[string]bool{"break": true, "case": true, "catch": true, "class": true, "const": true, "continue": true,
+	"debugger": true, "default": true, "delete": true, "do": true, "else": true, "enum": true, "export": true, "extends": true,
+	"false": true, "finally": true, "for": true, "function": true, "if": true, "import": true, "in": true, "instanceof": true,
+	"new": true, "null": true, "return": true, "super": true, "switch": true, "this": true, "throw": true, "true": true,
+	"try": true, "typeof": true, "var": true, "void": true, "while": true, "with": true}
+
+// builtinNames are the global names the reader answers itself: a payload cannot set them.
+var builtinNames = map[string]bool{"undefined": true, "null": true, "true": true, "false": true, "NaN": true,
+	"Infinity": true, "console": true, "exports": true, "global": true, "module": true, "process": true,
+	"require": true, "globalThis": true, "Function": true, "Object": true, "Buffer": true, "atob": true,
+	"btoa": true, "String": true, "JSON": true, "eval": true}
+
+// fresh is v read again from its global, which code may have changed since a local variable
+// took it.
+func (ev *evaluator) fresh(v value) (value, error) {
+	if s := ev.store(); s.attached(v.ref) {
+		r, _, err := s.get(v.ref.name)
+		return r, err
+	}
+	return v, nil
 }
 
 func jsonValue(v value) string {
@@ -860,9 +1062,12 @@ func jsonValue(v value) string {
 	return "null"
 }
 
+// globalTag marks the global object; member and index read the stored globals through it.
+const globalTag = "[object global]"
+
 func (ev *evaluator) globalThis() value {
 	o := newObj()
-	o.tag = "[object global]"
+	o.tag = globalTag
 	o.set("process", ev.process())
 	for _, n := range []string{"Buffer", "atob", "btoa", "String"} {
 		o.set(n, ev.decoder(n))
@@ -876,13 +1081,26 @@ func (ev *evaluator) makeFn(args []value) (value, error) {
 		return undef, unsupported("Function with parameters")
 	}
 	body := args[0]
-	if body.k == vArr && len(body.a) == 1 { // Function`...`: the strings array, joined
+	tmpl := body.k == vArr && body.quasi && len(body.a) == 1
+	switch {
+	case tmpl: // Function`...`: the strings array, joined
 		body = body.a[0]
+	case body.k == vArr: // any other array: String(arr), as Node makes the body
+		s, err := ev.toString(body)
+		if err != nil {
+			return undef, err
+		}
+		body = str(s)
 	}
 	if body.k != vStr {
 		return undef, unsupported("Function body")
 	}
 	toks, _ := tokens(u16(body.s))
+	if !tmpl { // code built at run time (decoded, or joined from uploaded chunks): kept for its IOCs
+		if err := ev.recordCode("Function", body.s, toks); err != nil {
+			return undef, err
+		}
+	}
 	for _, t := range toks {
 		if (t.kind == tStr || t.kind == tTmpl) && !t.ok {
 			return undef, throwf("SyntaxError: Invalid or unexpected token")
@@ -898,46 +1116,369 @@ func (ev *evaluator) call(f, this value, args []value) (value, error) {
 	if f.f.native != nil {
 		return f.f.native(this, args)
 	}
-	// a Function's body: statements, in the global scope
+	// a Function's body: statements, in the global scope (sloppy mode). A line break ends a
+	// statement where the next token cannot go on with it (automatic semicolon insertion).
 	saved, savedVars := ev.global, ev.vars
 	ev.global, ev.vars = true, map[string]value{}
 	defer func() { ev.global, ev.vars = saved, savedVars }()
 	p := &parser{ts: f.f.body, ev: ev}
 	for p.peek().kind != tEOF {
+		if err := ev.step(); err != nil { // each statement, an empty one too: a body run many times stays bounded
+			return undef, err
+		}
 		if p.eat(";") {
 			continue
 		}
 		if p.eat("return") {
-			if p.is(";") || p.peek().kind == tEOF {
+			if p.is(";") || p.peek().kind == tEOF || p.peek().nl {
 				return undef, nil
 			}
-			return p.expr()
+			v, err := p.sequence()
+			if err != nil {
+				return undef, err
+			}
+			if !p.ended() { // return "C0" "x", or an operator the reader does not know (===)
+				return undef, unsupported("statement")
+			}
+			return v, nil
 		}
 		if p.is("const") || p.is("let") || p.is("var") {
 			p.i++
-			n := p.peek()
-			if n.kind != tIdent {
-				return undef, unsupported("destructuring")
+			if err := p.declare(); err != nil {
+				return undef, err
 			}
-			p.i++
-			v := undef
-			if p.eat("=") {
-				var err error
-				if v, err = p.expr(); err != nil {
-					return undef, err
-				}
-			}
-			ev.vars[n.text] = v
 			continue
 		}
-		if _, err := p.expr(); err != nil {
+		if _, err := p.sequence(); err != nil {
 			return undef, err
 		}
-		if !p.eat(";") && p.peek().kind != tEOF {
+		if !p.ended() {
 			return undef, unsupported("statement")
 		}
 	}
 	return undef, nil
+}
+
+// declare runs the rest of a var, let or const statement: names, each with an optional value.
+// Each name is a step: var a,a,a,... in a body that runs many times stays in maxSteps.
+func (p *parser) declare() error {
+	for {
+		if err := p.ev.step(); err != nil {
+			return err
+		}
+		n := p.peek()
+		if n.kind != tIdent {
+			return unsupported("destructuring")
+		}
+		if reserved[n.text] {
+			return throwf("SyntaxError: Unexpected token '" + n.text + "'")
+		}
+		p.i++
+		v := undef
+		if p.eat("=") {
+			var err error
+			if v, err = p.expr(); err != nil {
+				return err
+			}
+		}
+		p.ev.vars[n.text] = v
+		if !p.eat(",") {
+			break
+		}
+	}
+	if !p.ended() {
+		return unsupported("statement")
+	}
+	return nil
+}
+
+// assignOps are the assignment operators: the reader runs =, +=, ||=, &&= and ??=.
+var assignOps = map[string]bool{"=": true, "+=": true, "||=": true, "&&=": true, "??=": true, "-=": true, "*=": true,
+	"/=": true, "%=": true, "**=": true, "<<=": true, ">>=": true, ">>>=": true, "&=": true, "|=": true, "^=": true}
+
+// target finds an assignment at p: a name, up to four accessors (.name or [...]), then an
+// assignment operator. It answers the operator's index, or -1 when no assignment starts at p.
+// It reads tokens only: nothing runs, so a miss costs nothing.
+func (p *parser) target() int {
+	i := p.i
+	if i >= len(p.ts) || p.ts[i].kind != tIdent {
+		return -1
+	}
+	i++
+	for n := 0; i < len(p.ts); n++ {
+		t := p.ts[i]
+		switch {
+		case t.kind == tPunct && assignOps[t.text]:
+			return i
+		case n == 4:
+			return -1
+		case t.kind == tPunct && t.text == "." && i+1 < len(p.ts) && p.ts[i+1].kind == tIdent:
+			i += 2
+		case t.kind == tPunct && t.text == "[":
+			// the matching ], within 256 tokens: a longer key is not a target the reader takes
+			depth, j := 0, i
+			for ; j < len(p.ts) && j-i < 256; j++ {
+				if p.ts[j].kind == tPunct && p.ts[j].text == "[" {
+					depth++
+				} else if p.ts[j].kind == tPunct && p.ts[j].text == "]" {
+					if depth--; depth == 0 {
+						break
+					}
+				}
+			}
+			if j >= len(p.ts) || depth != 0 {
+				return -1
+			}
+			i = j + 1
+		default:
+			return -1
+		}
+	}
+	return -1
+}
+
+// assign runs the assignment whose operator is at index at: the target's keys, then (for a
+// compound operator) its value, then the right side, then the write. Its value is the value
+// assigned, or the old one where ||=, &&= or ??= writes nothing; then the right side does not run.
+func (p *parser) assign(at int) (value, error) {
+	ev := p.ev
+	base := p.ts[p.i].text
+	if reserved[base] { // this = 1, new.target = 1
+		if base == "this" && at > p.i+1 {
+			return undef, unsupported("this") // the receiver: the global object, or another object
+		}
+		return undef, throwf("SyntaxError: Invalid left-hand side in assignment")
+	}
+	p.i++
+	var keys []string
+	for p.i < at {
+		if p.eat(".") {
+			keys = append(keys, p.peek().text)
+			p.i++
+			continue
+		}
+		p.i++ // [
+		k, err := p.expr()
+		if err != nil {
+			return undef, err
+		}
+		if !p.eat("]") {
+			return undef, throwf("SyntaxError")
+		}
+		s, err := ev.toString(k) // ToPropertyKey
+		if err != nil {
+			return undef, err
+		}
+		keys = append(keys, s)
+	}
+	if p.i != at {
+		return undef, throwf("SyntaxError")
+	}
+	op := p.ts[at].text
+	p.i++
+	if op != "=" && op != "+=" && op != "||=" && op != "&&=" && op != "??=" {
+		return undef, unsupported("assignment " + op)
+	}
+	t, err := ev.place(base, keys)
+	if err != nil {
+		return undef, err
+	}
+	var old value
+	if op != "=" {
+		if old, err = t.get(ev); err != nil {
+			return undef, err
+		}
+	}
+	switch op {
+	case "||=", "&&=", "??=":
+		set := !old.truthy()
+		if op == "&&=" {
+			set = !set
+		} else if op == "??=" {
+			set = old.k == vUndef || old.k == vNull
+		}
+		if !set {
+			return old, p.skipValue()
+		}
+	}
+	r, err := p.expr()
+	if err != nil {
+		return undef, err
+	}
+	if op == "+=" {
+		if r, err = ev.plus(old, r); err != nil {
+			return undef, err
+		}
+	}
+	if err := t.set(ev, r); err != nil {
+		return undef, err
+	}
+	if t.local == "" && !t.keyed && (r.k == vArr || r.k == vObj) {
+		// the global's own array or object, as a read gives it: (x = []).push(1) changes x
+		v, _, err := ev.store().get(t.name)
+		return v, err
+	}
+	return r, nil
+}
+
+// skipValue passes the right side of an assignment that does not run, as ||=, &&= or ??= skips
+// it: up to a , ; ) ] or } outside brackets, or up to a line break before a token that cannot go
+// on with the expression. Nothing in it runs, but each token it passes is a step.
+func (p *parser) skipValue() error {
+	start, depth := p.i, 0
+	for ; ; p.i++ {
+		if err := p.ev.step(); err != nil {
+			return err
+		}
+		t := p.peek()
+		open := t.kind == tPunct && (t.text == "(" || t.text == "[" || t.text == "{")
+		closer := t.kind == tPunct && (t.text == ")" || t.text == "]" || t.text == "}")
+		switch {
+		case t.kind == tEOF && depth > 0:
+			return throwf("SyntaxError: Unexpected end of input")
+		case depth == 0 && (t.kind == tEOF || closer || t.kind == tPunct && (t.text == "," || t.text == ";") ||
+			p.i > start && t.nl && !continues(t)):
+			if p.i == start {
+				return throwf("SyntaxError: Unexpected token")
+			}
+			return nil
+		case open:
+			depth++
+		case closer:
+			depth--
+		}
+	}
+}
+
+// continues says a token after a line break goes on with the expression before it, so no
+// semicolon is inserted there: an operator, a call, a member, or a tagged template.
+func continues(t token) bool {
+	switch t.kind {
+	case tTmpl:
+		return true
+	case tPunct:
+		return t.text != "{" && t.text != "!" && t.text != "~" && t.text != "++" && t.text != "--"
+	case tIdent:
+		return t.text == "in" || t.text == "instanceof"
+	}
+	return false
+}
+
+// place is where an assignment writes: a local variable, or a global and maybe a key of the
+// array or object it holds.
+type place struct {
+	local, name, key string
+	keyed            bool
+	bare             bool // written as a name alone (x = 1), not as globalThis.x
+}
+
+// place resolves base and its keys: a local variable (or a key of the global array or object it
+// holds), globalThis.name or global.name, or a bare name, which sloppy mode makes a global.
+func (ev *evaluator) place(base string, keys []string) (place, error) {
+	if len(keys) > 2 {
+		return place{}, unsupported("assignment target")
+	}
+	if v, ok := ev.vars[base]; ok {
+		switch {
+		case len(keys) == 0:
+			return place{local: base}, nil
+		case len(keys) == 1 && ev.store().attached(v.ref):
+			return place{name: v.ref.name, key: keys[0], keyed: true}, nil
+		}
+		return place{}, unsupported("local property") // a local array or object is a copy here
+	}
+	t := place{name: base, bare: true}
+	if base == "globalThis" || base == "global" && ev.global {
+		if len(keys) == 0 {
+			return place{}, unsupported("assignment to the global object")
+		}
+		t, keys = place{name: keys[0]}, keys[1:]
+	}
+	if builtinNames[t.name] || protoNames[t.name] || len(keys) > 1 {
+		return place{}, unsupported("assignment target")
+	}
+	if len(keys) == 1 {
+		t.key, t.keyed = keys[0], true
+		if _, ok := ev.store().st.Globals[t.name]; !ok && t.bare { // x[0] = 1 reads x first
+			return place{}, throwf("ReferenceError: " + t.name + " is not defined")
+		}
+	}
+	return t, nil
+}
+
+// get is the value at t, for a compound assignment.
+func (t place) get(ev *evaluator) (value, error) {
+	if t.local != "" {
+		return ev.fresh(ev.vars[t.local])
+	}
+	v, ok, err := ev.store().get(t.name)
+	switch {
+	case err != nil:
+		return undef, err
+	case !ok && t.bare:
+		return undef, throwf("ReferenceError: " + t.name + " is not defined")
+	case !t.keyed:
+		return v, nil
+	}
+	return ev.index(v, str(t.key))
+}
+
+// set writes v at t. A key of a primitive is dropped, as sloppy mode does.
+func (t place) set(ev *evaluator, v value) error {
+	if t.local != "" {
+		ev.vars[t.local] = v
+		return nil
+	}
+	s := ev.store()
+	if !t.keyed {
+		return s.set(t.name, v)
+	}
+	g, ok := s.st.Globals[t.name]
+	switch {
+	case !ok || g.Kind == "undefined" || g.Kind == "null":
+		what := "undefined"
+		if ok {
+			what = g.Kind
+		}
+		return throwf("TypeError: Cannot set properties of " + what + " (setting '" + t.key + "')")
+	case g.Kind == "array" || g.Kind == "object":
+		return s.setKey(&gref{name: t.name, g: g}, t.key, v)
+	}
+	return nil
+}
+
+// index is v[k]: an element or the length of an array, a global by name on the global object, or
+// a key of an object read from a global. Other computed names (process["exec"+"Sync"]) are an
+// obfuscation: not followed.
+func (ev *evaluator) index(v, k value) (value, error) {
+	key, err := ev.toString(k) // ToPropertyKey
+	if err != nil {
+		return undef, err
+	}
+	switch v.k {
+	case vUndef, vNull:
+		return undef, throwf("TypeError: Cannot read properties of " + v.toStr() + " (reading '" + key + "')")
+	case vArr:
+		if n, ok := arrayIndex(key); ok {
+			if n < uint64(len(v.a)) {
+				return v.a[n], nil
+			}
+			return undef, nil
+		}
+		if key == "length" {
+			return num(float64(len(v.a))), nil
+		}
+	case vObj:
+		switch {
+		case v.o.tag == globalTag && !builtinNames[key] && !protoNames[key]:
+			g, _, err := ev.store().get(key) // undefined when no payload set it
+			return g, err
+		case v.ref != nil && !protoNames[key]:
+			e, _ := v.o.get(key)
+			return e, nil
+		}
+	}
+	return undef, unsupported("computed member")
 }
 
 // member is v.name.
@@ -946,7 +1487,7 @@ func (ev *evaluator) member(v value, name string) (value, error) {
 	case vUndef, vNull:
 		return undef, throwf("TypeError: Cannot read properties of " + v.toStr() + " (reading '" + name + "')")
 	case vStr:
-		return strMember(v.s, name), nil
+		return ev.strMember(v.s, name), nil
 	case vBuf:
 		return ev.bufMember(v.buf, name), nil
 	case vArr:
@@ -964,19 +1505,31 @@ func (ev *evaluator) member(v value, name string) (value, error) {
 					sep = s
 				}
 				parts := make([]string, len(v.a))
+				n := len(sep) * max(len(v.a)-1, 0)
 				for i, e := range v.a {
 					if e.k != vUndef && e.k != vNull {
 						s, err := ev.toString(e)
 						if err != nil {
 							return undef, err
 						}
-						parts[i] = s
+						parts[i], n = s, n+len(s)
 					}
+				}
+				if n > maxDecoded { // a long separator times a big array
+					return undef, unsupported("too long")
 				}
 				return str(strings.Join(parts, sep)), nil
 			}), nil
 		case "toString":
 			return native("toString", func(value, []value) (value, error) { return ev.toPrimitive(v, "string") }), nil
+		case "push": // on an array a global holds; a local array is a copy here
+			return native("push", func(_ value, args []value) (value, error) {
+				if v.ref == nil {
+					return undef, unsupported("push to a local array")
+				}
+				n, err := ev.store().push(v.ref, args)
+				return num(float64(n)), err
+			}), nil
 		}
 		return undef, nil
 	case vFn:
@@ -990,6 +1543,11 @@ func (ev *evaluator) member(v value, name string) (value, error) {
 		if e, ok := v.o.get(name); ok {
 			return e, nil
 		}
+		if v.o.tag == globalTag {
+			if g, ok, err := ev.store().get(name); ok {
+				return g, err
+			}
+		}
 		if name == "toString" {
 			return native("toString", func(value, []value) (value, error) { return str(v.toStr()), nil }), nil
 		}
@@ -997,6 +1555,41 @@ func (ev *evaluator) member(v value, name string) (value, error) {
 	}
 	return undef, nil
 }
+
+// strMember is s.name, where the work of a string method counts against maxSteps (charge): a body
+// that runs one on a big string many times stays bounded.
+func (ev *evaluator) strMember(s, name string) value {
+	v := strMember(s, name)
+	if v.k != vFn {
+		return v
+	}
+	f := v.f.native
+	return native(name, func(this value, args []value) (value, error) {
+		r, err := f(this, args)
+		if err != nil {
+			return undef, err
+		}
+		return r, ev.charge(r)
+	})
+}
+
+// charge counts the work a native call did to make r: a step for each KiB of a string, and for
+// each 64 elements of an array.
+func (ev *evaluator) charge(r value) error {
+	switch r.k {
+	case vStr:
+		ev.steps += len(r.s) >> 10
+	case vArr:
+		ev.steps += len(r.a) >> 6
+	}
+	if ev.steps > maxSteps {
+		return unsupported("too long")
+	}
+	return nil
+}
+
+// maxSplit bounds the parts of a split: split("") makes one for each character.
+const maxSplit = 1 << 16
 
 func strMember(s, name string) value {
 	one := func(f func(string, []value) value) value {
@@ -1034,12 +1627,20 @@ func strMember(s, name string) value {
 			}
 			var out value
 			out.k = vArr
-			parts := strings.Split(s, sep)
+			var parts []string
 			if sep == "" {
-				parts = nil
-				for _, c := range u16(s) {
+				u := u16(s)
+				if len(u) > maxSplit {
+					return undef, unsupported("too long")
+				}
+				for _, c := range u {
 					parts = append(parts, str16([]uint16{c}))
 				}
+			} else {
+				if strings.Count(s, sep) >= maxSplit {
+					return undef, unsupported("too long")
+				}
+				parts = strings.Split(s, sep)
 			}
 			for _, p := range parts {
 				out.a = append(out.a, str(p))
@@ -1056,10 +1657,14 @@ func strMember(s, name string) value {
 				return undef, unsupported("replace pattern")
 			}
 			all := name == "replaceAll" || args[0].k == vObj && strings.Contains(args[0].o.m["flags"].s, "g")
-			if all {
-				return str(strings.ReplaceAll(s, pat, args[1].toStr())), nil
+			rep, n, hits := args[1].toStr(), -1, strings.Count(s, pat)
+			if !all {
+				n, hits = 1, min(hits, 1)
 			}
-			return str(strings.Replace(s, pat, args[1].toStr(), 1)), nil
+			if len(s)+hits*(len(rep)-len(pat)) > maxDecoded { // known before it is made: replaceAll can multiply it
+				return undef, unsupported("too long")
+			}
+			return str(strings.Replace(s, pat, rep, n)), nil
 		})
 	case "slice", "substring":
 		return native(name, func(_ value, args []value) (value, error) {
@@ -1090,10 +1695,15 @@ func strMember(s, name string) value {
 		})
 	case "concat":
 		return native(name, func(_ value, args []value) (value, error) {
+			r := s
 			for _, a := range args {
-				s += a.toStr()
+				if a := a.toStr(); len(r)+len(a) <= maxDecoded {
+					r += a
+				} else { // s = s.concat(s) doubles it, as += does
+					return undef, unsupported("too long")
+				}
 			}
-			return str(s), nil
+			return str(r), nil
 		})
 	case "includes", "startsWith", "endsWith":
 		return native(name, func(_ value, args []value) (value, error) {
@@ -1559,11 +2169,48 @@ func (ev *evaluator) module(name string) value {
 	return objv(newObj()) // a builtin with nothing the reader follows: its functions are undefined
 }
 
-func (ev *evaluator) record(api, arg string, exit int) error {
-	if len(ev.calls) >= maxCalls {
-		return unsupported("too many calls")
+// maxArg bounds a call's argument: whole decoded payloads, for their IOCs. A Function body keeps
+// up to MaxGlobalBytes, as much as a session can upload in chunks; the Function bodies of one
+// request keep maxFuncArgs together, so the reply stays small. Core reads only what is kept.
+const maxArg, maxFuncArgs = 16 << 10, 2 * MaxGlobalBytes
+
+// IsCode says a call's argument is JavaScript a payload built at run time: a Function body, or the
+// code given to eval (which the reader records, then does not follow). It ran no command.
+func IsCode(api string) bool { return api == "Function" || api == "eval" }
+
+// recordCode records code built at run time, toks its tokens. Store marks code that only stores
+// literals in globals (storeOnly): a chunk of an upload.
+func (ev *evaluator) recordCode(api, code string, toks []token) error {
+	if err := ev.record(api, code, 0); err != nil {
+		return err
 	}
-	ev.calls = append(ev.calls, Call{Sink: ev.sink, API: api, Arg: truncate(arg, 16<<10), Exit: exit}) // whole decoded payloads, for their IOCs
+	ev.calls[len(ev.calls)-1].Store = storeOnly(toks)
+	return nil
+}
+
+// record adds a call; Sum is the hash of all of arg when Arg keeps less.
+func (ev *evaluator) record(api, arg string, exit int) error {
+	n := maxArg
+	if IsCode(api) {
+		if ev.funcs >= maxFuncs {
+			return unsupported("too many Function bodies")
+		}
+		s := ev.store()
+		n = max(0, min(MaxGlobalBytes, maxFuncArgs-s.args))
+		s.args += min(n, len(arg))
+		ev.funcs++
+	} else {
+		if ev.nfx >= maxCalls {
+			return unsupported("too many calls")
+		}
+		ev.nfx++
+	}
+	c := Call{Sink: ev.sink, API: api, Arg: truncate(arg, n), Exit: exit}
+	if len(arg) > n {
+		sum := sha256.Sum256([]byte(arg))
+		c.Sum = hex.EncodeToString(sum[:])
+	}
+	ev.calls = append(ev.calls, c)
 	return nil
 }
 
@@ -1708,7 +2355,7 @@ func (ev *evaluator) childProcess() value {
 		r.set("status", num(float64(x.Exit)))
 		r.set("signal", value{k: vNull})
 		r.set("output", value{k: vArr, a: []value{{k: vNull}, out, errv}})
-		r.set("pid", num(float64(ev.h.PID()+len(ev.calls)*3)))
+		r.set("pid", num(float64(ev.h.PID()+ev.nfx*3)))
 		r.set("stdout", out)
 		r.set("stderr", errv)
 		return objv(r), nil

@@ -1522,12 +1522,24 @@ the client's name and protocol version.
 `vite-dev-server` answers the app's own files from lab recordings and emulates the rest from Vite's
 source: the CVE's `import.meta.glob` and `import(...)` sinks, Range requests, `?raw`/`?url`/`?inline`
 and JSON imports, `import.meta.env`, HMR clients that get errors pushed to them, and the restart a
-write to `vite.config.js` or an `.env` file causes. Its replay test checks it against four lab runs
-of the real server; the few replies that still differ are listed there with the reason. Serve it
-with `-plugin-listen vite=ADDR`, or reach it with `ssh -L` to the dev host's port 5173. The dev
-host holds bait for key harvesters: an OpenAI key in the project's `.env` and an Anthropic key in
-`~/.bash_aliases` and the dev server's environment. They are [canaries](#canaries): each session
-reads its own key, and `cred_issued` names the canary.
+write to `vite.config.js` or an `.env` file causes. A payload's code can set global properties
+(`globalThis.x = ...`, `x += ...`, `x.push(...)`, `x[i] = ...`), and they stay set for the next
+request, as in the real process: a payload uploaded in chunks (`globalThis._pc[0] = "..."`, then
+`Function(globalThis._pc.join(""))()`) is whole at its last request. A session holds a maximum of
+256 KiB of global data, 64 names and 4096 elements; all sessions together hold a maximum of 16 MiB
+of memory for them (the bytes, and 128 bytes for each name and element). When that is full, a new
+request takes the room of sessions that sent no request for 5 minutes: their dev servers start
+again. Past a limit the payload gets Vite's "not static" error. A restart, a crash or
+`process.exit` clears them; a failed sandbox request does not. Each Function body a payload builds
+at run time (`Function` or `new Function`), and the code it gives `eval`, is logged as a decoded
+layer (`payload_decoded`, T1059.007), with the IOCs in its first 256 KiB. `eval` itself still gets
+the "not static" error. A body that only stores a chunk gives no IOCs, because a URL cut at the
+chunk's end would be a false one; the joined payload gives them. Its replay test checks
+it against four lab runs of the real server; the few replies that still differ are listed there
+with the reason. Serve it with `-plugin-listen vite=ADDR`, or reach it with `ssh -L` to the dev
+host's port 5173. The dev host holds bait for key harvesters: an OpenAI key in the project's
+`.env` and an Anthropic key in `~/.bash_aliases` and the dev server's environment. They are
+[canaries](#canaries): each session reads its own key, and `cred_issued` names the canary.
 
 Gated means built and tested, but not in the persona's `plugins:` list. To enable one, add its name
 to that list, or name it in `-enable-plugins` (`all` turns on every plug-in, as `deploy/install.sh`
