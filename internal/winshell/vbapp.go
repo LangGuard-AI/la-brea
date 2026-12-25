@@ -81,6 +81,8 @@ const (
 	appInitedMax  = 256       // pages remembered as initialised, as compile keeps 256 built assemblies
 	writerMax     = 64 << 10  // what a StringWriter holds; later writes are lost
 	removesMax    = 256       // removals one request reports
+	blobsMax      = 64        // cache bytes read as values a request
+	reflectDepth  = 16        // object expressions read inside one another (CType(CType(...)))
 )
 
 // cost is what an item counts against AppCacheBytes.
@@ -184,8 +186,12 @@ func (c *AppChange) empty() bool {
 // write, a variable and an Items slot take it.
 const blobMark = bodyMark + "blob:"
 
-// blob is the stand-in for the bytes item c holds.
+// blob is the stand-in for the bytes item c holds. Past blobsMax a stand-in stands for nothing, so
+// a load of it is not read.
 func (e *vbEval) blob(c CacheItem) string {
+	if len(e.blobs) >= blobsMax {
+		return blobMark + "-\x00\x00"
+	}
 	e.blobs = append(e.blobs, c)
 	return blobMark + strconv.Itoa(len(e.blobs)-1) + "\x00\x00"
 }
@@ -542,6 +548,18 @@ func (e *vbEval) reflect(s string) (o vbObj, ok, done bool) {
 	if !ok {
 		return vbObj{}, false, false
 	}
+	if e.rdepth >= reflectDepth || e.failed[s] { // nested deeper (CType(CType(...))), or read and failed in this statement
+		return vbObj{}, false, true
+	}
+	e.rdepth++
+	defer func() {
+		if e.rdepth--; done && !ok { // a caller that tries another reading does not read it again
+			if e.failed == nil {
+				e.failed = map[string]bool{}
+			}
+			e.failed[s] = true
+		}
+	}()
 	head := strings.ToLower(ms[0].name)
 	if !ms[0].call && len(ms) > 1 && noCalls(ms[1:]) {
 		if o, ok := e.objVar(head); ok && reflected[o.kind] {

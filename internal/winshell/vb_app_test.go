@@ -182,6 +182,41 @@ func TestVBCacheBounds(t *testing.T) {
 	}
 }
 
+// The engine's own bounds: nested single-line Ifs and CType past their depth, and cache bytes read
+// as values past blobsMax, are not read.
+func TestVBNestingBounds(t *testing.T) {
+	ifs := func(n int) string {
+		return strings.Repeat("If True Then ", n) + `HttpContext.Current.Response.Write("x")`
+	}
+	if r := inject(t, ifs(2)); r.Body != "x" || len(r.Unparsed) > 0 {
+		t.Errorf("two Ifs: %+v", r)
+	}
+	if r := inject(t, ifs(ifDepthMax+2)); r.Body != "" || len(r.Unparsed) != 1 {
+		t.Errorf("deep Ifs: %+v", r)
+	}
+	ctype := func(n int) string {
+		return `HttpRuntime.Cache("k")="v"` + "\u2028HttpContext.Current.Response.Write(" + strings.Repeat("CType(", n) + `HttpRuntime.Cache("k")` + strings.Repeat(",String)", n) + ")"
+	}
+	if r := inject(t, ctype(3)); r.Body != "v" || len(r.Unparsed) > 0 {
+		t.Errorf("three CTypes: %+v", r)
+	}
+	if r := inject(t, ctype(reflectDepth+2)); r.Body != "" || len(r.Unparsed) != 1 {
+		t.Errorf("deep CTypes: %+v", r)
+	}
+	asm := dotnetPE(0x8664, "lab-blobs")
+	blobs := func(n int) string {
+		return `HttpRuntime.Cache("b")=Convert.FromBase64String(Request.Form("d"))` + strings.Repeat("\u2028"+`HttpContext.Current.Items("a")=HttpRuntime.Cache("b")`, n) +
+			"\u2028" + `Assembly.Load(HttpContext.Current.Items("a"))`
+	}
+	form := map[string]string{"d": base64.StdEncoding.EncodeToString(asm)}
+	if r := injectBody(t, nil, form, blobs(blobsMax)); len(r.Loads) != 1 || !r.Loads[0].OK {
+		t.Errorf("%d reads: %+v", blobsMax, r)
+	}
+	if r := injectBody(t, nil, form, blobs(blobsMax+1)); len(r.Loads) != 0 || len(r.Unparsed) != 1 {
+		t.Errorf("%d reads: %+v", blobsMax+1, r)
+	}
+}
+
 // The values a probe reads: who the pool runs as, the bitness, the OS version, the worker's PID and
 // the application's ID.
 func TestVBProbeValues(t *testing.T) {
