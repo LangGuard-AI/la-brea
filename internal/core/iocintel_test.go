@@ -194,7 +194,8 @@ func TestCleanURLPaths(t *testing.T) {
 }
 
 // A value that holds one of the sensor's own addresses names the sensor: SetSelf drops it from the
-// store, and it is never recorded or reported again. An address that only starts the same is kept.
+// store, and it is never recorded or reported again. An address that only starts the same is kept,
+// and so is a client address (kind ip): the feed tells an ignored source by it.
 func TestSelfAddrIOCs(t *testing.T) {
 	c, _ := LoadIOCs("", nil)
 	banner, near := "SSH-2.0-MGLNDD_203.0.113.250_22", "SSH-2.0-MGLNDD_203.0.113.25_22"
@@ -206,7 +207,7 @@ func TestSelfAddrIOCs(t *testing.T) {
 	if fmt.Sprint(c.self) != "[203.0.113.250 10.0.1.10 2001:db8::25]" {
 		t.Fatalf("self %q", c.self)
 	}
-	if c.obs["ssh\x00"+banner] != nil || c.obs["ip\x002001:db8::25"] != nil || c.obs["ssh\x00"+near] == nil {
+	if c.obs["ssh\x00"+banner] != nil || c.obs["ip\x002001:db8::25"] == nil || c.obs["ssh\x00"+near] == nil {
 		t.Errorf("after SetSelf: %d observables", len(c.obs))
 	}
 	for _, v := range []string{"203.0.113.250:22", "scan of 203.0.113.250.", "ping 10.0.1.10;"} {
@@ -224,6 +225,54 @@ func TestSelfAddrIOCs(t *testing.T) {
 	}
 	if _, ok := c.reportable(c.obs["ssh\x00"+near], 1, []string{"login"}, true); !ok {
 		t.Error("another client string is not reported")
+	}
+}
+
+// A -feed-ignore source is also one of the sensor's own addresses (main.go gives SetIgnore and
+// SetSelf the same list): what it sent stays out of the feed, in a new store and in a loaded one.
+func TestSelfIgnoredSource(t *testing.T) {
+	const src, ua = "11.5.5.5", "sqlmap/1.7"
+	sum := strings.Repeat("ab", 32)
+	in := func(c *IOCs) (bool, bool) {
+		b := string(must(c.Bundle()))
+		return strings.Contains(b, ua), strings.Contains(b, sum)
+	}
+	ignore := func(c *IOCs) {
+		if err := c.SetIgnore(src); err != nil {
+			t.Fatal(err)
+		}
+		c.SetSelf(src)
+	}
+	c, _ := LoadIOCs("", nil)
+	ignore(c)
+	c.See("ip", src, "http", "adv1", src, "", "")
+	c.See("ua", ua, "http", "adv1", src, "", "")
+	c.See("file", sum, "drop", "adv1", "", "payload", "ELF x86-64")
+	c.stage("adv1", 2)
+	if u, f := in(c); u || f || c.obs["ip\x00"+src] == nil {
+		t.Errorf("a new record: user agent in the feed %v, file %v", u, f)
+	}
+
+	when := time.Date(2026, 12, 21, 3, 0, 0, 0, time.UTC)
+	ob := func(kind, v, svc string, hostile bool) *Observable {
+		return &Observable{Kind: kind, Value: v, First: when, Last: when, Count: 1, Services: []string{svc}, Advs: []string{"adv1"}, Stage: 2, Hostile: hostile, Src: "11.5.5.0/24"}
+	}
+	load := func() *IOCs {
+		path := writeStore(t, []*Observable{ob("ip", src, "http", false), ob("ua", ua, "http", false), ob("file", sum, "drop", true)},
+			map[string]*advIOC{"adv1": {Stage: 2, Why: []string{"payload"}, Last: when}}, "victim-lists", "url-paths", "ad-probe")
+		d, err := LoadIOCs(path, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return d
+	}
+	if u, f := in(load()); !u || !f {
+		t.Fatalf("the fixture is not reported when not ignored: user agent %v, file %v", u, f)
+	}
+	d := load()
+	ignore(d)
+	if u, f := in(d); u || f || d.obs["ip\x00"+src] == nil {
+		t.Errorf("a loaded store: user agent in the feed %v, file %v", u, f)
 	}
 }
 

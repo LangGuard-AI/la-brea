@@ -276,8 +276,10 @@ func (c *IOCs) see(kind, value, service, adv, from, why, note string) (ev, drop 
 	if kind == "url" && urlOrigin(value) != value && c.ownURL(value) {
 		return // a URL's path that names the world is the world's: never recorded
 	}
-	if c.holdsSelf(value) {
-		return // it names the sensor (a scanner's banner, a script's target), not the attacker
+	// A value naming the sensor (a scanner's banner, a script's target) is not the attacker's. A
+	// client's own address is kept: the feed's build tells an ignored source by it (reportableIP).
+	if kind != "ip" && c.holdsSelf(value) {
+		return
 	}
 	now := c.now().UTC()
 	k := kind + "\x00" + value
