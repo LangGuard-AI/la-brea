@@ -114,6 +114,17 @@ func (s *Server) moved(r *http.Request) *Response {
 	return &Response{Status: http.StatusMovedPermanently, Header: h, Body: []byte(body), own: true, unmatched: true}
 }
 
+// redirect is a retired login address's Response.Redirect to the back office's login (respond
+// login): ASP.NET's 302 with its "Object moved" body. A posted body (a bot's logon) is read for
+// telemetry, as the page reads no form.
+func redirect(m *Module, r *http.Request, out outFn) *Response {
+	loc := m.Respond.Login
+	resp := out(302, "", []byte(fmt.Sprintf("<html><head><title>Object moved</title></head><body>\r\n<h2>Object moved to <a href=\"%s\">here</a>.</h2>\r\n</body></html>\r\n", htmlpkg.EscapeString(loc))), "text/html; charset=utf-8")
+	resp.Header.Set("Location", loc)
+	resp.unmatched = notGet(r)
+	return resp
+}
+
 // listing is IIS's directory listing of dir: its folders and the files its modules serve, each with
 // its date, time and size. A dump's size is this session's copy's, with its secrets peeked, not
 // issued: a listing shows no password.
