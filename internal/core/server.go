@@ -160,6 +160,9 @@ type Response struct {
 	// unmatched: no module handled the request (a 404, a POST to a page), so handle reads its body
 	// for telemetry and IOCs (unmatched.go)
 	unmatched bool
+	// api: a static module answered a call it names the method of without reading the body, so
+	// handle logs its first apiBodyRead bytes as it does an unmatched body's
+	api bool
 }
 
 type listenerKey struct{}
@@ -223,8 +226,12 @@ func (s *Server) handle(w http.ResponseWriter, r *http.Request) *Adversary {
 	var body []byte
 	var cut bool
 	done := r.Context().Done()
-	if resp.unmatched {
-		body, cut = readUnmatched(r) // no responder read it: at most 8 KiB, within the body's deadline
+	if resp.unmatched || resp.api {
+		limit := int64(unmatchedRead)
+		if !resp.unmatched {
+			limit = apiBodyRead
+		}
+		body, cut = readBody(r, limit) // no responder read it: at most 8 KiB, within the body's deadline
 		if r.Context().Err() != nil {
 			// The read's own error (the body's deadline, a closed half) cancelled the request's
 			// context. The reply still goes out, as it did when the body was not read; net/http's
@@ -251,7 +258,11 @@ func (s *Server) handle(w http.ResponseWriter, r *http.Request) *Adversary {
 		cost = max(m.Cost, 1) + (float64(len(resp.Body))/(1<<20)+resp.inMB)*m.CostPerMB
 	}
 	cur, n := s.T.Advance(a, stage)
-	tpl := s.tplSignal(a, ip, r.Method, r.RequestURI, body, stage) // body: the unmatched body only, nil for a matched module
+	tplBody := body
+	if !resp.unmatched {
+		tplBody = nil
+	}
+	tpl := s.tplSignal(a, ip, r.Method, r.RequestURI, tplBody, stage) // the unmatched body only, nil for a matched module
 	// ASP.NET issues its session cookie from pages, never from IIS's static files or error pages.
 	// shortcut: a first contact that is static or a 404 is not cookie-bound; bind on the next page once the tracker can say whether it has a token.
 	if isNew && lis == "" && !resp.own {
@@ -274,13 +285,16 @@ func (s *Server) handle(w http.ResponseWriter, r *http.Request) *Adversary {
 	if vh != "" {
 		ev["vhost"] = truncate(vh, 256)
 	}
+	if m := resp.mod; m != nil {
+		ev["module"] = m.plugin.Name + "/" + m.Name // modules share triggers (vcenter.page)
+	}
 	if len(tech) > 0 {
 		ev["attack"] = tech
 	}
 	if tpl != "" {
 		ev["tpl"] = tpl
 	}
-	if resp.unmatched {
+	if resp.unmatched || resp.api {
 		s.unmatched(a, svc, r.URL.RawQuery, body, r.ContentLength, cut, ev)
 	}
 	s.Tel.Log("request", ev)

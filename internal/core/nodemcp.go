@@ -126,6 +126,10 @@ type mcpReq struct {
 	r    *vite.HTTPRequest
 	keep bool
 	body map[string]any // a POST's body fields (unmatched), for the event of a refused request
+	// The request's events wait for its hold, then go out with the time it took (nodeHeld).
+	pending []map[string]any
+	held    bool
+	delay   time.Duration
 }
 
 // mcpSource is the key of the streams' per-source cap for a client at ip: its address, an IPv6
@@ -173,6 +177,7 @@ func (s *Server) mcpServe(c net.Conn, br *bufio.Reader, a *Adversary, ip, src st
 		keep = false
 	}
 	x := &mcpReq{s: s, c: c, a: a, ip: ip, src: src, m: m, r: r, keep: keep}
+	defer x.flush(true) // every path holds first; this keeps an event a path did not hold for
 	if r.Method == "POST" {
 		x.body = map[string]any{}
 		s.unmatchedRaw(a, m.Match.Listener, r, x.body)
@@ -196,19 +201,35 @@ func (x *mcpReq) probe() int {
 	return stage
 }
 
-// log writes the request's MCP event f. What the client sent stays in f's fields, cleaned and capped.
+// log writes the request's MCP event f, after its hold. What the client sent stays in f's fields,
+// cleaned and capped.
 func (x *mcpReq) log(f map[string]any, trigger string, tech []string) {
 	f["adversary"], f["ip"], f["http"], f["uri"], f["trigger"] = x.a.ID, x.ip, x.r.Method, clean(x.r.Target, 1024), trigger
 	if len(tech) > 0 {
 		f["attack"] = tech
 	}
-	x.s.Tel.Log("mcp", f)
+	x.pending = append(x.pending, f)
+	if x.held {
+		x.flush(true)
+	}
+}
+
+// flush logs the events that waited for the hold. ok false says it gave up.
+func (x *mcpReq) flush(ok bool) {
+	for _, f := range x.pending {
+		x.s.Tel.Log("mcp", nodeHeld(f, x.r, x.delay, ok))
+	}
+	x.pending = nil
 }
 
 // hold waits the core's delay at stage plus the commands' seconds, size the bytes of the reply it
-// holds; false if the session is over its budget.
+// holds; false if the session is over its budget. The events logged so far go out after it.
 func (x *mcpReq) hold(stage int, work float64, size int) bool {
-	return x.s.hold(x.a, x.m.plugin.Delay, stage, time.Duration(work*float64(time.Second)), size)
+	t0 := time.Now()
+	ok := x.s.hold(x.a, x.m.plugin.Delay, stage, time.Duration(work*float64(time.Second)), size)
+	x.held, x.delay = true, time.Since(t0)
+	x.flush(ok)
+	return ok
 }
 
 // write sends head and the body's chunks, then the last chunk, and issues the secrets they show.

@@ -525,12 +525,17 @@ fuzz targets (`go test -fuzz`).
   `cluster_shared`, `tracker_load`, `model`, `world_load`, `world_evict`, `world_enter`,
   `world_error`, `whitelist` (an operator's change on the status page), and the plug-ins' `vite`,
   `drupal`, `vmdir`, `node`, `mcp` and `nemesiis`. The bullets below give their fields. Events from
-  a world inside the maze carry its `world` ID. `request` carries the client's User-Agent (`ua`, cut at 512 bytes). A request that no module handled (a
+  a world inside the maze carry its `world` ID. `request` carries the client's User-Agent (`ua`, cut at 512 bytes),
+  its fingerprint (`fp`), `delay_ms`, and `module`, the plug-in and module that answered
+  (`vcenter-vmdir/sdk`; none for the site's own pages and 404s). A request that no module handled (a
   404, a POST to a page) also carries its body: `body_len` (`declared`, -1 if unknown, and `read`),
   `body_sha256` of the bytes read, `body_truncated`, and `body`, cleaned and cut at 2 KiB. At most
-  8 KiB is read. A body declared larger than 256 KiB is not read. A logged body can hold
-  credentials in clear text. The `vite` and `node` events of their 404s carry the same, and so do the
-  `mcp` events of POSTs the MCP server refuses. The URLs and addresses in the query and the body
+  8 KiB is read. A body declared larger than 256 KiB is not read. An API module that answers a POST
+  with its recorded reply (`POST /sdk`) logs the first 512 bytes of the body in the same fields. A
+  logged body can hold credentials in clear text. The `vite` and `node` events of their 404s carry
+  the same, and so do the `mcp` events of POSTs the MCP server refuses. `node` and `mcp` events are
+  logged after the reply's hold, with `ua`, `fp` and `delay_ms`, and `dropped: true` when the hold
+  gave up and no reply went out. The URLs and addresses in the query and the body
   become IOCs, also those of every POST to the MCP server. The stage does not change. Credentials an attacker tries are logged
   in plaintext, in `cred_tried` and the protocol events (`vcenter_logon`, `listener`), as
   `user` and `password`, cleaned of control characters and cut at 256 bytes. A logon that a guess
