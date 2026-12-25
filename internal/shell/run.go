@@ -2124,10 +2124,13 @@ func (s *sh) simple(c simple, stdin string) (stdout, stderr string) {
 				continue
 			}
 			if strings.HasPrefix(target, "/dev/tcp/") || strings.HasPrefix(target, "/dev/udp/") {
-				if e, ok := s.devTCP(target); !ok {
+				e, ok := s.devTCP(target)
+				if !ok {
 					s.last = 1
 					return "", e
 				}
+				stdin = "" // shortcut: the service sends nothing (no banner)
+				continue
 			}
 			data, err := s.h.read(s.h.abs(s.cwd, target))
 			if err != nil {
@@ -2144,10 +2147,13 @@ func (s *sh) simple(c simple, stdin string) (stdout, stderr string) {
 			continue
 		}
 		if strings.HasPrefix(sk.path, "/dev/tcp/") || strings.HasPrefix(sk.path, "/dev/udp/") {
-			if e, ok := s.devTCP(sk.path); !ok {
+			e, ok := s.devTCP(sk.path)
+			if !ok {
 				s.last = 1
 				return "", e
 			}
+			fds[fd] = sink{kind: "null", path: sk.path} // what is written goes to the service, which says nothing
+			continue
 		}
 		switch sk.path {
 		case "/dev/null":
@@ -2211,7 +2217,9 @@ func shortErr(err error) string {
 	return err.Error()
 }
 
-// devTCP fails a bash /dev/tcp connection the way the persona's egress firewall would, and logs it.
+// devTCP opens a bash /dev/tcp connection, and logs it. To a world host (or this one) it opens on a
+// port the host listens on and is refused on any other (connect.go); else it fails the way the
+// persona's egress firewall would.
 func (s *sh) devTCP(p string) (string, bool) {
 	parts := strings.Split(strings.TrimPrefix(strings.TrimPrefix(p, "/dev/tcp/"), "/dev/udp/"), "/")
 	if s.name != "bash" {
@@ -2219,6 +2227,15 @@ func (s *sh) devTCP(p string) (string, bool) {
 	}
 	if len(parts) == 2 {
 		s.out.Targets = append(s.out.Targets, parts[0]+":"+parts[1])
+	}
+	if n, err := strconv.Atoi(parts[len(parts)-1]); err == nil && len(parts) == 2 && strings.HasPrefix(p, "/dev/tcp/") {
+		if addrs, _, _, res := s.h.lookup(parts[0]); res == resOK {
+			if open, known := s.h.portOpen(addrs[0], n); open {
+				return "", true
+			} else if known {
+				return "bash: connect: Connection refused\nbash: line 1: " + p + ": Connection refused\n", false
+			}
+		}
 	}
 	msg := "Connection refused"
 	switch s.h.Egress {

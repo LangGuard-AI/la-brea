@@ -92,6 +92,14 @@ func (w *World) MazeDB(host string) *shell.PGServer {
 
 // MazeLinux is the generated Linux host of that name, nil if the name is not one; the copy is the caller's.
 func (w *World) MazeLinux(name string) *shell.Host {
+	if h := w.mazeLinuxShared(name); h != nil {
+		return h.Clone()
+	}
+	return nil
+}
+
+// mazeLinuxShared is MazeLinux's cached host itself, for reading only.
+func (w *World) mazeLinuxShared(name string) *shell.Host {
 	k, name, ok := w.linParse(name)
 	if !ok {
 		return nil
@@ -112,7 +120,7 @@ func (w *World) MazeLinux(name string) *shell.Host {
 		m.linCache[key] = h
 		m.mu.Unlock()
 	}
-	return h.Clone()
+	return h
 }
 
 // mazeLinuxBuild copies the template to a host of its own: its own name, address, process IDs,

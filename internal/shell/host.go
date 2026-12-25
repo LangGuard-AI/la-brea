@@ -49,6 +49,7 @@ type Host struct {
 	Umask    string            `yaml:"umask" json:"umask"`                   // of the service the shell runs under, e.g. "0077" for postgres
 	Peers    map[string]string `yaml:"-" json:"peers"`                       // other world hosts: name -> addr, for /etc/hosts
 	SSHPeers []string          `yaml:"-" json:"ssh_peers"`                   // peers running sshd (the Linux hosts and nodes)
+	Ports    map[string][]int  `yaml:"-" json:"ports,omitempty"`             // per run: world hosts' addresses -> the TCP ports they listen on (connect.go)
 	SSHHosts map[string]*Host  `yaml:"-" json:"ssh_hosts,omitempty"`         // hosts ssh logs on to here: lower-case name -> host
 	SSHLogin map[string]string `yaml:"ssh_login" json:"ssh_login,omitempty"` // this host's ssh accounts: user -> password, also in its private key
 	Pinned   map[string]string `yaml:"-" json:"pinned,omitempty"`            // per run: the passwords the session logged on to this host's accounts with

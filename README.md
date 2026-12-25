@@ -112,7 +112,8 @@ A persona is one fake company, in `personas/<name>/`. The shipped persona is the
 "Brindlewood Pay", a UK payments firm. Its files:
 
 - `persona.yaml`: the identity block, the enabled plug-ins, variables, the web server's headers and
-  pages, and the egress profile (`timeout`: outbound attempts time out, as on a filtered network).
+  pages, and the egress profile (`timeout`: outbound attempts out of the world time out, as on a
+  filtered network).
 - `world.yaml`: the world store. Windows and Linux hosts with their files, users, processes and
   sockets; the database; the AD domain; the k3s cluster; the Azure tenant; DNS; and the maze roles.
 - `choices.yaml` and `choices-hosts.yaml`: the seeded choices. Persona files use them through
@@ -164,10 +165,14 @@ what runs on them (`internal/world/vary.go`):
   and the agents). The cluster gets 0 to 2 extra pods without a shell, each a Deployment's. Each
   extra has its process, PID, account, port and config file; a Windows extra is a service too, in
   `sc`, `net start` and `Get-Service`.
-- One host record feeds `ps`, `tasklist`, `ss`, `netstat`, `systemctl`, `sc`, `Get-Service` and
-  `ssh -L` forwards, and the host lists feed `/etc/hosts`, DNS and the AD computers, so all of
-  them show the same set. A service left out leaves no process, socket, service or owned file.
-  Connects from a shell (`nc`, `curl`, `/dev/tcp`) do not read the set yet (IMPROVEMENTS.md).
+- One host record feeds `ps`, `tasklist`, `ss`, `netstat`, `systemctl`, `sc`, `Get-Service`,
+  `ssh -L` forwards and the connects a shell makes (`nc`, `telnet`, `curl`, `wget`, `ssh`, `psql`,
+  bash `/dev/tcp`, `Test-NetConnection`, `curl.exe`, `certutil`, PowerShell downloads), and the
+  host lists feed `/etc/hosts`, DNS and the AD computers, so all of them show the same set. A
+  service left out leaves no process, socket, service or owned file. A connect to a port in a
+  world host's set opens (the service sends nothing and closes); a left-out service's port, or any
+  port with nothing on it, is refused at once, as a closed port is. An internal `nc -z` scan shows
+  what `ss` on that host shows. Limits are in IMPROVEMENTS.md.
 - Each maze copy rolls its role's optional services and draws its extras from its own name.
   Each world inside the maze varies with its own seed. A restart with the same `-seed-file` gives
   the same world. Without a seed nothing changes: the markers are taken out and the files load as

@@ -911,8 +911,9 @@ func broadcast(p netip.Prefix) string {
 
 // ---- network tools ----
 
-// cmdNet records the destination and fails as the persona's egress firewall would.
-// It never reports success: a callback that never arrives would give the tarpit away.
+// cmdNet records the destination and fails as the persona's egress firewall would. It never
+// reports success outside the world: a callback that never arrives would give the tarpit away. A
+// world host (or this one) answers from its listening sockets instead (connect.go).
 func cmdNet(c *call) int {
 	name := strings.TrimSuffix(strings.TrimSuffix(c.args[0], ".openbsd"), ".netkit")
 	target, port, optPort := "", "", ""
@@ -1006,8 +1007,23 @@ func cmdNet(c *call) int {
 			return sshPeer(c, name, target, peer)
 		}
 	}
+	ncListen := containsArg(c.args, "-l") || containsArg(c.args, "-lvnp") || containsArg(c.args, "-lnvp") || containsArg(c.args, "-nlvp")
+	refused := false // a world host (or this one) with nothing on the port: it resets the connection at once
+	nc := name == "nc" || name == "netcat"
+	if nc && !ncListen {
+		if code, ok := c.ncScan(target, addr, operands); ok {
+			return code
+		}
+	}
+	if n, err := strconv.Atoi(port); err == nil && !nc {
+		if open, known := c.h.portOpen(addr, n); open {
+			return c.connected(name, target, addr, port)
+		} else if known {
+			refused = true
+		}
+	}
 	profile := c.h.Egress
-	if profile == "" {
+	if profile == "" || refused {
 		profile = "refused"
 	}
 	if profile == "dns" { // the name resolved (or was an address): what fails is the connection
@@ -1064,7 +1080,7 @@ func cmdNet(c *call) int {
 		return 1
 	}
 	// nc, netcat
-	if containsArg(c.args, "-l") || containsArg(c.args, "-lvnp") || containsArg(c.args, "-lnvp") || containsArg(c.args, "-nlvp") {
+	if ncListen {
 		return uncov // a listener: nothing ever connects; the model words the wait
 	}
 	if containsArg(c.args, "-v") || containsArg(c.args, "-nv") || containsArg(c.args, "-vn") || containsArg(c.args, "-zv") {

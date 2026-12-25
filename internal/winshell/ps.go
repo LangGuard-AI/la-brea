@@ -348,11 +348,7 @@ func (r *run) psStatement(c *call, st string) bool {
 			return false
 		}
 		host, port := target(u, 80)
-		mode := r.egress(host, port)
-		msg := "Unable to connect to the remote server"
-		if mode == "dns" {
-			msg = fmt.Sprintf("The remote name could not be resolved: '%s'", host)
-		}
+		msg := closedMsg(r.egress(host, port), host)
 		cmdlet := strings.Fields(st)[0]
 		if strings.Contains(strings.ToLower(st), "webclient") {
 			c.errorf("Exception calling \"DownloadString\" with \"1\" argument(s): \"%s\"\nAt line:1 char:1\n+ %s\n+ %s\n    + CategoryInfo          : NotSpecified: (:) [], MethodInvocationException\n    + FullyQualifiedErrorId : WebException\n \n", msg, firstLine(st), strings.Repeat("~", min(len(firstLine(st)), 60)))
@@ -417,6 +413,8 @@ func (r *run) psStatement(c *call, st string) bool {
 		c.errorf("Start-Process : This command cannot be run due to the error: %s\nAt line:1 char:1\n+ %s\n+ %s\n    + CategoryInfo          : InvalidOperation: (:) [Start-Process], InvalidOperationException\n    + FullyQualifiedErrorId : InvalidOperationException,Microsoft.PowerShell.Commands.StartProcessCommand\n \n",
 			msg, firstLine(st), strings.Repeat("~", min(len(firstLine(st)), 60)))
 		r.last = 1
+	case "test-netconnection", "tnc":
+		return r.testNetConnection(c, words)
 	case "get-applockerpolicy":
 		if !r.h.AppLocker || !slices.ContainsFunc(words, func(w string) bool { return strings.EqualFold(w, "-xml") }) {
 			return false

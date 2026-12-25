@@ -496,6 +496,7 @@ func (s *Server) baseView(a *Adversary, name string) *shell.Host {
 	if d := s.gate(name); d != nil {
 		s.gateView(a, h, d)
 	}
+	h.Ports = w.PeerPorts(h.Peers) // nc, curl and /dev/tcp to a peer answer from its chosen set
 	for p, d := range h.Files {
 		h.Files[p] = s.issueIn(a, d)
 	}

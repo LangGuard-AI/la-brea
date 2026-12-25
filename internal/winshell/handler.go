@@ -196,6 +196,9 @@ func Serve(req Request) (resp Response) {
 		}
 		r := &run{h: h, out: &resp.Out}
 		mode := r.egress(host, port)
+		if mode == "open" { // the service closes without a reply
+			mode = "closed"
+		}
 		resp.Status, resp.Error = 500, "WebException: "+mode
 	}
 	return resp
