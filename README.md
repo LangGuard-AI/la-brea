@@ -715,7 +715,10 @@ listener, used a lure or dropped a payload):
   described as attacker-controlled and unverified: the program never ran, and they may be decoys. A
   URL is cut to its scheme, host and port: its user name, password, path and query are free text and
   may hold what the attacker read. Well-known infrastructure (`internal/core/feed-benign.txt`: code
-  and package hosts, public resolvers, address checks) is never reported from a program.
+  and package hosts, public resolvers, address checks) is never reported from a program. .NET type
+  names (`System.Net`, `ASP.NET`: a name that starts with `System.`, `Microsoft.`, `ASP.` or
+  `Windows.`) and the parts of a Windows path (a name next to a backslash) are not host names. A UNC
+  host (`\\host\share`) is.
 
 Each is an indicator with a sighting (first seen, last seen, count, this sensor). Indicators expire:
 addresses 30 days after they were last seen, hashes and client strings a year. Each cluster of

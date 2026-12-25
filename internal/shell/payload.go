@@ -246,14 +246,22 @@ func (e *Exe) indicators(d []byte) {
 			}
 			i = j + 3
 		}
-		for _, tok := range strings.FieldsFunc(s, func(r rune) bool { return !hostChar(byte(r)) }) {
-			tok = strings.Trim(tok, ".-:")
+		for i := 0; i < len(s); { // tokens of hostChar, with where they lie in s
+			if !hostChar(s[i]) {
+				i++
+				continue
+			}
+			start := i
+			for i < len(s) && hostChar(s[i]) {
+				i++
+			}
+			tok := strings.Trim(s[start:i], ".-:")
 			if len(tok) < 4 || len(tok) > 259 || !strings.Contains(tok, ".") {
 				continue
 			}
 			if ip, ok := ipToken(tok); ok {
 				add(&e.IPs, ip)
-			} else if hostToken(tok) {
+			} else if hostToken(tok) && !dotNetName(tok) && !inPath(s, start, i) {
 				add(&e.Hosts, strings.ToLower(tok))
 			}
 		}
@@ -352,6 +360,30 @@ func hostToken(tok string) bool {
 		}
 	}
 	return tlds[labels[len(labels)-1]]
+}
+
+// dotNetRoots are the namespaces .NET names its types under. System.Net, System.IO, Microsoft.NET
+// and ASP.NET in a program or a script are names of code, not hosts under .net or .io.
+var dotNetRoots = []string{"System.", "Microsoft.", "ASP.", "Windows."}
+
+// dotNetName says whether tok, as written (case kept), starts with a .NET namespace root.
+func dotNetName(tok string) bool {
+	return slices.ContainsFunc(dotNetRoots, func(r string) bool { return strings.HasPrefix(tok, r) })
+}
+
+// inPath says whether the token at s[i:j] has a backslash next to it: a part of a Windows path
+// (C:\Windows\Microsoft.NET\Framework), not a host. A UNC host (\\host\share), whose two or more
+// backslashes start a word, is a host.
+func inPath(s string, i, j int) bool {
+	if i > 0 && s[i-1] == '\\' {
+		k := i
+		for k > 0 && s[k-1] == '\\' {
+			k--
+		}
+		unc := i-k >= 2 && (k == 0 || !hostChar(s[k-1]) && s[k-1] != '_')
+		return !unc
+	}
+	return j < len(s) && s[j] == '\\'
 }
 
 // Endpoints are the address:port pairs the program would dial straight away: literal IPv4
