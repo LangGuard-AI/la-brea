@@ -30,11 +30,15 @@ func TestNemesIISBase64PE(t *testing.T) {
 	}
 	code := []string{`Response.Write("ok")`}
 	mark := "[program sha256:" + sum + "]"
+	part := "--XyZ\r\nContent-Disposition: form-data; name=\"id\"\r\n\r\n7\r\n--XyZ\r\nContent-Disposition: form-data; name=\"up\"; filename=\"a.txt\"\r\n" +
+		"Content-Type: text/plain\r\n\r\n"
 	for _, c := range []struct{ ua, body, ct, source, shown string }{
 		{"pe-body", mime.String(), "text/plain", "body", ""},
 		{"pe-urlsafe", base64.RawURLEncoding.EncodeToString(pe), "application/octet-stream", "body", ""},
 		{"pe-form", "id=7&f=" + url.QueryEscape(b64) + "&x=1", "application/x-www-form-urlencoded", "form:f", "id=7&f=" + mark + "&x=1"},
 		{"pe-form-plus", "data=" + b64, "application/x-www-form-urlencoded", "form:data", "data=" + mark},
+		{"pe-multipart", part + mime.String() + "\r\n--XyZ--\r\n", "multipart/form-data; boundary=XyZ", "form:up", part + mark + "\r\n--XyZ--\r\n"},
+		{"pe-multipart-open", part + b64, "multipart/form-data", "form:up", part + mark}, // a part with no closing boundary runs to the end
 	} {
 		if rec := n.send("POST", c.ua, []byte(c.body), false, code, "Content-Type", c.ct); rec.Code != 200 || rec.Body.String() != "ok" {
 			t.Fatalf("%s: %d %q", c.ua, rec.Code, rec.Body.String())
@@ -50,7 +54,7 @@ func TestNemesIISBase64PE(t *testing.T) {
 		}
 		_, logged := ev["body"]
 		_, flag := ev["logged_truncated"]
-		if c.shown == "" && (logged || flag) || c.shown != "" && (ev["body"] != c.shown || ev["logged_truncated"] != false) {
+		if c.shown == "" && (logged || flag) || c.shown != "" && (ev["body"] != clean(c.shown, nemesiisLog) || ev["logged_truncated"] != false) {
 			t.Errorf("%s: body %v, logged_truncated %v", c.ua, ev["body"], ev["logged_truncated"])
 		}
 		if strings.Contains(n.log.String(), b64[:64]) {
@@ -76,9 +80,9 @@ func TestNemesIISBase64PE(t *testing.T) {
 	}
 	// base64 that is no program, and text that only starts with TV, give none
 	for ua, body := range map[string]string{"not-pe": base64.StdEncoding.EncodeToString([]byte("just some text here")), "tv-text": "TV listings for tonight",
-		"tv-form": "a=TVqQ%%&b=TV"} {
+		"tv-form": "a=TVqQ%%&b=TV", "tv-part": "--XyZ\r\nContent-Disposition: form-data; name=\"a\"\r\n\r\nTV listings\r\n--XyZ--\r\n"} {
 		n.send("POST", ua, []byte(body), false, code, "Content-Type", "application/x-www-form-urlencoded")
-		if ev := n.last("nemesiis", ua); ev["decoded"] != nil || ev["body"] != body {
+		if ev := n.last("nemesiis", ua); ev["decoded"] != nil || ev["body"] != clean(body, nemesiisLog) {
 			t.Errorf("%s: %v", ua, ev)
 		}
 	}

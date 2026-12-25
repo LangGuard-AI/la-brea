@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
+	"mime"
 	"net/url"
 	"strings"
 
@@ -20,6 +21,7 @@ const (
 	nemesiisPEMax    = 4        // programs decoded from one body: an uploader sends one a request
 	nemesiisPEFields = 256      // form fields looked at in one body: an uploader's form has a few
 	nemesiisNameLog  = 64       // bytes of a form field's name logged as its source
+	nemesiisPartHead = 1 << 10  // bytes of a multipart part's headers read for its name: a form's are a line or two
 )
 
 // nemProg is a program decoded from a body's base64: where it was (its source, and the bytes of the
@@ -34,8 +36,8 @@ type nemProg struct {
 }
 
 // nemesiisPEs decodes the base64 programs in a body read, in body order: the whole body, else each
-// value of the body read as an urlencoded form. Only text that starts with "TV" (MZ in base64) is
-// decoded. A program sent twice is inspected once.
+// part of a multipart form, else each value of an urlencoded form. Only text that starts with "TV"
+// (MZ in base64) is decoded. A program sent twice is inspected once.
 func (s *Server) nemesiisPEs(a *Adversary, body []byte) []nemProg {
 	var out []nemProg
 	add := func(source string, text []byte, start, end int) {
@@ -62,6 +64,11 @@ func (s *Server) nemesiisPEs(a *Adversary, body []byte) []nemProg {
 	if add("body", body, 0, len(body)); len(out) > 0 || bytes.IndexByte(body, '=') < 0 {
 		return out
 	}
+	if nemParts(body, func(name string, start, end int) {
+		add("form:"+clean(name, nemesiisNameLog), body[start:end], start, end)
+	}) > 0 {
+		return out
+	}
 	for i, off := 0, 0; i < nemesiisPEFields && off < len(body); i++ {
 		pair, _, _ := bytes.Cut(body[off:], []byte("&"))
 		start := off
@@ -84,6 +91,50 @@ func (s *Server) nemesiisPEs(a *Adversary, body []byte) []nemProg {
 		add("form:"+clean(name, nemesiisNameLog), v, start, end)
 	}
 	return out
+}
+
+// nemParts calls each for the parts of a multipart/form-data body, at most nemesiisPEFields, with
+// the part's field name and where its value is in body, and gives the number of parts. The boundary
+// comes from the body's first line, so the request's Content-Type is not needed. Lines end in CR
+// LF, as clients send them.
+func nemParts(body []byte, each func(name string, start, end int)) int {
+	first, _, ok := bytes.Cut(body, []byte("\r\n"))
+	if !ok || len(first) < 3 || len(first) > 72 || !bytes.HasPrefix(first, []byte("--")) { // a boundary is 1 to 70 characters
+		return 0
+	}
+	delim := append([]byte("\r\n"), first...)
+	n, off := 0, len(first)
+	for n < nemesiisPEFields && bytes.HasPrefix(body[off:], []byte("\r\n")) { // "--" after the boundary ends the form
+		head := bytes.Index(body[off:], []byte("\r\n\r\n"))
+		if head < 0 {
+			break
+		}
+		start, end := off+head+4, len(body) // a body cut short: its last value runs to the end
+		if i := bytes.Index(body[start:], delim); i >= 0 {
+			end = start + i
+		}
+		each(nemPartName(body[off+min(2, head):off+head]), start, end)
+		n++
+		if end == len(body) {
+			break
+		}
+		off = end + len(delim)
+	}
+	return n
+}
+
+// nemPartName is the field name in a multipart part's Content-Disposition header, or "".
+func nemPartName(head []byte) string {
+	for _, line := range bytes.Split(head[:min(len(head), nemesiisPartHead)], []byte("\r\n")) {
+		k, v, ok := bytes.Cut(line, []byte(":"))
+		if !ok || !strings.EqualFold(string(bytes.TrimSpace(k)), "content-disposition") {
+			continue
+		}
+		if _, params, err := mime.ParseMediaType(string(v)); err == nil {
+			return params["name"]
+		}
+	}
+	return ""
 }
 
 // decodePE is the program text holds in base64 (standard or URL alphabet, padded or not, broken
