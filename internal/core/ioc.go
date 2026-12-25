@@ -57,10 +57,12 @@ type IOCs struct {
 	clusterJoins map[string]string // track lane: cluster -> the cluster it joined (joinCluster), until the next flatten
 
 	// ioc lane (iocintel.go): new observables a full share dropped, per kind\x00source; target lists
-	// already logged, per adversary\x00SHA-256; the load-time cleanups this store has had.
+	// already logged, per adversary\x00SHA-256; the load-time cleanups this store has had; the
+	// sensor's own addresses (SetSelf).
 	drops   map[string]int
 	targets map[string]bool
 	cleaned []string
+	self    []string
 }
 
 // Observable is one value attackers showed, with when, where and by whom.
@@ -270,6 +272,9 @@ func (c *IOCs) see(kind, value, service, adv, from, why, note string) (ev, drop 
 	defer c.mu.Unlock()
 	if kind == "url" && urlOrigin(value) != value && c.ownURL(value) {
 		return // a URL's path that names the world is the world's: never recorded
+	}
+	if c.holdsSelf(value) {
+		return // it names the sensor (a scanner's banner, a script's target), not the attacker
 	}
 	now := c.now().UTC()
 	k := kind + "\x00" + value
