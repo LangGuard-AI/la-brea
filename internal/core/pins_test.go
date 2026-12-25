@@ -1,0 +1,91 @@
+package core
+
+import (
+	"os"
+	"strings"
+	"testing"
+	"time"
+)
+
+// TestClusterPins: the first guess accepted for an account pins it for the whole cluster; a
+// cluster-mate's other guess fails, the pinned one works, another cluster guesses on its own, and
+// after pinTTL the next accepted guess pins it again while the first session keeps its own pin.
+func TestClusterPins(t *testing.T) {
+	tr, _, clk := trackTracker(t)
+	join := func(ip string) *Adversary {
+		a, _ := tr.Resolve(nil, "ssh|"+ip)
+		tr.Signal(a, "ssh", "SSH-2.0-pin-test", "")
+		return a
+	}
+	a, b := join("192.0.2.10"), join("198.51.100.20")
+	c, _ := tr.Resolve(nil, "ssh|203.0.113.30")
+	const acct = "root@db01"
+	if !tr.Guess(a, "ssh", acct, "root", "Tulip-Quartz-41") {
+		t.Fatal("the first guess failed")
+	}
+	if tr.Guess(b, "ssh", acct, "root", "Fern-Cobalt-92") {
+		t.Error("a cluster-mate's other guess logged on")
+	}
+	if !tr.Guess(b, "ssh", acct, "root", "Tulip-Quartz-41") {
+		t.Error("the cluster's pinned password failed")
+	}
+	if !tr.Guess(c, "ssh", acct, "root", "Fern-Cobalt-92") {
+		t.Error("another cluster's own guess failed")
+	}
+	clk.add(pinTTL - time.Hour)
+	tr.Signal(a, "ssh", "SSH-2.0-pin-test", "") // keeps the signal live
+	if d := join("192.0.2.44"); tr.Guess(d, "ssh", acct, "root", "Moss-Amber-17") {
+		t.Error("a guess logged on inside pinTTL")
+	}
+	clk.add(time.Hour)
+	if e := join("192.0.2.55"); !tr.Guess(e, "ssh", acct, "root", "Moss-Amber-17") {
+		t.Error("the pin did not rotate after pinTTL")
+	}
+	if !tr.Guess(a, "ssh", acct, "root", "Tulip-Quartz-41") || tr.Guess(a, "ssh", acct, "root", "Moss-Amber-17") {
+		t.Error("the first session lost its own pin")
+	}
+}
+
+// TestClusterPinsSaved: cluster pins go to tracker.jsonl in clear and come back after a restart;
+// a pin older than pinTTL is dropped at load.
+func TestClusterPinsSaved(t *testing.T) {
+	tr, _, clk := trackTracker(t)
+	path := trackPath(t)
+	a, _ := tr.Resolve(nil, "ssh|192.0.2.10")
+	b, _ := tr.Resolve(nil, "ssh|198.51.100.20")
+	tr.Signal(a, "ssh", "SSH-2.0-pin-test", "")
+	tr.Signal(b, "ssh", "SSH-2.0-pin-test", "")
+	if !tr.Guess(a, "ssh", "root@db01", "root", "Tulip-Quartz-41") {
+		t.Fatal("the first guess failed")
+	}
+	tr2, _, st := trackReload(t, tr, path, clk)
+	if st.Adversaries != 2 {
+		t.Fatalf("load %+v", st)
+	}
+	if raw, _ := os.ReadFile(path); !strings.Contains(string(raw), `"t":"pin"`) || !strings.Contains(string(raw), `"pw":"Tulip-Quartz-41"`) {
+		t.Fatalf("no pin line in clear: %s", raw)
+	}
+	b2 := advByID(tr2, b.ID)
+	if b2 == nil || tr2.Guess(b2, "ssh", "root@db01", "root", "Fern-Cobalt-92") || !tr2.Guess(b2, "ssh", "root@db01", "root", "Tulip-Quartz-41") {
+		t.Error("the cluster pin did not survive the restart")
+	}
+
+	now := clk.now()
+	id := "aaaabbbbccccdddd"
+	trackFile(t, path, trackHeader(now), trackAdvLine(id, "192.0.2.77", now),
+		map[string]any{"t": "pin", "scope": id, "key": "ssh\x00root@db01", "pw": "Old-Pin-11", "at": now.Add(-pinTTL - time.Minute)},
+		map[string]any{"t": "pin", "scope": id, "key": "ssh\x00root@db02", "pw": "Live-Pin-22", "at": now.Add(-time.Hour)},
+		map[string]any{"t": "end", "n": 3})
+	tr3, _ := trackTrackerOn(clk)
+	st = NewTrackerStore(path, tr3).Load()
+	x := advByID(tr3, id)
+	if st.Expired != 1 || x == nil {
+		t.Fatalf("load %+v", st)
+	}
+	if !tr3.Guess(x, "ssh", "root@db01", "root", "Fresh-Pin-33") {
+		t.Error("an expired pin still held")
+	}
+	if tr3.Guess(x, "ssh", "root@db02", "root", "Fresh-Pin-33") || !tr3.Guess(x, "ssh", "root@db02", "root", "Live-Pin-22") {
+		t.Error("a live pin from the file did not hold")
+	}
+}

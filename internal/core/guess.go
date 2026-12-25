@@ -49,10 +49,10 @@ func credEvent(adv, realm, user, pw string, ok bool) map[string]any {
 // Guess applies the guess policy's password rules to a guess for an account that exists (the
 // caller checked): it logs on when it is not empty, not longer than guessMax, not the user name
 // (case aside), not a common password and not a secret held for cracking (Hold), and no other
-// password was accepted for the account in a's session. The first password accepted is pinned: a
-// real account has one password. An account named by more than credMax bytes, or a new account
-// past pinMax pins, takes no guess. realm and user name the account as CheckIssued does; name is
-// its user name.
+// password was accepted for the account in a's session, nor in a's cluster in the last pinTTL
+// (pins.go). The first password accepted is pinned: a real account has one password. An account
+// named by more than credMax bytes, or a new account past pinMax pins, takes no guess. realm and
+// user name the account as CheckIssued does; name is its user name.
 func (t *Tracker) Guess(a *Adversary, realm, user, name, pw string) bool {
 	if pw == "" || len(pw) > guessMax || len(user) > credMax || strings.EqualFold(pw, name) || commonPassword(pw) {
 		return false
@@ -67,7 +67,7 @@ func (t *Tracker) Guess(a *Adversary, realm, user, name, pw string) bool {
 	if p, ok := a.pins[k]; ok {
 		return p == pw
 	}
-	if len(a.pins) >= pinMax {
+	if len(a.pins) >= pinMax || !t.clusterGuess(a, k, pw) { // another guess pinned it for a's cluster (pins.go)
 		return false
 	}
 	if a.pins == nil {
