@@ -42,7 +42,8 @@ Example addresses: `10.0.1.10` and `10.0.2.10`. Use your own.
 The tarpit is one static binary, so the instance needs nothing installed and nothing downloaded.
 `deploy/package.sh` builds one archive per architecture in `dist/` (amd64, and arm64 for Graviton
 such as t4g.small; 2 GiB of memory is plenty). Each holds the binary, the personas and plug-ins,
-the licence files, `install.sh`, the systemd unit and the firewall. `install.sh` then:
+the licence files, `install.sh` (with `flags.sh`, which it reads), the systemd unit and the firewall.
+`install.sh` then:
 
 - adds a `labrea` system user and copies the program to `/opt/labrea`;
 - writes `/etc/labrea/labrea.conf` (the flags: every tarpit listener on the tarpit ENI's IP, the
@@ -84,6 +85,19 @@ LABREA_PUBLIC_IP=10.0.1.10 LABREA_ADMIN_IP=10.0.2.10 LABREA_DNS_ADDR=<Elastic IP
 
 `LABREA_DNS_ADDR` is the address DNS gives the DC's name; without it, the DNS listener stays off,
 since the ENI's own address is private (see DNS, below).
+
+The floor: no reply, error, reset or close on a tarpit listener comes sooner than `-floor`, 750 ms by
+default, with up to 25% jitter on top (750 ms to 937.5 ms). To set another value, add
+`LABREA_FLOOR=<Go duration>` (more than 0 s, at most 10 s, e.g. `LABREA_FLOOR=1s`) to the
+`install.sh` line. A first install writes `-floor=<value>` to `labrea.conf`; an upgrade adds it or
+replaces the `-floor` there and keeps the other flags. Without `LABREA_FLOOR`, a first install writes
+no `-floor` (the default) and an upgrade changes nothing. `install.sh` refuses a bad value before it
+changes anything. To change the floor later, edit `-floor` in `LABREA_FLAGS` in
+`/etc/labrea/labrea.conf`, then run `sudo systemctl restart labrea`. Check the start log for the
+floor in use: `journalctl -u labrea -o cat | grep 'with jitter'` shows, for example,
+`floor 750ms (to 937.5ms with jitter)`. The status page shows it as "Reply floor". Builds before
+`-floor` held every reply to 500 ms: an upgraded install with no `-floor` in `labrea.conf` gets the
+new 750 ms default (install with `LABREA_FLOOR=500ms` to keep the old value).
 
 To upgrade, run a newer package's `install.sh`: it replaces the program and keeps `/etc/labrea` and
 `/var/lib/labrea`, so the deployment stays the same company with the same host keys. It keeps the

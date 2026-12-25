@@ -43,8 +43,9 @@ Safety guarantees:
 - Attackers are not users. Telemetry logs the passwords they try in plaintext, also the RDP
   passwords it recovers from NTLMv2 responses. These passwords never go into the threat
   intelligence feed.
-- Only the core delay scheduler sets delays. No reply or hang-up comes back sooner than Dmin, 0.5 s
-  (a full listener's refusal aside), and no reply waits more than Dmax, 23 s.
+- Only the core delay scheduler sets delays. No reply or hang-up comes back sooner than Dmin, the
+  floor that `-floor` sets (750 ms by default; a full listener's refusal aside), and no reply waits
+  more than Dmax, 23 s.
 - The tarpit gives no privilege escalation. `sudo` never succeeds for a user who is not root, and
   privilege-escalation exploits fail. A root shell comes only from an SSH logon as root, and that
   shell is emulated too. Root runs `sudo` and `su` with no password, as on a real host.
@@ -375,7 +376,11 @@ d = min(Dmax, L · w · (b + k · ln(1 + n))) · (1 − 0.25 · u)
 - `L`: shared load, so the whole server looks busy.
 - `u`: jitter, so even capped replies vary.
 - Dmax is 23 s, under the 24 s at which a real bot run first gave up on a slow request.
-- Dmin is 0.5 s, the floor. A delay under it becomes Dmin · (1 + 0.25 · u), so floored replies vary too.
+- Dmin is the floor: `-floor`, 750 ms by default (more than 0 s, at most 10 s, below Dmax). A delay
+  under it becomes Dmin · (1 + 0.25 · u), so floored replies vary too: from Dmin to 1.25 · Dmin
+  (750 ms to 937.5 ms at the default). At start the log has one line with the two values, for
+  example `floor 750ms (to 937.5ms with jitter)`, and the status page shows the floor (the "Reply
+  floor" tile, `floor_ms` in `/api/status`).
 
 The floor also holds the replies the scheduler does not time: protocol greetings and errors,
 banners, hang-ups, HTTP.sys's error pages, and SSH's and TLS's own messages, failed handshakes
@@ -541,7 +546,8 @@ answered from a recording, as non-authoritative answers.
 - **The AD zone.** `corp.<domain>` by default. `-dns-zone ad` makes it `ad.<domain>`. You delegate it
   to the DNS listener (`-dns-listen`). From outside, the listener gives the DC names and the public
   names the public address (`-dns-dc-addr`); other hosts get their world address. Like every reply,
-  an answer takes at least 0.5 s. A resolver that gives up sooner asks again.
+  an answer takes at least the floor (`-floor`, 750 ms by default). A resolver that gives up sooner
+  asks again.
 - **The records to publish.** `-dns-records -public-ip ADDR` prints a BIND zone file for your DNS
   provider: the site's names, MX (fill in your mail host), SPF, DMARC, and the AD zone's delegation
   with its glue.
@@ -1143,7 +1149,8 @@ A request, end to end:
 4. The scheduler computes the delay. Telemetry logs `request` with it.
 5. The adversary waits for one of its 2 slots.
 6. The reply holds most of the delay before the first byte, then drip-feeds the body over the rest.
-   A delay under 0.83 s is held whole before the first byte, so no reply starts before Dmin.
+   The part held first is 60% of the delay. A delay under Dmin / 0.6 (1.25 s at the default 750 ms
+   floor, 1.67 s at `-floor 1s`) is held whole before the first byte, so no reply starts before Dmin.
 
 | Path | What |
 |---|---|
@@ -1227,8 +1234,8 @@ and installs La Brea; runbook in [deploy/ec2.md](deploy/ec2.md). In short:
   (a Vite dev server). Nothing else: the company's other services are reached from inside
   ([deploy/ec2.md](deploy/ec2.md), Ports). No outbound rules.
 - **Package.** `deploy/package.sh` builds `dist/labrea-<version>-linux-<arch>.tar.gz` for amd64 and
-  arm64 from the last commit. It holds the binary, personas, plug-ins, `install.sh`, the systemd unit,
-  the firewall and `aws.md`. The instance downloads nothing.
+  arm64 from the last commit. It holds the binary, personas, plug-ins, `install.sh` (with `flags.sh`,
+  which it reads), the systemd unit, the firewall and `aws.md`. The instance downloads nothing.
 - **Install.** `sudo ./install.sh` in the unpacked package. It adds a `labrea` user, installs to
   `/opt/labrea`, writes the flags to `/etc/labrea/labrea.conf` and new `LABREA_ADMIN_TOKEN` and
   `LABREA_LURE_KEY` values to `/etc/labrea/secrets.env` (root only). It turns on every plug-in, the
@@ -1253,6 +1260,13 @@ and installs La Brea; runbook in [deploy/ec2.md](deploy/ec2.md). In short:
   `LABREA_SSH=1` serves SSH on the tarpit address and moves the host's sshd to the management address.
   `LABREA_DNS_ADDR` is the public address DNS gives the DC: set it to the Elastic IP, or the DNS
   listener stays off. `LABREA_DOMAIN_TLD` and `LABREA_DNS_ZONE` become `-domain-tld` and `-dns-zone`.
+  `LABREA_FLOOR` (a Go duration, e.g. `1s`) becomes `-floor`: a first install writes it, an upgrade
+  adds it or replaces the `-floor` in `labrea.conf` and keeps the other flags. Unset, the first
+  install writes no `-floor` (the default, 750 ms) and an upgrade changes nothing.
+- **Changing the floor later.** Edit `-floor` in `LABREA_FLAGS` in `/etc/labrea/labrea.conf`, then
+  `sudo systemctl restart labrea`. The start log shows the floor in use:
+  `journalctl -u labrea -o cat | grep 'with jitter'` gives, for example,
+  `floor 750ms (to 937.5ms with jitter)`.
 - **The systemd unit.** The same confinement as the container: its own user, read-only system, only
   `CAP_NET_BIND_SERVICE`, no new privileges. It is bound to `nftables.service`: no firewall, no tarpit.
 - **The egress lock.** `deploy/nftables.conf` drops all new outbound traffic. It allows only DHCP,
@@ -1393,6 +1407,7 @@ All flags, from `labrea -h`:
 | | `-seed-file FILE` | This deployment's seed, created if missing. Empty makes a new company each start |
 | | `-phone NUMBER` | The company's phone number on the site: one you own and answer |
 | | `-crash-dir DIR` | Keep inputs that crashed, hung or panicked a parsing engine |
+| | `-floor DURATION` | No reply, error, reset or close on a tarpit listener comes sooner than this, with up to 25% jitter on top: a Go duration above 0 s and at most 10 s (default `750ms`) |
 | Identity and DNS | `-identity` | Print what the seed makes of the persona, and exit |
 | | `-worlds N` | With `-identity`: list the companies inside the maze, N levels down (worlds plug-in) |
 | | `-worlds-max N` | Worlds inside the maze kept loaded at once (default 16; 0 loads none) |
@@ -1460,6 +1475,7 @@ Environment variables. Secrets are read only from the environment, never from fl
 | `LABREA_PUBLIC_IP`, `LABREA_ADMIN_IP` | compose.yaml, install.sh | The tarpit's and the management interface's addresses |
 | `LABREA_SSH` | install.sh | `1` serves SSH on the tarpit address |
 | `LABREA_DNS_ADDR` | install.sh | The public address DNS gives the DC |
+| `LABREA_FLOOR` | install.sh, ec2.sh | Writes `-floor` to `labrea.conf` (first install and upgrade); unset changes nothing |
 | `ARCHES` | package.sh | Architectures to build (default `amd64 arm64`) |
 | `SUBNET` | docker-egress.sh | The compose network (default `172.30.53.0/24`) |
 

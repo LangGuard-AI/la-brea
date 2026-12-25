@@ -11,7 +11,8 @@
 #   KEY_NAME (an existing EC2 key pair), and for "ssh" KEY_FILE (its private key).
 # Optional: NAME (default labrea; tags every resource and tells deployments apart),
 #   INSTANCE_TYPE (default t4g.small), AZ (default the first zone that offers INSTANCE_TYPE),
-#   LABREA_SSH=1, LABREA_DOMAIN_TLD, LABREA_DNS_ZONE (passed to install.sh).
+#   LABREA_SSH=1, LABREA_DOMAIN_TLD, LABREA_DNS_ZONE, LABREA_FLOOR (the reply floor, a Go duration
+#   such as 1s; default 750ms) (passed to install.sh).
 # Needs AWS CLI v2 (ec2-instance-connect open-tunnel), and go and git to build the package.
 set -eu
 cd "$(dirname "$0")/.."
@@ -67,6 +68,11 @@ up() {
 	for v in "${LABREA_DOMAIN_TLD:-}" "${LABREA_DNS_ZONE:-}"; do
 		case $v in *[!a-z0-9.-]*) die "LABREA_DOMAIN_TLD and LABREA_DNS_ZONE: lower-case letters, digits, . and - only" ;; esac
 	done
+	if [ -n "${LABREA_FLOOR:-}" ]; then # labrea's own flag parser checks it, and exits at -h
+		case $LABREA_FLOOR in *[!0-9.a-z]*) die "LABREA_FLOOR=$LABREA_FLOOR: a Go duration such as 750ms or 1s" ;; esac
+		err=$(go run ./cmd/labrea -floor="$LABREA_FLOOR" -h 2>&1 >/dev/null) ||
+			die "LABREA_FLOOR: $(printf '%s\n' "$err" | head -n 1)"
+	fi
 	[ -z "$(vpc_id)" ] || die "a deployment named $NAME exists: deploy/ec2.sh down, or set another NAME"
 	a ec2 describe-key-pairs --key-names "$KEY_NAME" >/dev/null || die "no key pair $KEY_NAME in $AWS_REGION"
 	loc=$(a s3api get-bucket-location --bucket "$S3_BUCKET") || die "cannot read bucket $S3_BUCKET"
@@ -159,6 +165,7 @@ up() {
 	[ "${LABREA_SSH:-}" = 1 ] && env="$env LABREA_SSH=1"
 	[ -n "${LABREA_DOMAIN_TLD:-}" ] && env="$env LABREA_DOMAIN_TLD=$LABREA_DOMAIN_TLD"
 	[ -n "${LABREA_DNS_ZONE:-}" ] && env="$env LABREA_DNS_ZONE=$LABREA_DNS_ZONE"
+	[ -n "${LABREA_FLOOR:-}" ] && env="$env LABREA_FLOOR=$LABREA_FLOOR"
 	cat >"$ud" <<EOF
 #!/bin/sh
 set -eu

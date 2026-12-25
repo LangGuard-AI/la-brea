@@ -591,6 +591,7 @@ function render(s) {
   $("t-events").textContent = compact(Object.values(s.counts || {}).reduce((a, b) => a + b, 0));
   $("t-model").textContent = s.model ? compact(advs.reduce((a, x) => a + x.model_calls, 0)) : "Off";
   $("t-uptime").textContent = span(now - new Date(s.started));
+  $("t-floor").textContent = s.floor_ms ? s.floor_ms + " ms" : "Off"; // no reply on a tarpit listener comes sooner
 
   let shown = (hideOp ? real : advs).filter((a) => a.operator || !($("f-wl").checked && a.whitelisted)); // the operator's nets are whitelisted
   for (const a of shown) for (const ip of a.ips.slice(0, 4)) if (isIP(ip)) lookup("rdns", ip, rdns);

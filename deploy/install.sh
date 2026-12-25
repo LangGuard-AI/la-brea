@@ -15,6 +15,13 @@
 #                     public, the DNS listener stays off (a private address would break the delegation)
 #   LABREA_DNS_ZONE   the AD zone you delegate to it, as labels under the company's domain (-dns-zone,
 #                     e.g. ad for ad.<domain>; default corp)
+# First install and upgrade:
+#   LABREA_FLOOR      the floor (-floor): no reply, error, reset or close on a tarpit listener comes
+#                     sooner. A Go duration above 0s and at most 10s, e.g. 1s; the default is 750ms.
+#                     A first install writes -floor=$LABREA_FLOOR, an upgrade adds it or replaces the
+#                     -floor in labrea.conf and keeps the other flags. Unset, it writes or changes nothing.
+#                     To change it later, edit -floor in labrea.conf and systemctl restart labrea; the
+#                     start log (journalctl -u labrea) shows it: floor 750ms (to 937.5ms with jitter).
 # Every plug-in is on (-enable-plugins=all, the gated and the off ones too); to run fewer, edit
 # -enable-plugins and -plugin-listen in /etc/labrea/labrea.conf. Only the services a company commonly
 # leaves open get a listener on the tarpit address; the rest are reached from inside (below).
@@ -24,8 +31,14 @@ cd "$(dirname "$0")"
 command -v nft >/dev/null || { echo "needs nftables: apt-get install nftables, or dnf install nftables" >&2; exit 1; }
 die() { echo "$*" >&2; exit 1; }
 conf=/etc/labrea/labrea.conf
+. ./flags.sh
 
 # every check before anything changes
+if [ -n "${LABREA_FLOOR:-}" ]; then # labrea's own flag parser checks it, and exits at -h
+	case $LABREA_FLOOR in *[!0-9.a-z]*) die "LABREA_FLOOR=$LABREA_FLOOR: a Go duration such as 750ms or 1s" ;; esac
+	err=$(./bin/labrea -floor="$LABREA_FLOOR" -h 2>&1 >/dev/null) ||
+		die "LABREA_FLOOR: $(printf '%s\n' "$err" | head -n 1)"
+fi
 if [ -f "$conf" ]; then # an upgrade: the addresses chosen at the first install
 	pub=$(sed -n 's/.*["[:space:]]-listen=\([^:" ]*\):.*/\1/p' "$conf" | head -n 1)
 	adm=$(sed -n 's/.*-admin-listen=\([^:" ]*\):.*/\1/p' "$conf" | head -n 1)
@@ -72,12 +85,16 @@ if [ ! -f "$conf" ]; then
 	esac
 	[ -n "${LABREA_DOMAIN_TLD:-}" ] && f="$f -domain-tld=$LABREA_DOMAIN_TLD"
 	[ -n "${LABREA_DNS_ZONE:-}" ] && f="$f -dns-zone=$LABREA_DNS_ZONE"
+	[ -n "${LABREA_FLOOR:-}" ] && f="$f -floor=$LABREA_FLOOR"
 	s=/var/lib/labrea
 	cat >"$conf" <<EOF
 # La Brea's flags; systemctl restart labrea after a change. Every tarpit listener on the tarpit
 # address, the status page on the management address. Keys and tokens go in secrets.env, never here.
 LABREA_FLAGS="$f -admin-listen=$adm:9090 -seed-file=$s/deploy_seed -ssh-key=$s/ssh_host_seed -telemetry-spool=$s/spool -crash-dir=$s/crashes"
 EOF
+elif [ -n "${LABREA_FLOOR:-}" ]; then # an upgrade keeps labrea.conf, but for the floor asked for
+	flag_set "$conf" floor "$LABREA_FLOOR"
+	echo "$conf: -floor=$LABREA_FLOOR"
 fi
 if [ ! -f /etc/labrea/secrets.env ]; then
 	(

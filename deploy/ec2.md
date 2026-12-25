@@ -39,6 +39,14 @@ On your machine, in a checkout of this repository:
 | `LABREA_SSH=1` | no | Serve the tarpit's SSH on port 22 of the public address. The host's sshd moves to the management address. |
 | `LABREA_DOMAIN_TLD` | no | Top-level domain (TLD) of a domain you registered for the company (`-domain-tld`). |
 | `LABREA_DNS_ZONE` | no | The Active Directory (AD) zone label under the company's domain (`-dns-zone`). Default `corp`. |
+| `LABREA_FLOOR` | no | The floor (`-floor`): no reply, error, reset or close on a tarpit listener comes sooner. A Go duration, more than 0 s and at most 10 s, e.g. `1s`. Default `750ms` (750 ms to 937.5 ms with jitter). The script checks it before it creates anything. |
+
+To change the floor on a running instance, edit `-floor` in `LABREA_FLAGS` in
+`/etc/labrea/labrea.conf` (add `-floor=1s` if it is not there), then run
+`sudo systemctl restart labrea`. Or run a newer package's `install.sh` with `LABREA_FLOOR=<value>`:
+it adds or replaces `-floor` and keeps the other flags. Check the floor in use in the start log:
+`journalctl -u labrea -o cat | grep 'with jitter'` shows, for example,
+`floor 750ms (to 937.5ms with jitter)`. The status page shows it as "Reply floor".
 
 The script sets no API keys or tokens. `install.sh` writes a new `LABREA_ADMIN_TOKEN` and
 `LABREA_LURE_KEY` to `/etc/labrea/secrets.env` on the instance (root only). Add other keys there
