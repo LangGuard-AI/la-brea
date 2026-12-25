@@ -4,7 +4,9 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
+	"encoding/json"
 	"fmt"
+	"maps"
 	"slices"
 	"strconv"
 	"strings"
@@ -79,7 +81,8 @@ func TestVBCache(t *testing.T) {
 }
 
 // Assembly.Load of bytes an earlier request stored loads them as the request body's would be: a
-// .NET assembly loads (nothing in it runs), Nothing raises ArgumentNullException, text is no image.
+// .NET assembly loads (nothing in it runs), Nothing raises ArgumentNullException, a key that is not
+// there is unparsed, text is no image.
 func TestVBCacheLoad(t *testing.T) {
 	s := &vbSession{h: testHost(t)}
 	asm := dotnetPE(0x8664, "lab-cache")
@@ -99,8 +102,18 @@ func TestVBCacheLoad(t *testing.T) {
 	if !slices.Equal(r.Invokes, []Invoke{{Call: "CreateInstance(Lab.Agent)", SHA256: hex.EncodeToString(sum[:])}}) {
 		t.Errorf("invokes: %+v", r.Invokes)
 	}
-	if r = s.send(InjectRequest{}, `Reflection.Assembly.Load(HttpRuntime.Cache("zz"))`); r.Error != "Value cannot be null.\r\nParameter name: rawAssembly" || len(r.Loads) != 0 {
+	// A key that is not there (here its store was not read) is unparsed, so the ack after it is
+	// written; Nothing itself raises ArgumentNullException.
+	r = s.send(InjectRequest{}, `HttpRuntime.Cache("zz")=SomeUnknown("x")`, `Reflection.Assembly.Load(HttpRuntime.Cache("zz"))`, `HttpContext.Current.Response.Write("Q_OK")`)
+	if r.Body != "Q_OK" || r.Error != "" || len(r.Unparsed) != 2 || len(r.Loads) != 0 {
 		t.Errorf("missing: %+v", r)
+	}
+	if r = s.send(InjectRequest{}, `Reflection.Assembly.Load(Nothing)`); r.Error != "Value cannot be null.\r\nParameter name: rawAssembly" || len(r.Loads) != 0 {
+		t.Errorf("nothing: %+v", r)
+	}
+	r = s.send(InjectRequest{}, `Diagnostics.Process.Start(HttpRuntime.Cache("zz"))`, `HttpContext.Current.Response.Write("P_OK")`)
+	if r.Body != "P_OK" || r.Error != "" || len(r.Unparsed) != 1 || slices.ContainsFunc(r.Events, func(e Event) bool { return strings.HasSuffix(e.Image, `\cmd.exe`) }) {
+		t.Errorf("start missing: %+v", r)
 	}
 	s.send(InjectRequest{}, `HttpRuntime.Cache("tx")="MZ text"`)
 	r = s.send(InjectRequest{}, `Reflection.Assembly.Load(HttpRuntime.Cache("tx"))`)
@@ -179,6 +192,46 @@ func TestVBCacheBounds(t *testing.T) {
 	}
 	if d.size() > AppCacheBytes {
 		t.Errorf("%d bytes held", d.size())
+	}
+}
+
+// One request that stores more than the bounds hold reports only what its view kept: its changes
+// stay within the bounds (the sandbox's reply has a size cap), and laid over the session's app
+// domain they give that view, also for an item stored before, stored again and then dropped.
+func TestVBCacheChangeBounds(t *testing.T) {
+	s := &vbSession{h: testHost(t)}
+	s.send(InjectRequest{}, `HttpRuntime.Cache("old")="1"`, `HttpRuntime.Cache("keep")="2"`)
+	code := []string{`Dim v=HttpContext.Current.Request.Form("d")`, `HttpRuntime.Cache("old")="3"`}
+	for i := range 200 {
+		code = append(code, fmt.Sprintf(`HttpRuntime.Cache("a%d")=v`, i))
+	}
+	r := s.send(InjectRequest{Form: map[string]string{"d": strings.Repeat("\x01", 65000)}}, code...)
+	if r.App == nil || len(r.Unparsed) > 0 {
+		t.Fatalf("%+v", r.Unparsed)
+	}
+	view := AppDomain{Cache: r.App.Put}
+	if len(r.App.Put) > AppCacheItems || view.size() > AppCacheBytes {
+		t.Errorf("changes hold %d items, %d bytes", len(r.App.Put), view.size())
+	}
+	if b, _ := json.Marshal(r); len(b) > 1<<20 {
+		t.Errorf("reply %d bytes", len(b))
+	}
+	if keys := slices.Sorted(maps.Keys(s.app.Cache)); !slices.Equal(keys, []string{"a198", "a199"}) {
+		t.Errorf("session's cache %q", keys)
+	}
+}
+
+// A variable that holds the cache is the cache: an item set, read, inserted, counted and removed
+// through it. A variable named Cache that holds a string hides the cache.
+func TestVBCacheVariable(t *testing.T) {
+	s := &vbSession{h: testHost(t)}
+	r := s.send(InjectRequest{}, `Dim c=HttpContext.Current.Cache`, `c("z")="1"`, `c.Insert("y","2")`, `Dim d As System.Web.Caching.Cache=HttpRuntime.Cache`,
+		`HttpContext.Current.Response.Write(c("z") & d.Get("y") & c.Count)`, `HttpContext.Current.Response.Write(d)`, `d.Remove("z")`)
+	if _, left := s.app.Cache["z"]; r.Body != "122System.Web.Caching.Cache" || r.Error != "" || len(r.Unparsed) > 0 || left || s.app.Cache["y"].Text != "2" {
+		t.Errorf("%+v %+v", r, s.app)
+	}
+	if r = s.send(InjectRequest{}, `Dim cache="text"`, `HttpContext.Current.Response.Write(cache)`); r.Body != "text" || len(r.Unparsed) > 0 {
+		t.Errorf("string variable: %+v", r)
 	}
 }
 

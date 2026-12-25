@@ -1,6 +1,9 @@
 package core
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
+	"net/http/httptest"
 	"regexp"
 	"strconv"
 	"strings"
@@ -50,6 +53,68 @@ func TestNemesIISAppDomain(t *testing.T) {
 	}
 	if ev := n.last("nemesiis", "lab-app"); ev["recycled"] != true {
 		t.Errorf("not recycled: %v", ev)
+	}
+}
+
+// Any request the session sends to the site keeps its app pool alive, not only the injected ones;
+// a pool already idle past the time-out recycles on such a request, and the next injected one says so.
+func TestNemesIISIdleSiteRequests(t *testing.T) {
+	n := newNemTest(t)
+	read := []string{`HttpContext.Current.Response.Write(HttpRuntime.Cache("k"))`}
+	n.send("GET", "lab-idle", nil, false, []string{`HttpRuntime.Cache("k")="v"`})
+	age := func(d time.Duration) { // the session's last request to the site was d earlier
+		st := &n.s.root().apps
+		st.mu.Lock()
+		defer st.mu.Unlock()
+		for _, x := range st.m {
+			x.mu.Lock()
+			x.last = x.last.Add(-d)
+			x.mu.Unlock()
+		}
+	}
+	page := func() {
+		req := httptest.NewRequest("GET", "/", nil)
+		req.Header.Set("User-Agent", "lab-idle")
+		n.s.handle(httptest.NewRecorder(), req)
+	}
+	age(15 * time.Minute)
+	page()
+	age(10 * time.Minute) // 25 minutes after the injected request, 10 after the page
+	if r := n.send("GET", "lab-idle", nil, false, read); r.Body.String() != "v" || n.last("nemesiis", "lab-idle")["recycled"] != nil {
+		t.Errorf("kept alive: %q %v", r.Body, n.last("nemesiis", "lab-idle"))
+	}
+	age(25 * time.Minute)
+	page()
+	if r := n.send("GET", "lab-idle", nil, false, read); r.Body.String() != "" || n.last("nemesiis", "lab-idle")["recycled"] != true {
+		t.Errorf("recycled on the page: %q %v", r.Body, n.last("nemesiis", "lab-idle"))
+	}
+}
+
+// Request body bytes stored in the cache load in a later request: the load names the key and has
+// the body's hash and kind, and the call on what it made is logged. Nothing runs.
+func TestNemesIISCacheBodyLoad(t *testing.T) {
+	n := newNemTest(t)
+	asm := nemPE(0x8664, true, "")
+	sum := sha256.Sum256(asm)
+	sha := hex.EncodeToString(sum[:])
+	store := []string{`HttpRuntime.Cache("pb")=HttpContext.Current.Request.BinaryRead(HttpContext.Current.Request.ContentLength)`, `HttpContext.Current.Response.Write("B_OK")`}
+	if r := n.send("POST", "lab-cbody", asm, false, store, "Content-Type", "application/octet-stream"); r.Code != 200 || r.Body.String() != "B_OK" {
+		t.Fatalf("store: %d %q", r.Code, r.Body)
+	}
+	load := []string{`Dim a=Reflection.Assembly.Load(HttpRuntime.Cache("pb"))`, `a.CreateInstance("Lab.Agent")`, `HttpContext.Current.Response.Write("Q_OK")`}
+	if r := n.send("GET", "lab-cbody", nil, false, load); r.Code != 200 || r.Body.String() != "Q_OK" {
+		t.Fatalf("load: %d %q", r.Code, r.Body)
+	}
+	ev := n.last("nemesiis", "lab-cbody")
+	if l := nemOneLoad(ev); l["cache"] != "pb" || l["sha256"] != sha || l["kind"] != "pe" || l["dotnet"] != true || l["ok"] != true || l["size"] != float64(len(asm)) {
+		t.Errorf("loads: %v", ev["loads"])
+	}
+	var call map[string]any
+	if inv, _ := ev["invokes"].([]any); len(inv) == 1 {
+		call, _ = inv[0].(map[string]any)
+	}
+	if call["call"] != "CreateInstance(Lab.Agent)" || call["sha256"] != sha {
+		t.Errorf("invokes: %v", ev["invokes"])
 	}
 }
 

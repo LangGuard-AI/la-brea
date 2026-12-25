@@ -1565,7 +1565,8 @@ attacker may tell it from the real product:
   session, for at most 128 sessions. A `ProcessStartInfo` stored there can be changed and started
   later, and `Assembly.Load` of stored bytes loads as above. The type initialiser of a built page
   runs once per app domain. After `idle_timeout` (in the respond block; a Go duration, default
-  `20m` as in IIS, `0` for never) without a request from the session, the app pool has recycled:
+  `20m` as in IIS, `0` for never) without a request from the session to the site (any page), the
+  app pool has recycled:
   the cache is empty and the initialiser runs again from the built assembly, with no compile. A
   restart of La Brea is an app pool restart. VB's `Shell` gives the new process ID at once (0 with
   `Wait` set) and the program shows in `tasklist` until it would have ended.

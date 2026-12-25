@@ -108,11 +108,12 @@ func (d *AppDomain) size() int {
 }
 
 // put stores c under k as the newest item; the oldest others go while the cache is past its
-// bounds. A value too large for them replaces the old one and is not kept.
-func (d *AppDomain) put(k string, c CacheItem) {
+// bounds. A value too large for them replaces the old one and is not kept. dropped are the keys
+// that are no longer there: k when it is not kept, and the items that went.
+func (d *AppDomain) put(k string, c CacheItem) (dropped []string) {
 	if len(k) > cacheKeyMax || c.Kind == "string" && len(c.Text) > cacheTextMax || len(k)+c.cost() > AppCacheBytes {
 		delete(d.Cache, k)
-		return
+		return []string{k}
 	}
 	if d.Cache == nil {
 		d.Cache = map[string]CacheItem{}
@@ -135,7 +136,9 @@ func (d *AppDomain) put(k string, c CacheItem) {
 			break
 		}
 		delete(d.Cache, old)
+		dropped = append(dropped, old)
 	}
+	return dropped
 }
 
 // init records that page build id's type initialiser has run.
@@ -206,7 +209,8 @@ func (e *vbEval) blobOf(v string) (CacheItem, bool) {
 }
 
 // cacheOp is the Cache member a callee names (item for Cache(k) itself), or "" for another call:
-// HttpRuntime.Cache, HttpContext.Current.Cache and a variable holding the context are one cache.
+// HttpRuntime.Cache, HttpContext.Current.Cache and a variable holding the context or the cache are
+// one cache.
 func cacheOp(c string) string {
 	c = strings.TrimPrefix(c, "httpruntime.")
 	if c == "cache" {
@@ -218,30 +222,33 @@ func cacheOp(c string) string {
 	return ""
 }
 
-// cacheGet reads key k: Nothing when it is not there, a string, bytes (their hash and size), or
-// the object stored, which refers to the item, so a change to it shows in the cache.
+// cacheGet reads key k: Nothing when it is not there (ref says which key, see loadOnce), a string,
+// bytes (their hash and size), or the object stored, which refers to the item, so a change to it
+// shows in the cache.
 func (e *vbEval) cacheGet(k string) vbObj {
 	c, ok := e.app.Cache[k]
 	switch {
 	case !ok:
-		return vbObj{kind: "nothing"}
+		return vbObj{kind: "nothing", ref: k}
 	case c.Kind == "string":
 		return vbObj{kind: "string", out: c.Text, ref: k}
 	}
 	return c.obj(k)
 }
 
-// cachePut stores c under k in the request's view and in its changes.
+// cachePut stores c under k in the request's view and in its changes. What the bounds drop leaves
+// the changes too and is removed from the session's app domain (Apply), so the changes stay within
+// the bounds and Apply gives the view the request had.
 func (e *vbEval) cachePut(k string, c CacheItem) {
-	e.app.put(k, c)
-	if e.chg.Put == nil {
-		e.chg.Put = map[string]CacheItem{}
+	for _, x := range e.app.put(k, c) {
+		delete(e.chg.Put, x)
+		e.removed(x)
 	}
 	if v, ok := e.app.Cache[k]; ok {
+		if e.chg.Put == nil {
+			e.chg.Put = map[string]CacheItem{}
+		}
 		e.chg.Put[k] = v
-	} else {
-		delete(e.chg.Put, k)
-		e.removed(k)
 	}
 }
 
@@ -251,8 +258,10 @@ func (e *vbEval) cacheRemove(k string) {
 	e.removed(k)
 }
 
+// removed adds k to the request's removals. A key over cacheKeyMax is never kept, so its removal
+// changes nothing.
 func (e *vbEval) removed(k string) {
-	if !slices.Contains(e.chg.Remove, k) && len(e.chg.Remove) < removesMax {
+	if len(k) <= cacheKeyMax && !slices.Contains(e.chg.Remove, k) && len(e.chg.Remove) < removesMax {
 		e.chg.Remove = append(e.chg.Remove, k)
 	}
 }
@@ -399,7 +408,8 @@ var netNames = map[string][2]string{"psi": {"ProcessStartInfo", "System.Diagnost
 	"types": {"Type()", "System.Type[]"}, "method": {"RuntimeMethodInfo", ""}, "writer": {"StringWriter", ""},
 	"identity": {"WindowsIdentity", "System.Security.Principal.WindowsIdentity"}, "bytes": {"Byte()", "System.Byte[]"},
 	"response": {"HttpResponse", "System.Web.HttpResponse"}, "request": {"HttpRequest", "System.Web.HttpRequest"},
-	"context": {"HttpContext", "System.Web.HttpContext"}, "sid": {"SecurityIdentifier", ""}, "module": {"ProcessModule", ""}}
+	"context": {"HttpContext", "System.Web.HttpContext"}, "sid": {"SecurityIdentifier", ""}, "module": {"ProcessModule", ""},
+	"cache": {"Cache", "System.Web.Caching.Cache"}}
 
 // str is the object's ToString, as Response.Write and a writer's Write give it.
 func (o vbObj) str() (string, bool) {
@@ -819,7 +829,7 @@ func (e *vbEval) callByName(args []string) (vbObj, bool) {
 
 // loadAsm answers Assembly.Load(args) (see load) and gives the assembly. The bytes are the request
 // body, bytes the code decoded, or bytes it stored in the cache; Nothing raises
-// ArgumentNullException.
+// ArgumentNullException, but a cache key that is not there is unparsed.
 func (e *vbEval) loadAsm(args string) (vbObj, bool) {
 	a := splitArgs(args)
 	if len(a) != 1 || len(e.resp.Loads) >= LoadsMax {
@@ -851,6 +861,11 @@ func (e *vbEval) loadOnce(arg string) (vbObj, bool) {
 		return vbObj{}, false
 	}
 	switch {
+	case ok && in.kind == "nothing" && in.ref != "":
+		// shortcut: a cache key that is not there is logged as unparsed, not ArgumentNullException:
+		// the store may be one the emulation did not read or kept no room for, so the lines after it
+		// (a tool's ack) still run.
+		return vbObj{}, false
 	case ok && in.kind == "nothing":
 		e.raise("ArgumentNullException", "Value cannot be null.\r\nParameter name: rawAssembly")
 		return vbObj{}, false
