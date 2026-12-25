@@ -1,10 +1,14 @@
 package core
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"fmt"
+	"math/rand/v2"
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"slices"
 	"strings"
 	"testing"
@@ -559,6 +563,139 @@ func TestClusterTemplateFromRequests(t *testing.T) {
 	a, b := reqs[0]["adversary"].(string), reqs[1]["adversary"].(string)
 	if a == b || reqs[1]["cluster_id"] != a || !slices.Contains(viewOf(t, s.T, b).ClusterRules, "tpl") {
 		t.Fatalf("not one cluster: %v", reqs[1])
+	}
+}
+
+// trackViteURI is one of the Vite bot's recorded requests (internal/vite/testdata/payloads-20261224).
+func trackViteURI(t *testing.T, name string) string {
+	t.Helper()
+	b, err := os.ReadFile("../vite/testdata/payloads-20261224/" + name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return strings.TrimSpace(string(b))
+}
+
+// trackRandText is n characters drawn from alphabet, from a fixed seed.
+func trackRandText(seed uint64, alphabet string, n int) string {
+	r := rand.New(rand.NewPCG(seed, seed))
+	b := make([]byte, n)
+	for i := range b {
+		b[i] = alphabet[r.IntN(len(alphabet))]
+	}
+	return string(b)
+}
+
+// TestPayloadSum: a request whose target or body holds an encoded run of 512 characters or more
+// with a high entropy has a payload sum: the SHA-256 of its exact target, a newline and its body.
+// A short or repetitive run, or one past the scan limit, has none.
+func TestPayloadSum(t *testing.T) {
+	u1, u2 := trackViteURI(t, "1.uri"), trackViteURI(t, "2.uri")
+	s1 := payloadSum(u1, nil)
+	if want := sha256.Sum256([]byte(u1 + "\n")); s1 != hex.EncodeToString(want[:]) {
+		t.Fatalf("1.uri: %q", s1)
+	}
+	if s2 := payloadSum(u2, nil); s2 == "" || s2 == s1 || payloadSum(u1, nil) != s1 {
+		t.Fatalf("2.uri: %q", s2)
+	}
+	const b64 = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
+	run := trackRandText(1, b64, payloadRunMin)
+	hexRun := trackRandText(2, "0123456789abcdef", payloadRunMin)
+	for _, c := range []struct {
+		why, target, body string
+		want              bool
+	}{
+		{"a base64 run", "/x?" + run, "", true},
+		{"one character short", "/x?" + run[:payloadRunMin-1], "", false},
+		{"hex: 4 bits a character", "/x?" + hexRun, "", true},
+		{"long, but no entropy", "/x?" + strings.Repeat("A", 4096), "", false},
+		{"2 bits a character", "/x?" + strings.Repeat("abcd", 512), "", false},
+		{"in the body", "/upload", "data=" + run, true},
+		{"past the scan limit", "/upload", strings.Repeat(" ", payloadScanMax) + run, false},
+		{"percent-encoding keeps the run", "/x?" + run[:300] + "%22" + run[300:], "", true},
+		{"a broken run", "/x?" + run[:300] + "(" + run[300:], "", false},
+		{"two short runs", "/@id/x.js?import&t=" + trackRandText(3, b64, 400), "x=" + run[:400], false},
+	} {
+		if got := payloadSum(c.target, []byte(c.body)) != ""; got != c.want {
+			t.Errorf("%s: %v, want %v", c.why, got, c.want)
+		}
+	}
+}
+
+// TestClusterPayloadRule: one request sent byte for byte from two networks far apart joins them by
+// its payload sum (the payload rule), which the template rule's AS or /16 scope would not; another
+// payload does not. The sum is an observable (payload_sha256) of each adversary that sent it.
+func TestClusterPayloadRule(t *testing.T) {
+	tr, buf, clk := trackTracker(t)
+	tr.IOC, _ = LoadIOCs("", nil)
+	s := &Server{T: tr}
+	u1, u2 := trackViteURI(t, "1.uri"), trackViteURI(t, "2.uri")
+	send := func(ip, uri string) string {
+		clk.add(time.Second)
+		a, _ := tr.Resolve(nil, "vite-dev-server|"+ip)
+		s.tplSignal(a, ip, "GET", uri, nil, 0)
+		return a.ID
+	}
+	x := send("198.51.100.7", u1)
+	y := send("203.0.113.9", u1)
+	z := send("192.0.2.10", u2)
+	if c := viewOf(t, tr, y); c.ClusterID != x || fmt.Sprint(c.ClusterRules) != "[payload]" {
+		t.Fatalf("one payload from two networks: %+v", c)
+	}
+	if viewOf(t, tr, z).ClusterID == x {
+		t.Fatal("another payload joined")
+	}
+	if l := buf.events("cluster_link"); len(l) != 1 || l[0]["rule"] != "payload" {
+		t.Fatalf("links %v", l)
+	}
+	sum := payloadSum(u1, nil)
+	tr.IOC.mu.Lock()
+	o := tr.IOC.obs["payload_sha256\x00"+sum]
+	n := tr.IOC.n["payload_sha256"]
+	tr.IOC.mu.Unlock()
+	if o == nil || n != 2 || !slices.Contains(o.Advs, x) || !slices.Contains(o.Advs, y) || o.Count != 2 {
+		t.Fatalf("observable %+v, %d of the kind", o, n)
+	}
+	var iocs int
+	for _, e := range buf.events("ioc") {
+		if e["kind"] == "payload_sha256" {
+			iocs++
+		}
+	}
+	if iocs != 3 {
+		t.Fatalf("%d payload_sha256 ioc events", iocs)
+	}
+	// past the window it links no more
+	clk.add(25 * time.Hour)
+	if w := send("192.0.2.200", u1); viewOf(t, tr, w).ClusterID == x {
+		t.Fatal("joined past the window")
+	}
+}
+
+// TestClusterPayloadFromVite: the Vite bot's exploit request, sent by two clients far apart, joins
+// them through the Vite plug-in's own request path.
+func TestClusterPayloadFromVite(t *testing.T) {
+	s, _ := trackServer(t)
+	s.T.IOC, _ = LoadIOCs("", s.P)
+	u := trackViteURI(t, "1.uri")
+	var ids []string
+	for _, ip := range []string{"198.51.100.7", "203.0.113.9"} {
+		req, err := http.NewRequest("GET", u, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.RemoteAddr = ip + ":40000"
+		_, a, err := s.serviceStep(s.service("vite"), req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		ids = append(ids, s.T.Root(a).ID)
+	}
+	if c := viewOf(t, s.T, ids[1]); c.ClusterID != ids[0] || !slices.Contains(c.ClusterRules, "payload") {
+		t.Fatalf("one exploit from two networks: %+v", c)
+	}
+	if s.T.IOC.n["payload_sha256"] != 1 {
+		t.Fatalf("%d payload_sha256 observables", s.T.IOC.n["payload_sha256"])
 	}
 }
 

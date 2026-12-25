@@ -203,6 +203,10 @@ these (the rule name is in brackets):
 
 - the same address within 24 hours, not over DNS or Kerberos (`ip`);
 - the same exploit payload from one AS (or /16) within 24 hours (`tpl`);
+- the same request byte for byte, from any network, within 24 hours, when its target or body holds
+  an encoded run: 512 or more base64, base64url, hex or percent-encoded characters with an entropy
+  of 3.5 bits a character or more (`payload`). Its value is the SHA-256 of the target, a newline and
+  the body;
 - the same TLS client and User-Agent from one /24 within an hour (`fp`);
 - the same TLS client from one /24 within an hour, whatever its User-Agent and whether it sends a
   server name: its JA4 without the SNI flag (`ja4`);
@@ -621,7 +625,7 @@ fuzz targets (`go test -fuzz`).
   `operator: true`. A `request` (and a `vite` or `node` request) that made a payload template
   carries it as `tpl` (32 hex characters). `cluster_link` is logged when two clusters join:
   `adversary` (whose signal or link caused it), `cluster_id` (the cluster that stays), `merged_cluster`
-  (the one that joined it), `rule` (`ip`, `fp`, `ja4`, `tpl`, `ssh` or `cred`) and `size`. `cluster_shared`
+  (the one that joined it), `rule` (`ip`, `fp`, `ja4`, `tpl`, `payload`, `ssh` or `cred`) and `size`. `cluster_shared`
   is logged when a value stops joining: `adversary`, `rule`, `key` (the address for `ip`, a hash for
   the others), `links` and, for `ip`, `ja4s`. `tracker_load` is logged at start: `path`,
   `adversaries`, `clusters`, `signals`, `expired`, `skipped`, `truncated`, `bytes`, `saved` and
@@ -724,6 +728,10 @@ listener, used a lure or dropped a payload):
   URL is cut to its scheme, host and port: its user name, password, path and query are free text and
   may hold what the attacker read. Well-known infrastructure (`internal/core/feed-benign.txt`: code
   and package hosts, public resolvers, address checks) is never reported from a program.
+
+The store also keeps values that link clusters (see Adversaries, stages and linked sessions), which
+the feed does not report yet: `payload_sha256`, the payload rule's SHA-256 of a request that holds
+an encoded run. Each shows in an `ioc` event (with `feed: false`) and in `iocs.json`.
 
 Each is an indicator with a sighting (first seen, last seen, count, this sensor). Indicators expire:
 addresses 30 days after they were last seen, hashes and client strings a year. Each cluster of

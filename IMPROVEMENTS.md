@@ -31,7 +31,9 @@ Every known limit is listed here as blocked on data we don't have, or kept on pu
 - The SSH rule joins by HASSH, which every client built on one SSH library version shares (Go's x/crypto, libssh, paramiko); the /24 and the hour keep it narrow. A client whose KEXINIT La Brea did not read joins by its version string, which many tools share too.
 - Plain-HTTP clients have no JA4: they join only by address, payload or secret.
 - The ja4 rule joins one TLS client from one /24 within an hour whatever its User-Agent, so that a scanner that rotates User-Agents and sends the server name on some connections only stays one cluster. Every client built on one TLS stack (Go's crypto/tls, one curl or OpenSSL build) shares a JA4, so two unrelated tools from one cloud /24 within an hour join. An address the ip rule found shared (more than 6 TLS clients) does not join by its JA4.
-- The payload rule needs the same AS (with `-asn-db`) or /16: one botnet's nodes in many networks stay in many clusters.
+- The template rule (`tpl`) needs the same AS (with `-asn-db`) or /16: one botnet's nodes in many networks stay in many clusters, unless they send one request byte for byte that holds an encoded run (the payload rule). EC2 runs without `-asn-db` (the repo holds no ASN table, and nothing is downloaded), so the AS scope is a /16 there.
+- The payload rule hashes the exact bytes: a tool that changes one byte per request (a nonce, a timestamp) does not join by it, though the template rule still may. An encoded run is 512 or more base64, base64url, hex or percent-encoded characters with an entropy of 3.5 bits a character or more; only the first 64 KiB of the target and of the body are scanned. A page that a module answers does not give its body to the rule (the module read it), only its target. A public exploit sent unchanged by unrelated actors joins them, up to 64 clients.
+- The store keeps `payload_sha256` (4 000 values, 64 from one client network) but the feed does not report it: stix.go has no pattern for it yet (an `artifact:hashes.'SHA-256'` pattern would fit).
 
 ## Kept on purpose
 
