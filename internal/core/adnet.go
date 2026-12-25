@@ -1002,8 +1002,27 @@ func (s *Server) ServeRDP(ln net.Listener, cert func() (tls.Certificate, error))
 		if err != nil {
 			return
 		}
-		s.rdpConn(c, &tls.Config{Certificates: []tls.Certificate{kp}, MaxVersion: tls.VersionTLS12})
+		s.rdpConn(c, rdpTLS(kp))
 	})
+}
+
+// rdpSuites are the TLS 1.2 and older suites RDP offers: Go's defaults, and the two RSA key
+// exchange CBC suites that Windows Server 2019's Schannel still offers to TLS 1.0 clients. Go 1.22
+// and later leave these out of the defaults; a list set here keeps them.
+var rdpSuites = []uint16{
+	tls.TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256, tls.TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256,
+	tls.TLS_ECDHE_ECDSA_WITH_AES_256_GCM_SHA384, tls.TLS_ECDHE_RSA_WITH_AES_256_GCM_SHA384,
+	tls.TLS_ECDHE_ECDSA_WITH_CHACHA20_POLY1305_SHA256, tls.TLS_ECDHE_RSA_WITH_CHACHA20_POLY1305_SHA256,
+	tls.TLS_ECDHE_ECDSA_WITH_AES_128_CBC_SHA, tls.TLS_ECDHE_RSA_WITH_AES_128_CBC_SHA,
+	tls.TLS_ECDHE_ECDSA_WITH_AES_256_CBC_SHA, tls.TLS_ECDHE_RSA_WITH_AES_256_CBC_SHA,
+	tls.TLS_RSA_WITH_AES_128_CBC_SHA, tls.TLS_RSA_WITH_AES_256_CBC_SHA,
+}
+
+// rdpTLS is RDP's TLS config for a host's certificate: TLS 1.0 to 1.2, as Schannel on Windows Server
+// 2019 takes. Every RDP path uses it (the listener, SSH tunnels, the self-test); the other TLS
+// listeners keep TLS 1.2 as their minimum.
+func rdpTLS(cert tls.Certificate) *tls.Config {
+	return &tls.Config{Certificates: []tls.Certificate{cert}, MinVersion: tls.VersionTLS10, MaxVersion: tls.VersionTLS12, CipherSuites: rdpSuites}
 }
 
 func (s *Server) rdpConn(c net.Conn, cfg *tls.Config) {
