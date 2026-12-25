@@ -3,6 +3,7 @@ package core
 import (
 	"crypto/tls"
 	"fmt"
+	"io"
 	"math"
 	"math/rand/v2"
 	"net"
@@ -106,8 +107,8 @@ func Load(inflight int64) float64 { return 1 + 0.15*math.Log1p(float64(inflight)
 // with jitter, has passed since the last read that brought data, or since the connection opened (a
 // banner). A reply the scheduler held has waited that long already; this covers the rest: protocol
 // greetings and errors, hang-ups, resets (SetLinger(0): a process that is down or crashed), net/http's
-// own 400s, and SSH's and TLS's own messages. Off with NoDelay. Not held: a refusal when a listener
-// is full (closeNow).
+// own 400s, SSH's and TLS's own messages, and a full listener's refusal (refuseFull). Off with
+// NoDelay.
 func (s *Server) Floor(ln net.Listener) net.Listener {
 	if s.NoDelay || s.Lim.DMin <= 0 {
 		return ln
@@ -132,11 +133,12 @@ func (l floorListener) Accept() (net.Conn, error) {
 
 type floorConn struct {
 	net.Conn
-	s     *Server
-	ip    string
-	until atomic.Int64 // no write or close before this, in Unix nanoseconds
-	wd    atomic.Int64 // the handler's write deadline, in Unix nanoseconds; 0 is none
-	now   atomic.Bool  // no more holds: reset or closed
+	s       *Server
+	ip      string
+	until   atomic.Int64 // no write or close before this, in Unix nanoseconds
+	wd      atomic.Int64 // the handler's write deadline, in Unix nanoseconds; 0 is none
+	now     atomic.Bool  // no more holds: reset or closed
+	refused atomic.Bool  // a full listener refused it: reads end, the close waits for the floor
 }
 
 // SetDeadline and SetWriteDeadline keep the write deadline, so that Write can move it past the floor.
@@ -164,6 +166,9 @@ func (c *floorConn) mark() {
 }
 
 func (c *floorConn) Read(b []byte) (int, error) {
+	if c.refused.Load() {
+		return 0, io.EOF
+	}
 	n, err := c.Conn.Read(b)
 	if n > 0 {
 		c.mark()
@@ -207,8 +212,53 @@ func (c *floorConn) SetLinger(sec int) error {
 
 type linger interface{ SetLinger(sec int) error }
 
-// closeNow closes c without the floor's hold. A full listener refuses at once, from its accept
-// loop, so that a flood holds no more file descriptors than the listener's cap.
+// refusePen bounds the refused connections that wait out the floor at once: past it, a full
+// listener's refusal closes at once, so a flood holds at most this many descriptors more than the
+// listeners' caps.
+var refusePen = make(chan struct{}, 256)
+
+// refuseFull ends c, which a full listener refuses, once the floor has passed since it opened, as
+// every other close: c reads nothing more, and a timer closes it, so the accept loop does not
+// wait. With no floor (NoDelay), or past refusePen, it closes at once (closeNow).
+func refuseFull(c net.Conn) {
+	var fc *floorConn
+	for x := c; fc == nil; {
+		switch y := x.(type) {
+		case *floorConn:
+			fc = y
+		case *tls.Conn:
+			x = y.NetConn()
+		case *iisConn:
+			x = y.Conn
+		case *goErrConn:
+			x = y.Conn
+		case *helloConn:
+			x = y.Conn
+		default:
+			closeNow(c)
+			return
+		}
+	}
+	d := time.Until(time.Unix(0, fc.until.Load()))
+	if d <= 0 || fc.now.Load() {
+		closeNow(c)
+		return
+	}
+	select {
+	case refusePen <- struct{}{}:
+	default:
+		closeNow(c)
+		return
+	}
+	fc.refused.Store(true)
+	time.AfterFunc(d, func() {
+		closeNow(c)
+		<-refusePen
+	})
+}
+
+// closeNow closes c without the floor's hold: a refusal past refusePen, or one whose floor has
+// passed.
 func closeNow(c net.Conn) error {
 	for {
 		switch x := c.(type) {

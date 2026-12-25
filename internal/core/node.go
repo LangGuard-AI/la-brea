@@ -91,19 +91,26 @@ func (s *Server) nodeConn(c net.Conn, a *Adversary, ip, from string, m *Module) 
 	n := m.Respond.Node
 	a = s.T.Root(a)
 	st := n.state(a)
-	st.Lock()
-	until := st.down
-	down := !until.IsZero() && time.Now().Before(until)
-	first := down && !st.downLogged.Equal(until)
-	if first {
-		st.downLogged = until
-	}
-	st.Unlock()
-	if down { // connection refused, as near as an accepted socket gets: a reset, held to the floor
-		reset(c)
+	// while the process is down: connection refused, as near as an accepted socket gets, a reset
+	// held to the floor; the down event once a session and window
+	isDown := func() bool {
+		st.Lock()
+		until := st.down
+		down := !until.IsZero() && time.Now().Before(until)
+		first := down && !st.downLogged.Equal(until)
 		if first {
-			s.downLog(a, ip, m.Match.Listener, until)
+			st.downLogged = until
 		}
+		st.Unlock()
+		if down {
+			reset(c)
+			if first {
+				s.downLog(a, ip, m.Match.Listener, until)
+			}
+		}
+		return down
+	}
+	if isDown() {
 		return
 	}
 	br := bufio.NewReaderSize(c, 4096)
@@ -122,6 +129,9 @@ func (s *Server) nodeConn(c net.Conn, a *Adversary, ip, from string, m *Module) 
 			c.Write([]byte(vite.BadRequest))
 			return
 		case err != nil:
+			return
+		}
+		if isDown() { // it crashed since this keep-alive connection opened: the kernel reset every socket
 			return
 		}
 		c.SetReadDeadline(time.Time{})

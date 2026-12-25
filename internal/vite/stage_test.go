@@ -62,6 +62,10 @@ func TestStageGrammar(t *testing.T) {
 		{`var f = function (a, b) { return a + b }; return f.bind(null, "x")("y")`, "xy"},
 		{`function sq(n) { return n * n } return sq(4)`, "16"},
 		{`return typeof (x => x) + typeof function () {}`, "functionfunction"},
+		{`return typeof require + typeof module + typeof exports`, "undefinedundefinedundefined"}, // a Function body has no require
+		{`var o = process.getBuiltinModule("os"); try { o.nope() } catch (e) { return e.message }`, "o.nope is not a function"},
+		{`var q = {}; try { q.x.y() } catch (e) { return e.message }`, "Cannot read properties of undefined (reading 'y')"},
+		{`var q = {}; try { q.x() } catch (e) { return String(e) }`, "TypeError: q.x is not a function"},
 	} {
 		if got, _, err := runBody(h, g, c.body); err != nil || got != c.want {
 			t.Errorf("%s: %q %v, want %q", c.body, got, err, c.want)
@@ -73,6 +77,14 @@ func TestStageGrammar(t *testing.T) {
 		`try { process.exit() } catch (e) { return "caught" }`,
 		`throw "x"`, `if (1) nope()`, `return 1 ? nope() : 2`, `return 0 || nope()`, `return 1 ? 2`,
 		`var f = function ({a}) { return a }`, `var f = (a = 1) => a`, `try { }`, `return (a, b`,
+		// a syntax error the reader's parser finds is its own (Node parsed the body whole): no catch
+		`try { if (1 < 2) { } } catch (e) { return "c" }`,
+		`try { return f(1 > 0) } catch (e) { return "c" }`,
+		// a function of Node's that the reader does not have: not followed, not caught
+		`try { process.getBuiltinModule("https").get("https://example.com/x") } catch (e) { return "E:" + e }`,
+		`try { process.on("uncaughtException", 1) } catch (e) { return "c" }`,
+		`try { process.getBuiltinModule("os").cpus() } catch (e) { return "c" }`,
+		`try { return typeof setTimeout } catch (e) { return "c" }`, // a global Node has that the reader does not follow
 	} {
 		if got, _, err := runBody(h, g, body); err == nil {
 			t.Errorf("%s: %q, want an error", body, got)
@@ -187,6 +199,7 @@ func TestZlib(t *testing.T) {
 		{z + `.unzipSync(` + z + `.gzipSync("abc")).toString()`, "abc"},
 		{`(() => { try { ` + z + `.inflateSync(Buffer.from("not zlib")) } catch (e) { return e.message } })()`, "incorrect header check"},
 		{`(() => { try { ` + z + `.gunzipSync(Buffer.from("` + zz + `", "base64")) } catch (e) { return e.message } })()`, "incorrect header check"},
+		{`(() => { try { return ` + z + `.unzipSync(` + z + `.deflateRawSync("x")) } catch (e) { return e.message } })()`, "incorrect header check"}, // unzip reads gzip or zlib only
 		{`(() => { try { ` + z + `.inflateSync(Buffer.from("` + bad + `", "base64")) } catch (e) { return e.message } })()`, "incorrect data check"},
 		{`(() => { try { ` + z + `.inflateRawSync(Buffer.from("` + b64("raw")[:12] + `", "base64")) } catch (e) { return String(e) } })()`, "Error: unexpected end of file"},
 		{`(() => { try { ` + z + `.inflateRawSync(1) } catch (e) { return e.code } })()`, "ERR_INVALID_ARG_TYPE"},
