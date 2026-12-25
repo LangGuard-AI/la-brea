@@ -42,8 +42,9 @@ var cmdTextTech = []struct {
 	{"T1087.001", regexp.MustCompile(`/etc/passwd\b`)},
 }
 
-// jsNet is code that loads a network module or calls fetch.
-var jsNet = regexp.MustCompile(`require\(\s*['"](node:)?(https?|net|tls)['"]\s*\)|\bfetch\(`)
+// jsNet is code that loads a network module (require, process.getBuiltinModule or a dynamic
+// import, which work where require does not: in an ES module process) or calls fetch.
+var jsNet = regexp.MustCompile(`(require|getBuiltinModule|import)\(\s*['"](node:)?(https?|net|tls)['"]\s*\)|\bfetch\(`)
 
 // winNet is a Windows download: certutil's URL cache, a BITS transfer, or a PowerShell, .NET or
 // COM web call.
@@ -60,7 +61,15 @@ var cmdWrappers = map[string]bool{"sudo": true, "nohup": true, "setsid": true, "
 
 // cmdTechniques are the ATT&CK techniques a shell command line or a script shows, by the programs
 // it runs (cmdTech) and what it touches (cmdTextTech). A download needs a network call and a URL.
-func cmdTechniques(text string) []string {
+func cmdTechniques(text string) []string { return textTechniques(text, true) }
+
+// codeTechniques are the techniques JavaScript code shows: what it touches (cmdTextTech) and a
+// download (a network module or fetch, and a URL). Its names are variables, not programs, so
+// cmdTech does not apply (a parameter w is not the program w).
+func codeTechniques(text string) []string { return textTechniques(text, false) }
+
+// textTechniques are the techniques text shows; programs reads its segments as commands.
+func textTechniques(text string, programs bool) []string {
 	var ids []string
 	add := func(id string) {
 		if !slices.Contains(ids, id) {
@@ -68,7 +77,11 @@ func cmdTechniques(text string) []string {
 		}
 	}
 	urls := strings.Contains(text, "://")
-	for _, seg := range strings.FieldsFunc(strings.ReplaceAll(text, `\n`, "\n"), func(r rune) bool { return strings.ContainsRune(";&|\n(){}`", r) }) {
+	var segs []string // the commands, each a program and its arguments
+	if programs {
+		segs = strings.FieldsFunc(strings.ReplaceAll(text, `\n`, "\n"), func(r rune) bool { return strings.ContainsRune(";&|\n(){}`", r) })
+	}
+	for _, seg := range segs {
 		f := strings.Fields(seg)
 		for len(f) > 0 && (cmdWrappers[f[0]] || strings.HasPrefix(f[0], "-") || strings.Trim(f[0], "0123456789.") == "" ||
 			strings.Contains(f[0], "=") && !strings.ContainsAny(f[0][:strings.Index(f[0], "=")], `"'$/`)) {
@@ -109,14 +122,21 @@ func mergeIDs(a, b []string) []string {
 	return out
 }
 
-// payloadIntel reads what an exploit's payload ran: each command (child_process) with the layers
-// it carries encoded, and each file it read. The network addresses in them go to the IOC feed,
-// what they do to the ATT&CK techniques the adversary used; a decoded layer is logged
-// (payload_decoded). It returns those techniques.
+// payloadIntel reads what an exploit's payload ran: each command (child_process) and Function body
+// with the layers it carries encoded, and each file it read. The network addresses in them go to
+// the IOC feed, what they do to the ATT&CK techniques the adversary used; a decoded layer is
+// logged (payload_decoded). It returns those techniques.
 func (s *Server) payloadIntel(a *Adversary, pl *Plugin, trigger, service string, calls []vite.Call) []string {
 	var ids []string
+	bodies := map[string]bool{} // the Function bodies read: the bot's stub runs each one twice
 	for _, c := range calls {
 		switch {
+		case vite.IsCode(c.API) && c.Arg != "":
+			if sum := callSum(c); !bodies[sum] {
+				bodies[sum] = true
+				ids = mergeIDs(ids, s.codeIntel(a, service, c, sum))
+			}
+			continue
 		case c.API == "fs.readFileSync" || c.API == "fs.readdirSync":
 			id := "T1083"
 			if c.API == "fs.readFileSync" {
@@ -132,46 +152,116 @@ func (s *Server) payloadIntel(a *Adversary, pl *Plugin, trigger, service string,
 		case !strings.HasPrefix(c.API, "child_process.") || c.Arg == "":
 			continue
 		}
-		ids = mergeIDs(ids, s.textIntel(a, service, c.API, c.Arg, true))
+		ids = mergeIDs(ids, s.textIntel(a, service, c.API, keptArg(c), true))
 	}
 	s.recordAttack(a, pl, trigger, service, ids)
 	return ids
+}
+
+// keptArg is a call's argument as core reads it. When the engine cut the Arg (Sum is set), it ends
+// at the last delimiter before the cut: a URL or address that the cut splits gives no false IOC,
+// and a base64 string that it splits no false layer.
+func keptArg(c vite.Call) string {
+	if c.Sum == "" {
+		return c.Arg
+	}
+	return c.Arg[:strings.LastIndexAny(c.Arg, " \t\r\n'\"`;,()[]{}<>")+1]
 }
 
 // textIntel reads one payload text and the layers it carries encoded: their network addresses go
 // to the IOC feed and a decoded layer is logged (payload_decoded). For a command line (cmd) it
 // returns the ATT&CK techniques they show.
 func (s *Server) textIntel(a *Adversary, service, api, text string, cmd bool) []string {
+	var tech func(string) []string
+	if cmd {
+		tech = cmdTechniques
+	}
+	ids, layers := s.layerIntel(a, service, text, "", tech)
+	s.logDecoded(a, service, api, layers, nil)
+	return ids
+}
+
+// callSum is the SHA-256 of a call's whole argument: Sum when the engine cut the Arg.
+func callSum(c vite.Call) string {
+	if c.Sum != "" {
+		return c.Sum
+	}
+	h := sha256.Sum256([]byte(c.Arg))
+	return hex.EncodeToString(h[:])
+}
+
+// codeIntel reads a Function body a payload built at run time (decoded, or joined from chunks it
+// uploaded): JavaScript the dev server runs (T1059.007), and a decoded layer itself, logged with
+// the layers it carries. sum is the whole body's SHA-256 (callSum), also when the engine cut the
+// Arg; the IOCs in the body itself carry it as their note. A body that only stores a chunk of an
+// upload (Store) is logged, but gives no IOCs: a URL cut at the chunk's end would be a false one.
+// The code given to eval (API eval) is read in the same way.
+func (s *Server) codeIntel(a *Adversary, service string, c vite.Call, sum string) []string {
+	if c.Store {
+		s.logDecoded(a, service, c.API, []string{c.Arg}, []string{sum})
+		return []string{"T1059.007"}
+	}
+	text := keptArg(c)
+	ids, layers := s.layerIntel(a, service, text, sum, codeTechniques)
+	s.logDecoded(a, service, c.API, append([]string{text}, layers...), []string{sum})
+	return mergeIDs([]string{"T1059.007"}, ids)
+}
+
+// layerIntel reads text and the layers it carries encoded: their addresses go to the IOC feed,
+// with note (the text's SHA-256 when "") for those in text itself. It answers the layers and the
+// techniques they show: tech reads text and each layer (nil for none). A layer of JavaScript code
+// is code too; a command it runs is a child_process call, which core reads as a command line.
+func (s *Server) layerIntel(a *Adversary, service, text, note string, tech func(string) []string) ([]string, []string) {
 	var ids []string
 	layers := shell.DecodeLayers(text, 3)
-	for _, t := range append([]string{text}, layers...) {
-		if cmd {
-			ids = mergeIDs(ids, cmdTechniques(t))
-		}
-		s.textIOCs(a, service, t)
+	if tech != nil {
+		ids = tech(text)
 	}
-	if len(layers) > 0 {
-		var sums, texts []string
-		for _, l := range layers {
+	s.noteIOCs(a, service, text, note)
+	for _, l := range layers {
+		if tech != nil {
+			ids = mergeIDs(ids, tech(l))
+		}
+		s.textIOCs(a, service, l)
+	}
+	return ids, layers
+}
+
+// logDecoded logs decoded layers (payload_decoded), each cut to 1 KiB with the SHA-256 of all of
+// it; sums gives the first ones' hashes, for a text cut before it got here.
+func (s *Server) logDecoded(a *Adversary, service, api string, layers, sums []string) {
+	if len(layers) == 0 {
+		return
+	}
+	sums = slices.Clone(sums)
+	texts := make([]string, len(layers))
+	for i, l := range layers {
+		if i >= len(sums) {
 			sum := sha256.Sum256([]byte(l))
-			sums, texts = append(sums, hex.EncodeToString(sum[:])), append(texts, truncate(l, 1024))
+			sums = append(sums, hex.EncodeToString(sum[:]))
 		}
-		s.Tel.Log("payload_decoded", map[string]any{"adversary": s.T.Root(a).ID, "service": service, "api": api, "sha256": sums, "layers": texts})
+		texts[i] = truncate(l, 1024)
 	}
-	return ids
+	s.Tel.Log("payload_decoded", map[string]any{"adversary": s.T.Root(a).ID, "service": service, "api": api, "sha256": sums, "layers": texts})
 }
 
 // textIOCs records the network addresses written in a payload's text as the adversary's: each
 // URL's origin and its host (an IPv4 address with the port it dials, or a DNS name), and the bare
 // IPv4 addresses and DNS names. The note is the text's SHA-256.
-func (s *Server) textIOCs(a *Adversary, service, text string) {
+func (s *Server) textIOCs(a *Adversary, service, text string) { s.noteIOCs(a, service, text, "") }
+
+// noteIOCs is textIOCs with note in place of the text's SHA-256 when it is not "": the hash of a
+// whole payload of which text is the start.
+func (s *Server) noteIOCs(a *Adversary, service, text, note string) {
 	e := shell.ScanText([]byte(text))
 	if len(e.URLs)+len(e.IPs)+len(e.Hosts) == 0 {
 		return
 	}
 	adv := s.T.Root(a).ID
-	sum := sha256.Sum256([]byte(text))
-	note := hex.EncodeToString(sum[:])
+	if note == "" {
+		sum := sha256.Sum256([]byte(text))
+		note = hex.EncodeToString(sum[:])
+	}
 	see := func(kind, v string) {
 		if v != "" && !s.T.Holds(a, v) {
 			s.T.See(kind, v, service, adv, "", "", note)

@@ -25,6 +25,7 @@ type token struct {
 	text       string // identifier, punctuator, number text, regex source
 	val        string // a string's cooked value
 	ok         bool   // a string or template that is terminated and well-formed
+	nl         bool   // a line break comes before it: where automatic semicolon insertion ends a statement
 	tmpl       *tmplLit
 }
 
@@ -91,9 +92,11 @@ func (sc *scanner) regexAllowed() bool {
 
 // next returns the next significant token; comments are skipped (and blanked).
 func (sc *scanner) next() token {
+	nl := false
 	for sc.i < len(sc.c) {
 		c := sc.c[sc.i]
 		if isSpace(c) {
+			nl = nl || lineTerm(c)
 			sc.i++
 			continue
 		}
@@ -113,15 +116,19 @@ func (sc *scanner) next() token {
 			} else {
 				sc.i = e + 2
 			}
+			for _, x := range sc.c[s:sc.i] {
+				nl = nl || lineTerm(x)
+			}
 			sc.blank(s, sc.i)
 			continue
 		}
 		break
 	}
 	if sc.i >= len(sc.c) {
-		return token{kind: tEOF, start: sc.i, end: sc.i}
+		return token{kind: tEOF, start: sc.i, end: sc.i, nl: nl}
 	}
 	t := sc.lex()
+	t.nl = nl
 	sc.last = &t
 	return t
 }

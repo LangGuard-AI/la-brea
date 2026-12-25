@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"crypto/rand"
 	"encoding/base64"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -48,12 +49,120 @@ type ViteSpec struct {
 // viteState is one session's dev server: what it keeps between requests, and whether it is down.
 type viteState struct {
 	sync.Mutex
+	spec  *ViteSpec // the dev server this is a session of
 	st    vite.State
 	token string
 	site  map[string]*vite.Recorded
 	down  time.Time             // the process died: nothing listens until then, when the developer starts it again
 	hmr   map[net.Conn]struct{} // the connected HMR clients: errors are pushed to them, a restart drops them
+	held  int                   // the memory of st's global data (vite.GlobalCost), counted in viteGlobals
 }
+
+// globalBudget bounds the memory of the global data (vite.State.Globals, as vite.GlobalCost
+// counts it) that the dev servers of all sessions hold together. A session gives its share back
+// when its dev server starts again, and when its world is evicted (releaseVite). The states
+// entries stay (see state), and a session that the tracker forgot or merged, or that an attacker
+// left, sends no more requests: when a request needs room that the budget does not have, reclaim
+// starts the longest idle sessions again until it has the room. So no share is held for ever.
+type globalBudget struct {
+	mu        sync.Mutex
+	max, used int
+	holders   map[*viteState]time.Time // the sessions that hold a share, and when their last request ended
+}
+
+// viteGlobals is the process's budget: 16 MiB, against vite.MaxGlobalCost (about 776 KiB) for one
+// session.
+var viteGlobals = &globalBudget{max: 16 << 20}
+
+// viteIdle is how long a session sends no request before reclaim can take its share: a bot that
+// uploads its chunks one after another keeps them.
+const viteIdle = 5 * time.Minute
+
+// reserve takes room for one request of session vs, which holds held: up to its session bound,
+// reclaimed from idle sessions when the budget has less. It answers the cap for vite.Request and
+// what it took. viteServe calls it only once the request has a sandbox worker, so a request that
+// waits in the queue holds no room.
+func (b *globalBudget) reserve(vs *viteState, held int) (int, int) {
+	want := max(0, vite.MaxGlobalCost-held)
+	if b.free() < want {
+		b.reclaim(vs, want)
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	took := max(0, min(want, b.max-b.used))
+	b.used += took
+	if held+took == 0 {
+		return -1, 0 // no room: 0 would mean no budget
+	}
+	return held + took, took
+}
+
+// free is the room the budget has left.
+func (b *globalBudget) free() int {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.max - b.used
+}
+
+// reclaim starts the dev servers of idle sessions again, the longest idle first, until the budget
+// has need free: their developers restarted them. A session is idle when it is not self, sent no
+// request for viteIdle, is not in a request now and has no HMR client.
+// shortcut: a real dev server keeps its globals while it runs; this one loses them only when the
+// budget is full.
+func (b *globalBudget) reclaim(self *viteState, need int) {
+	idle := func(vs *viteState) bool { // b.mu is held
+		last, ok := b.holders[vs]
+		return ok && vs != self && time.Since(last) >= viteIdle
+	}
+	b.mu.Lock()
+	var old []*viteState
+	for vs := range b.holders {
+		if idle(vs) {
+			old = append(old, vs)
+		}
+	}
+	slices.SortFunc(old, func(x, y *viteState) int { return b.holders[x].Compare(b.holders[y]) })
+	b.mu.Unlock()
+	for _, vs := range old {
+		if b.free() >= need {
+			return
+		}
+		if !vs.TryLock() { // in a request: not idle
+			continue
+		}
+		b.mu.Lock()
+		still := idle(vs)
+		b.mu.Unlock()
+		if still && len(vs.hmr) == 0 && vs.spec != nil {
+			vs.spec.start(vs)
+		}
+		vs.Unlock()
+	}
+}
+
+// settle ends a request of session vs (locked): it held held bytes and now holds now; what it
+// took and did not use goes back. It answers now.
+func (b *globalBudget) settle(vs *viteState, held, took, now int) int {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.used += now - held - took
+	if now == 0 {
+		delete(b.holders, vs)
+		return now
+	}
+	if b.holders == nil {
+		b.holders = map[*viteState]time.Time{}
+	}
+	b.holders[vs] = time.Now()
+	return now
+}
+
+// lateRequest is a sandbox request that is made when it is encoded. Pool.Call encodes a request
+// only once it has a free worker, so what the function takes (budget room) is not held while the
+// request waits in the queue.
+type lateRequest func() any
+
+func (f lateRequest) MarshalJSON() ([]byte, error) { return json.Marshal(f()) }
 
 // viteDown is how long a crashed dev server stays down before its developer notices and restarts it.
 // shortcut: a fixed time, while a real one waits for a person; make it a working-hours clock if that shows.
@@ -161,23 +270,53 @@ func (v *ViteSpec) prepare(p *Persona, pl *Plugin, sv *Service) error {
 }
 
 // state is a's dev server, started on first contact.
-// shortcut: states live as long as the process (each a bounded cache); drop them with the tracker's
+// shortcut: states live as long as the process (each a bounded cache; their global data is under
+// one budget, viteGlobals, which reclaims it from idle sessions); drop them with the tracker's
 // adversaries if memory shows.
 func (v *ViteSpec) state(a *Adversary) *viteState {
 	if x, ok := v.states.Load(a.ID); ok {
 		return x.(*viteState)
 	}
-	x, _ := v.states.LoadOrStore(a.ID, v.start(&viteState{}))
+	x, _ := v.states.LoadOrStore(a.ID, v.start(&viteState{spec: v}))
 	return x.(*viteState)
 }
 
-// start is the dev server's start: a new HMR token, nothing allowed or cached.
+// start is the dev server's start: a new HMR token, nothing allowed, cached or set in its globals.
+// vs is locked, or new.
 func (v *ViteSpec) start(vs *viteState) *viteState {
+	vs.held = viteGlobals.settle(vs, vs.held, 0, 0)
 	var k [9]byte
 	rand.Read(k[:])
 	vs.st, vs.token = vite.State{}, base64.RawURLEncoding.EncodeToString(k[:])
 	vs.site = vite.Retoken(v.site, v.Token, vs.token, v.Identity)
 	return vs
+}
+
+// release gives back the budget share of every session of v: its world was evicted, and no
+// request reaches its dev server again.
+func (v *ViteSpec) release() {
+	v.states.Range(func(_, x any) bool {
+		vs := x.(*viteState)
+		vs.Lock()
+		vs.st.Globals = nil
+		vs.held = viteGlobals.settle(vs, vs.held, 0, 0)
+		vs.Unlock()
+		return true
+	})
+}
+
+// releaseVite gives back the budget share of the sessions of every dev server of s (release).
+func (s *Server) releaseVite() {
+	if s == nil || s.P == nil {
+		return
+	}
+	for _, pl := range s.P.plugins {
+		for _, m := range pl.Modules {
+			if v := m.Respond.Vite; v != nil {
+				v.release()
+			}
+		}
+	}
 }
 
 // dropHMR takes the HMR clients off vs (locked): the caller closes them, as a stopping server does.
@@ -223,11 +362,21 @@ func (s *Server) viteConn(c net.Conn, a *Adversary, ip, from string, m *Module) 
 		var out vite.ShellResult
 		failed := false
 		vs.Lock()
+		took := 0
 		f := &vite.Front{Token: vs.token, Site: vs.site, Config: v.config, Serve: func(req vite.Request) vite.Response {
-			out, failed = s.viteServe(a, v, req)
+			out, failed = s.viteServe(a, v, req, func() int {
+				room, n := viteGlobals.reserve(vs, vs.held+took)
+				took += n
+				return room
+			})
 			return out.Res
 		}}
+		old := vs.st
 		rep := f.Handle(r, &vs.st, time.Now())
+		if failed { // the engine did not run the request: the process keeps its state (the uploaded chunks)
+			vs.st = old
+		}
+		vs.held = viteGlobals.settle(vs, vs.held, took, vite.GlobalCost(vs.st))
 		var push, drop []net.Conn
 		if rep.Res != nil && rep.Res.Error != "" && len(vs.hmr) > 0 { // sent live, so not kept for the next client
 			push = slices.Collect(maps.Keys(vs.hmr))
@@ -331,14 +480,20 @@ func (v *ViteSpec) isDown(c net.Conn, vs *viteState) bool {
 }
 
 // viteServe runs the emulation in the parser sandbox, on the dev host as this session sees it.
-func (s *Server) viteServe(a *Adversary, v *ViteSpec, req vite.Request) (vite.ShellResult, bool) {
+// globalCap gives req's GlobalCap once a sandbox worker is free.
+func (s *Server) viteServe(a *Adversary, v *ViteSpec, req vite.Request, globalCap func() int) (vite.ShellResult, bool) {
 	var res vite.ShellResult
 	if s.Pool == nil {
 		return res, true
 	}
 	h := s.hostView(a, v.Host)
 	h.User, h.Cwd = v.User, v.Root
-	if err := s.Pool.Call("vite", vite.ShellRequest{Host: h, Node: v.Node, PID: v.pid, Req: req}, &res); err != nil {
+	sr := vite.ShellRequest{Host: h, Node: v.Node, PID: v.pid, Req: req}
+	late := lateRequest(func() any {
+		sr.Req.GlobalCap = globalCap()
+		return sr
+	})
+	if err := s.Pool.Call("vite", late, &res); err != nil {
 		s.Tel.Log("engine_error", map[string]any{"adversary": a.ID, "engine": "vite", "err": err.Error()})
 		return res, true
 	}
@@ -411,7 +566,14 @@ func (s *Server) viteLog(a *Adversary, ip, service string, r *vite.HTTPRequest, 
 		}
 		var calls []map[string]any
 		for _, c := range res.Calls {
-			calls = append(calls, map[string]any{"sink": c.Sink, "api": c.API, "arg": truncate(c.Arg, 1024), "exit": c.Exit})
+			m := map[string]any{"sink": c.Sink, "api": c.API, "arg": truncate(c.Arg, 1024), "exit": c.Exit}
+			if c.Sum != "" { // the engine cut the argument: the hash of the whole one
+				m["sha256"] = c.Sum
+			}
+			if c.Store { // a Function body that only stores a chunk of an upload
+				m["store"] = true
+			}
+			calls = append(calls, m)
 		}
 		if calls != nil {
 			ev["calls"] = calls

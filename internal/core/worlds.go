@@ -420,6 +420,7 @@ func (w *Worlds) evict() bool {
 		if old == "" {
 			return false
 		}
+		go w.loaded[old].srv.releaseVite() // its dev servers' global data leaves the budget; not under w.mu
 		delete(w.loaded, old)
 		w.root.Tel.Log("world_evict", map[string]any{"world": old})
 	}
