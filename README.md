@@ -678,12 +678,16 @@ fuzz targets (`go test -fuzz`).
   logged for them. `ioc_dropped` counts the new values a full share
   left out: `adversary`, `kind`, `src` (the client network, or the adversary for what a payload
   holds), `service` and `dropped`, logged at the 1st, 2nd, 4th, 8th... drop of that kind and source.
-  A payload's text with more than 3 bare IPv4 addresses (no port) holds a list of targets, such as a
-  scan task: its bare addresses are recorded only where the text connects to them (a URL's host, or
+  A payload's text, or a `#!` script, with more than 3 bare IPv4 addresses (no port), more than 3 of
+  them public or none, holds a list of targets, such as a scan task: its bare addresses are recorded
+  only where the text connects to them (a URL's host, or
   after `curl`, `wget`, `nc`, `ssh`, `telnet`, `Invoke-WebRequest`, `WebClient`, `-h` or `--host`),
-  and the list is one `ioc` event of kind `targets`: `value` (the SHA-256 of the sorted list), `count`,
+  and, for a text, the list is one `ioc` event of kind `targets`: `value` (the SHA-256 of the sorted list), `count`,
   `sample` (its first 8 addresses), `note` (the text's SHA-256) and `feed: false`, once per adversary
-  and list. Addresses with a port (a URL's, `IP:port`) have a share of their own, so a list cannot
+  and list. A text with 1 to 3 public bare addresses among local ones and netmasks (a config) has its
+  public ones recorded, its others not. Public here leaves out private, shared (100.64.0.0/10),
+  link-local and reserved space, and netmasks. An ELF or PE program's bare addresses are all
+  recorded, up to 16. Addresses with a port (a URL's, `IP:port`) have a share of their own, so a list cannot
   crowd them out. A login attempt's HASSH is recorded
   (kind `hassh`) only when it names a tool: not when the identification line is an SSH library's
   or scanner's (Go, paramiko, libssh, JSch, AsyncSSH and others), not when the HASSH is a library's
@@ -905,8 +909,9 @@ it, the store lives in memory. Self-tests and `-replay` add nothing.
 A store that an older La Brea wrote is cleaned once when it loads, and `cleaned` in `iocs.json` names
 the cleanups done (a new store starts with all of them done). No manual step is needed:
 
-- `victim-lists`: the bare addresses taken from one payload text that held more than 3 of them (a
-  list of targets, see Feed records under Telemetry).
+- `victim-lists`: the bare addresses taken from one payload text or `#!` script that held more than 3
+  of them (a list of targets, see Feed records under Telemetry): all of them, or, for a text with 1
+  to 3 public ones, the ones that are not public.
 - `url-paths`: URLs with a path that a store from before the origin-only rule holds. They were kept
   without the filters that path URLs now pass.
 - `ad-probe`: adversaries that an older version put at stage 1 for a bare connection to an Active
@@ -988,7 +993,9 @@ One client network (a /24, or an IPv6 /48) can add only so many entries of each 
 flooding the tarpit with made-up user agents or programs does not push out the rest.
 
 Never reported: private, loopback, link-local, multicast, documentation, shared, benchmarking and
-other reserved ranges; the world's own addresses and names; the ranges internet scanning services
+other reserved ranges; the world's own addresses and names, and those of each world inside the maze
+(its crumbs' host and account names once it is described, all its hosts' and accounts' names once
+it loads); the ranges internet scanning services
 publish (`internal/core/scanners.txt`, the list the status page labels them by); internet research
 scanners that name themselves in their User-Agent (the `research` tokens in
 `internal/core/feed-ua.txt`: Censys, Palo Alto Xpanse, Modat, Infrawatch...) when that is all an

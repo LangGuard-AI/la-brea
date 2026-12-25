@@ -118,6 +118,26 @@ func TestDelay(t *testing.T) {
 	}
 }
 
+// A value that holds a secret issued to another, unlinked adversary is the world's too: the feed
+// never publishes it (P3-28), percent-encoded or not.
+func TestHoldsOthersSecret(t *testing.T) {
+	tr := NewTracker(DefaultBudget, nil)
+	a, _ := tr.Resolve(nil, "ua:curl|203.0.113.5")
+	b, _ := tr.Resolve(nil, "ua:python|198.51.100.7")
+	pw := tr.Issue(a, "web:admin", "db_backup")
+	if tr.Root(a) == tr.Root(b) {
+		t.Fatal("linked")
+	}
+	for _, v := range []string{"http://exfil.example.com/k/" + pw, "http://exfil.example.com/k/" + url.PathEscape(url.PathEscape(pw)) + "%2F"} {
+		if !holdsIssued(tr, b, v) {
+			t.Errorf("%s: another adversary's secret is not caught", v)
+		}
+	}
+	if holdsIssued(tr, b, "http://exfil.example.com/k/nothing-issued") {
+		t.Error("a value with no secret is caught")
+	}
+}
+
 func TestTrackerGroupsWorkersAndLinksByCredential(t *testing.T) {
 	tr := NewTracker(DefaultBudget, nil)
 	a, _ := tr.Resolve(nil, "ua:curl|203.0.113.5")

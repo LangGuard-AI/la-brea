@@ -191,6 +191,55 @@ func TestWorldIDs(t *testing.T) {
 	}
 }
 
+// A world inside the maze gives the feed its names as the root world does: its crumbs' host and
+// account names once it is described, all of its hosts' and accounts' names once it loads. An RDP
+// cookie that names one is the world's, never published.
+func TestWorldOwnNames(t *testing.T) {
+	dir := t.TempDir()
+	world.DNSHostsFile = filepath.Join(dir, "hosts")
+	defer func() { world.DNSHostsFile = "" }()
+	s := worldsOn(t, "worlds-own", nil)
+	s.T.IOC, _ = LoadIOCs("", s.P)
+	c := s.T.IOC
+	c.mu.Lock()
+	rootUsers := slices.Clone(c.ownUsers)
+	c.mu.Unlock()
+	d := gateOf(t, s, "subsidiary-gw")
+	names := func(v string) bool {
+		c.mu.Lock()
+		defer c.mu.Unlock()
+		return c.namesWorld(v)
+	}
+	for _, v := range []string{d.Login, strings.ToLower(d.DB), d.NetBIOS + `\` + d.Login} {
+		if !names(v) {
+			t.Errorf("described: %q does not name the world", v)
+		}
+	}
+	cw, err := s.worlds.load(d)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var child []string
+	for _, u := range worldUsers(cw.P.world) {
+		if !slices.Contains(rootUsers, u) {
+			child = append(child, u)
+		}
+	}
+	if len(child) == 0 {
+		t.Fatal("the child world has no account of its own")
+	}
+	for _, u := range child {
+		if !names(u) {
+			t.Errorf("loaded: the child's account %q does not name the world", u)
+		}
+	}
+	for _, h := range cw.P.world.Hosts {
+		if !names(strings.ToLower(h.Hostname)) {
+			t.Errorf("loaded: the child's host %q does not name the world", h.Hostname)
+		}
+	}
+}
+
 // A world loads the same company twice, the one its descriptor names before it loads, under the
 // root's domain and with no name ending in .example; its generated hosts keep their addresses in a
 // registry of its own, across eviction.

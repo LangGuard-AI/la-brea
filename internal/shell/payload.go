@@ -26,11 +26,12 @@ type Exe struct {
 	// mining pool or stratum key.
 	Wallets []string `json:"wallets,omitempty"`
 	Mining  bool     `json:"mining,omitempty"`
-	// For ScanText only, and not logged (a text's IPs holds only addresses with a port): Bare is the
-	// text's distinct bare IPv4 addresses (no port, not a URL's host), in the order written, at most
-	// bareMax (BareMore: more were left out); Dial is the bare addresses that are a URL's host or that a
-	// dial word comes before (dialBefore). A text with many bare addresses holds a list of targets,
-	// not the addresses it connects to.
+	// For ScanText and #! scripts only, and not logged (a text's IPs holds only addresses with a port;
+	// a script's also the ones Dial and BareSplit give): Bare is the text's distinct bare IPv4
+	// addresses (no port, not a URL's host), in the order written, at most bareMax (BareMore: more
+	// were left out); Dial is the bare addresses that are a URL's host or that a dial word comes
+	// before (dialBefore). A text with many bare addresses holds a list of targets, not the
+	// addresses it connects to (BareSplit).
 	Bare     []string `json:"-"`
 	BareMore bool     `json:"-"`
 	Dial     []string `json:"-"`
@@ -223,6 +224,45 @@ func ScanText(data []byte) *Exe {
 	return e
 }
 
+// TargetListMin is the most bare addresses a text may hold and still have them all recorded.
+const TargetListMin = 3
+
+// notPublic are the IPv4 blocks IsGlobalUnicast and IsPrivate leave in that no one dials across
+// the internet: "this network", shared (CGNAT) space, and 240/4, where netmasks fall.
+var notPublic = []netip.Prefix{netip.MustParsePrefix("0.0.0.0/8"), netip.MustParsePrefix("100.64.0.0/10"), netip.MustParsePrefix("240.0.0.0/4")}
+
+// PublicIPv4 says whether ip is an IPv4 address a program could dial across the internet: not
+// private, shared, link-local, reserved or a netmask. Documentation blocks count, as test data.
+func PublicIPv4(ip string) bool {
+	a, err := netip.ParseAddr(ip)
+	return err == nil && a.Is4() && a.IsGlobalUnicast() && !a.IsPrivate() && !slices.ContainsFunc(notPublic, func(p netip.Prefix) bool { return p.Contains(a) })
+}
+
+// BareSplit reads a text's bare addresses (Bare, BareMore). At most TargetListMin are all kept
+// (rec). Past it, more than TargetListMin public ones, or none, are a list of targets (list): none
+// is kept. Else (a config's few public addresses among local ones and netmasks) the public ones are
+// kept and the others are not.
+func BareSplit(bare []string, more bool) (rec []string, list bool) {
+	if !more && len(bare) <= TargetListMin {
+		return bare, false
+	}
+	pub := 0
+	for _, b := range bare {
+		if PublicIPv4(b) {
+			pub++
+		}
+	}
+	if more || pub > TargetListMin || pub == 0 {
+		return nil, true
+	}
+	for _, b := range bare {
+		if PublicIPv4(b) {
+			rec = append(rec, b)
+		}
+	}
+	return rec, false
+}
+
 var tlds = map[string]bool{}
 
 func init() {
@@ -247,9 +287,10 @@ func (e *Exe) indicators(d []byte) {
 			*list = append(*list, v)
 		}
 	}
-	// a text is read to its end, so that Bare counts all of its addresses
+	// a text or a #! script is read to its end, so that Bare counts all of its addresses
+	lines := e.Kind == "text" || e.Kind == "script"
 	full := func() bool {
-		return e.Kind != "text" && len(e.URLs) >= keepMax && len(e.IPs) >= keepMax && len(e.Hosts) >= keepMax
+		return !lines && len(e.URLs) >= keepMax && len(e.IPs) >= keepMax && len(e.Hosts) >= keepMax
 	}
 	bare, dials := map[string]bool{}, 0
 	// ip, with no port, is at s[i] in a text; hint says s may hold a dial word (dialHint)
@@ -285,12 +326,21 @@ func (e *Exe) indicators(d []byte) {
 			for q < end && s[q] != '.' && s[q] != ':' && s[q] != '-' {
 				q++
 			}
-			if w := wallet(s[p:q]); w != "" && len(e.Wallets) < keepMax && !seen[s[p:q]] && nears < walletNearMax {
-				nears++
-				near := nearPool(d, at+p*stride, stride, q-p)
-				if w == "coin" || near {
-					add(&e.Wallets, s[p:q])
-					e.Mining = e.Mining || near
+			if tok := s[p:q]; len(e.Wallets) < keepMax && !seen[tok] {
+				if w := wallet(tok); w != "" {
+					near := false
+					if nears < walletNearMax { // past it, a coin wallet is still kept; an Ethereum one is not
+						nears++
+						near = nearPool(d, at+p*stride, stride, q-p)
+					}
+					if w == "coin" || near {
+						add(&e.Wallets, tok)
+						e.Mining = e.Mining || near
+					} else {
+						// shortcut: a token turned down is not checked again, also where a later copy
+						// of it is next to a pool setting
+						seen[tok] = true
+					}
 				}
 			}
 			p = q + 1
@@ -326,12 +376,12 @@ func (e *Exe) indicators(d []byte) {
 				continue
 			}
 			if ip, ok := ipToken(tok); ok {
-				if e.Kind == "text" && !strings.Contains(ip, ":") {
+				if lines && !strings.Contains(ip, ":") {
 					if !hinted {
 						hint, hinted = dialHint(s), true
 					}
 					bareIP(ip, s, start, hint)
-				} else {
+				} else { // shortcut: a binary's bare addresses are all kept (up to keepMax): dial words are read in texts only
 					add(&e.IPs, ip)
 				}
 			} else if hostToken(tok) && !dotNetName(tok) && !inPath(s, start, i) {
@@ -365,6 +415,12 @@ func (e *Exe) indicators(d []byte) {
 			flush(i, 2)
 		}
 		flush(i, 2)
+	}
+	if e.Kind == "script" { // its IPs: with a port, a URL's host or dialled, and the bare ones BareSplit keeps
+		rec, _ := BareSplit(e.Bare, e.BareMore)
+		for _, ip := range slices.Concat(e.Dial, rec) {
+			add(&e.IPs, ip)
+		}
 	}
 	slices.Sort(e.IPs)
 	slices.Sort(e.Hosts)

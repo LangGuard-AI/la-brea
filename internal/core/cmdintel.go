@@ -294,14 +294,13 @@ func (s *Server) noteIOCs(a *Adversary, service, text, note string) {
 		h, _, _ = strings.Cut(h, ":")
 		see("domain", h)
 	}
-	// A text with more than targetListMin bare addresses holds a list of targets (a scan task, a
-	// victim list): its bare addresses are recorded only where the text dials them, and the list as
-	// one "targets" event, which the feed never reports.
-	list := len(e.Bare) > targetListMin
-	addrs := slices.Concat(e.IPs, e.Dial) // with a port, a URL's host, or dialled
-	if !list {
-		addrs = append(addrs, e.Bare...)
-	}
+	// A text with more than targetListMin bare addresses, more than targetListMin of them public
+	// (or none), holds a list of targets (a scan task, a victim list): its bare addresses are
+	// recorded only where the text dials them, and the list as one "targets" event, which the feed
+	// never reports. With a few public ones among local ones and netmasks (a config), the public
+	// ones are recorded (shell.BareSplit).
+	rec, list := shell.BareSplit(e.Bare, e.BareMore)
+	addrs := slices.Concat(e.IPs, e.Dial, rec) // with a port, a URL's host, dialled, or kept
 	for _, ip := range slices.Compact(slices.Sorted(slices.Values(addrs))) {
 		see("addr", ip)
 	}
@@ -312,7 +311,7 @@ func (s *Server) noteIOCs(a *Adversary, service, text, note string) {
 }
 
 // targetListMin is the most bare addresses a text may hold and still have them all recorded.
-const targetListMin = 3
+const targetListMin = shell.TargetListMin
 
 // unescapeMax bounds the percent-decodings holdsIssued tries: a secret encoded more times than
 // that is not found.
