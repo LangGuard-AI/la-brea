@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 )
 
 // The grammar of payload stages: ?: and the logical operators run only the side JavaScript runs
@@ -75,6 +76,43 @@ func TestStageGrammar(t *testing.T) {
 	} {
 		if got, _, err := runBody(h, g, body); err == nil {
 			t.Errorf("%s: %q, want an error", body, got)
+		}
+	}
+}
+
+// JSON.stringify and an array's String stop at maxDecoded, and each array they walk is a step: an
+// array that holds one array many times ends at once, not after an exponential walk.
+func TestJoinBounds(t *testing.T) {
+	h := newLab(t)
+	big := `var s = "a"` + strings.Repeat("; s += s", 19) + "; " // 512 KiB
+	nest := `var a = ["x", "y"]` + strings.Repeat("; a = [a, a]", 40) + "; "
+	for _, c := range []struct {
+		body string
+		ok   bool
+	}{
+		{big + `return [s, s].join("").length`, true}, // 1 MiB
+		{big + `return [s, s, s].join("").length`, false},
+		{big + `return [s, s, s].toString().length`, false},
+		{big + `return ("" + [s, s, s]).length`, false},
+		{big + `return JSON.stringify([s]).length`, true},
+		{big + `return JSON.stringify([s, s]).length`, false},
+		{big + `return JSON.stringify({a: s, b: [s]}).length`, false},
+		{nest + `return "" + a`, false},
+		{nest + `return JSON.stringify(a)`, false},
+		{nest + `return a.join("-")`, false},
+	} {
+		done := make(chan error, 1)
+		go func() {
+			_, _, err := runBody(h, newGlobals(&State{}, MaxGlobalCost), c.body)
+			done <- err
+		}()
+		select {
+		case err := <-done:
+			if (err == nil) != c.ok {
+				t.Errorf("%.40s ... %s: %v", c.body, c.body[strings.LastIndex(c.body, ";")+1:], err)
+			}
+		case <-time.After(10 * time.Second):
+			t.Fatalf("%.40s ... %s: no end", c.body, c.body[strings.LastIndex(c.body, ";")+1:])
 		}
 	}
 }
