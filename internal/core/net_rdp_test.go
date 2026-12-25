@@ -63,8 +63,8 @@ func TestRDPJA4(t *testing.T) {
 	if phases["logon"]["ja4"] != ja4 {
 		t.Fatalf("logon: %v", phases["logon"])
 	}
-	if n := len(netEvents(log, "cloud", "")); n != 2 {
-		t.Fatalf("%d cloud events: the tls step must make none", n)
+	if n := len(netEvents(log, "cloud", "")); n != 1 {
+		t.Fatalf("%d cloud events: only the logon makes one, not the connect or the tls step", n)
 	}
 }
 
@@ -114,6 +114,68 @@ func TestLogonCloudFields(t *testing.T) {
 	}
 	if cl["ua"] != "Microsoft WinRM Client" || cl["fp"] != "ua:Microsoft WinRM Client" || cl["class"] != "fail" {
 		t.Fatalf("winrm cloud %v", cl)
+	}
+}
+
+// An RDP client's NTLM negotiate is a listener event (phase negotiate), and a connection that ends
+// before its logon is one too (phase closed), with the last step and why. Neither makes a cloud
+// record or moves the stage.
+func TestRDPNegotiateClosed(t *testing.T) {
+	for _, c := range []struct {
+		name, after, reason string
+		step                func(tc *tls.Conn)
+	}{
+		{"after tls", "tls", "eof", func(tc *tls.Conn) { tc.Handshake() }},
+		{"after negotiate", "negotiate", "eof", func(tc *tls.Conn) {
+			tc.Write(proto.TSChallenge(6, proto.ClientNegotiate()))
+			readDER(tc)
+		}},
+		{"not a TSRequest", "tls", "bad_message", func(tc *tls.Conn) {
+			tc.Write([]byte{0x04, 0x01, 0x00}) // an OCTET STRING
+			io.ReadAll(tc)
+		}},
+		{"no token", "tls", "unsupported", func(tc *tls.Conn) {
+			tc.Write([]byte{0x30, 0x05, 0xa0, 0x03, 0x02, 0x01, 0x06}) // a TSRequest with only its version
+			io.ReadAll(tc)
+		}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			s, log := netServer(t)
+			rdpTry(t, s, func(conn net.Conn) {
+				tc := tls.Client(conn, &tls.Config{InsecureSkipVerify: true})
+				c.step(tc)
+				tc.Close()
+			})
+			phases := map[any]map[string]any{}
+			netWait(t, "rdp closed", func() bool {
+				for _, e := range netEvents(log, "listener", "") {
+					if e["service"] == "rdp" {
+						phases[e["phase"]] = e
+					}
+				}
+				return phases["closed"] != nil
+			})
+			cl := phases["closed"]
+			if cl["after"] != c.after || cl["reason"] != c.reason || cl["ja4"] != phases["tls"]["ja4"] || cl["adversary"] == nil || cl["dur_ms"] == nil {
+				t.Fatalf("closed: %v", cl)
+			}
+			if ng := phases["negotiate"]; (ng != nil) != (c.after == "negotiate") ||
+				ng != nil && (ng["credssp"] != 6.0 || len(ng["ntlm_flags"].(string)) != 8 || ng["ja4"] != phases["tls"]["ja4"]) {
+				t.Fatalf("negotiate: %v", ng)
+			}
+			a, _ := s.T.Resolve(nil, "rdp|127.0.0.1")
+			if n := len(netEvents(log, "cloud", "")); n != 0 || s.T.Root(a).Stage != 0 {
+				t.Fatalf("%d cloud events, stage %d", n, s.T.Root(a).Stage)
+			}
+		})
+	}
+	s, log := netServer(t)
+	rdpNTLM(t, s, log, "k.haddad", "BWPAY", "Not-Issued-79")
+	time.Sleep(100 * time.Millisecond)
+	for _, e := range netEvents(log, "listener", "") {
+		if e["phase"] == "closed" {
+			t.Fatalf("a logon is no early close: %v", e)
+		}
 	}
 }
 

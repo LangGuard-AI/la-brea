@@ -24,6 +24,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 	"unicode/utf16"
 
@@ -211,6 +212,13 @@ func (s *Server) logon(a *Adversary, service, ip string, fields map[string]any, 
 		why = "login"
 	}
 	s.T.See("ip", ip, service, a.ID, ip, why, "")
+	if class == "connect" { // its stage (0) only: a cloud record would repeat the listener event
+		if pl := s.adPlugin(); pl != nil {
+			stage, _ := s.trigger(a, pl, "ad.connect", "ad")
+			s.T.Advance(a, stage)
+		}
+		return
+	}
 	s.cloudResults(a, []shell.Cloud{{Service: "ad", Class: class, Principal: strField(fields, "user"), Call: service}}, nil, cloudFields(fields))
 }
 
@@ -1113,15 +1121,24 @@ func (s *Server) rdpConn(c net.Conn, cfg *tls.Config) {
 		h.fields(tev)
 	}
 	s.Tel.Log("listener", tev) // not logon: no cloud record, no stage change
+	// closed records a connection that ends before its logon (phase closed): after which step, why,
+	// and when. Like tls and negotiate, it changes no stage.
+	after := "tls"
+	closed := func(reason string) {
+		s.Tel.Log("listener", map[string]any{"adversary": s.T.Root(a).ID, "service": "rdp", "ip": ip, "event": "closed", "after": after,
+			"reason": reason, "dur_ms": time.Since(hc.start).Milliseconds(), "ja4": ja4})
+	}
 	var ch [8]byte
 	for i := 0; i < 8; i++ {
 		tc.SetDeadline(time.Now().Add(rawIdle))
 		msg, err := readDER(tc)
 		if err != nil {
+			closed(rdpEndReason(err))
 			return
 		}
 		p, ok := s.parse("credssp", msg)
 		if !ok || p.TS == nil {
+			closed("bad_message")
 			return
 		}
 		ts := p.TS
@@ -1130,6 +1147,7 @@ func (s *Server) rdpConn(c net.Conn, cfg *tls.Config) {
 			return
 		}
 		if ts.NTLM == nil {
+			closed("unsupported")
 			return
 		}
 		wrap := func(tok []byte) []byte {
@@ -1142,6 +1160,9 @@ func (s *Server) rdpConn(c net.Conn, cfg *tls.Config) {
 		case 1:
 			ch = challenge()
 			tc.Write(proto.TSChallenge(ts.Version, wrap(proto.Challenge(ts.NTLM.Flags, ch, s.names(), time.Now()))))
+			after = "negotiate"
+			s.Tel.Log("listener", map[string]any{"adversary": s.T.Root(a).ID, "service": "rdp", "ip": ip, "event": "negotiate", "ja4": ja4,
+				"credssp": ts.Version, "spnego": ts.SPNEGO, "ntlm_flags": fmt.Sprintf("%08x", ts.NTLM.Flags)})
 		case 3:
 			res := s.ntlmCheck(a, ts.NTLM, ch)
 			crack := s.ntlmRecover(ip, ts.NTLM, ch, res) // telemetry only: the logon's outcome stays res
@@ -1175,9 +1196,26 @@ func (s *Server) rdpConn(c net.Conn, cfg *tls.Config) {
 			s.rdpSession(a, ip, tc, ts, res, seal, x, cfg.Certificates[0].Certificate[0])
 			return
 		default:
+			closed("bad_message")
 			return
 		}
 	}
+	closed("too_many")
+}
+
+// rdpEndReason is why a CredSSP read failed: the client closed (eof), went quiet (timeout) or reset
+// the connection, or sent what is not a TSRequest (bad_message).
+func rdpEndReason(err error) string {
+	var ne net.Error
+	switch {
+	case errors.Is(err, io.EOF), errors.Is(err, io.ErrUnexpectedEOF):
+		return "eof"
+	case errors.As(err, &ne) && ne.Timeout():
+		return "timeout"
+	case errors.Is(err, syscall.ECONNRESET):
+		return "reset"
+	}
+	return "bad_message"
 }
 
 // rdpSession carries a verified NLA logon on: the CredSSP key binding and credentials, early user
