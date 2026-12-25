@@ -1835,7 +1835,7 @@ func trSet(s string) (string, bool) {
 	if strings.Contains(s, "[:") {
 		return "", false
 	}
-	s = echoEscapes.Replace(s)
+	s = trEscapes(s)
 	var b strings.Builder
 	for i := 0; i < len(s); i++ {
 		if i+2 < len(s) && s[i+1] == '-' && s[i] <= s[i+2] {
@@ -1848,6 +1848,34 @@ func trSet(s string) (string, bool) {
 		b.WriteByte(s[i])
 	}
 	return b.String(), true
+}
+
+// trEscapes decodes tr's backslash escapes: \n \t \r \v \f \a \b \\, \NNN (one to three octal
+// digits, so "\0" is NUL, as in tr "\0" "\n" < /proc/<pid>/environ), and \c for any other c.
+func trEscapes(s string) string {
+	var b strings.Builder
+	for i := 0; i < len(s); i++ {
+		if s[i] != '\\' || i+1 == len(s) {
+			b.WriteByte(s[i])
+			continue
+		}
+		i++
+		if j := i; s[j] >= '0' && s[j] <= '7' {
+			n := 0
+			for ; j < len(s) && j < i+3 && s[j] >= '0' && s[j] <= '7'; j++ {
+				n = n*8 + int(s[j]-'0')
+			}
+			b.WriteByte(byte(n))
+			i = j - 1
+			continue
+		}
+		if e, ok := map[byte]byte{'n': '\n', 't': '\t', 'r': '\r', 'v': '\v', 'f': '\f', 'a': '\a', 'b': '\b'}[s[i]]; ok {
+			b.WriteByte(e)
+		} else {
+			b.WriteByte(s[i])
+		}
+	}
+	return b.String()
 }
 
 func cmdTr(c *call) int {
