@@ -43,7 +43,7 @@ const (
 	tailScan = 256 << 10 // bytes scanned for strings: the head and the tail
 	keepMax  = 16        // indicators kept of each kind
 	bareMax  = 4096      // distinct bare addresses a text's Bare keeps: enough to tell a list, and to hash it
-	dialMax  = 4096      // dialBefore checks an inspection makes, each reading at most 256 bytes
+	dialMax  = 4096      // dialBefore checks an inspection makes, each reading at most 256 bytes (only in runs dialHint passes)
 	phdrMax  = 64        // program headers read
 	dynMax   = 512       // dynamic entries read
 	neededOK = 32
@@ -252,7 +252,8 @@ func (e *Exe) indicators(d []byte) {
 		return e.Kind != "text" && len(e.URLs) >= keepMax && len(e.IPs) >= keepMax && len(e.Hosts) >= keepMax
 	}
 	bare, dials := map[string]bool{}, 0
-	bareIP := func(ip, s string, i int) { // ip, with no port, is at s[i] in a text
+	// ip, with no port, is at s[i] in a text; hint says s may hold a dial word (dialHint)
+	bareIP := func(ip, s string, i int, hint bool) {
 		w := wordStart(s, i)
 		url := strings.Contains(s[w:i], "://") // a URL's host: the URL gives its port
 		if !url && !bare[ip] {
@@ -263,9 +264,14 @@ func (e *Exe) indicators(d []byte) {
 				e.Bare = append(e.Bare, ip)
 			}
 		}
-		if len(e.Dial) < keepMax && dials < dialMax && !slices.Contains(e.Dial, ip) {
+		if len(e.Dial) >= keepMax || slices.Contains(e.Dial, ip) {
+			return
+		}
+		if url {
+			e.Dial = append(e.Dial, ip)
+		} else if hint && dials < dialMax {
 			dials++
-			if url || dialBefore(s, w, i) {
+			if dialBefore(s, w, i) {
 				e.Dial = append(e.Dial, ip)
 			}
 		}
@@ -291,6 +297,7 @@ func (e *Exe) indicators(d []byte) {
 		}
 	}
 	scan := func(s string, at, stride int) {
+		hint, hinted := false, false
 		for i := 0; ; {
 			j := strings.Index(s[i:], "://")
 			if j < 0 {
@@ -320,7 +327,10 @@ func (e *Exe) indicators(d []byte) {
 			}
 			if ip, ok := ipToken(tok); ok {
 				if e.Kind == "text" && !strings.Contains(ip, ":") {
-					bareIP(ip, s, start)
+					if !hinted {
+						hint, hinted = dialHint(s), true
+					}
+					bareIP(ip, s, start, hint)
 				} else {
 					add(&e.IPs, ip)
 				}
@@ -493,6 +503,23 @@ func dialBefore(s string, w, i int) bool {
 		}
 	}
 	return false
+}
+
+// dialHints are the strings dialBefore needs before an address: the dial words, WebClient, and -h
+// (also in --host and -host).
+var dialHints = func() []string {
+	h := []string{"webclient", "-h"}
+	for w := range dialWords {
+		h = append(h, w)
+	}
+	return h
+}()
+
+// dialHint says whether a run of text holds one of dialHints, case aside: only then can one of its
+// bare addresses be dialled, so a list of addresses with no command in it uses no dialBefore checks.
+func dialHint(s string) bool {
+	l := strings.ToLower(s)
+	return slices.ContainsFunc(dialHints, func(h string) bool { return strings.Contains(l, h) })
 }
 
 // Endpoints are the address:port pairs the program would dial straight away: literal IPv4
