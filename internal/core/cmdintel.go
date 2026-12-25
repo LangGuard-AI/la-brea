@@ -254,7 +254,7 @@ func (s *Server) textIOCs(a *Adversary, service, text string) { s.noteIOCs(a, se
 // whole payload of which text is the start.
 func (s *Server) noteIOCs(a *Adversary, service, text, note string) {
 	e := shell.ScanText([]byte(text))
-	if len(e.URLs)+len(e.IPs)+len(e.Hosts) == 0 {
+	if len(e.URLs)+len(e.IPs)+len(e.Hosts)+len(e.Wallets) == 0 {
 		return
 	}
 	adv := s.T.Root(a).ID
@@ -294,5 +294,20 @@ func (s *Server) noteIOCs(a *Adversary, service, text, note string) {
 	}
 	for _, ip := range e.IPs {
 		see("addr", ip)
+	}
+	seeWallets(s.T, a, e, service, adv, note)
+}
+
+// seeWallets records the cryptocurrency wallets in e as adv's. A wallet next to a mining pool or
+// stratum key is a miner's payout address: it makes the adversary hostile ("payload").
+func seeWallets(t *Tracker, a *Adversary, e *shell.Exe, service, adv, note string) {
+	why := ""
+	if e.Mining {
+		why = "payload"
+	}
+	for _, w := range e.Wallets {
+		if !t.Holds(a, w) {
+			t.See("wallet", w, service, adv, "", why, note)
+		}
 	}
 }

@@ -537,6 +537,7 @@ func (s *Server) payloadIOCs(a *Adversary, how, sum, tool string, exe *shell.Exe
 			see("domain", h)
 		}
 		dial = append(dial, exe.IPs...)
+		seeWallets(s.T, a, exe, "payload", adv, sum)
 	}
 	for _, d := range dial {
 		see("addr", d)

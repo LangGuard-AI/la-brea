@@ -541,7 +541,7 @@ fuzz targets (`go test -fuzz`).
   `via: use`.
 - **Feed records.** What the threat intelligence feed records is logged too. `ioc` is logged the
   first time an observable is recorded for an adversary: `adversary`, `kind` (`ip`, `ua`, `ssh`,
-  `file`, `url`, `domain`, `addr`), `value` (cut at 512 bytes), `service`, and `feed`, whether the
+  `file`, `url`, `domain`, `addr`, `wallet`), `value` (cut at 512 bytes), `service`, and `feed`, whether the
   feed reports it once the adversary is past recon. `attack` is logged the first time an adversary
   shows an ATT&CK technique (its first 32): `adversary`, `technique`, `name`, `tactics`, `trigger`,
   `plugin` and `service`. Both are logged once per adversary and value or technique, so a busy
@@ -719,6 +719,13 @@ listener, used a lure or dropped a payload):
   names (`System.Net`, `ASP.NET`: a name that starts with `System.`, `Microsoft.`, `ASP.` or
   `Windows.`) and the parts of a Windows path (a name next to a backslash) are not host names. A UNC
   host (`\\host\share`) is.
+- **Cryptocurrency wallets** read from dropped programs and exploit payloads: Monero (95 characters
+  from 4 or 8, 106 for an integrated address), Bitcoin (from 1 or 3 with a correct checksum, and
+  `bc1` segwit addresses) and Ethereum (`0x` and 40 hex digits, only next to a mining pool or stratum
+  setting). The pattern is `[cryptocurrency-wallet:value = '...']`, the type OpenCTI uses (STIX 2.1
+  has no wallet object). A wallet next to a mining pool or stratum setting is a miner's payout
+  address: it makes the adversary hostile and is reported at confidence 50 (`malicious-activity`).
+  Other wallets are reported at confidence 15 (`unknown`).
 
 Each is an indicator with a sighting (first seen, last seen, count, this sensor). Indicators expire:
 addresses 30 days after they were last seen, hashes and client strings a year. Each cluster of

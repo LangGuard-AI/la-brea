@@ -1,6 +1,8 @@
 package shell
 
 import (
+	"crypto/sha256"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -14,5 +16,97 @@ func TestScanTextDotNetAndPaths(t *testing.T) {
 	e := ScanText([]byte(text))
 	if got := strings.Join(e.Hosts, ","); got != "beacon.example.org,c2.example.net,files.example.com,share.example.net" {
 		t.Errorf("hosts %s", got)
+	}
+}
+
+// Made-up wallets of the right shapes (no real wallet).
+var (
+	testXMR    = "4" + strings.Repeat(base58, 2)[7:101]  // 95 characters
+	testXMRSub = "8" + strings.Repeat(base58, 2)[20:114] // a subaddress
+	testETH    = "0x" + strings.Repeat("a1B2", 10)
+)
+
+// testBTC is a P2PKH address over made-up key hash bytes, with its checksum.
+func testBTC() string {
+	b := append([]byte{0}, []byte("labrea-test-hash-20b")...)
+	h := sha256.Sum256(b)
+	h = sha256.Sum256(h[:])
+	b = append(b, h[:4]...)
+	var digits []byte // base58, least significant first
+	for _, c := range b {
+		carry := int(c)
+		for i := range digits {
+			carry += int(digits[i]) << 8
+			digits[i] = byte(carry % 58)
+			carry /= 58
+		}
+		for carry > 0 {
+			digits = append(digits, byte(carry%58))
+			carry /= 58
+		}
+	}
+	s := "1" // the version byte 0
+	for i := len(digits) - 1; i >= 0; i-- {
+		s += string(base58[digits[i]])
+	}
+	return s
+}
+
+// testBech32 is a segwit v0 address over a made-up 20-byte program, with its checksum.
+func testBech32() string {
+	data := []byte{0}
+	acc, bits := 0, 0
+	for _, c := range []byte("labrea-test-prog-20b") {
+		acc, bits = acc<<8|int(c), bits+8
+		for bits >= 5 {
+			bits -= 5
+			data = append(data, byte(acc>>bits&31))
+		}
+	}
+	if bits > 0 {
+		data = append(data, byte(acc<<(5-bits)&31))
+	}
+	v := append([]byte{3, 3, 0, 2, 3}, data...)
+	c := bech32Polymod(append(v, 0, 0, 0, 0, 0, 0)) ^ 1
+	s := "bc1"
+	for _, d := range data {
+		s += string(bech32Chars[d])
+	}
+	for i := range 6 {
+		s += string(bech32Chars[c>>(5*(5-i))&31])
+	}
+	return s
+}
+
+func TestScanTextWallets(t *testing.T) {
+	btc, bech := testBTC(), testBech32()
+	if !bitcoinBase58(btc) || !bitcoinBech32(bech) || !moneroAddr(testXMR) || !moneroAddr(testXMRSub) {
+		t.Fatalf("test wallets: %s %s", btc, bech)
+	}
+	bad := btc[:10] + map[bool]string{true: "2", false: "3"}[btc[10] == '3'] + btc[11:]
+	for _, c := range []struct {
+		text    string
+		wallets []string
+		mining  bool
+	}{
+		{"nohup ./xmrig -o pool.example.com:443 -u " + testXMR + ".w1 -p x &", []string{testXMR}, true},
+		{"{\n  \"pools\": [\n    {\n      \"url\": \"203.0.113.5:3333\",\n      \"user\": \"" + testXMRSub + "\",\n      \"pass\": \"x\"\n", []string{testXMRSub}, true},
+		{"Send 0.05 BTC to " + btc + " or " + bech + " to get your files back.", []string{btc, bech}, false},
+		{"./t-rex -a ethash -o stratum+tcp://eth.example.net:4444 -u " + testETH + " -w r1", []string{testETH}, true},
+		{"const token = '" + testETH + "';", nil, false},                          // alone, 0x and 40 hex digits is any hash
+		{"pool " + bad + " " + strings.Replace(testXMR, "A", "0", 1), nil, false}, // a bad checksum; a 0 is not base58
+	} {
+		e := ScanText([]byte(c.text))
+		if !slices.Equal(e.Wallets, c.wallets) || e.Mining != c.mining {
+			t.Errorf("%q: wallets %q mining %v", c.text, e.Wallets, e.Mining)
+		}
+	}
+	// a Windows program's wide strings
+	var wide []byte
+	for _, c := range []byte("-o pool.example.org:5555 -u " + testXMR) {
+		wide = append(wide, c, 0)
+	}
+	if e := Inspect(append(mkPE(0x8664, false), wide...)); !slices.Equal(e.Wallets, []string{testXMR}) || !e.Mining {
+		t.Errorf("wide: %+v", e)
 	}
 }
