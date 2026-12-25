@@ -47,8 +47,9 @@ var errSSHIdent = errors.New("ssh: invalid identification string")
 // wrappers (fwdConn for hops) stay under it.
 type sshPeek struct {
 	net.Conn
-	in   atomic.Int64 // bytes read in all
-	done atomic.Bool  // nothing more to record: reads pass through
+	in     atomic.Int64 // bytes read in all
+	done   atomic.Bool  // nothing more to record: reads pass through
+	banner atomic.Int64 // when the server's identification line went out, in Unix nanoseconds; 0: not yet
 
 	mu      sync.Mutex
 	ident   []byte // the identification line so far, without CR LF
@@ -63,15 +64,26 @@ type sshPeek struct {
 
 // sshPeekState is what the client sent before it logged on.
 type sshPeekState struct {
-	Client   string // the identification line, cleaned and cut at 255 bytes; what came of it if no line ended
-	Ident    bool   // a whole line was read
-	BadIdent bool   // not an SSH identification: OpenSSH's "Invalid SSH identification string."
-	BadProto bool   // SSH 1 (not 1.99): OpenSSH's "Protocol major versions differ."
-	KexInit  bool   // the client sent its KEXINIT
-	HASSH    string // MD5 (hex) of Algs
-	Algs     string // kex;ciphers;MACs;compression, client to server, from the first KEXINIT
-	NewKeys  bool   // the client sent NEWKEYS: encryption is on
-	In       int64  // bytes read in all
+	Client   string    // the identification line, cleaned and cut at 255 bytes; what came of it if no line ended
+	Ident    bool      // a whole line was read
+	BadIdent bool      // not an SSH identification: OpenSSH's "Invalid SSH identification string."
+	BadProto bool      // SSH 1 (not 1.99): OpenSSH's "Protocol major versions differ."
+	KexInit  bool      // the client sent its KEXINIT
+	HASSH    string    // MD5 (hex) of Algs
+	Algs     string    // kex;ciphers;MACs;compression, client to server, from the first KEXINIT
+	NewKeys  bool      // the client sent NEWKEYS: encryption is on
+	In       int64     // bytes read in all
+	Banner   time.Time // when the server's identification line went out, after the floor's hold; zero: never
+}
+
+// Write passes x/crypto's writes on. The first is the server's identification line (the banner);
+// the time its write returns, after the floor's hold, is kept for banner_sent and banner_ms.
+func (p *sshPeek) Write(b []byte) (int, error) {
+	n, err := p.Conn.Write(b)
+	if n > 0 && err == nil {
+		p.banner.CompareAndSwap(0, time.Now().UnixNano())
+	}
+	return n, err
 }
 
 func (p *sshPeek) Read(b []byte) (int, error) {
@@ -247,6 +259,9 @@ func (p *sshPeek) State() sshPeekState {
 		st.Client = clean(string(p.ident), sshIdentMax)
 	}
 	st.In = p.in.Load()
+	if b := p.banner.Load(); b != 0 {
+		st.Banner = time.Unix(0, b)
+	}
 	return st
 }
 
@@ -327,7 +342,10 @@ func sshPreauthReason(st sshPeekState, noneSeen bool, tried int, grace bool, err
 func (s *Server) sshFailed(a *Adversary, ip string, st sshPeekState, noneSeen bool, tries int, grace bool, err error, start time.Time) {
 	reason, stage := sshPreauthReason(st, noneSeen, tries, grace, err)
 	ev := map[string]any{"adversary": s.T.Root(a).ID, "service": "ssh", "ip": ip, "result": "failed", "reason": reason, "stage": stage,
-		"bytes_in": st.In, "dur_ms": time.Since(start).Milliseconds()}
+		"bytes_in": st.In, "dur_ms": time.Since(start).Milliseconds(), "banner_sent": !st.Banner.IsZero()}
+	if !st.Banner.IsZero() { // the floor holds it: a client gone sooner never saw the banner
+		ev["banner_ms"] = max(st.Banner.Sub(start).Milliseconds(), 0)
+	}
 	put := func(k, v string) {
 		if v != "" {
 			ev[k] = v
@@ -337,7 +355,7 @@ func (s *Server) sshFailed(a *Adversary, ip string, st sshPeekState, noneSeen bo
 		put("err", clean(err.Error(), 256))
 	}
 	put("client", st.Client)
-	put("hassh", st.HASSH)
+	sshClientFields(ev, st)
 	put("hassh_algorithms", clean(st.Algs, sshAlgsMax))
 	if tries > 0 {
 		ev["tries"] = tries

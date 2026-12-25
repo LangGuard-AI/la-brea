@@ -136,6 +136,9 @@ type trackerState struct {
 	opNets []netip.Prefix     // operator networks; set before serving, read without a lock
 	// plug-ins' canaries: root realm\x00user -> canary (canary.go)
 	canaries map[string]canary
+
+	// shell lane: guessed passwords pinned per cluster (pins.go)
+	cpins map[string]clusterPin // scope\x00realm\x00user -> the first guess accepted in that scope
 }
 
 func NewTracker(b Budget, tel *Telemetry) *Tracker {

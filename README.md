@@ -202,8 +202,8 @@ adversary when its address changes. Each adversary climbs stages, and a stage ne
 |---|---|---|
 | 0 | Recon | crawling the site, probing for files |
 | 1 | Attack attempts | refused logins, a guessed SSH login, an injection probe, an unauthenticated logon |
-| 2 | Code execution | a command through SQL injection or an injected payload |
-| 3 | Credentials and discovery | a backup dump, a working admin login, a web shell |
+| 2 | Code execution | a command through SQL injection or an injected payload, a command over SSH |
+| 3 | Credentials and discovery | a backup dump, a working admin login, a web shell, SSH discovery or sandbox checks |
 | 4 | Lateral movement | SMB, Kerberos, WinRM or RDP logons with stolen credentials, hops |
 | 5 | Domain and high-value data | Domain Admin hashes, forged tickets, the DC's NTDS |
 
@@ -218,6 +218,7 @@ beside it every 2 minutes and at shutdown, and loads them at start. The file hol
   lure passwords used, pinned passwords, ATT&CK techniques, path, time totals, model use, cluster,
   and the canary uses that `lure_used` already logged;
 - the clusters and their signals, and the model use of each address;
+- the guessed passwords pinned for each cluster in the last 72 hours;
 - the name of each canary that a saved session holds a secret of. It holds no sealing key: the
   canaries are registered again at each start.
 
@@ -281,6 +282,13 @@ vSphere Client, the APIs, the MOB and the vmdir LDAPS simple bind). A guess logs
 - No other password logged on to that account in that session. The first password that works is
   pinned: a later guess works only when it is the same password. Issued passwords keep working.
   One session pins at most 64 accounts. Past that, a new account takes no guess.
+- No other guess logged on to that account in the session's cluster in the last 72 hours. The
+  first guess that works pins the account for every adversary of the cluster (the adversary alone
+  when it is in no cluster). After 72 hours the next guess that works pins it again. When a cluster
+  joins an older one, its pins hold for the joined cluster where the older cluster has none for the
+  account. Adversaries in other clusters guess on their own. `tracker.jsonl` keeps these pins (`pin` lines, the password in
+  clear) and drops those older than 72 hours. At most 20000 are kept; past that, a guess pins only
+  its own session.
 
 On the back office, a row whose password or user name the session changed with SQL, or a row it
 added, takes the password stored in it and no guess.
@@ -387,7 +395,18 @@ still capped at Dmax. Each adversary gets at most 2 requests served at once. Pas
   names the admin and backup folders. A folder the site has gets IIS's replies: a 301 to the path
   with its slash, a directory listing for the backup folder, and a 403 page for the rest.
 - **Linux shell.** A `sh -c` parser over an Ubuntu 22.04 base and over 100 commands, answered from
-  the host's records. File writes, permissions and umask are kept per session.
+  the host's records. File writes, permissions and umask are kept per session. `/proc` has a
+  directory for each process `ps` shows (`cmdline`, `comm`, `cwd`, `environ`, `exe`, `root`,
+  `stat`, `status`), and `/proc/self` is the command that reads it. `environ` is readable only by
+  the process's user and root. A login's processes (also tmux or screen under init) have the
+  login's environment, a service has systemd's, and a `sh -c` has the one of the command it runs
+  (on the Vite host: npm's script shell, node and esbuild show the dev server's). `/proc/uptime`, `/proc/sys/kernel/{osrelease,hostname,random/boot_id}`
+  and `/etc/debian_version` agree with `uptime`, `uname -r` and `hostname`. `stat` (`-L`, `-c`,
+  `--printf`), `readlink` and `realpath` give the sizes, modes and owners `ls -l` gives. `find` has
+  `-size` and `-exec ... {} \;` or `{} +`, which run the emulated commands. `find` stops its walk and
+  its `-exec` commands when its output is full (4 MiB) or the run is out of steps or time. A `stat`
+  or `printf` field width or precision above 4096 is cut to 4096. An installed coreutils
+  program the shell does not emulate gives coreutils' usage error, never `Permission denied`.
 - **Windows web shell.** A `cmd.exe` parser with about 40 programs and basic PowerShell. It reads an
   uploaded handler to find what it does (run a command, put, read or fetch a file). A domain engine
   answers `net use`, `winrs`, `nltest`, `ntdsutil`, mimikatz, Rubeus and Certify.
@@ -597,7 +616,8 @@ fuzz targets (`go test -fuzz`).
   `via: use`.
 - **Feed records.** What the threat intelligence feed records is logged too. `ioc` is logged the
   first time an observable is recorded for an adversary: `adversary`, `kind` (`ip`, `ua`, `ssh`,
-  `file`, `url`, `domain`, `addr`, `wallet`), `value` (cut at 512 bytes), `service`, and `feed`, whether the
+  `hassh`, `file`, `url`, `domain`, `addr`, `wallet`, and the cluster kinds `payload_sha256`,
+  `rdp_cookie` and `ja4`), `value` (cut at 512 bytes), `service`, and `feed`, whether the
   feed reports it at that time, with the stage and the logins, lures and payloads its adversaries
   have so far. An adversary's first request is often a page view: its address shows `feed: false`,
   and the feed reports it later, when the adversary goes past recon (no new `ioc` event is logged
@@ -606,8 +626,8 @@ fuzz targets (`go test -fuzz`).
   `plugin` and `service`. Both are logged once per adversary and value or technique, so a busy
   scanner does not flood the log, and both carry `world` inside the maze. The store's bounds apply to
   `ioc` too: a value is recorded, and logged, for its first 32 adversaries only, and a client network
-  (a /24, an IPv6 /48) adds at most 256 new addresses, 32 User-Agents and 16 SSH client strings;
-  past these, nothing more is logged for them. `ioc_dropped` counts the new values a full share
+  (a /24, an IPv6 /48) adds at most 256 new addresses, 32 User-Agents, 16 SSH client strings and
+  16 HASSH values; past these, nothing more is logged for them. `ioc_dropped` counts the new values a full share
   left out: `adversary`, `kind`, `src` (the client network, or the adversary for what a payload
   holds), `service` and `dropped`, logged at the 1st, 2nd, 4th, 8th... drop of that kind and source.
   A payload's text with more than 3 bare IPv4 addresses (no port) holds a list of targets, such as a
@@ -616,7 +636,12 @@ fuzz targets (`go test -fuzz`).
   and the list is one `ioc` event of kind `targets`: `value` (the SHA-256 of the sorted list), `count`,
   `sample` (its first 8 addresses), `note` (the text's SHA-256) and `feed: false`, once per adversary
   and list. Addresses with a port (a URL's, `IP:port`) have a share of their own, so a list cannot
-  crowd them out. The events of a trigger
+  crowd them out. A login attempt's HASSH is recorded
+  (kind `hassh`) only when it names a tool: not when the identification line is an SSH library's
+  or scanner's (Go, paramiko, libssh, JSch, AsyncSSH and others), not when the HASSH is a library's
+  default (Go x/crypto's, whatever line the client sends), and not for a mainstream OpenSSH or
+  PuTTY build unless the client has `version_mismatch`. The feed does not report `hassh` values
+  yet: their `ioc` events have `feed` false. The events of a trigger
   that shows techniques (`request`, `vite`, `node`, `mcp`, `vmdir`, `drupal`, `cloud`, `world_enter`) carry
   their IDs in `attack`; the other plug-in events (`webshell`, `k8s`, `sql`...) are side records of
   a `request`, which carries them. Add `ioc` or `attack` to `-webhook-events` to have them posted.
@@ -687,7 +712,9 @@ fuzz targets (`go test -fuzz`).
   `accept_error` reports a listener's accept or read errors (`listener`, `err`, `count`,
   `wait_ms`), at most once a minute per listener. The listener keeps trying.
 - **SSH listener events.** The SSH listener's `listener` events carry more fields. A connection that
-  ends before a logon has `result` `failed` with `reason`, `stage`, `bytes_in` and `dur_ms`, and,
+  ends before a logon has `result` `failed` with `reason`, `stage`, `bytes_in`, `dur_ms` and
+  `banner_sent` (whether the server's identification line went out: the floor holds it, so a client
+  that leaves sooner never saw it), `banner_ms` (from the connection to the banner, when sent) and,
   when known, `err` (x/crypto's error, cut at 256 bytes), `client` (the identification line),
   `hassh`, `hassh_algorithms` (cut at 2 KiB) and `tries`. `reason` is `no_data` (no byte),
   `no_version` (no valid identification line), `bad_version` (SSH 1), `closed_after_version`,
@@ -697,7 +724,21 @@ fuzz targets (`go test -fuzz`).
   `kexinit`, `newkeys` or `auth`. `hassh` is the client's HASSH: the MD5 of the key exchange, cipher,
   MAC and compression lists of its KEXINIT, client to server. `hassh_algorithms` is that string. For
   SSH, `cred_tried` also has `client` and `hassh`, the `publickey` result has `client` and `hassh`,
-  and the `ok` result has `hassh`.
+  and the `ok` result has `hassh`. These events (the `failed` result too) have
+  `version_mismatch: true` when the client claims OpenSSH 8.5 or later but offers no sntrup761 or
+  mlkem768 key exchange, or offers a CBC or arcfour cipher: a tool that gives a false version. `cred_tried` has `honeypot_check: true` for a honeypot check: a
+  refused try from an address that logged on in the last 60 s, with a made-up account (`hk` and 10
+  lowercase letters or digits) or a made-up password (not a common password: 10 to 64 letters and
+  digits with an uppercase letter, a lowercase letter and a digit, or 12 to 64 letters only whose
+  case changes at least 4 times and not as CamelCase words). It records T1497.001 and stage 3.
+- **SSH commands.** `ssh_cmd` has `adversary`, `host`, `user`, `cmd` (cut at 4 KiB), `exit`,
+  `uncovered`, `targets`, `out_bytes` and `class`. `missing` lists the reads under `/proc`, `/sys`
+  and `/etc` that found no file: what a checker looked for that the host does not have. It holds at
+  most 32 paths, each cut at 256 bytes. `class` is `ssh.cmd` for any command (stage 2, T1059.004),
+  `ssh.discover` for `uname`, `id`, `hostname` and reads under `/proc` or `/etc` (stage 3, T1082 and
+  T1033), and `ssh.sandbox` for `/proc/1/exe`, `boot_id` and a search of files (`grep -r`,
+  `find -exec grep`, `xargs grep`) for a fixed rare string (stage 3, T1497.001). The techniques the
+  command text shows (as for payloads) are recorded too; `attack` events come before `ssh_cmd`.
 - **Clusters, operator and saved state.** Every event with `adversary` carries `cluster_id`, the
   cluster the adversary is in (its own ID when it is in no other). Every event of an operator
   adversary, and every event of no adversary whose `ip` is an operator address, carries
