@@ -214,6 +214,10 @@ these (the rule name is in brackets):
   server name: its JA4 without the SNI flag (`ja4`);
 - the same SSH client from one /24 within an hour: its HASSH, or its version string when La Brea has
   no HASSH for it (`ssh`);
+- the same RDP client within 24 hours: its cookie (the `mstshash` user name), requested protocols
+  and JA4, at the TLS step whether the handshake works or not. A rare cookie links within one AS
+  (or /16); a common one (empty, `administrator`, `administr`, `admin`, `user`, `test`, `guest`,
+  `root`) only within one /24 (`rdp`);
 - one secret: a link (`cred`).
 
 A value that more than 64 clients share, or an address with more than 6 TLS clients, stops joining.
@@ -627,7 +631,7 @@ fuzz targets (`go test -fuzz`).
   `operator: true`. A `request` (and a `vite` or `node` request) that made a payload template
   carries it as `tpl` (32 hex characters). `cluster_link` is logged when two clusters join:
   `adversary` (whose signal or link caused it), `cluster_id` (the cluster that stays), `merged_cluster`
-  (the one that joined it), `rule` (`ip`, `fp`, `ja4`, `tpl`, `payload`, `ssh` or `cred`) and `size`. `cluster_shared`
+  (the one that joined it), `rule` (`ip`, `fp`, `ja4`, `tpl`, `payload`, `ssh`, `rdp` or `cred`) and `size`. `cluster_shared`
   is logged when a value stops joining: `adversary`, `rule`, `key` (the address for `ip`, a hash for
   the others), `links` and, for `ip`, `ja4s`. `tracker_load` is logged at start: `path`,
   `adversaries`, `clusters`, `signals`, `expired`, `skipped`, `truncated`, `bytes`, `saved` and
@@ -733,7 +737,9 @@ listener, used a lure or dropped a payload):
 
 The store also keeps values that link clusters (see Adversaries, stages and linked sessions), which
 the feed does not report yet: `payload_sha256`, the payload rule's SHA-256 of a request that holds
-an encoded run. Each shows in an `ioc` event (with `feed: false`) and in `iocs.json`.
+an encoded run; `rdp_cookie`, an RDP cookie that is not common (cut at 256 bytes); and `ja4`, the
+JA4 of the RDP client that sent it. Each shows in an `ioc` event (with `feed: false`) and in
+`iocs.json`.
 
 Each is an indicator with a sighting (first seen, last seen, count, this sensor). Indicators expire:
 addresses 30 days after they were last seen, hashes and client strings a year. Each cluster of

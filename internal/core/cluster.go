@@ -40,6 +40,7 @@ const (
 	tplWindow         = 24 * time.Hour
 	payloadWindow     = 24 * time.Hour
 	sshWindow         = time.Hour
+	rdpSigWindow      = 24 * time.Hour
 	tplMin            = 64 // normalized bytes; shorter templates (GET /.env) are too common
 	tplURIMax         = 8 << 10
 	tplBodyMax        = 2 << 10
@@ -50,6 +51,7 @@ const (
 	payloadEntropyMin = 3.5      // bits a character over the run: random hex has 4, base64 about 6, one repeated character 0
 	payloadScanMax    = 64 << 10 // bytes of the target, and of the body, scanned for a run: a bound on the work per request
 	execGlobalMin     = 1 << 10  // bytes of an SSH exec command from which its template links in any network: a script, not a one-liner
+	rdpCookieMax      = 256      // bytes of an RDP cookie used, as the connect event logs it
 )
 
 // sigMax bounds the signals kept, about 10 MB at most. A variable for the tests.
@@ -57,7 +59,8 @@ var sigMax = 50000
 
 // sigWindows is how long each rule's signal links after its last sighting. A rule another lane
 // adds without an entry gets an hour.
-var sigWindows = map[string]time.Duration{"ip": ipWindow, "fp": fpWindow, "ja4": ja4Window, "tpl": tplWindow, "payload": payloadWindow, "ssh": sshWindow}
+var sigWindows = map[string]time.Duration{"ip": ipWindow, "fp": fpWindow, "ja4": ja4Window, "tpl": tplWindow, "payload": payloadWindow,
+	"ssh": sshWindow, "rdp": rdpSigWindow}
 
 func sigWindow(rule string) time.Duration {
 	if w, ok := sigWindows[rule]; ok {
@@ -538,6 +541,36 @@ func (s *Server) sshSignal(a *Adversary, ip, version, hassh string) {
 		return
 	}
 	s.T.Signal(a, "ssh", Hash(v)[:32]+"|"+clientNet(ip), ip)
+}
+
+// rdpCommon are RDP cookies (mstshash=, the user name a client logs on as; mstsc cuts it at 9
+// characters) that brute-force tools and people send alike: they show no one tool. Lower case.
+// shortcut: written from general knowledge, not measured; widen it from the cookies the sensors see.
+var rdpCommon = map[string]bool{"": true, "administrator": true, "administr": true, "admin": true, "user": true, "test": true,
+	"guest": true, "root": true}
+
+// rdpSignal records an RDP client at its TLS step, whether the handshake worked or failed, as an rdp
+// signal for 24 hours: its cookie, requested protocols and JA4. A rare cookie links within the
+// client's AS or /16, a common one (rdpCommon) only within its /24. A rare cookie and the JA4 of its
+// client are observables too (rdp_cookie, ja4). With no JA4 (no client hello came) it records
+// nothing. cookie is the X.224 cookie without its mstshash= prefix.
+func (s *Server) rdpSignal(a *Adversary, ip, cookie string, protocols uint32, ja4 string) {
+	if ja4 == "" {
+		return
+	}
+	cookie = truncate(cookie, rdpCookieMax)
+	common := rdpCommon[strings.ToLower(cookie)]
+	scope := clientNet(ip)
+	if !common {
+		scope = s.T.scope(ip)
+	}
+	client := cookie + "\x00" + strconv.FormatUint(uint64(protocols), 10) + "\x00" + ja4
+	s.T.Signal(a, "rdp", Hash(client)[:32]+"|"+scope, ip)
+	if !common {
+		id := s.T.Root(a).ID
+		s.T.See("rdp_cookie", cookie, "rdp", id, ip, "", "")
+		s.T.See("ja4", ja4, "rdp", id, ip, "", "")
+	}
 }
 
 // clusterRules is the rules that joined c, sorted.
