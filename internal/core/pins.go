@@ -25,14 +25,14 @@ type clusterPin struct {
 	at time.Time
 }
 
-// pinScope is the ID of the cluster a's root is in, or the root's own ID when it has none. Caller
-// holds t.mu.
-func pinScope(a *Adversary) string {
+// pinScope is the ID of the cluster a's root is in, or the root's own ID when it has none. joined
+// is true when other clusters joined that cluster. Caller holds t.mu.
+func pinScope(a *Adversary) (scope string, joined bool) {
 	a = root(a)
 	if c := clusterRoot(a.cl); c != nil {
-		return c.ID
+		return c.ID, len(c.Rules) > 0
 	}
-	return a.ID
+	return a.ID, false
 }
 
 // clusterGuess applies the cluster's pin for account key (realm\x00user) to pw, a guess the
@@ -40,9 +40,15 @@ func pinScope(a *Adversary) string {
 // the pin. Caller holds t.mu.
 func (t *Tracker) clusterGuess(a *Adversary, key, pw string) bool {
 	now := t.now()
-	ck := pinScope(a) + "\x00" + key
+	scope, joined := pinScope(a)
+	ck := scope + "\x00" + key
 	if p, ok := t.cpins[ck]; ok && now.Sub(p.at) < pinTTL {
 		return p.pw == pw
+	}
+	if joined {
+		if p, ok := t.joinedPinLocked(scope, key, now); ok {
+			return p.pw == pw
+		}
 	}
 	if t.cpins == nil {
 		t.cpins = map[string]clusterPin{}
@@ -55,6 +61,31 @@ func (t *Tracker) clusterGuess(a *Adversary, key, pw string) bool {
 	}
 	t.cpins[ck] = clusterPin{pw: pw, at: now}
 	return true
+}
+
+// joinedPinLocked finds the live pins for key made in clusters that have since joined scope's
+// cluster (their ID resolves to scope through ann.join), and moves the oldest to scope; the others
+// are dropped. A pin of a cluster ann.join no longer resolves (past annJoinMax, or its founder
+// swept and not in Members) is not found. Caller holds t.mu.
+func (t *Tracker) joinedPinLocked(scope, key string, now time.Time) (clusterPin, bool) {
+	var best clusterPin
+	found := false
+	t.ann.mu.Lock()
+	for k, p := range t.cpins {
+		s, rest, _ := strings.Cut(k, "\x00")
+		if rest != key || s == scope || now.Sub(p.at) >= pinTTL || t.ann.clusterOf(s) != scope {
+			continue
+		}
+		delete(t.cpins, k)
+		if !found || p.at.Before(best.at) {
+			best, found = p, true
+		}
+	}
+	t.ann.mu.Unlock()
+	if found {
+		t.cpins[scope+"\x00"+key] = best
+	}
+	return best, found
 }
 
 // prunePinsLocked drops the pins older than pinTTL. Caller holds t.mu.

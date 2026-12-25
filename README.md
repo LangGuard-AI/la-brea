@@ -232,8 +232,9 @@ vSphere Client, the APIs, the MOB and the vmdir LDAPS simple bind). A guess logs
   One session pins at most 64 accounts. Past that, a new account takes no guess.
 - No other guess logged on to that account in the session's cluster in the last 72 hours. The
   first guess that works pins the account for every adversary of the cluster (the adversary alone
-  when it is in no cluster). After 72 hours the next guess that works pins it again. Adversaries in
-  other clusters guess on their own. `tracker.jsonl` keeps these pins (`pin` lines, the password in
+  when it is in no cluster). After 72 hours the next guess that works pins it again. When a cluster
+  joins an older one, its pins hold for the joined cluster where the older cluster has none for the
+  account. Adversaries in other clusters guess on their own. `tracker.jsonl` keeps these pins (`pin` lines, the password in
   clear) and drops those older than 72 hours. At most 20000 are kept; past that, a guess pins only
   its own session.
 
