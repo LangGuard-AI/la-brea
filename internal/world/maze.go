@@ -481,6 +481,14 @@ func mazeRole(prefix string) string {
 
 // MazeHost is the generated Windows host of that name, nil if the name is not one; the copy is the caller's.
 func (w *World) MazeHost(name string) *winshell.Host {
+	if h := w.mazeHostShared(name); h != nil {
+		return h.Clone()
+	}
+	return nil
+}
+
+// mazeHostShared is MazeHost's cached host itself, for reading only.
+func (w *World) mazeHostShared(name string) *winshell.Host {
 	k, n, ok := w.mazeParse(name)
 	if !ok {
 		return nil
@@ -502,7 +510,7 @@ func (w *World) MazeHost(name string) *winshell.Host {
 		m.cache[name] = h
 		m.mu.Unlock()
 	}
-	return h.Clone()
+	return h
 }
 
 func (w *World) mazeBuild(k *mazeKind, name string) *winshell.Host {

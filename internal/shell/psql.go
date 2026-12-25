@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"net/url"
 	"slices"
+	"strconv"
 	"strings"
 )
 
@@ -140,10 +141,17 @@ func cmdPsql(c *call) int {
 	}
 	if !ok || r.PG == nil || port != "5432" || PGQuery == nil {
 		c.s.out.Targets = append(c.s.out.Targets, host+":"+port)
+		closed := false // a world host with nothing on the port refuses, as nc finds it (connect.go)
+		if n, err := strconv.Atoi(port); err == nil && !ok {
+			if addrs, _, _, res := c.h.lookup(host); res == resOK {
+				open, known := c.h.portOpen(addrs[0], n)
+				closed = known && !open
+			}
+		}
 		switch {
-		case !ok && c.h.Egress == "dns":
+		case !ok && !closed && c.h.Egress == "dns":
 			fmt.Fprintf(&c.err, "psql: error: could not translate host name \"%s\" to address: Name or service not known\n", host)
-		case !ok && c.h.Egress == "timeout":
+		case !ok && !closed && c.h.Egress == "timeout":
 			c.s.out.Sleep += 130
 			fmt.Fprintf(&c.err, "psql: error: connection to server at \"%s\", port %s failed: Connection timed out\n\tIs the server running on that host and accepting TCP/IP connections?\n", host, port)
 		default:

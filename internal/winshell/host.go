@@ -49,6 +49,7 @@ type Host struct {
 	Private     []string            `yaml:"private" json:"private"`         // folders it may not read
 	Sizes       map[string]int64    `yaml:"-" json:"sizes"`                 // binaries: size shown
 	Peers       map[string]string   `yaml:"-" json:"peers"`                 // other world hosts: name -> addr
+	Ports       map[string][]int    `yaml:"-" json:"ports,omitempty"`       // per run: world hosts' addresses -> the TCP ports they listen on (connect.go)
 	LocalNT     string              `yaml:"-" json:"local_nt"`              // NT hash of the session's local Administrator password; "" on a DC
 	Web         string              `yaml:"-" json:"web"`                   // the web host's lower-case name: requests to it reach the tarpit's own site
 	Sites       map[string]string   `yaml:"-" json:"sites,omitempty"`       // generated hosts' internal sites: lower-case name -> addr, served by the tarpit too

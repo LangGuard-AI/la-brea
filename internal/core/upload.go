@@ -346,7 +346,9 @@ func (s *Server) winHostView(a *Adversary, name string) *winshell.Host {
 	crumbs, logons := w.MazeCrumbs(s.T.Root(a).ID, h)
 	maps.Copy(h.Files, crumbs)
 	h.Logons = append(slices.Clone(h.Logons), logons...)
+	h.Peers = maps.Clone(h.Peers) // Clone shares the map with the world's host: this session's maze peers are its own
 	maps.Copy(h.Peers, w.MazePeers(s.T.Root(a).ID, h.Hostname))
+	h.Ports = w.PeerPorts(h.Peers) // curl.exe, Test-NetConnection and the rest answer from a peer's chosen set
 	for p, d := range h.Files {
 		h.Files[p] = s.issueIn(a, d)
 	}
