@@ -12,9 +12,10 @@ import (
 )
 
 // A cluster is a group label on top of adversaries that look related: the same address within a
-// day, the same exploit payload, the same TLS client and User-Agent from one network, the same SSH
-// client from one network, or one secret (a merge). It never merges their state, budgets, secrets
-// or overlays. Its ID is the ID of its first adversary, so a singleton's cluster_id is its own ID.
+// day, the same exploit payload, the same TLS client (with or without its User-Agent) from one
+// network, the same SSH or RDP client from one network, or one secret (a merge). It never merges
+// their state, budgets, secrets or overlays. Its ID is the ID of its first adversary, so a
+// singleton's cluster_id is its own ID.
 //
 // Lock order:
 //   - Tracker.mu -> Tracker.ann.mu (a leaf lock).
@@ -30,6 +31,7 @@ const (
 	ipSharedJA4       = 6  // TLS clients one address may show before it reads as shared (CGNAT, a VPN exit, a proxy)
 	ipWindow          = 24 * time.Hour
 	fpWindow          = time.Hour
+	ja4Window         = time.Hour
 	tplWindow         = 24 * time.Hour
 	sshWindow         = time.Hour
 	tplMin            = 64 // normalized bytes; shorter templates (GET /.env) are too common
@@ -44,7 +46,7 @@ var sigMax = 50000
 
 // sigWindows is how long each rule's signal links after its last sighting. A rule another lane
 // adds without an entry gets an hour.
-var sigWindows = map[string]time.Duration{"ip": ipWindow, "fp": fpWindow, "tpl": tplWindow, "ssh": sshWindow}
+var sigWindows = map[string]time.Duration{"ip": ipWindow, "fp": fpWindow, "ja4": ja4Window, "tpl": tplWindow, "ssh": sshWindow}
 
 func sigWindow(rule string) time.Duration {
 	if w, ok := sigWindows[rule]; ok {
@@ -359,6 +361,30 @@ func fpKey(fpIP, ip string) (key, ja4 string) {
 	}
 	ua, _ := strings.CutPrefix(rest[:max(strings.LastIndexByte(rest, '|'), 0)], "ua:")
 	return Hash(ja4 + "\x00" + ua)[:32] + "|" + clientNet(ip), ja4
+}
+
+// ja4Key is the ja4 rule's key: a TLS client's JA4 without its SNI flag (its fourth character, d
+// for a server name, i for none), hashed, and its /24. One tool that sends the server name on some
+// connections only, or rotates its User-Agent, keeps one key.
+func ja4Key(ja4, ip string) string {
+	if len(ja4) > 3 && (ja4[3] == 'd' || ja4[3] == 'i') {
+		ja4 = ja4[:3] + ja4[4:]
+	}
+	return Hash("j\x00" + ja4)[:32] + "|" + clientNet(ip)
+}
+
+// ja4SignalLocked records the ja4 rule's signal: the same TLS client from one /24 within an hour,
+// whatever its User-Agent. An address the ip rule found shared (more than ipSharedJA4 TLS clients,
+// or more than sigLinkMax clients) shows none: its clients are many people's. addr is the client's
+// address, as the ip rule keys it. Caller holds t.mu.
+func (t *Tracker) ja4SignalLocked(a *Adversary, ja4, addr string) {
+	if ja4 == "" || addr == "" {
+		return
+	}
+	if s := t.sigs["ip\x00"+addr]; s != nil && s.shared {
+		return
+	}
+	t.signalLocked(a, "ja4", ja4Key(ja4, addr), "")
 }
 
 var (

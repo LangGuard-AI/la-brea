@@ -182,7 +182,8 @@ func root(a *Adversary) *Adversary {
 // and then from client fingerprint plus IP. A URL path alone never identifies an adversary.
 // It returns isNew so the caller can set the session cookie at first contact.
 // Each call also shows the address (ip rule) and, for a TLS client, its JA4 and User-Agent (fp
-// rule) to the clusters (cluster.go); a DNS or Kerberos source, which can be forged, shows neither.
+// rule) and its JA4 alone (ja4 rule) to the clusters (cluster.go); a DNS or Kerberos source, which
+// can be forged, shows none of them.
 func (t *Tracker) Resolve(tokens []string, fpIP string) (a *Adversary, isNew bool) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
@@ -229,10 +230,13 @@ func (t *Tracker) Resolve(tokens []string, fpIP string) (a *Adversary, isNew boo
 	t.gen++
 	if !spoofable(fpIP) {
 		key, ja4 := fpKey(fpIP, ip)
+		addr := ""
 		if c, err := netip.ParseAddr(ip); err == nil {
-			t.signalLocked(a, "ip", c.Unmap().WithZone("").String(), ja4)
+			addr = c.Unmap().WithZone("").String()
+			t.signalLocked(a, "ip", addr, ja4)
 		}
 		t.signalLocked(a, "fp", key, "")
+		t.ja4SignalLocked(a, ja4, addr)
 	}
 	return a, isNew
 }

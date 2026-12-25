@@ -109,13 +109,63 @@ func TestClusterFPRule(t *testing.T) {
 	if c := viewOf(t, tr, y.ID); c.ClusterID != x.ID || !slices.Contains(c.ClusterRules, "fp") {
 		t.Fatalf("same client from one /24: %+v", c)
 	}
+	// P3-16 (d): another User-Agent on the same TLS client from one /24 no longer stays apart; the
+	// ja4 rule joins it (TestClusterJA4Rule), not the fp rule.
+	if c := viewOf(t, tr, z.ID); c.ClusterID != x.ID || !slices.Contains(c.ClusterRules, "ja4") {
+		t.Fatalf("same TLS client, another User-Agent, from one /24: %+v", c)
+	}
+	for _, o := range []*Adversary{w, v} {
+		if viewOf(t, tr, o.ID).ClusterID == x.ID {
+			t.Fatalf("%s linked", o.first)
+		}
+	}
+	if l := buf.events("cluster_link"); len(l) != 2 || l[0]["rule"] != "fp" || l[1]["rule"] != "ja4" {
+		t.Fatalf("links %v", l)
+	}
+}
+
+// TestClusterJA4Rule: one TLS client from one /24 within an hour joins whatever its User-Agent and
+// whether it sends a server name (the SNI flag of its JA4); another /24, another JA4 or a later hour
+// does not. An address the ip rule found shared does not join by its JA4 either.
+func TestClusterJA4Rule(t *testing.T) {
+	tr, buf, clk := trackTracker(t)
+	const sni, bare, other = "t13d1516h2_8daaf6152771_02713d6af862", "t13i1516h2_8daaf6152771_02713d6af862", "t13d1516h2_8daaf6152771_b1ff8ab2d16f"
+	x, _ := tr.Resolve(nil, "tls:"+sni+"|ua:Mozilla/5.0 (Macintosh; Intel Mac OS X 10.15; rv:128.0) Gecko/20100101 Firefox/128.0|198.51.100.137")
+	clk.add(time.Second)
+	y, _ := tr.Resolve(nil, "tls:"+bare+"|ua:Mozilla/5.0 zgrab/0.x|198.51.100.140")
+	z, _ := tr.Resolve(nil, "tls:"+sni+"|ua:Mozilla/5.0 zgrab/0.x|203.0.113.140")
+	w, _ := tr.Resolve(nil, "tls:"+other+"|ua:Mozilla/5.0 zgrab/0.x|198.51.100.141")
+	clk.add(61 * time.Minute)
+	v, _ := tr.Resolve(nil, "tls:"+sni+"|ua:Mozilla/5.0 zgrab/0.x|198.51.100.142")
+	if c := viewOf(t, tr, y.ID); c.ClusterID != x.ID || fmt.Sprint(c.ClusterRules) != "[ja4]" {
+		t.Fatalf("one TLS client, another User-Agent and no server name, from one /24: %+v", c)
+	}
 	for _, o := range []*Adversary{z, w, v} {
 		if viewOf(t, tr, o.ID).ClusterID == x.ID {
 			t.Fatalf("%s linked", o.first)
 		}
 	}
-	if l := buf.events("cluster_link"); len(l) != 1 || l[0]["rule"] != "fp" {
+	if l := buf.events("cluster_link"); len(l) != 1 || l[0]["rule"] != "ja4" {
 		t.Fatalf("links %v", l)
+	}
+
+	// the shared-address guard: 192.0.2.20 shows 7 TLS clients, so a client of p's JA4 from it
+	// (another User-Agent) does not join p, which came from 192.0.2.10 in the same /24
+	tr2, _, clk2 := trackTracker(t)
+	p, _ := tr2.Resolve(nil, "tls:"+sni+"|ua:ToolA/1.0|192.0.2.10")
+	for i := range ipSharedJA4 + 1 {
+		clk2.add(time.Second)
+		tr2.Resolve(nil, fmt.Sprintf("tls:t13d1516h2_%012d_000000000000|ua:Mozilla/5.0|192.0.2.20", i))
+	}
+	clk2.add(time.Second)
+	q, _ := tr2.Resolve(nil, "tls:"+sni+"|ua:ToolB/2.0|192.0.2.20")
+	if viewOf(t, tr2, q.ID).ClusterID == viewOf(t, tr2, p.ID).ClusterID {
+		t.Fatal("a shared address joined by its JA4")
+	}
+	clk2.add(time.Second)
+	r, _ := tr2.Resolve(nil, "tls:"+sni+"|ua:ToolC/3.0|192.0.2.30")
+	if viewOf(t, tr2, r.ID).ClusterID != viewOf(t, tr2, p.ID).ClusterID {
+		t.Fatal("an address that is not shared did not join by its JA4")
 	}
 }
 
