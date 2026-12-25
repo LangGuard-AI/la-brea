@@ -206,14 +206,9 @@ func (v value) toStr() string {
 		return numStr(v.n)
 	case vStr:
 		return v.s
-	case vArr:
-		parts := make([]string, len(v.a))
-		for i, e := range v.a {
-			if e.k != vUndef && e.k != vNull {
-				parts[i] = e.toStr()
-			}
-		}
-		return strings.Join(parts, ",")
+	case vArr: // shortcut: past maxDecoded the text stops (joinValues); the evaluator's join is the bounded path
+		s, _, _ := joinValues(v.a, ",", func(e value) (string, error) { return e.toStr(), nil })
+		return s
 	case vBuf:
 		return toValid(string(v.buf))
 	case vFn:
@@ -1289,17 +1284,8 @@ func numLit(text string) (float64, bool) {
 func (ev *evaluator) toPrimitive(v value, hint string) (value, error) {
 	switch v.k {
 	case vArr:
-		parts := make([]string, len(v.a))
-		for i, e := range v.a {
-			if e.k != vUndef && e.k != vNull {
-				s, err := ev.toString(e)
-				if err != nil {
-					return undef, err
-				}
-				parts[i] = s
-			}
-		}
-		return str(strings.Join(parts, ",")), nil
+		s, err := ev.join(v.a, ",")
+		return str(s), err
 	case vObj:
 		order := []string{"valueOf", "toString"}
 		if hint == "string" {
@@ -1327,6 +1313,54 @@ func (ev *evaluator) toPrimitive(v value, hint string) (value, error) {
 		return undef, throwf("TypeError: Cannot convert object to primitive value")
 	}
 	return v, nil
+}
+
+// joinValues is a's elements joined with sep, undefined and null empty, text making each one's
+// text. Past maxDecoded it stops, ok false, at maxDecoded+1 bytes: a join with this one in it
+// then stops at once, so arrays that hold one array many times take linear work.
+func joinValues(a []value, sep string, text func(value) (string, error)) (s string, ok bool, err error) {
+	var b strings.Builder
+	add := func(s string) bool {
+		if b.Len()+len(s) > maxDecoded {
+			b.WriteString(s[:maxDecoded+1-b.Len()])
+			return false
+		}
+		b.WriteString(s)
+		return true
+	}
+	for i, e := range a {
+		if i > 0 && !add(sep) {
+			return b.String(), false, nil
+		}
+		if e.k == vUndef || e.k == vNull {
+			continue
+		}
+		t, err := text(e)
+		if err != nil {
+			return "", false, err
+		}
+		if !add(t) {
+			return b.String(), false, nil
+		}
+	}
+	return b.String(), true, nil
+}
+
+// join is a's elements joined with sep (Array.prototype.join, and an array's String): an
+// element's own toString may run. A result past maxDecoded is unsupported. Each join is a step,
+// and so is each 64 elements and each KiB it makes.
+func (ev *evaluator) join(a []value, sep string) (string, error) {
+	if err := ev.step(); err != nil {
+		return "", err
+	}
+	s, ok, err := joinValues(a, sep, ev.toString)
+	switch {
+	case err != nil:
+		return "", err
+	case !ok:
+		return "", unsupported("too long")
+	}
+	return s, ev.charge(value{k: vArr, a: a}, str(s))
 }
 
 // toString is String(v) where v's own toString may run.
@@ -1421,7 +1455,11 @@ func (ev *evaluator) ident(n string) (value, error) {
 			if len(args) == 0 {
 				return undef, nil
 			}
-			return str(jsonValue(args[0])), nil
+			var b strings.Builder
+			if err := ev.json(&b, args[0]); err != nil {
+				return undef, err
+			}
+			return str(b.String()), ev.charge(str(b.String()))
 		}))
 		return objv(o), nil
 	}
@@ -1459,28 +1497,69 @@ func (ev *evaluator) fresh(v value) (value, error) {
 	return v, nil
 }
 
-func jsonValue(v value) string {
+// json writes JSON.stringify(v) to b. Past maxDecoded it is unsupported, and each array and
+// object is a step: arrays that hold one array many times stop at once, not after an exponential
+// walk. A KiB of the result is a step too (the caller charges it).
+func (ev *evaluator) json(b *strings.Builder, v value) error {
+	put := func(s string) error {
+		if b.Len()+len(s) > maxDecoded {
+			return unsupported("too long")
+		}
+		b.WriteString(s)
+		return nil
+	}
 	switch v.k {
 	case vStr:
-		return jsonStr(v.s)
+		return put(jsonStr(v.s))
 	case vNum, vBool, vNull:
-		return v.toStr()
+		return put(v.toStr())
 	case vArr:
-		parts := make([]string, len(v.a))
-		for i, e := range v.a {
-			parts[i] = jsonValue(e)
+		if err := ev.step(); err != nil {
+			return err
 		}
-		return "[" + strings.Join(parts, ",") + "]"
-	case vObj:
-		var parts []string
-		for _, k := range v.o.keys {
-			if e := v.o.m[k]; e.k != vUndef && e.k != vFn {
-				parts = append(parts, jsonStr(k)+":"+jsonValue(e))
+		if err := put("["); err != nil {
+			return err
+		}
+		for i, e := range v.a {
+			if i > 0 {
+				if err := put(","); err != nil {
+					return err
+				}
+			}
+			if err := ev.json(b, e); err != nil {
+				return err
 			}
 		}
-		return "{" + strings.Join(parts, ",") + "}"
+		return put("]")
+	case vObj:
+		if err := ev.step(); err != nil {
+			return err
+		}
+		if err := put("{"); err != nil {
+			return err
+		}
+		n := 0
+		for _, k := range v.o.keys {
+			e := v.o.m[k]
+			if e.k == vUndef || e.k == vFn {
+				continue
+			}
+			if n > 0 {
+				if err := put(","); err != nil {
+					return err
+				}
+			}
+			n++
+			if err := put(jsonStr(k) + ":"); err != nil {
+				return err
+			}
+			if err := ev.json(b, e); err != nil {
+				return err
+			}
+		}
+		return put("}")
 	}
-	return "null"
+	return put("null")
 }
 
 // globalTag marks the global object; member and index read the stored globals through it.
@@ -2179,21 +2258,8 @@ func (ev *evaluator) member(v value, name string) (value, error) {
 					}
 					sep = s
 				}
-				parts := make([]string, len(v.a))
-				n := len(sep) * max(len(v.a)-1, 0)
-				for i, e := range v.a {
-					if e.k != vUndef && e.k != vNull {
-						s, err := ev.toString(e)
-						if err != nil {
-							return undef, err
-						}
-						parts[i], n = s, n+len(s)
-					}
-				}
-				if n > maxDecoded { // a long separator times a big array
-					return undef, unsupported("too long")
-				}
-				return str(strings.Join(parts, sep)), nil
+				s, err := ev.join(v.a, sep) // a long separator times a big array is past the bound
+				return str(s), err
 			}), nil
 		case "toString":
 			return native("toString", func(value, []value) (value, error) { return ev.toPrimitive(v, "string") }), nil
@@ -2262,14 +2328,16 @@ func (ev *evaluator) strMember(s, name string) value {
 	})
 }
 
-// charge counts the work a native call did to make r: a step for each KiB of a string, and for
-// each 64 elements of an array.
-func (ev *evaluator) charge(r value) error {
-	switch r.k {
-	case vStr:
-		ev.steps += len(r.s) >> 10
-	case vArr:
-		ev.steps += len(r.a) >> 6
+// charge counts the work a native call did to make or read rs: a step for each KiB of a string,
+// and for each 64 elements of an array.
+func (ev *evaluator) charge(rs ...value) error {
+	for _, r := range rs {
+		switch r.k {
+		case vStr:
+			ev.steps += len(r.s) >> 10
+		case vArr:
+			ev.steps += len(r.a) >> 6
+		}
 	}
 	if ev.steps > maxSteps {
 		return unsupported("too long")
