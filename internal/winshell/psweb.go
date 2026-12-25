@@ -21,7 +21,7 @@ import (
 var (
 	psAssign = regexp.MustCompile(`^\$(\w+)\s*=\s*(.+)$`)
 	psRef    = regexp.MustCompile(`^\$(\w+)((?:\.\w+)*)$`)
-	psSub    = regexp.MustCompile(`\$\(\$(\w+)((?:\.\w+)*)\)|\$(\w+)`)
+	psSub    = regexp.MustCompile(`\$\(\$(\w+)((?:\.\w+)*)\)|\$(?:(?i:env):(\w+)|\{(?i:env):(\w+)\})|\$(\w+)`)
 	psWebCmd = regexp.MustCompile(`(?i)^(invoke-restmethod|irm|invoke-webrequest|iwr|curl|wget)\s`)
 )
 
@@ -89,6 +89,11 @@ func psPlus(e string) []string {
 }
 
 func (r *run) psValue(c *call, e string) (any, bool) {
+	if r.psNest >= psNestMax || r.psBuilt > psBuildMax || r.late() {
+		return nil, false
+	}
+	r.psNest++
+	defer func() { r.psNest-- }()
 	if terms := psPlus(e); len(terms) > 1 { // the left operand's type decides: numbers add, strings join
 		var acc any
 		for i, t := range terms {
@@ -106,7 +111,11 @@ func (r *run) psValue(c *call, e string) (any, bool) {
 			case num: // PowerShell converts the right side to a number or fails
 				return nil, false
 			default:
-				acc = psText(acc) + psText(v)
+				x, y := psText(acc), psText(v)
+				if !r.psGrow(len(x) + len(y)) {
+					return nil, false
+				}
+				acc = x + y
 			}
 		}
 		return acc, true
@@ -119,7 +128,8 @@ func (r *run) psValue(c *call, e string) (any, bool) {
 		return r.psValue(c, strings.TrimSpace(e[1:len(e)-1]))
 	}
 	if len(e) >= 2 && (e[0] == '"' || e[0] == '\'') && e[len(e)-1] == e[0] {
-		return r.psString(e), true
+		s := r.psString(e)
+		return s, r.psBuilt <= psBuildMax // an expansion over psTextMax uses up the budget
 	}
 	if m := psRef.FindStringSubmatch(e); m != nil {
 		v, found := r.vars[strings.ToLower(m[1])]
@@ -128,10 +138,10 @@ func (r *run) psValue(c *call, e string) (any, bool) {
 	if (r.h.Tenant != nil || r.h.Web != "") && psWebCmd.MatchString(e+" ") {
 		return r.psWeb(c, e)
 	}
-	return nil, false
+	return r.psValueMore(c, e)
 }
 
-// psString is a quoted string's value: double quotes expand $x and $($x.prop).
+// psString is a quoted string's value: double quotes expand $x, $($x.prop) and $env:X.
 func (r *run) psString(s string) string {
 	if len(s) < 2 || (s[0] != '"' && s[0] != '\'') || s[len(s)-1] != s[0] {
 		if m := psRef.FindStringSubmatch(s); m != nil {
@@ -143,13 +153,7 @@ func (r *run) psString(s string) string {
 	if s[0] == '\'' {
 		return body
 	}
-	return psSub.ReplaceAllStringFunc(body, func(x string) string {
-		m := psSub.FindStringSubmatch(x)
-		if m[3] != "" {
-			return psText(r.vars[strings.ToLower(m[3])])
-		}
-		return psText(psMember(r.vars[strings.ToLower(m[1])], m[2]))
-	})
+	return r.psExpand(body)
 }
 
 func psMember(v any, path string) any {
@@ -331,6 +335,11 @@ func psFormatValue(v any) string {
 	switch x := v.(type) {
 	case nil:
 		return ""
+	case psBytes:
+		if len(x) == 0 {
+			return ""
+		}
+		return psByteList(x, "\n") + "\n"
 	case map[string]any:
 		keys := slices.Sorted(maps.Keys(x))
 		width := 0
@@ -345,14 +354,19 @@ func psFormatValue(v any) string {
 		return b.String() + "\n"
 	case []any:
 		var b strings.Builder
+		objs := false
 		for _, e := range x {
 			if _, obj := e.(map[string]any); obj {
 				b.WriteString(strings.TrimSuffix(psFormatValue(e), "\n"))
+				objs = true
 			} else {
 				b.WriteString(psText(e) + "\n")
 			}
 		}
-		return b.String() + "\n"
+		if objs { // strings alone print one a line, with no blank line after them
+			b.WriteString("\n")
+		}
+		return b.String()
 	}
 	return psText(v) + "\n"
 }
@@ -371,6 +385,8 @@ func psText(v any) string {
 		return "False"
 	case float64:
 		return strconv.FormatFloat(x, 'f', -1, 64)
+	case psBytes: // a byte array inside a string: its numbers between blanks
+		return psByteList(x, " ")
 	case map[string]any:
 		var parts []string
 		for _, k := range slices.Sorted(maps.Keys(x)) {
