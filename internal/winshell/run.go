@@ -51,6 +51,7 @@ type run struct {
 	last    int
 	depth   int
 	vars    map[string]any // PowerShell variables of this run (psweb.go)
+	iex     int            // Invoke-Expression nesting (pswrite.go)
 	cdir    string         // C:'s working directory while another drive is current
 	batch   []string       // lines of the batch file running, for goto and call :label
 	jump    string         // label a goto asked for (lower case, "\x00eof" for the end); the batch loop takes it

@@ -1,0 +1,913 @@
+package winshell
+
+import (
+	"encoding/base64"
+	"regexp"
+	"strconv"
+	"strings"
+	"unicode/utf16"
+	"unicode/utf8"
+)
+
+// PowerShell's file writes and the pieces stagers build them from: Out-File, Set-Content and
+// Add-Content (alone or at the end of a pipeline), [IO.File]::WriteAllText, AppendAllText,
+// WriteAllBytes and ReadAllText, Get-Content as a value, Join-Path and [IO.Path]::Combine, $env:
+// values, [Convert]::FromBase64String and [Text.Encoding]::X.GetString/GetBytes, and
+// Invoke-Expression of text the script holds. Nothing runs: iex text is read statement by
+// statement by this emulator.
+// shortcut: the error records are written from PowerShell 5.1's and .NET's resource strings, not
+// recorded, and always point at char 1; record them on a Windows Server 2019 lab host.
+
+const (
+	psIexDepth = 4       // Invoke-Expression inside Invoke-Expression: stagers use one or two layers
+	psTextMax  = 1 << 20 // a value a script builds, decodes or writes: a stager's text is far smaller
+)
+
+// psBytes is a byte array value ([Convert]::FromBase64String, GetBytes): the string of its bytes.
+type psBytes string
+
+var (
+	psStaticHead = regexp.MustCompile(`(?i)^\[\s*(?:system\s*\.\s*)?([a-z][\w.]*?)\s*\]\s*::\s*(\w+(?:\s*\.\s*\w+)?)\s*\(`)
+	psEnvRef     = regexp.MustCompile(`(?i)^\$(?:env:(\w+)|\{env:(\w+)\})$`)
+	psEncArg     = regexp.MustCompile(`(?i)^\[\s*(?:system\s*\.\s*)?text\s*\.\s*encoding\s*\]\s*::\s*(\w+)$`)
+)
+
+// psWriters are the cmdlets that write a file, by lower-case name or alias.
+var psWriters = map[string]string{"out-file": "Out-File", "set-content": "Set-Content", "sc": "Set-Content", "add-content": "Add-Content", "ac": "Add-Content"}
+
+// psParams are the parameters each cmdlet takes here.
+var psParams = map[string][]string{
+	"Out-File":    {"filepath", "path", "literalpath", "encoding", "append", "force", "nonewline", "width", "inputobject", "erroraction"},
+	"Set-Content": {"path", "literalpath", "value", "encoding", "force", "nonewline", "erroraction"},
+	"Add-Content": {"path", "literalpath", "value", "encoding", "force", "nonewline", "erroraction"},
+	"Join-Path":   {"path", "childpath"},
+	"Get-Content": {"path", "literalpath", "raw", "encoding", "erroraction"},
+}
+
+// psEncodings are the -Encoding names PowerShell 5.1 takes.
+var psEncodings = map[string]bool{"unicode": true, "bigendianunicode": true, "utf8": true, "utf7": true, "utf32": true, "ascii": true,
+	"default": true, "oem": true, "string": true, "unknown": true, "byte": true}
+
+// psFile runs the statements this file emulates; done is false for any other statement.
+func (r *run) psFile(c *call, st string) (done, ok bool) {
+	if len(st) > 1 && st[0] == '(' && psClose(st, 0) == len(st)-1 { // (expr) prints its value as expr does
+		st = strings.TrimSpace(st[1 : len(st)-1])
+	}
+	stages := psSplit(st, '|')
+	last := stages[len(stages)-1]
+	head := strings.ToLower(psHead(last))
+	iex := head == "iex" || head == "invoke-expression"
+	cmdlet, writer := psWriters[head]
+	if len(stages) > 1 {
+		if !writer && !(iex && last == psHead(last)) {
+			return false, false
+		}
+		in, ok := r.psInput(c, strings.Join(stages[:len(stages)-1], "|"))
+		switch {
+		case !ok:
+			return true, false
+		case iex:
+			return true, r.psScript(c, strings.Join(in.lines(false), "\n"))
+		}
+		return true, r.psWriteCmd(c, cmdlet, last, st, &in)
+	}
+	switch {
+	case writer:
+		return true, r.psWriteCmd(c, cmdlet, last, st, nil)
+	case iex:
+		arg := strings.TrimSpace(last[len(psHead(last)):])
+		if name, rest, found := strings.Cut(arg, " "); found && len(name) > 1 && strings.HasPrefix("-command", strings.ToLower(name)) {
+			arg = strings.TrimSpace(rest)
+		}
+		v, ok := r.psValue(c, arg)
+		if !ok {
+			return false, false // a download, say: the egress answer in psStatement
+		}
+		return true, r.psScript(c, psText(v))
+	case head == "join-path":
+		p, ok := r.psJoinPath(c, psFields(last)[1:])
+		if ok {
+			c.printf("%s\n", p)
+		}
+		return true, ok
+	case psEnvRef.MatchString(st):
+		v, _ := r.psValue(c, st)
+		c.out.WriteString(psFormatValue(v))
+		return true, true
+	}
+	if class, member, args, isCall := psStaticCall(st); isCall {
+		v, ok := r.psCall(c, st, class, member, args)
+		if !ok {
+			return false, false
+		}
+		c.out.WriteString(psFormatValue(v))
+		return true, true
+	}
+	if len(st) >= 2 && (st[0] == '\'' || st[0] == '"') && st[len(st)-1] == st[0] && len(psPlus(st)) == 1 { // a string alone prints itself
+		c.out.WriteString(psFormatValue(r.psString(st)))
+		return true, true
+	}
+	return false, false
+}
+
+// psScript runs text as Invoke-Expression does: its statements in order, here.
+func (r *run) psScript(c *call, text string) bool {
+	if r.iex >= psIexDepth || len(text) > psTextMax {
+		return false
+	}
+	r.iex++
+	defer func() { r.iex-- }()
+	for _, st := range statements(text) {
+		if r.spent() || !r.psStatement(c, st) {
+			return false
+		}
+	}
+	return true
+}
+
+// psIn is what the left side of a pipeline gives the last stage: a value, or the text a command printed.
+type psIn struct {
+	v      any
+	out    string
+	isText bool
+}
+
+// psInput evaluates the left side of a pipeline.
+func (r *run) psInput(c *call, left string) (psIn, bool) {
+	if v, ok := r.psValue(c, left); ok {
+		return psIn{v: v}, true
+	}
+	sub := &call{}
+	if !r.psStatement(sub, left) {
+		return psIn{}, false
+	}
+	c.err.WriteString(sub.err.String())
+	return psIn{out: sub.out.String(), isText: true}, true
+}
+
+// lines are the input's objects as text lines: an object as a table when formatted is set (Out-File).
+func (in *psIn) lines(formatted bool) []string {
+	if in.isText {
+		if in.out == "" {
+			return nil
+		}
+		return strings.Split(strings.TrimSuffix(strings.ReplaceAll(in.out, "\r\n", "\n"), "\n"), "\n")
+	}
+	return psLines(in.v, formatted)
+}
+
+func psLines(v any, formatted bool) []string {
+	switch x := v.(type) {
+	case nil:
+		return nil
+	case []any:
+		var out []string
+		for _, e := range x {
+			out = append(out, psLines(e, formatted)...)
+		}
+		return out
+	case psBytes:
+		out := make([]string, len(x))
+		for i := 0; i < len(x); i++ {
+			out[i] = strconv.Itoa(int(x[i]))
+		}
+		return out
+	case map[string]any:
+		if formatted {
+			return strings.Split(strings.TrimSuffix(psFormatValue(x), "\n"), "\n")
+		}
+	}
+	return []string{psText(v)}
+}
+
+// psWriteCmd runs Out-File, Set-Content or Add-Content: stage is its words, in the pipeline's input
+// (nil when it starts the statement).
+func (r *run) psWriteCmd(c *call, cmdlet, stage, st string, in *psIn) bool {
+	words := psFields(stage)[1:]
+	var path, enc string
+	var vals []any
+	hasVal, appendTo, noNL, quiet, pos := false, cmdlet == "Add-Content", false, false, 0
+	for i := 0; i < len(words); i++ {
+		w := words[i]
+		if len(w) > 1 && w[0] == '-' && !psNum.MatchString(w) {
+			name, a, colon := strings.Cut(w[1:], ":")
+			p := psParam(cmdlet, name)
+			if p == "append" || p == "force" || p == "nonewline" {
+				appendTo, noNL = appendTo || p == "append", noNL || p == "nonewline"
+				continue
+			}
+			if !colon {
+				if i+1 >= len(words) {
+					return false
+				}
+				i++
+				a = words[i]
+			}
+			switch p {
+			case "filepath", "path", "literalpath", "encoding":
+				v, ok := r.psArg(c, a)
+				if !ok {
+					return false
+				}
+				if p == "encoding" {
+					enc = strings.ToLower(psText(v))
+				} else {
+					path = psText(v)
+				}
+			case "value", "inputobject":
+				var ok bool
+				if vals, ok = r.psList(c, a); !ok {
+					return false
+				}
+				hasVal = true
+			case "width":
+			case "erroraction":
+				l := strings.ToLower(a)
+				quiet = l == "silentlycontinue" || l == "ignore" || l == "0"
+			default:
+				return false
+			}
+			continue
+		}
+		switch {
+		case pos == 0:
+			v, ok := r.psArg(c, w)
+			if !ok {
+				return false
+			}
+			path = psText(v)
+		case pos == 1 && cmdlet == "Out-File":
+			v, ok := r.psArg(c, w)
+			if !ok {
+				return false
+			}
+			enc = strings.ToLower(psText(v))
+		case pos == 1:
+			var ok bool
+			if vals, ok = r.psList(c, w); !ok {
+				return false
+			}
+			hasVal = true
+		default:
+			return false
+		}
+		pos++
+	}
+	if enc == "" {
+		enc = map[bool]string{true: "unicode", false: "default"}[cmdlet == "Out-File"]
+	}
+	if path == "" || !psEncodings[enc] || cmdlet != "Out-File" && !hasVal && in == nil {
+		return false // Set-Content and Add-Content would prompt for the value they need
+	}
+	var text string
+	if enc == "byte" { // -Encoding Byte writes a byte array's bytes as they are
+		b, ok := psRaw(vals, in)
+		if !ok {
+			return false
+		}
+		text = b
+	} else {
+		lines := psLines(vals, cmdlet == "Out-File")
+		if !hasVal && in != nil {
+			lines = in.lines(cmdlet == "Out-File")
+		}
+		nl := "\r\n"
+		if noNL {
+			nl = ""
+		}
+		var b strings.Builder
+		for _, l := range lines {
+			if b.Len()+len(l) > psTextMax {
+				return false
+			}
+			b.WriteString(l + nl)
+		}
+		text = b.String()
+	}
+	if p, e := r.psPut(path, text, enc, appendTo); e != "" {
+		r.last = 1
+		if !quiet {
+			psWriteErr(c, cmdlet, st, p, e)
+		}
+	}
+	return true
+}
+
+// psRaw is the bytes a byte array input holds: the values given, or the pipeline's.
+func psRaw(vals []any, in *psIn) (string, bool) {
+	if vals == nil && in != nil && !in.isText {
+		vals = []any{in.v}
+	}
+	var b strings.Builder
+	for _, v := range vals {
+		switch x := v.(type) {
+		case psBytes:
+			b.WriteString(string(x))
+		case float64:
+			if x < 0 || x > 255 || x != float64(int(x)) {
+				return "", false
+			}
+			b.WriteByte(byte(x))
+		default:
+			return "", false
+		}
+	}
+	return b.String(), len(vals) > 0
+}
+
+// psParam is the parameter of cmdlet that name abbreviates (PowerShell takes any unambiguous
+// prefix), or "".
+func psParam(cmdlet, name string) string {
+	name = strings.ToLower(name)
+	switch name {
+	case "ea":
+		return "erroraction"
+	case "lp":
+		return "literalpath"
+	}
+	found := ""
+	for _, p := range psParams[cmdlet] {
+		if p == name {
+			return p
+		}
+		if strings.HasPrefix(p, name) {
+			if found != "" {
+				return ""
+			}
+			found = p
+		}
+	}
+	return found
+}
+
+// psArg is a command argument's value: a bare word is a string, and one holding $ expands as a
+// double-quoted string does.
+func (r *run) psArg(c *call, w string) (any, bool) {
+	switch {
+	case w == "":
+		return "", true
+	case w[0] == '\'' || w[0] == '"' || w[0] == '(' || w[0] == '[' || psNum.MatchString(w):
+		return r.psValue(c, w)
+	case w[0] == '$':
+		if v, ok := r.psValue(c, w); ok {
+			return v, true
+		}
+	}
+	if strings.Contains(w, "$") {
+		return r.psExpand(w), true
+	}
+	return w, true
+}
+
+// psList is an argument that may be an array: values separated by commas.
+func (r *run) psList(c *call, w string) ([]any, bool) {
+	var out []any
+	for _, a := range psArgs(w) {
+		v, ok := r.psArg(c, a)
+		if !ok {
+			return nil, false
+		}
+		out = append(out, v)
+	}
+	return out, true
+}
+
+// psPut writes text to path as the service identity: appended to what is there when appendTo is
+// set. The file's size is that of text in enc, with the preamble (BOM) a new file gets; Byte writes
+// the bytes as they are.
+// shortcut: the file keeps the text, not its encoded bytes, so readers that decode the BOM
+// (Get-Content, type, File.ReadAllText) see what PowerShell's would; a byte-exact read differs.
+func (r *run) psPut(path, text, enc string, appendTo bool) (p, err string) {
+	p = r.h.abs(path)
+	canon, dir, exists := r.h.find(p)
+	old, size := "", int64(0)
+	if appendTo && exists && !dir {
+		d, e := r.h.ReadFile(p)
+		if e != "" {
+			return p, e
+		}
+		old, size = d, r.h.size(canon)
+	}
+	if len(old)+len(text) > psTextMax {
+		return p, errDiskFull
+	}
+	inf := FileInfo(r.tools, base(p), []byte(old+text))
+	inf.Size = size + psEncoded(text, enc, size == 0)
+	return p, r.h.write(p, inf.Data, inf)
+}
+
+// psEncoded is the size text takes in enc, with the encoding's preamble when bom is set.
+func psEncoded(text, enc string, bom bool) int64 {
+	n, pre := int64(utf8.RuneCountInString(text)), int64(0) // ANSI and OEM: a byte a character
+	switch enc {
+	case "unicode", "bigendianunicode", "string", "unknown":
+		n, pre = 0, 2
+		for _, ch := range text {
+			n += 2
+			if ch > 0xffff {
+				n += 2
+			}
+		}
+	case "utf8":
+		n, pre = int64(len(text)), 3
+	case "utf8nobom", "byte":
+		n = int64(len(text))
+	case "utf32":
+		n, pre = 4*n, 4
+	}
+	if bom {
+		n += pre
+	}
+	return n
+}
+
+// psWriteErr prints the error record a failed write gives: a cmdlet's, or a .NET method's
+// exception (cmdlet is then "Name/argument count").
+func psWriteErr(c *call, cmdlet, st, p, e string) {
+	msg, exc := psIOError(e, p)
+	switch cmdlet {
+	case "Out-File":
+		psRecord(c, st, cmdlet+" : "+msg, "OpenError: (:) [Out-File], "+exc, "FileOpenFailure,Microsoft.PowerShell.Commands.OutFileCommand")
+	case "Set-Content", "Add-Content":
+		cat, id := "PermissionDenied", "GetContentWriterUnauthorizedAccessError"
+		switch exc {
+		case "DirectoryNotFoundException":
+			cat, id = "ObjectNotFound", "GetContentWriterDirectoryNotFoundError"
+		case "IOException":
+			cat, id = "WriteError", "GetContentWriterIOError"
+		}
+		psRecord(c, st, cmdlet+" : "+msg, cat+": ("+p+":String) ["+cmdlet+"], "+exc, id+",Microsoft.PowerShell.Commands."+strings.ReplaceAll(cmdlet, "-", "")+"Command")
+	default:
+		psException(c, st, cmdlet, msg, exc)
+	}
+}
+
+// psException prints a .NET method's exception as PowerShell reports it; method is "Name/argument count".
+func psException(c *call, st, method, msg, exc string) {
+	name, n, _ := strings.Cut(method, "/")
+	psRecord(c, st, `Exception calling "`+name+`" with "`+n+`" argument(s): "`+msg+`"`, "NotSpecified: (:) [], MethodInvocationException", exc)
+}
+
+func psRecord(c *call, st, head, category, id string) {
+	line := firstLine(st)
+	c.errorf("%s\nAt line:1 char:1\n+ %s\n+ %s\n    + CategoryInfo          : %s\n    + FullyQualifiedErrorId : %s\n \n", head, line, strings.Repeat("~", min(len(line), 60)), category, id)
+}
+
+// psIOError is .NET's message and exception class for a failed file operation.
+func psIOError(e, p string) (msg, exc string) {
+	switch e {
+	case errNoPath:
+		return "Could not find a part of the path '" + p + "'.", "DirectoryNotFoundException"
+	case errNotFound:
+		return "Could not find file '" + p + "'.", "FileNotFoundException"
+	case errDenied:
+		return "Access to the path '" + p + "' is denied.", "UnauthorizedAccessException"
+	case errDiskFull:
+		return "There is not enough space on the disk.", "IOException"
+	}
+	return "The process cannot access the file '" + p + "' because it is being used by another process.", "IOException"
+}
+
+// psJoinPath is Join-Path [-Path] a [-ChildPath] b.
+func (r *run) psJoinPath(c *call, words []string) (string, bool) {
+	var parts [2]string
+	var set [2]bool
+	for i := 0; i < len(words); i++ {
+		w, slot := words[i], 0
+		if len(w) > 1 && w[0] == '-' {
+			name, val, colon := strings.Cut(w[1:], ":")
+			switch psParam("Join-Path", name) {
+			case "path":
+			case "childpath":
+				slot = 1
+			default:
+				return "", false
+			}
+			if !colon {
+				if i+1 >= len(words) {
+					return "", false
+				}
+				i++
+				val = words[i]
+			}
+			w = val
+		} else if set[0] {
+			slot = 1
+		}
+		if set[slot] {
+			return "", false
+		}
+		v, ok := r.psArg(c, w)
+		if !ok {
+			return "", false
+		}
+		parts[slot], set[slot] = psText(v), true
+	}
+	if !set[0] || !set[1] {
+		return "", false
+	}
+	return psJoin(parts[0], parts[1]), true
+}
+
+// psJoin joins two path parts with one backslash, as the FileSystem provider does.
+func psJoin(a, b string) string {
+	a, b = strings.ReplaceAll(a, "/", `\`), strings.ReplaceAll(b, "/", `\`)
+	if a == "" {
+		return b
+	}
+	return strings.TrimRight(a, `\`) + `\` + strings.TrimLeft(b, `\`)
+}
+
+// psStaticCall splits [Class]::Member(args) when the parenthesis after Member closes at the end of
+// e. Class and member come lower-case, without "System." and blanks.
+func psStaticCall(e string) (class, member, args string, ok bool) {
+	m := psStaticHead.FindStringSubmatchIndex(e)
+	if m == nil {
+		return "", "", "", false
+	}
+	open := m[1] - 1
+	if psClose(e, open) != len(e)-1 {
+		return "", "", "", false
+	}
+	norm := func(s string) string { return strings.ToLower(strings.Join(strings.Fields(s), "")) }
+	return norm(e[m[2]:m[3]]), norm(e[m[4]:m[5]]), e[open+1 : len(e)-1], true
+}
+
+// psClose is the index of the parenthesis that closes the one at i, outside quotes; -1 if none.
+func psClose(s string, i int) int {
+	depth := 0
+	var q byte
+	for ; i < len(s); i++ {
+		switch ch := s[i]; {
+		case q != 0:
+			if ch == q {
+				q = 0
+			}
+		case ch == '\'' || ch == '"':
+			q = ch
+		case ch == '(':
+			depth++
+		case ch == ')':
+			if depth--; depth == 0 {
+				return i
+			}
+		}
+	}
+	return -1
+}
+
+// psCall runs a static .NET call: Convert's Base64, Encoding's GetString and GetBytes, File's reads
+// and writes, and Path.Combine. ok is false for a call it does not know.
+func (r *run) psCall(c *call, st, class, member, args string) (any, bool) {
+	a := psArgs(args)
+	str := func(i int) (string, bool) {
+		if i >= len(a) {
+			return "", false
+		}
+		v, ok := r.psValue(c, a[i])
+		if _, isBytes := v.(psBytes); isBytes {
+			return "", false
+		}
+		return psText(v), ok
+	}
+	switch class + "::" + member {
+	case "convert::frombase64string":
+		s, ok := str(0)
+		if !ok || len(a) != 1 || len(s) > psTextMax {
+			return nil, false
+		}
+		b, err := base64.StdEncoding.DecodeString(strings.Map(func(r rune) rune {
+			if r == ' ' || r == '\t' || r == '\r' || r == '\n' { // .NET skips white space
+				return -1
+			}
+			return r
+		}, s))
+		if err != nil {
+			psException(c, st, "FromBase64String/1", "The input is not a valid Base-64 string as it contains a non-base 64 character, more than two padding characters, or an illegal character among the padding characters. ", "FormatException")
+			r.last = 1
+			return nil, true
+		}
+		return psBytes(b), true
+	case "convert::tobase64string":
+		if len(a) != 1 {
+			return nil, false
+		}
+		v, ok := r.psValue(c, a[0])
+		b, isBytes := v.(psBytes)
+		return base64.StdEncoding.EncodeToString([]byte(b)), ok && isBytes
+	case "io.file::readalltext":
+		p, ok := str(0)
+		if !ok || len(a) != 1 {
+			return nil, false
+		}
+		d, e := r.h.ReadFile(p)
+		if e != "" {
+			msg, exc := psIOError(e, r.h.abs(p))
+			psException(c, st, "ReadAllText/1", msg, exc)
+			r.last = 1
+			return nil, true
+		}
+		return d, true
+	case "io.file::writealltext", "io.file::appendalltext", "io.file::writeallbytes":
+		p, ok := str(0)
+		if !ok || len(a) < 2 || len(a) > 3 || len(a) == 3 && member == "writeallbytes" {
+			return nil, false
+		}
+		v, ok := r.psValue(c, a[1])
+		b, isBytes := v.(psBytes)
+		if !ok || isBytes != (member == "writeallbytes") {
+			return nil, false // .NET would convert the argument or fail: the model's
+		}
+		text, enc := psText(v), "utf8nobom" // File.WriteAllText writes UTF-8 with no BOM
+		if isBytes {
+			text, enc = string(b), "byte"
+		}
+		if len(a) == 3 {
+			m := psEncArg.FindStringSubmatch(strings.TrimSpace(a[2]))
+			if m == nil {
+				return nil, false
+			}
+			enc = map[string]string{"utf8": "utf8", "unicode": "unicode", "bigendianunicode": "unicode", "utf32": "utf32", "ascii": "ascii", "default": "default"}[strings.ToLower(m[1])]
+			if enc == "" {
+				return nil, false
+			}
+		}
+		if q, e := r.psPut(p, text, enc, member == "appendalltext"); e != "" {
+			name := map[string]string{"writealltext": "WriteAllText", "appendalltext": "AppendAllText", "writeallbytes": "WriteAllBytes"}[member]
+			psWriteErr(c, name+"/"+strconv.Itoa(len(a)), st, q, e)
+			r.last = 1
+		}
+		return nil, true
+	case "io.path::combine":
+		if len(a) < 2 {
+			return nil, false
+		}
+		out := ""
+		for i := range a {
+			s, ok := str(i)
+			if !ok {
+				return nil, false
+			}
+			switch s = strings.ReplaceAll(s, "/", `\`); {
+			case strings.HasPrefix(s, `\`) || len(s) > 1 && s[1] == ':' || out == "":
+				out = s // a rooted part starts again
+			default:
+				out = strings.TrimRight(out, `\`) + `\` + s
+			}
+		}
+		return out, true
+	}
+	if enc, method, ok := strings.Cut(member, "."); ok && class == "text.encoding" && len(a) == 1 {
+		v, ok := r.psValue(c, a[0])
+		if !ok {
+			return nil, false
+		}
+		b, isBytes := v.(psBytes)
+		switch {
+		case method == "getstring" && isBytes:
+			return psDecode(string(b), enc)
+		case method == "getbytes" && !isBytes:
+			return psEncode(psText(v), enc)
+		}
+	}
+	return nil, false
+}
+
+// psDecode is Encoding.GetString for the encodings scripts use.
+// shortcut: Default (the ANSI code page, 1252 here) decodes as UTF-8, which differs above 0x7F only.
+func psDecode(b, enc string) (any, bool) {
+	switch enc {
+	case "utf8", "default":
+		return strings.ToValidUTF8(b, "\uFFFD"), true
+	case "ascii":
+		return psASCII(strings.ToValidUTF8(b, "?")), true
+	case "unicode", "bigendianunicode":
+		u := make([]uint16, len(b)/2)
+		for i := range u {
+			lo, hi := b[2*i], b[2*i+1]
+			if enc == "bigendianunicode" {
+				lo, hi = hi, lo
+			}
+			u[i] = uint16(lo) | uint16(hi)<<8
+		}
+		s := string(utf16.Decode(u))
+		if len(b)%2 == 1 {
+			s += "\uFFFD"
+		}
+		return s, true
+	}
+	return nil, false
+}
+
+// psEncode is Encoding.GetBytes for the same encodings.
+func psEncode(s, enc string) (any, bool) {
+	switch enc {
+	case "utf8", "default":
+		return psBytes(s), true
+	case "ascii":
+		return psBytes(psASCII(s)), true
+	case "unicode":
+		return psBytes(utf16le(s)), true
+	}
+	return nil, false
+}
+
+// psASCII replaces each character above 0x7F with '?', as the ASCII encoding does.
+func psASCII(s string) string {
+	return strings.Map(func(r rune) rune {
+		if r > 0x7f {
+			return '?'
+		}
+		return r
+	}, s)
+}
+
+// psValueMore gives the values psValue does not: $env: variables, static .NET calls, Join-Path and
+// Get-Content.
+func (r *run) psValueMore(c *call, e string) (any, bool) {
+	if m := psEnvRef.FindStringSubmatch(e); m != nil {
+		v, ok := r.getenv(m[1] + m[2])
+		if !ok {
+			return nil, true // an unset variable is $null
+		}
+		return v, true
+	}
+	if class, member, args, ok := psStaticCall(e); ok {
+		return r.psCall(c, e, class, member, args)
+	}
+	w := psFields(e)
+	if len(w) == 0 {
+		return nil, false
+	}
+	switch strings.ToLower(w[0]) {
+	case "join-path":
+		p, ok := r.psJoinPath(c, w[1:])
+		return p, ok
+	case "get-content", "gc", "cat", "type":
+		return r.psGetContent(c, e, w[1:])
+	}
+	return nil, false
+}
+
+// psGetContent is Get-Content's value: the file's lines, or with -Raw its whole text.
+func (r *run) psGetContent(c *call, st string, words []string) (any, bool) {
+	path, raw, quiet := "", false, false
+	for i := 0; i < len(words); i++ {
+		w := words[i]
+		if len(w) > 1 && w[0] == '-' {
+			name, a, colon := strings.Cut(w[1:], ":")
+			p := psParam("Get-Content", name)
+			if p == "raw" {
+				raw = true
+				continue
+			}
+			if !colon {
+				if i+1 >= len(words) {
+					return nil, false
+				}
+				i++
+				a = words[i]
+			}
+			switch p {
+			case "path", "literalpath":
+				w = a
+			case "encoding":
+				continue
+			case "erroraction":
+				l := strings.ToLower(a)
+				quiet = l == "silentlycontinue" || l == "ignore" || l == "0"
+				continue
+			default:
+				return nil, false
+			}
+		}
+		if path != "" {
+			return nil, false
+		}
+		v, ok := r.psArg(c, w)
+		if !ok {
+			return nil, false
+		}
+		path = psText(v)
+	}
+	if path == "" {
+		return nil, false
+	}
+	d, e := r.h.ReadFile(path)
+	if e != "" {
+		r.last = 1
+		if !quiet {
+			p := r.h.abs(path)
+			psRecord(c, st, "Get-Content : Cannot find path '"+p+"' because it does not exist.", "ObjectNotFound: ("+p+":String) [Get-Content], ItemNotFoundException", "PathNotFound,Microsoft.PowerShell.Commands.GetContentCommand")
+		}
+		return nil, true
+	}
+	if raw {
+		return d, true
+	}
+	lines := strings.Split(strings.TrimSuffix(strings.ReplaceAll(d, "\r\n", "\n"), "\n"), "\n")
+	if len(lines) == 1 {
+		return lines[0], true
+	}
+	out := make([]any, len(lines))
+	for i, l := range lines {
+		out[i] = l
+	}
+	return out, true
+}
+
+// psExpand expands $x, $($x.prop) and $env:X in the body of a double-quoted string.
+func (r *run) psExpand(body string) string {
+	return psSub.ReplaceAllStringFunc(body, func(x string) string {
+		m := psSub.FindStringSubmatch(x)
+		switch {
+		case m[3] != "" || m[4] != "":
+			v, _ := r.getenv(m[3] + m[4])
+			return v
+		case m[5] != "":
+			return psText(r.vars[strings.ToLower(m[5])])
+		}
+		return psText(psMember(r.vars[strings.ToLower(m[1])], m[2]))
+	})
+}
+
+// psArgs splits a method's arguments or an array on commas outside quotes and brackets.
+func psArgs(s string) []string {
+	if strings.TrimSpace(s) == "" {
+		return nil
+	}
+	return psSplit(s, ',')
+}
+
+// psSplit splits s on sep outside quotes, parentheses, braces and brackets.
+func psSplit(s string, sep byte) []string {
+	var out []string
+	var q byte
+	depth, start := 0, 0
+	for i := 0; i < len(s); i++ {
+		switch ch := s[i]; {
+		case q != 0:
+			if ch == q {
+				q = 0
+			}
+		case ch == '\'' || ch == '"':
+			q = ch
+		case ch == '(' || ch == '{' || ch == '[':
+			depth++
+		case ch == ')' || ch == '}' || ch == ']':
+			depth--
+		case ch == sep && depth == 0:
+			out = append(out, strings.TrimSpace(s[start:i]))
+			start = i + 1
+		}
+	}
+	return append(out, strings.TrimSpace(s[start:]))
+}
+
+// psFields splits a command into its words: on blanks outside quotes, parentheses, braces and brackets.
+func psFields(s string) []string {
+	var out []string
+	var q byte
+	depth, start := 0, -1
+	for i := 0; i <= len(s); i++ {
+		ch := byte(' ')
+		if i < len(s) {
+			ch = s[i]
+		}
+		switch {
+		case q != 0:
+			if ch == q {
+				q = 0
+			}
+			continue
+		case (ch == ' ' || ch == '\t') && depth <= 0:
+			if start >= 0 {
+				out = append(out, s[start:i])
+				start = -1
+			}
+			continue
+		case ch == '\'' || ch == '"':
+			q = ch
+		case ch == '(' || ch == '{' || ch == '[':
+			depth++
+		case ch == ')' || ch == '}' || ch == ']':
+			depth--
+		}
+		if start < 0 {
+			start = i
+		}
+	}
+	if start >= 0 { // an open quote runs to the end
+		out = append(out, s[start:])
+	}
+	return out
+}
+
+// psHead is a stage's first word: up to a blank or a parenthesis.
+func psHead(s string) string {
+	s = strings.TrimSpace(s)
+	if i := strings.IndexAny(s, " \t("); i >= 0 {
+		return s[:i]
+	}
+	return s
+}
