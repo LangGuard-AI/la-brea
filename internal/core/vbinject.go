@@ -385,7 +385,6 @@ func (s *Server) nemesiisIntel(a *Adversary, pl *Plugin, trigger, service string
 			ids = mergeIDs(ids, s.textIntel(a, service, "process", line, true))
 		}
 	}
-	ids = mergeIDs(ids, s.nemesiisBodyIntel(a, service, nb, true))
 	if len(res.Loads) > 0 {
 		ids = mergeIDs(ids, []string{"T1620"})
 	}
@@ -394,6 +393,8 @@ func (s *Server) nemesiisIntel(a *Adversary, pl *Plugin, trigger, service string
 			s.payloadIOCs(a, "nemesiis load", l.SHA256, "", l.Exe, nil)
 		}
 	}
+	// after the loads: a program the code loaded from a form field is first a load, then a decoded body part
+	ids = mergeIDs(ids, s.nemesiisBodyIntel(a, service, nb, true))
 	s.recordAttack(a, pl, trigger, service, ids)
 	return ids
 }

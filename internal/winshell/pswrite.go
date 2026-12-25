@@ -53,6 +53,28 @@ func (r *run) psFile(c *call, st string) (done, ok bool) {
 	if len(st) > 1 && st[0] == '(' && psClose(st, 0) == len(st)-1 { // (expr) prints its value as expr does
 		st = strings.TrimSpace(st[1 : len(st)-1])
 	}
+	if left, target, appendTo, ok := psRedirect(st); ok { // > and >> are Out-File
+		in, ok := r.psInput(c, left)
+		if !ok {
+			return true, false
+		}
+		v, ok := r.psArg(c, target)
+		if !ok {
+			return true, false
+		}
+		var b strings.Builder
+		for _, l := range in.lines(true) {
+			if b.Len()+len(l) > psTextMax {
+				return true, false
+			}
+			b.WriteString(l + "\r\n")
+		}
+		if p, e := r.psPut(psText(v), b.String(), "unicode", appendTo); e != "" {
+			r.last = 1
+			psWriteErr(c, "Out-File", st, p, e)
+		}
+		return true, true
+	}
 	stages := psSplit(st, '|')
 	last := stages[len(stages)-1]
 	head := strings.ToLower(psHead(last))
@@ -913,6 +935,45 @@ func psFields(s string) []string {
 		out = append(out, s[start:])
 	}
 	return out
+}
+
+// psRedirect splits "left > target" and "left >> target" (also 1>), outside quotes and brackets;
+// ok is false for any other statement, and for the other streams' redirections (2>, *>), which the
+// rest of the emulator answers.
+func psRedirect(st string) (left, target string, appendTo, ok bool) {
+	var q byte
+	depth := 0
+	for i := 0; i < len(st); i++ {
+		switch ch := st[i]; {
+		case q != 0:
+			if ch == q {
+				q = 0
+			}
+		case ch == '\'' || ch == '"':
+			q = ch
+		case ch == '(' || ch == '{' || ch == '[':
+			depth++
+		case ch == ')' || ch == '}' || ch == ']':
+			depth--
+		case ch == '>' && depth == 0:
+			left = st[:i]
+			if strings.HasSuffix(left, "1") && (len(left) == 1 || left[len(left)-2] == ' ') {
+				left = left[:len(left)-1]
+			} else if l := strings.TrimRight(left, "23456*"); len(l) < len(left) && (l == "" || strings.HasSuffix(l, " ")) {
+				return "", "", false, false
+			}
+			rest := st[i+1:]
+			if appendTo = strings.HasPrefix(rest, ">"); appendTo {
+				rest = rest[1:]
+			}
+			w := psFields(rest)
+			if strings.TrimSpace(left) == "" || len(w) != 1 || strings.HasPrefix(w[0], "&") {
+				return "", "", false, false
+			}
+			return strings.TrimSpace(left), w[0], appendTo, true
+		}
+	}
+	return "", "", false, false
 }
 
 // psHead is a stage's first word: up to a blank or a parenthesis.
