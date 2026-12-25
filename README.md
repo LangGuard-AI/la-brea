@@ -613,7 +613,9 @@ fuzz targets (`go test -fuzz`).
   `accept_error` reports a listener's accept or read errors (`listener`, `err`, `count`,
   `wait_ms`), at most once a minute per listener. The listener keeps trying.
 - **SSH listener events.** The SSH listener's `listener` events carry more fields. A connection that
-  ends before a logon has `result` `failed` with `reason`, `stage`, `bytes_in` and `dur_ms`, and,
+  ends before a logon has `result` `failed` with `reason`, `stage`, `bytes_in`, `dur_ms` and
+  `banner_sent` (whether the server's identification line went out: the floor holds it, so a client
+  that leaves sooner never saw it), `banner_ms` (from the connection to the banner, when sent) and,
   when known, `err` (x/crypto's error, cut at 256 bytes), `client` (the identification line),
   `hassh`, `hassh_algorithms` (cut at 2 KiB) and `tries`. `reason` is `no_data` (no byte),
   `no_version` (no valid identification line), `bad_version` (SSH 1), `closed_after_version`,
