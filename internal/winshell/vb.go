@@ -2,9 +2,7 @@ package winshell
 
 import (
 	"cmp"
-	"crypto/sha256"
 	"encoding/base64"
-	"encoding/hex"
 	"regexp"
 	"slices"
 	"strconv"
@@ -25,23 +23,29 @@ type InjectRequest struct {
 	Vars    map[string]string `json:"vars,omitempty"`    // upper-case name -> the server variables IIS sets (REMOTE_ADDR, URL...)
 	Tools   []Tool            `json:"tools"`
 	Body    *InjectBody       `json:"body,omitempty"` // the request body, as the core read it; nil when none was sent
+	// App is the session's app domain on the site. Nil (tests of the engine alone) keeps no state
+	// between requests: a built page's Shared Sub New then never runs again.
+	App *AppDomain `json:"app,omitempty"`
 }
 
 // InjectBody is what the core read of the request body: never the bytes of a binary.
 type InjectBody struct {
-	Length int64  `json:"length"`         // Content-Length (0 when unsized): Request.ContentLength
-	Read   int    `json:"read"`           // bytes read: Request.TotalBytes
-	Kind   string `json:"kind,omitempty"` // dotnet, pe, elf, script, or "" for data (the sandbox's file inspection)
-	Text   string `json:"text,omitempty"` // the first 64 KiB, when the body is UTF-8 text without NUL
+	Length int64      `json:"length"`           // Content-Length (0 when unsized): Request.ContentLength
+	Read   int        `json:"read"`             // bytes read: Request.TotalBytes
+	Kind   string     `json:"kind,omitempty"`   // dotnet, pe, elf, script, or "" for data (the sandbox's file inspection)
+	Text   string     `json:"text,omitempty"`   // the first 64 KiB, when the body is UTF-8 text without NUL
+	SHA256 string     `json:"sha256,omitempty"` // of the bytes read, which the cache keeps for bytes stored there
+	Exe    *shell.Exe `json:"exe,omitempty"`    // the sandbox's inspection, likewise
 }
 
 // Load is one Assembly.Load call of the code: where its bytes came from and what they are.
 type Load struct {
-	Source string     `json:"source"`           // body or code
+	Source string     `json:"source"`           // body or code: the request body (this one's, or an earlier one's from the cache) or bytes the code made
 	Size   int        `json:"size"`             // bytes given
-	SHA256 string     `json:"sha256,omitempty"` // code bytes only (the core hashed the body)
-	Exe    *shell.Exe `json:"exe,omitempty"`    // code bytes only, inspected here in the sandbox
+	SHA256 string     `json:"sha256,omitempty"` // code bytes and bytes from the cache (the core hashed this request's body)
+	Exe    *shell.Exe `json:"exe,omitempty"`    // likewise, inspected in the sandbox
 	OK     bool       `json:"ok"`               // a .NET assembly: the load succeeded
+	Cache  string     `json:"cache,omitempty"`  // the HttpRuntime.Cache key the bytes came from
 }
 
 // LoadsMax bounds the Assembly.Load calls inspected per request; a later one is logged as unparsed.
@@ -60,7 +64,10 @@ type InjectResponse struct {
 	Body     string                  `json:"body,omitempty"`
 	Unparsed []string                `json:"unparsed,omitempty"` // statements with no emulation
 	Changes  map[string]shell.Change `json:"changes,omitempty"`
-	Loads    []Load                  `json:"loads,omitempty"` // the first LoadsMax Assembly.Load calls
+	Loads    []Load                  `json:"loads,omitempty"`   // the first LoadsMax Assembly.Load calls
+	App      *AppChange              `json:"app,omitempty"`     // what the code changed in its app domain
+	Inputs   []Input                 `json:"inputs,omitempty"`  // the request values the code read, the first InputsMax
+	Invokes  []Invoke                `json:"invokes,omitempty"` // calls on loaded assemblies, the first InvokesMax: none ran
 }
 
 var (
@@ -141,16 +148,25 @@ func Inject(req InjectRequest) (resp InjectResponse) {
 	defer func() { resp.Changes = h.Changes }()
 	// The page builds once per virtual path, which the cookieless token is not part of.
 	const directive = `<%@ Page Language="VB" %>`
-	built := h.compile(page, directive)
-	if framed && len(built) == 0 {
-		resp.Cached = true // a type initialiser runs once per build
+	built, id := h.compile(page, directive), h.buildID(page, directive)
+	// A type initialiser runs once per build and app domain: again after the app pool recycles,
+	// from the assembly already built.
+	if framed && len(built) == 0 && (req.App == nil || slices.Contains(req.App.Inited, id)) {
+		resp.Cached = true
 		return resp
 	}
 	resp.Events = append(resp.Events, built...)
 	e := &vbEval{h: h, req: &req, resp: &resp, vars: map[string]string{}, objs: map[string]vbObj{}, items: map[string]string{},
-		asm: "App_Web_" + h.buildID(page, directive) + ", Version=0.0.0.0, Culture=neutral, PublicKeyToken=null"}
+		asm: "App_Web_" + id + ", Version=0.0.0.0, Culture=neutral, PublicKeyToken=null", app: req.App.Clone(), chg: &AppChange{}}
+	if framed {
+		e.app.init(id)
+		e.chg.Inited = []string{id}
+	}
 	e.run(body)
 	resp.Error = e.exc
+	if req.App != nil && !e.chg.empty() {
+		resp.App = e.chg
+	}
 	return resp
 }
 
@@ -220,6 +236,7 @@ func blocksOK(st []string) bool {
 func (e *vbEval) run(st []string) {
 	for i := 0; i < len(st) && !e.stop && e.exc == ""; i++ {
 		if !reTry.MatchString(st[i]) {
+			e.memo, e.failed = nil, nil // a load is read once a statement
 			if !e.statement(st[i]) && e.exc == "" {
 				e.resp.Unparsed = append(e.resp.Unparsed, st[i])
 			}
@@ -308,24 +325,31 @@ const maxStatements = 256
 // vbMax bounds a string value and the reply body, so concatenation and Base64 cannot grow without end.
 const vbMax = 1 << 20
 
-// vbStatements splits on line separators, newlines and colons outside strings.
+// vbStatements splits on line separators, newlines and colons outside strings. The colons of a
+// single-line If (If c Then a : b) are its own: the line is one statement.
 func vbStatements(code string) []string {
 	code = strings.NewReplacer("\u2028", "\n", "\u2029", "\n", "\r", "\n").Replace(code)
 	var out []string
 	var b strings.Builder
-	inStr := false
+	inStr, inIf := false, false
 	flush := func() {
 		if t := strings.TrimSpace(b.String()); t != "" && !strings.HasPrefix(t, "'") && len(out) < maxStatements {
 			out = append(out, t)
 		}
 		b.Reset()
+		inIf = false
 	}
 	for i := 0; i < len(code); i++ {
 		c := code[i]
 		switch {
 		case c == '"':
 			inStr = !inStr
-		case (c == '\n' || c == ':') && !inStr:
+		case c == ':' && !inStr && !inIf:
+			if _, _, _, inIf = splitIf(strings.TrimSpace(b.String())); !inIf { // read once a statement: the line stays linear
+				flush()
+				continue
+			}
+		case c == '\n' && !inStr:
 			flush()
 			continue
 		}
@@ -352,23 +376,47 @@ type vbEval struct {
 	// ran is set once the code ran a command: its class, or none (the command outcome), goes before
 	// a load's, in either order.
 	ran bool
+	// app is the app domain as this request sees it, chg what it changed there.
+	app *AppDomain
+	chg *AppChange
+	// blobs are the bytes items read from the cache as values (blob), outVar the local StringWriter
+	// Console.SetOut gave, and memo the loads of the statement being read (loadAsm).
+	blobs  []CacheItem
+	outVar string
+	memo   map[string]memoLoad
+	depth  int             // single-line Ifs read inside one another
+	rdepth int             // object expressions read inside one another (reflect)
+	failed map[string]bool // the object expressions of the statement being read that failed
 }
+
+// ifDepthMax bounds single-line Ifs nested in one another; a deeper one is not read.
+const ifDepthMax = 8
 
 // vbObj is an object injected code holds: the response or request ("response", "request"),
 // HttpContext.Current ("context"), a ProcessStartInfo ("psi"), a process that has run ("proc"), or a Process object ("process"),
 // whose StartInfo the fields hold until its Start runs it (ran). The flags are ProcessStartInfo's
 // UseShellExecute (True unless set, as in .NET Framework) and Redirect*; on a process, whether its
-// output can be read. dir is the WorkingDirectory.
+// output can be read. dir is the WorkingDirectory. The kinds vbapp.go adds: Nothing ("nothing"),
+// a string ("string", in out), bytes from the cache ("bytes": sum, size, exe, body), a loaded
+// assembly ("asm") and what reflection gives of it ("types", "type", "method", "instance": name),
+// a StringWriter ("writer": what it holds in out), WindowsIdentity.GetCurrent ("identity"), the
+// worker process itself ("self"), and HttpRuntime.Cache itself ("cache"). ref is the cache key an object read from the cache, or stored
+// there, is held under: a change to it shows there.
 type vbObj struct {
 	kind, file, args, dir, out, errOut      string
 	shell, redirIn, redirOut, redirErr, ran bool
+	name, sum, ref                          string
+	size                                    int
+	exe                                     *shell.Exe
+	body                                    bool
 }
 
 // vbExcBase maps each exception class the emulation raises to its base class.
 var vbExcBase = map[string]string{"FileNotFoundException": "IOException", "DirectoryNotFoundException": "IOException",
 	"IOException": "SystemException", "UnauthorizedAccessException": "SystemException", "InvalidOperationException": "SystemException",
 	"Win32Exception": "ExternalException", "ExternalException": "SystemException", "SystemException": "Exception",
-	"BadImageFormatException": "SystemException"}
+	"BadImageFormatException": "SystemException", "ArgumentNullException": "ArgumentException", "ArgumentException": "SystemException",
+	"NullReferenceException": "SystemException", "InvalidCastException": "SystemException"}
 
 // caught reports whether a Catch naming class typ (any class if empty) takes the pending exception.
 func (e *vbEval) caught(typ string) bool {
@@ -396,9 +444,6 @@ var (
 	reWait    = regexp.MustCompile(`(?is)^(.*)\.\s*WaitForExit\s*(?:\(\s*\d*\s*\))?$`)
 	headerTok = regexp.MustCompile(`^[A-Za-z0-9-]{1,64}$`)
 	reReader  = regexp.MustCompile(`(?is)^New\s+(?:System\s*\.\s*)?(?:IO\s*\.\s*)?StreamReader\s*\((.*)\)\s*\.\s*ReadToEnd\s*(?:\(\s*\))?$`)
-	// reLoadTail is the member chain after Assembly.Load(...), which is not evaluated: names, each
-	// with an argument list holding no call (.CreateInstance("D"), .EntryPoint.Invoke(Nothing, Nothing)).
-	reLoadTail = regexp.MustCompile(`^(?:\s*\.\s*\w+(?:\s*\((?:"[^"]*"|[^()"]|\(\s*\))*\))?)*\s*$`)
 )
 
 // bodyRef stands for the request body's bytes, which the engine never holds, and bodyNone for the
@@ -452,20 +497,21 @@ func parseCall(s string) []string {
 // callee strips namespaces so System.Diagnostics.Process.Start and Process.Start match alike.
 func callee(name string) string {
 	name = strings.ToLower(strings.Join(strings.Fields(name), ""))
-	for _, p := range []string{"system.diagnostics.", "system.io.", "system.web.", "system.text.", "system.reflection.", "system.", "diagnostics.",
-		"io.", "text.", "reflection.", "httpcontext.current.", "microsoft.visualbasic.interaction.", "interaction."} {
+	for _, p := range []string{"system.diagnostics.", "system.io.", "system.web.", "system.text.", "system.reflection.", "system.security.principal.",
+		"system.", "diagnostics.", "io.", "text.", "reflection.", "security.principal.", "httpcontext.current.", "microsoft.visualbasic.interaction.",
+		"interaction.", "microsoft.visualbasic."} {
 		name = strings.TrimPrefix(name, p)
 	}
 	return name
 }
 
-// callee also reads a variable holding the response or request as the object itself (r.Write is
-// Response.Write), and one holding HttpContext.Current as the context (t.Request.BinaryRead is
-// Request.BinaryRead, t.Items is Items).
+// callee also reads a variable holding the response, request or cache as the object itself
+// (r.Write is Response.Write, c("k") is Cache("k")), and one holding HttpContext.Current as the
+// context (t.Request.BinaryRead is Request.BinaryRead, t.Items is Items).
 func (e *vbEval) callee(name string) string {
 	c := callee(name)
 	head, rest, _ := strings.Cut(c, ".")
-	if o, ok := e.objs[head]; ok && (o.kind == "response" || o.kind == "request") {
+	if o, ok := e.objs[head]; ok && (o.kind == "response" || o.kind == "request" || o.kind == "cache") {
 		return strings.TrimSuffix(o.kind+"."+rest, ".")
 	} else if ok && o.kind == "context" {
 		return cmp.Or(rest, "httpcontext.current")
@@ -474,6 +520,23 @@ func (e *vbEval) callee(name string) string {
 }
 
 func (e *vbEval) statement(st string) bool {
+	if c, body, other, ok := splitIf(st); ok { // If c Then a [: b] [Else d [: e]]
+		v, ok := e.cond(c)
+		if !ok {
+			return false
+		}
+		if !v {
+			body = other
+		}
+		sub := vbStatements(body)
+		if !blocksOK(sub) || e.depth >= ifDepthMax {
+			return false
+		}
+		e.depth++
+		e.run(sub)
+		e.depth--
+		return true
+	}
 	switch strings.TrimSuffix(e.callee(st), "()") {
 	case "response.end":
 		e.stop = true
@@ -507,16 +570,35 @@ func (e *vbEval) statement(st string) bool {
 	}
 	if m := parseCall(st); m != nil {
 		args := splitArgs(m[2])
-		switch c := e.callee(m[1]); c {
+		c := e.callee(m[1])
+		if head, meth, _ := strings.Cut(c, "."); strings.TrimSpace(m[3]) == "" && (meth == "write" || meth == "writeline") {
+			if o, ok := e.objVar(head); ok && o.kind == "writer" && len(args) == 1 { // a StringWriter's Write
+				v, ok := e.text(args[0])
+				if ok {
+					e.appendTo(head, o, v+map[bool]string{true: "\r\n"}[meth == "writeline"])
+				}
+				return ok
+			}
+		}
+		if op := cacheOp(c); op != "" && strings.TrimSpace(m[3]) == "" && e.cacheCall(op, args) {
+			return true
+		} else if e.exc != "" {
+			return false
+		}
+		switch c {
 		case "response.write", "response.output.write":
 			if len(args) != 1 {
 				return false
 			}
-			v, ok := e.expr(args[0])
+			v, ok := e.text(args[0])
 			if ok {
 				e.write(v)
 			}
 			return ok
+		case "console.setout":
+			return len(args) == 1 && e.setOut(args[0])
+		case "console.write", "console.writeline", "console.out.write", "console.out.writeline":
+			return len(args) <= 1 && e.consoleWrite(args, strings.HasSuffix(c, "line"))
 		case "response.addheader", "response.appendheader", "response.headers.add", "response.headers.set", "response.setheader":
 			return len(args) == 2 && e.header(args[0], args[1])
 		case "response.writefile":
@@ -579,7 +661,10 @@ func (e *vbEval) declare(d string) bool {
 		e.vars[name] = ""
 		return true
 	}
-	if o, ok := e.object(init); ok {
+	if o, ok := e.object(init); ok && o.kind == "string" {
+		e.vars[name] = o.out
+		return true
+	} else if ok {
 		e.objs[name] = o
 		return true
 	} else if e.exc != "" {
@@ -600,21 +685,36 @@ func (e *vbEval) assign(lhs, rhs string) bool {
 		return e.declare(lhs + "=" + rhs)
 	}
 	if m := parseCall(lhs); m != nil && strings.TrimSpace(m[3]) == "" {
-		switch e.callee(m[1]) {
-		case "response.headers":
+		switch c := e.callee(m[1]); {
+		case c == "response.headers":
 			return e.header(m[2], rhs)
-		case "items", "items.item":
+		case c == "items", c == "items.item":
 			k, ok1 := e.expr(m[2])
 			v, ok2 := e.value(rhs)
 			if ok1 && ok2 {
 				e.items[k] = v
 			}
 			return ok1 && ok2
+		case cacheOp(c) == "item": // HttpRuntime.Cache(k) = v
+			return len(splitArgs(m[2])) == 1 && e.cacheSet(m[2], rhs)
 		}
+	}
+	if i := strings.LastIndexByte(lhs, '.'); i > 0 && strings.HasSuffix(strings.TrimSpace(lhs[:i]), ")") { // HttpRuntime.Cache("pi").UseShellExecute = False
+		o, ok := e.object(lhs[:i])
+		if !ok || o.ref == "" || o.kind != "psi" && o.kind != "process" {
+			return false
+		}
+		if o.kind == "psi" {
+			ok = e.set(&o, lhs[i+1:], rhs)
+		} else {
+			ok = e.setProc(&o, lhs[i+1:], rhs)
+		}
+		e.through(o)
+		return ok
 	}
 	k := strings.ToLower(strings.Join(strings.Fields(lhs), ""))
 	obj, prop, _ := strings.Cut(k, ".")
-	o, ok := e.objs[obj]
+	o, ok := e.objVar(obj)
 	switch {
 	case ok && o.kind == "psi":
 		ok = e.set(&o, prop, rhs)
@@ -624,6 +724,7 @@ func (e *vbEval) assign(lhs, rhs string) bool {
 		return false
 	}
 	e.objs[obj] = o
+	e.through(o)
 	return ok
 }
 
@@ -741,7 +842,9 @@ func splitConcat(s string) []string {
 	return append(out, strings.TrimSpace(s[start:]))
 }
 
-var vbConsts = map[string]string{"vbcrlf": "\r\n", "vbnewline": "\r\n", "vblf": "\n", "vbcr": "\r", "vbtab": "\t", "string.empty": "", "nothing": ""}
+var vbConsts = map[string]string{"vbcrlf": "\r\n", "vbnewline": "\r\n", "vblf": "\n", "vbcr": "\r", "vbtab": "\t", "string.empty": "", "nothing": "",
+	"true": "True", "false": "False", "vbmethod": "1", "vbget": "2", "vblet": "4", "vbset": "8", "calltype.method": "1", "calltype.get": "2",
+	"calltype.let": "4", "calltype.set": "8", "appwinstyle.hide": "0", "vbhide": "0", "appwinstyle.normalfocus": "1", "vbnormalfocus": "1"}
 
 // expr evaluates string expressions: literals, concatenation, Chr, a few properties, the
 // request's headers, query string, form, cookies and body, Base64, and the output of processes the
@@ -784,6 +887,9 @@ func (e *vbEval) eval(s string) (string, bool) {
 	}
 	if v, ok := e.vars[ls]; ok {
 		return v, true
+	}
+	if o, ok := e.objs[ls]; ok && o.kind == "nothing" { // concatenation reads Nothing as ""
+		return "", true
 	}
 	if m := reStream.FindStringSubmatch(s); m != nil {
 		o, ok := e.object(m[1])
@@ -844,12 +950,36 @@ func (e *vbEval) eval(s string) (string, bool) {
 		return strings.TrimSuffix(e.h.Env["TMP"], `\`) + `\`, true
 	case "httpruntime.appdomainapppath":
 		return strings.TrimSuffix(e.req.Root, `\`) + `\`, e.req.Root != ""
+	case "httpruntime.appdomainappid": // the default site's root application
+		return "/LM/W3SVC/1/ROOT", true
+	case "httpruntime.appdomainappvirtualpath":
+		return "/", true
+	case "environment.is64bitprocess", "environment.is64bitoperatingsystem": // the pool runs 64-bit, as IIS 10 sets it
+		return "True", true
+	case "environment.osversion.version", "environment.osversion.version.tostring":
+		return osVersion, true
+	case "environment.osversion", "environment.osversion.tostring", "environment.osversion.versionstring":
+		return "Microsoft Windows NT " + osVersion, true
+	case "environment.osversion.platform", "environment.osversion.platform.tostring":
+		return "Win32NT", true
+	case "environment.version", "environment.version.tostring": // .NET Framework 4.8's CLR
+		return "4.0.30319.42000", true
+	case "httpruntime.cache.count", "cache.count":
+		return strconv.Itoa(len(e.app.Cache)), true
 	}
 	if strings.HasPrefix(ls, "(") && strings.HasSuffix(ls, ")") {
 		return e.expr(s[1 : len(s)-1])
 	}
-	if name, args, tail, ok := splitCall(s); ok && loaders[e.callee(name)] && reLoadTail.MatchString(tail) {
-		return e.load(args)
+	if o, ok, done := e.reflect(s); done { // a cache read, a loaded assembly's members, CType...
+		switch {
+		case !ok:
+			return "", false
+		case o.kind == "string" || o.kind == "nothing":
+			return o.out, true
+		case o.kind == "bytes":
+			return e.blob(o.item()), true
+		}
+		return "", false
 	}
 	m := parseCall(s)
 	if m == nil || strings.HasPrefix(ls, "new ") {
@@ -930,18 +1060,22 @@ func (e *vbEval) eval(s string) (string, bool) {
 		}
 	case "request.headers", "request.headers.get", "request.headers.item":
 		if len(vals) == 1 {
+			e.input("header", vals[0])
 			return e.req.Headers[strings.ToLower(vals[0])], true
 		}
 	case "request.querystring", "request.querystring.get", "request.querystring.item":
 		if len(vals) == 1 {
+			e.input("query", vals[0])
 			return e.req.Query[strings.ToLower(vals[0])], true
 		}
 	case "request.form", "request.form.get", "request.form.item":
 		if len(vals) == 1 {
+			e.input("form", vals[0])
 			return e.req.Form[strings.ToLower(vals[0])], true
 		}
 	case "request.cookies", "request.cookies.get", "request.cookies.item": // the cookie, or its .Value
 		if len(vals) == 1 {
+			e.input("cookie", vals[0])
 			return e.req.Cookies[strings.ToLower(vals[0])], true
 		}
 	case "request.servervariables", "request.servervariables.get", "request.servervariables.item":
@@ -955,13 +1089,15 @@ func (e *vbEval) eval(s string) (string, bool) {
 			return e.param(vals[0]), true
 		}
 	case "shell":
-		if len(vals) == 1 || len(vals) == 2 {
-			e.exec(vals[0])
-			return "", true
+		if len(vals) >= 1 && len(vals) <= 4 {
+			return e.vbShell(vals), true
 		}
 	}
 	return "", false
 }
+
+// osVersion is Environment.OSVersion.Version on Windows Server 2019 (build 17763).
+const osVersion = "10.0.17763.0"
 
 // bodyText is the text of v, the request body (bodyRef) or nothing: the body's first 64 KiB when it
 // is text, else empty. shortcut: a binary body decodes to nothing, where .NET gives replacement
@@ -973,57 +1109,20 @@ func (e *vbEval) bodyText(v string) string {
 	return ""
 }
 
-// load answers Assembly.Load(arg) as .NET Framework does, and loads nothing: the request body (or
-// bytes the code decoded, inspected here in the sandbox) loads when it is a .NET assembly, and the
-// type's code is not run; anything else raises BadImageFormatException. The message is written from
-// documentation, not recorded. Past LoadsMax calls a load is not emulated.
-func (e *vbEval) load(args string) (string, bool) {
-	a := splitArgs(args)
-	if len(a) != 1 || len(e.resp.Loads) >= LoadsMax {
-		return "", false
-	}
-	v, ok := e.value(a[0])
-	if !ok {
-		return "", false
-	}
-	l := Load{Source: "code", Size: len(v)}
-	switch {
-	case v == bodyNone:
-		l.Source, l.Size = "body", 0
-	case v == bodyRef:
-		l.Source, l.Size = "body", 0
-		if b := e.req.Body; b != nil {
-			l.Size, l.OK = b.Read, b.Kind == "dotnet"
-		}
-	case strings.Contains(v, bodyMark):
-		return "", false
-	case v != "":
-		sum := sha256.Sum256([]byte(v))
-		l.SHA256, l.Exe = hex.EncodeToString(sum[:]), shell.Inspect([]byte(v))
-		l.OK = l.Exe != nil && l.Exe.Kind == "pe" && l.Exe.DotNet
-	}
-	e.resp.Loads = append(e.resp.Loads, l)
-	if e.resp.Class == "" && !e.ran { // after a command, the command's outcome stays; Loads still has the load
-		e.resp.Class = "loader"
-	}
-	if !l.OK {
-		e.raise("BadImageFormatException", "Could not load file or assembly '"+strconv.Itoa(l.Size)+" bytes loaded from "+e.asm+
-			"' or one of its dependencies. An attempt was made to load a program with an incorrect format.")
-		return "", false
-	}
-	return "", true
-}
-
 // param reads Request("x") as ASP.NET does: the query string first, then the form, the cookies
 // and the server variables. A name in none of them is Nothing.
 func (e *vbEval) param(name string) string {
 	k := strings.ToLower(name)
-	for _, c := range []map[string]string{e.req.Query, e.req.Form, e.req.Cookies} {
+	for i, c := range []map[string]string{e.req.Query, e.req.Form, e.req.Cookies} {
 		if v, ok := c[k]; ok {
+			e.input([]string{"query", "form", "cookie"}[i], name)
 			return v
 		}
 	}
-	v, _ := e.serverVar(name)
+	v, ok := e.serverVar(name)
+	if !ok {
+		e.input("param", name)
+	}
 	return v
 }
 
@@ -1031,7 +1130,9 @@ func (e *vbEval) param(name string) string {
 // request's table (Vars). ok is false for a name the table lacks, so the read is logged as unparsed.
 func (e *vbEval) serverVar(name string) (string, bool) {
 	if h, ok := strings.CutPrefix(strings.ToLower(name), "http_"); ok {
-		return e.req.Headers[strings.ReplaceAll(h, "_", "-")], true
+		h = strings.ReplaceAll(h, "_", "-")
+		e.input("header", h)
+		return e.req.Headers[h], true
 	}
 	v, ok := e.req.Vars[strings.ToUpper(name)]
 	return v, ok
@@ -1043,7 +1144,7 @@ func (e *vbEval) serverVar(name string) (string, bool) {
 // here, once.
 func (e *vbEval) object(s string) (vbObj, bool) {
 	s = strings.TrimSpace(s)
-	if o, ok := e.objs[strings.ToLower(s)]; ok {
+	if o, ok := e.objVar(strings.ToLower(s)); ok {
 		return o, true
 	}
 	switch c := e.callee(s); c {
@@ -1051,6 +1152,18 @@ func (e *vbEval) object(s string) (vbObj, bool) {
 		return vbObj{kind: c}, true
 	case "httpcontext.current":
 		return vbObj{kind: "context"}, true
+	case "cache", "httpruntime.cache": // Page.Cache, unless a variable of that name hides it
+		if _, v := e.vars[strings.ToLower(s)]; !v {
+			return vbObj{kind: "cache"}, true
+		}
+	case "nothing":
+		return vbObj{kind: "nothing"}, true
+	}
+	if reNewWriter.MatchString(s) {
+		return vbObj{kind: "writer"}, true
+	}
+	if o, ok, done := e.reflect(s); done {
+		return o, ok
 	}
 	if m := reNewPSI.FindStringSubmatch(s); m != nil {
 		o := vbObj{kind: "psi", shell: true}
@@ -1090,6 +1203,8 @@ func (e *vbEval) object(s string) (vbObj, bool) {
 		}
 		if p, ok := e.object(vals[0]); ok && p.kind == "psi" && len(vals) == 1 {
 			return e.start(p.file+" "+p.args, p)
+		} else if ok && p.kind == "nothing" && p.ref != "" { // a cache key that is not there: unparsed, as for Assembly.Load
+			return vbObj{}, false
 		}
 		file, ok := e.expr(vals[0])
 		argv := ""
@@ -1166,9 +1281,8 @@ func (e *vbEval) set(o *vbObj, prop, v string) (ok bool) {
 		o.args, ok = e.expr(v)
 	case p == "workingdirectory":
 		o.dir, ok = e.expr(v)
-	case flags[p] != nil:
-		b := strings.ToLower(strings.TrimSpace(v))
-		*flags[p], ok = b == "true", b == "true" || b == "false"
+	case flags[p] != nil: // True, False, or a number (VB converts 0 to False, any other to True)
+		*flags[p], ok = vbBool(v)
 	default:
 		ok = true // CreateNoWindow and the like change nothing the emulation shows
 	}
