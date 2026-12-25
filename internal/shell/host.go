@@ -99,6 +99,17 @@ type Host struct {
 	Tries []AuthTry `yaml:"-" json:"tries,omitempty"`
 	// Authored are the paths the world gave the host before Fill (the admins' and services' files, not the image's).
 	Authored map[string]bool `yaml:"-" json:"authored,omitempty"`
+
+	// Per run (procfs.go): Self is the process that reads /proc outside a shell command (Vite's
+	// node), and Environ the environments of processes that have their own, by pid.
+	Self      int                       `yaml:"-" json:"self,omitempty"`
+	Environ   map[int]map[string]string `yaml:"-" json:"environ,omitempty"`
+	pv        *procView                 // the process table /proc shows
+	rd        func() procReader         // the command reading /proc now (sh.call); nil outside one
+	rdGen     int                       // bumped at each change of rd
+	rdMemo    *procReader               // rd's answer for rdMemoGen
+	rdMemoGen int
+	missing   []string // reads under /proc, /sys and /etc this run that found nothing (Out.Missing)
 }
 
 // Route is a static route: a network reached via a router on the host's own subnet.
@@ -308,6 +319,7 @@ func (h *Host) Clone() *Host {
 	}
 	c.Links = maps.Clone(h.Links)
 	c.Bulk = maps.Clone(h.Bulk)
+	c.pv, c.rd, c.rdMemo, c.missing = nil, nil, nil, nil
 	return &c
 }
 
@@ -370,7 +382,7 @@ func (h *Host) resolveOnce(p string, follow bool) string {
 		if cur == "/var/tmp" && h.NoexecTmp { // bound onto /tmp: the same directory
 			cur = "/tmp"
 		}
-		if t, ok := h.Links[cur]; ok && (follow || i < len(parts)-1) {
+		if t, ok := h.linkOf(cur); ok && (follow || i < len(parts)-1) {
 			if !strings.HasPrefix(t, "/") {
 				t = path.Dir(cur) + "/" + t
 			}
@@ -384,6 +396,11 @@ func (h *Host) resolveOnce(p string, follow bool) string {
 }
 
 func (h *Host) kindOf(p string) kind {
+	if strings.HasPrefix(p, "/proc/") {
+		if k, ok := h.procKind(p); ok {
+			return k
+		}
+	}
 	if _, ok := h.Links[p]; ok {
 		return link
 	}
@@ -439,6 +456,11 @@ func (h *Host) children(d string) []string {
 	for f := range h.Links {
 		add(f)
 	}
+	if isProcPath(d) {
+		for _, n := range h.procChildren(d) {
+			seen[n] = true
+		}
+	}
 	out := make([]string, 0, len(seen))
 	for n := range seen {
 		out = append(out, n)
@@ -448,6 +470,11 @@ func (h *Host) children(d string) []string {
 }
 
 func (h *Host) content(p string) string {
+	if strings.HasPrefix(p, "/proc/") {
+		if c, ok := h.procContent(p); ok {
+			return c
+		}
+	}
 	if c, ok := h.Files[p]; ok {
 		if s, ok := h.Bulk[p]; ok {
 			return bulk.Get(s)
@@ -484,12 +511,15 @@ var binMagic = map[string]string{".gz": "\x1f\x8b\x08\x00\x00\x00\x00\x00\x00\x0
 
 func (h *Host) size(p string, k kind) int64 {
 	switch {
+	case isProcPath(p): // procfs reports 0 for all it has
+		return 0
 	case k == dir && h.tmpfs(p): // 40 bytes and 20 per entry
 		return int64(40 + 20*len(h.children(p)))
 	case k == dir:
 		return 4096
 	case k == link:
-		return int64(len(h.Links[p]))
+		t, _ := h.linkOf(p)
+		return int64(len(t))
 	}
 	if s, ok := h.Bulk[p]; ok {
 		return s.Size
@@ -503,6 +533,9 @@ func (h *Host) size(p string, k kind) int64 {
 // meta gives p's mode, owner and group. A path without its own entry takes owner and group
 // from its nearest listed ancestor, and is private (0600/0700) under a private ancestor.
 func (h *Host) meta(p string, k kind) (mode uint32, owner, group string) {
+	if isProcPath(p) {
+		return h.procMeta(p, k)
+	}
 	if k == link {
 		return 0777, "root", "root"
 	}
@@ -632,6 +665,7 @@ func (h *Host) read(p string) (string, error) {
 		if !h.reachable(r) {
 			return "", eacces
 		}
+		h.miss(p)
 		return "", enoent
 	case !h.reachable(r):
 		return "", eacces

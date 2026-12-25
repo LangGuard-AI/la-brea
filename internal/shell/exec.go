@@ -80,7 +80,7 @@ func Exec(r ExecRequest) ExecResult {
 	s.env["SHELL"], s.env["PWD"] = "/bin/bash", s.cwd
 	s.tty = [2]bool{h.live != nil, h.live != nil}
 	o, e, code := s.script(r.Line, "")
-	s.out.Stdout, s.out.Stderr, s.out.Exit = o, e, code
+	s.out.Stdout, s.out.Stderr, s.out.Exit, s.out.Missing = o, e, code, h.missing
 	sess := Session{Cwd: s.cwd, Env: s.env, Last: code, Funcs: s.funcs, Aliases: s.aliases, PID: s.sessPID, Forks: s.forks, LastBg: s.lastBg}
 	if r.Sess != nil {
 		sess.Forks += r.Sess.Forks
