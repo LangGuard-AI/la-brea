@@ -810,7 +810,9 @@ fuzz targets (`go test -fuzz`).
   `body` does not hold all the body read. A program sent as base64 text, as the whole body, a
   multipart form part or an urlencoded form field, is decoded (at most 4 a request) and listed in
   `decoded`: `source` (`body` or `form:<name>`), `size`, `sha256` of the decoded bytes, `kind`, `arch` and `dotnet`. Each one
-  is a hostile file IOC with the note `pe <arch>`, as a loaded program is. In `body` the base64 of
+  is a hostile file IOC with the note `pe <arch>`, as a loaded program is. A program whose text
+  runs to the end of a body cut short (`body_truncated`) is a part of one: it has `truncated: true`
+  and is no file IOC, nor is a raw program body cut so; the addresses in its strings still are. In `body` the base64 of
   a program shows as `[program sha256:<hash>]`, and a body that is only that base64 has no `body`.
   At most 4 MiB is read. The bytes are never logged or kept. `loads`
   lists the code's `Assembly.Load` calls: `source` (`body` or `code`), `size`, `sha256`, `kind`,

@@ -298,6 +298,16 @@ func TestVBSingleLineIf(t *testing.T) {
 	}
 }
 
+// A request runs no more than maxStatements statements in all: the bodies of single-line Ifs, each
+// split on its own, count toward the one bound.
+func TestVBStatementBound(t *testing.T) {
+	line := "If 1=1 Then " + strings.TrimSuffix(strings.Repeat(`HttpContext.Current.Response.Write("a"):`, 10), ":")
+	r := inject(t, strings.TrimSuffix(strings.Repeat(line+"\u2028", 40), "\u2028"))
+	if n := len(r.Body); n == 0 || n > maxStatements {
+		t.Errorf("40 Ifs of 10 writes ran %d writes, want at most %d", n, maxStatements)
+	}
+}
+
 // ProcessStartInfo's flags take 0 and 1 as VB converts them; a StringWriter given to
 // Console.SetOut and kept in the cache collects what later requests write to the console.
 func TestVBConversions(t *testing.T) {
@@ -317,6 +327,19 @@ func TestVBConversions(t *testing.T) {
 	r = s.send(InjectRequest{}, `HttpRuntime.Cache("pi")=New Diagnostics.ProcessStartInfo("cmd")`, `HttpContext.Current.Response.Write(CType(HttpRuntime.Cache("pi"),String))`)
 	if r.Error != "Conversion from type 'ProcessStartInfo' to type 'String' is not valid." {
 		t.Errorf("cast: %+v", r)
+	}
+	// A key over cacheKeyMax is not kept: the writer stays the request's own, and the app domain
+	// holds no key past the bound (Console.Out included).
+	r = s.send(InjectRequest{}, `Dim k="`+strings.Repeat("k", 2<<10)+`"`,
+		`Dim w=New System.IO.StringWriter()`, `HttpRuntime.Cache(k)=w`, `Console.SetOut(w)`, `Console.Write("x")`, `HttpContext.Current.Response.Write(w.ToString())`)
+	if r.Body != "x" || len(r.Unparsed) > 0 || s.app.Out != "" || (r.App != nil && r.App.Out != nil && len(*r.App.Out) > cacheKeyMax) {
+		t.Errorf("long key: %q out %d bytes %+v", r.Body, len(s.app.Out), r)
+	}
+	d := AppDomain{}
+	long := strings.Repeat("k", 2<<10)
+	d.Apply(&AppChange{Out: &long})
+	if d.Out != "" {
+		t.Errorf("Apply kept a %d-byte Console.Out key", len(d.Out))
 	}
 }
 
