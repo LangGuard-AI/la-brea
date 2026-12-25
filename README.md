@@ -331,6 +331,12 @@ still capped at Dmax. Each adversary gets at most 2 requests served at once. Pas
   names the admin and backup folders. A folder the site has gets IIS's replies: a 301 to the path
   with its slash, a directory listing for the backup folder, and a 403 page for the rest.
   `/favicon.ico` is the company's initial on its brand colour, made from the deployment seed.
+  The `.env` gives each session its own secrets, each logged in clear as `cred_issued`: the back
+  office's login and the SSH login, both at the host the client asked for (an address, or a name
+  in the company's domain; else the web server's name), then the nightly export job's database
+  login (`DB_*`, for `psql` through the SSH login), mail login (`MAIL_*`) and the world's made-up
+  AWS key (`AWS_*`). No SMTP or AWS endpoint answers, so a use of those two is not seen.
+  `/.aws/credentials` stays a 404.
 - **Linux shell.** A `sh -c` parser over an Ubuntu 22.04 base and over 100 commands, answered from
   the host's records. File writes, permissions and umask are kept per session.
 - **Windows web shell.** A `cmd.exe` parser with about 40 programs and basic PowerShell. It reads an

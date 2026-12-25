@@ -41,7 +41,7 @@ func (s *Server) respond(m *Module, a *Adversary, r *http.Request) *Response {
 	case "dump":
 		return out(200, "", s.dump(a, rs.Tables), ctype("application/octet-stream"))
 	case "env":
-		return s.envFile(m, a, out)
+		return s.envFile(m, a, r, out)
 	case "redirect":
 		return redirect(m, r, out)
 	case "login":
