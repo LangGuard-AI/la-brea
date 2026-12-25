@@ -112,7 +112,7 @@ func (t *Tracker) forgetLocked(a *Adversary) {
 	}
 	for k := range a.creds {
 		if o := t.cred[k]; o != nil && root(o) == a {
-			delete(t.cred, k)
+			t.dropCred(k)
 			i := strings.LastIndexByte(k, 0)
 			if delete(t.byUser[k[:i]], k[i+1:]); len(t.byUser[k[:i]]) == 0 {
 				delete(t.byUser, k[:i])
