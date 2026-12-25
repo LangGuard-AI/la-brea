@@ -334,7 +334,9 @@ still capped at Dmax. Each adversary gets at most 2 requests served at once. Pas
   the host's records. File writes, permissions and umask are kept per session.
 - **Windows web shell.** A `cmd.exe` parser with about 40 programs and basic PowerShell. It reads an
   uploaded handler to find what it does (run a command, put, read or fetch a file). A domain engine
-  answers `net use`, `winrs`, `nltest`, `ntdsutil`, mimikatz, Rubeus and Certify.
+  answers `net use`, `winrs`, `nltest`, `ntdsutil`, mimikatz, Rubeus and Certify. As on a stock
+  Windows Server, the app pool identity can add files and folders to `C:\ProgramData` and change
+  what it added, also in later requests; the vendor folders already there stay read-only.
 - **SQL engine.** PostgreSQL 16 emulation: lexer, parser, evaluator, error messages, catalogs and
   `COPY ... FROM PROGRAM`, which goes to the Linux shell on the database host.
 - **AD listeners.** SMB2 (shares, PsExec-style services, DCERPC pipes), Kerberos over TCP and UDP
