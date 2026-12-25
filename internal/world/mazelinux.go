@@ -123,6 +123,9 @@ func (w *World) mazeLinuxBuild(k *mazeKind, name string) *shell.Host {
 	if yaml.Unmarshal(k.raw, h) != nil {
 		return nil
 	}
+	if s := w.salt(); s.Active() && len(k.marks) > 0 { // the role's optional services, rolled for this copy
+		dropLinux(h, k.marks, s, "maze\x00"+strings.ToLower(name))
+	}
 	old := t.host.Hostname
 	h.Hostname, h.Addr = name, w.mazeAddrOf(name)
 	pg := w.MazeDB(name)
@@ -212,6 +215,7 @@ func (w *World) mazeLinuxBuild(k *mazeKind, name string) *shell.Host {
 		w.mazeBackends(h, name, pg)
 	}
 	w.mazeOwn(h, k, name, pg)
+	w.linExtras(h, "maze\x00"+strings.ToLower(name), 0) // before its PIDs move, so they move with the rest
 	w.mazePids(h, name)
 	h.UptimeD = 1 + int(w.mazeHash(name, "up")%90)
 	h.Peers, h.SSHPeers, h.Domains, h.Web = map[string]string{}, t.host.SSHPeers, t.host.Domains, t.host.Web
