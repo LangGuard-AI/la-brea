@@ -376,10 +376,7 @@ func (s *Server) write(w http.ResponseWriter, done <-chan struct{}, h *held, res
 	if !resp.chunked {
 		hd.Set("Content-Length", strconv.Itoa(len(resp.Body)))
 	}
-	first := d * 6 / 10
-	if first < time.Duration(s.Lim.DMin*float64(time.Second)) { // a short delay is held whole: no reply comes sooner than the floor
-		first = d
-	}
+	first := s.firstWait(d)
 	if !wait(first) {
 		return
 	}
@@ -402,6 +399,15 @@ func (s *Server) write(w http.ResponseWriter, done <-chan struct{}, h *held, res
 			return
 		}
 	}
+}
+
+// firstWait is the part of the delay d that write holds before the first byte: 60% of it, or all
+// of it when 60% is under the configured floor (d under floor/0.6), so no reply starts sooner.
+func (s *Server) firstWait(d time.Duration) time.Duration {
+	if first := d * 6 / 10; first >= s.Lim.Floor() {
+		return first
+	}
+	return d
 }
 
 func (s *Server) route(a *Adversary, r *http.Request) *Response {

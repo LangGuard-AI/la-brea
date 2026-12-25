@@ -11,8 +11,8 @@ import (
 )
 
 // While the dev server (vite) or the app (node) is down, a connection gets a reset no sooner than
-// the floor (500 ms and jitter), and the session's first connection of the window logs one down
-// event.
+// the configured floor (750 ms by default, and jitter), and the session's first connection of the
+// window logs one down event.
 func TestDownWindowHeld(t *testing.T) {
 	p, err := LoadPersona("../../personas/brindlewood/persona.yaml", "../../plugins")
 	if err != nil {
@@ -51,7 +51,7 @@ func TestDownWindowHeld(t *testing.T) {
 			c.SetDeadline(time.Now().Add(10 * time.Second))
 			t0 := time.Now()
 			_, err = c.Read(make([]byte, 1))
-			if took := time.Since(t0); !errors.Is(err, syscall.ECONNRESET) || took < 500*time.Millisecond {
+			if took := time.Since(t0); !errors.Is(err, syscall.ECONNRESET) || took < s.Lim.Floor() {
 				t.Errorf("%s connection %d: %v after %v, want a reset after the floor", name, i, err, took)
 			}
 			c.Close()

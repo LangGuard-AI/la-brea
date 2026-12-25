@@ -255,7 +255,7 @@ func TestUnmatchedShortBody(t *testing.T) {
 		took := time.Since(t0)
 		c.Close()
 		head, body, _ := strings.Cut(string(b), "\r\n\r\n")
-		if !strings.HasPrefix(head, "HTTP/1.1 200 OK\r\n") || !strings.Contains(head, "\r\nServer: Microsoft-IIS/") || body == "" || took < 500*time.Millisecond {
+		if !strings.HasPrefix(head, "HTTP/1.1 200 OK\r\n") || !strings.Contains(head, "\r\nServer: Microsoft-IIS/") || body == "" || took < held.Lim.Floor() {
 			t.Errorf("%s with a short body and a closed half, after %v: %q", path, took, b)
 		}
 	}

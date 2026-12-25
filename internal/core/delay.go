@@ -2,6 +2,7 @@ package core
 
 import (
 	"crypto/tls"
+	"fmt"
 	"math"
 	"math/rand/v2"
 	"net"
@@ -20,8 +21,47 @@ type Limits struct {
 }
 
 // DMax stays under the 24 s at which ARTEX first closed a slow request (design: Progressive slowdown).
-// DMin is the floor: no reply comes back sooner.
-var DefaultLimits = Limits{DMin: 0.5, DMax: 23, BaseMax: 5, GrowthMax: 3, WMax: 10, Jitter: 0.25}
+// DMin is the floor: no reply comes back sooner. labrea -floor sets it (SetFloor) before a listener starts.
+var DefaultLimits = Limits{DMin: 0.75, DMax: 23, BaseMax: 5, GrowthMax: 3, WMax: 10, Jitter: 0.25}
+
+// FloorMax is the longest floor -floor takes: past it a banner or a refusal takes longer than many
+// clients wait for one.
+const FloorMax = 10 * time.Second
+
+// SetFloor makes d the floor (Dmin). It refuses a d that is 0 or less, above FloorMax, or not below Dmax.
+func (l *Limits) SetFloor(d time.Duration) error {
+	if d <= 0 || d > FloorMax || d.Seconds() >= l.DMax {
+		return fmt.Errorf("floor %v: want more than 0s, at most %v, and below Dmax (%v)", d, FloorMax, time.Duration(l.DMax*float64(time.Second)))
+	}
+	l.DMin = d.Seconds()
+	return nil
+}
+
+// Floor is the floor without jitter: the shortest wait of any reply.
+func (l Limits) Floor() time.Duration { return l.floor(0) }
+
+// FloorLine is the start log's line: the floor and the top its jitter reaches.
+func (l Limits) FloorLine() string {
+	return fmt.Sprintf("floor %v (to %v with jitter)", l.floor(0), l.floor(1))
+}
+
+// FloorFlag is labrea's -floor flag: a Go duration (750ms, 1s) that SetFloor takes.
+type FloorFlag time.Duration
+
+func (f *FloorFlag) String() string { return time.Duration(*f).String() }
+
+func (f *FloorFlag) Set(v string) error {
+	d, err := time.ParseDuration(v)
+	if err != nil {
+		return fmt.Errorf("not a duration such as 750ms or 1s")
+	}
+	l := DefaultLimits
+	if err := l.SetFloor(d); err != nil {
+		return err
+	}
+	*f = FloorFlag(d)
+	return nil
+}
 
 // Core defaults per stage, used where a plug-in gives none.
 var defaultDelay = DelayParams{

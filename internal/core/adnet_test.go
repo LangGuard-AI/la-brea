@@ -121,15 +121,16 @@ func TestRawPauseCreditsTimeSlept(t *testing.T) {
 	if !s.pauseFor(a, DelayParams{Base: map[int]float64{0: 0.1}}) {
 		t.Fatal("pause refused")
 	}
-	ms := slowedMS(t, s, 490) // held to the 0.5 s floor
-	if ms > 1000 {
+	floor := s.Lim.Floor().Milliseconds()
+	ms := slowedMS(t, s, floor-10) // held to the floor
+	if ms > floor+500 {
 		t.Fatalf("a 0.1 s pause credited %d ms", ms)
 	}
 	// the commands' own run time (a sleep's 0.3 s) is no delay of La Brea's
 	if !s.pauseExtra(a, DelayParams{Base: map[int]float64{0: 0.1}}, 0.3, 0) {
 		t.Fatal("pause refused")
 	}
-	if d := s.T.Snapshot()[0].SlowedMS - ms; d < 490 || d >= 800 {
+	if d := s.T.Snapshot()[0].SlowedMS - ms; d < floor-10 || d >= floor+300 {
 		t.Fatalf("a floored pause with 0.3 s of work credited %d ms", d)
 	}
 	s.T.budget.Held = 1

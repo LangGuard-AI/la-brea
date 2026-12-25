@@ -98,7 +98,7 @@ func TestLogonCloudFields(t *testing.T) {
 		}
 		return lo != nil && cl != nil
 	})
-	if d, _ := cl["delay_ms"].(float64); d < 490 || cl["fp"] != "tls:"+lo["ja4"].(string) || lo["delay_ms"] != cl["delay_ms"] {
+	if d, _ := cl["delay_ms"].(float64); d < float64(s.Lim.Floor().Milliseconds()-10) || cl["fp"] != "tls:"+lo["ja4"].(string) || lo["delay_ms"] != cl["delay_ms"] {
 		t.Fatalf("cloud %v, logon %v", cl, lo)
 	}
 

@@ -110,9 +110,10 @@ func TestDelay(t *testing.T) {
 	if a > 23*time.Second || a == b {
 		t.Fatalf("cap/jitter: %v %v", a, b)
 	}
-	// The floor: a stage-0 first step computes about 20 ms and waits 0.5 s, with the jitter above it.
+	// The floor: a stage-0 first step computes about 20 ms and waits the default 750 ms, with the
+	// jitter above it, under 937.5 ms.
 	lo, hi := Delay(DelayParams{}, 0, 1, 1, 1, 0, DefaultLimits), Delay(DelayParams{}, 0, 1, 1, 1, 0.99, DefaultLimits)
-	if lo != 500*time.Millisecond || hi <= lo || hi >= 625*time.Millisecond {
+	if lo != 750*time.Millisecond || hi <= lo || hi >= 937500*time.Microsecond {
 		t.Fatalf("floor: %v %v", lo, hi)
 	}
 }
@@ -413,10 +414,11 @@ func TestReplyFloor(t *testing.T) {
 		t.Fatal(err)
 	}
 	io.Copy(io.Discard, res.Body)
-	if el := time.Since(start); res.StatusCode != 200 || el < 500*time.Millisecond {
+	floor := s.Lim.Floor()
+	if el := time.Since(start); res.StatusCode != 200 || el < floor {
 		t.Fatalf("stage-0 reply %d in %v", res.StatusCode, el)
 	}
-	slowedMS(t, s, 500)
+	slowedMS(t, s, floor.Milliseconds())
 
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
@@ -440,10 +442,10 @@ func TestReplyFloor(t *testing.T) {
 	defer c.Close()
 	start = time.Now()
 	c.Write([]byte{1})
-	if _, err := c.Read(make([]byte, 1)); err != nil || time.Since(start) < 500*time.Millisecond {
+	if _, err := c.Read(make([]byte, 1)); err != nil || time.Since(start) < floor {
 		t.Fatalf("raw reply in %v: %v", time.Since(start), err)
 	}
-	slowedMS(t, s, 1000) // to the adversary last seen from the address
+	slowedMS(t, s, 2*floor.Milliseconds()) // to the adversary last seen from the address
 
 	go func() { // a hang-up, as a protocol error ends a connection
 		c, err := s.Floor(ln).Accept()
@@ -460,7 +462,7 @@ func TestReplyFloor(t *testing.T) {
 	defer c2.Close()
 	start = time.Now()
 	c2.Write([]byte{1})
-	if _, err := c2.Read(make([]byte, 1)); err == nil || time.Since(start) < 500*time.Millisecond {
+	if _, err := c2.Read(make([]byte, 1)); err == nil || time.Since(start) < floor {
 		t.Fatalf("hang-up in %v: %v", time.Since(start), err)
 	}
 }
@@ -527,7 +529,7 @@ func TestDelayFloorUDP(t *testing.T) {
 		t.Fatalf("%d raw slots held while the answer waits", n-before)
 	}
 	c.SetReadDeadline(time.Now().Add(5 * time.Second))
-	if _, err := c.Read(make([]byte, 512)); err != nil || time.Since(start) < 500*time.Millisecond {
+	if _, err := c.Read(make([]byte, 512)); err != nil || time.Since(start) < s.Lim.Floor() {
 		t.Fatalf("answer in %v: %v", time.Since(start), err)
 	}
 }

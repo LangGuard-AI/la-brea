@@ -17,7 +17,8 @@ import (
 	"labrea/internal/proto"
 )
 
-// netFloorDelay makes every AD hold the floor (500 ms, no jitter) and every HTTP hold at most 1 s.
+// netFloorDelay makes every AD hold the floor (the default 750 ms, no jitter) and every HTTP hold at
+// most 1 s.
 func netFloorDelay(s *Server) {
 	s.NoDelay, s.Lim.Jitter, s.Lim.DMax = false, 0, 1
 	s.adPlugin().Delay = DelayParams{Base: map[int]float64{0: 0.1, 1: 0.1, 2: 0.1, 3: 0.1, 4: 0.1, 5: 0.1}, Growth: map[int]float64{}}
@@ -34,10 +35,10 @@ func netLast(log fmt.Stringer, name string, ok func(e map[string]any) bool) map[
 	return got
 }
 
-// netHeld says e has delay_ms of at least the 500 ms floor (less 10 ms for rounding).
+// netHeld says e has delay_ms of at least the default floor (less 10 ms for rounding).
 func netHeld(e map[string]any) bool {
 	d, ok := e["delay_ms"].(float64)
-	return ok && d >= 490
+	return ok && d >= float64(DefaultLimits.Floor().Milliseconds()-10)
 }
 
 // The AD steps that hold their reply log their events after the hold, with the hold as delay_ms on

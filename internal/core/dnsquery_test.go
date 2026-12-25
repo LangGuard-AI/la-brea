@@ -148,7 +148,7 @@ func TestDNSQueryDelay(t *testing.T) {
 				}
 			}
 		}
-		if d, _ := f["delay_ms"].(float64); d < 500 || time.Duration(d)*time.Millisecond > took+50*time.Millisecond {
+		if d, _ := f["delay_ms"].(float64); d < float64(s.Lim.Floor().Milliseconds()) || time.Duration(d)*time.Millisecond > took+50*time.Millisecond {
 			t.Fatalf("%s: delay_ms %v, reply in %v: %v", tr, f["delay_ms"], took, f)
 		}
 	}

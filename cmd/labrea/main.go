@@ -88,6 +88,8 @@ func main() {
 	feedTLP := flag.String("feed-tlp", "white", "the threat intelligence feed's TLP marking: white (or clear), green, amber, amber+strict or red")
 	feedPush := flag.String("feed-push-url", "", "also push the threat intelligence feed to this TAXII 2.1 collection you can write to (https://host/<api-root>/collections/<id>/): new and changed objects every minute; credentials from $LABREA_FEED_PUSH_TOKEN (Bearer) or $LABREA_FEED_PUSH_USER and $LABREA_FEED_PUSH_PASSWORD (Basic)")
 	feedExport := flag.String("feed-export", "", "offline: write the threat intelligence feed (a STIX 2.1 bundle) from the store beside -seed-file to this file, and exit")
+	floor := core.FloorFlag(core.DefaultLimits.Floor())
+	flag.Var(&floor, "floor", fmt.Sprintf("no reply, error, reset or close on a tarpit listener comes sooner than this, with up to %g%% jitter on top: a Go duration above 0s and at most %v, e.g. 750ms or 1s", core.DefaultLimits.Jitter*100, core.FloorMax))
 	sandbox.MaybeChild() // a parser sandbox child never gets past this line
 	flag.Parse()
 	if *buildIn != "" {
@@ -370,6 +372,10 @@ func main() {
 		os.Exit(0)
 	}()
 	s := core.NewServer(p, tel)
+	if err := s.Lim.SetFloor(time.Duration(floor)); err != nil { // before any listener or world takes s.Lim
+		log.Fatalf("-floor: %v", err)
+	}
+	log.Print(s.Lim.FloorLine())
 	s.SetWorldsMax(*worldsMax)
 	if *sshL != "" { // the site's .env names the SSH listener's host and port
 		if s.SSHHost = *sshHost; s.SSHHost == "" {

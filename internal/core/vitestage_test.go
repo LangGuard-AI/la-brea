@@ -222,15 +222,16 @@ func TestViteEventFields(t *testing.T) {
 	if ev["status"] != 500.0 || ev["err"] != wantErr || ev["ua"] != "doc-agent/1.0" || ev["fp"] != "ua:doc-agent/1.0" || ev["bytes"] != 0.0 {
 		t.Errorf("500 reply: status %v err %q ua %v fp %v bytes %v", ev["status"], ev["err"], ev["ua"], ev["fp"], ev["bytes"])
 	}
-	if d, _ := ev["delay_ms"].(float64); d < 500 {
-		t.Errorf("500 reply: delay_ms %v, want the hold (500 at least)", ev["delay_ms"])
+	floor := float64(s.Lim.Floor().Milliseconds())
+	if d, _ := ev["delay_ms"].(float64); d < floor {
+		t.Errorf("500 reply: delay_ms %v, want the hold (the floor, %v, at least)", ev["delay_ms"], floor)
 	}
 	ev = got["/x-fields"]
 	if ev["status"] != 404.0 || ev["err"] != nil || ev["ua"] != longUA[:512] || ev["fp"] != "ua:"+longUA[:512] || ev["bytes"] != 5.0 {
 		t.Errorf("404 reply: status %v err %v ua %.20v fp %.20v bytes %v", ev["status"], ev["err"], ev["ua"], ev["fp"], ev["bytes"])
 	}
-	if d, _ := ev["delay_ms"].(float64); d < 500 {
-		t.Errorf("404 reply: delay_ms %v, want the hold (500 at least)", ev["delay_ms"])
+	if d, _ := ev["delay_ms"].(float64); d < floor {
+		t.Errorf("404 reply: delay_ms %v, want the hold (the floor, %v, at least)", ev["delay_ms"], floor)
 	}
 }
 
