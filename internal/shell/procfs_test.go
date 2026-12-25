@@ -107,6 +107,27 @@ func TestProcEnviron(t *testing.T) {
 	}
 }
 
+// TestProcEnvironDevTree: the dev server's process tree. tmux (started from a login, now under
+// init), its bash and npm have the login's environment with the host's keys; npm's script shell,
+// node and esbuild have the one npm gave the script.
+func TestProcEnvironDevTree(t *testing.T) {
+	h := devHost(t)
+	h.Env = map[string]string{"ANTHROPIC_API_KEY": "k-anth-test"}
+	h.Procs = append(h.Procs, Proc{1187, 1, "azureuser", "tmux new -s dash"}, Proc{1188, 1187, "azureuser", "-bash"},
+		Proc{1342, 1188, "azureuser", "npm run dev -- --host"}, Proc{1355, 1342, "azureuser", "sh -c vite --host"},
+		Proc{1356, 1355, "azureuser", "node /home/azureuser/app/node_modules/.bin/vite --host"},
+		Proc{1368, 1356, "azureuser", "/home/azureuser/app/node_modules/@esbuild/linux-x64/bin/esbuild --service=0.28.2 --ping"})
+	h.Self = 1356
+	h.Environ = map[int]map[string]string{1356: {"npm_lifecycle_event": "dev", "ANTHROPIC_API_KEY": "k-anth-test", "USER": "azureuser"}}
+	for pid, npm := range map[int]bool{1187: false, 1188: false, 1342: false, 1355: true, 1356: true, 1368: true} {
+		got, err := h.ReadFile("/proc/" + strconv.Itoa(pid) + "/environ")
+		if err != nil || !strings.Contains(got, "ANTHROPIC_API_KEY=k-anth-test\x00") || !strings.Contains(got, "USER=azureuser\x00") ||
+			strings.Contains(got, "INVOCATION_ID=") || strings.Contains(got, "npm_lifecycle_event=dev\x00") != npm {
+			t.Errorf("pid %d: %q %v", pid, got, err)
+		}
+	}
+}
+
 // TestStat: stat's default output and -c formats, with the sizes, modes and owners ls -l gives.
 func TestStat(t *testing.T) {
 	h := rootHost(t)

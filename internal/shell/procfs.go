@@ -293,23 +293,30 @@ func procCmdline(cmd string) string {
 }
 
 // environOf is a process's environment, as KEY=VALUE lines in the order the kernel shows them.
-// Set (Environ) first; else the reader's; else init's, a kernel thread's (none), a login's, or a
-// systemd service's; else its parent's.
+// Set (Environ) first; else the reader's; else the one set for the command a `sh -c` runs; else
+// init's, a kernel thread's (none), a login's (also tmux's or screen's, started from a login), or
+// a systemd service's; else its parent's.
 func (h *Host) environOf(p Proc) []string {
 	r := h.reader()
 	for range procEnvDepth {
 		if e, ok := h.Environ[p.PID]; ok {
 			return sortedEnv(e)
 		}
-		switch {
-		case (p.PID == r.self.PID || p.PID == r.shell.PID) && r.env != nil:
+		if (p.PID == r.self.PID || p.PID == r.shell.PID) && r.env != nil {
 			return sortedEnv(r.env)
+		}
+		if e := h.scriptChildEnv(p); e != nil {
+			return sortedEnv(e)
+		}
+		switch {
 		case p.PID == 1:
 			return []string{"HOME=/", "init=/sbin/init", "NETWORK_SKIP_ENSLAVED=", "TERM=linux", "BOOT_IMAGE=/boot/vmlinuz-" + h.Release(),
 				"drop_caps=", "PATH=/sbin:/usr/sbin:/bin:/usr/bin", "PWD=/", "rootmnt=/root"}
 		case kthread(p):
 			return nil
 		case strings.HasPrefix(p.Cmd, "-") || h.isStarted(p.PID) || p.PID == r.self.PID || p.PID == r.shell.PID:
+			return sortedEnv(h.loginEnv(p.User))
+		case p.PPID <= 1 && userDaemons[procComm(p.Cmd)]:
 			return sortedEnv(h.loginEnv(p.User))
 		case p.PPID <= 1:
 			return h.serviceEnv(p)
@@ -319,6 +326,25 @@ func (h *Host) environOf(p Proc) []string {
 			return h.serviceEnv(p)
 		}
 		p = parent
+	}
+	return nil
+}
+
+// userDaemons are programs a user starts from a login shell that leave it for init: they keep the
+// login's environment, not a systemd service's.
+var userDaemons = map[string]bool{"tmux": true, "screen": true, "SCREEN": true}
+
+// scriptChildEnv is the environment set (Environ) for a child of p when p is a `sh -c`: the shell
+// passes its own environment to the command unchanged (npm's script shell and Vite's node).
+func (h *Host) scriptChildEnv(p Proc) map[string]string {
+	f := strings.Fields(p.Cmd)
+	if len(f) < 2 || f[1] != "-c" || !slices.Contains([]string{"sh", "dash", "bash"}, path.Base(f[0])) {
+		return nil
+	}
+	for _, pid := range slices.Sorted(maps.Keys(h.Environ)) {
+		if c, ok := h.procOf(pid); ok && c.PPID == p.PID && c.PID != p.PID {
+			return h.Environ[pid]
+		}
 	}
 	return nil
 }
