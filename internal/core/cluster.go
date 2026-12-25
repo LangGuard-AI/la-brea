@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"maps"
 	"math"
+	"net"
 	"net/netip"
 	"regexp"
 	"slices"
@@ -48,6 +49,7 @@ const (
 	payloadRunMin     = 512      // characters in one encoded run: shorter runs are tokens and IDs, which unrelated clients share
 	payloadEntropyMin = 3.5      // bits a character over the run: random hex has 4, base64 about 6, one repeated character 0
 	payloadScanMax    = 64 << 10 // bytes of the target, and of the body, scanned for a run: a bound on the work per request
+	execGlobalMin     = 1 << 10  // bytes of an SSH exec command from which its template links in any network: a script, not a one-liner
 )
 
 // sigMax bounds the signals kept, about 10 MB at most. A variable for the tests.
@@ -505,6 +507,25 @@ func (s *Server) payloadSignal(a *Adversary, ip, target string, body []byte) {
 	}
 	s.T.Signal(a, "payload", sum, ip)
 	s.T.See("payload_sha256", sum, "http", s.T.Root(a).ID, ip, "", fmt.Sprintf("request target and body, %d bytes", len(target)+len(body)))
+}
+
+// execSignal records an SSH exec request's command as a tpl signal: its template (payloadTemplate)
+// within the client's AS or /16, or in any network for a command of execGlobalMin bytes or more,
+// which is one tool's script run as written. peer is the client's host:port.
+func (s *Server) execSignal(a *Adversary, peer, cmd string) {
+	ip, _, err := net.SplitHostPort(peer)
+	if err != nil {
+		return
+	}
+	key := payloadTemplate("exec", "", []byte(cmd[:min(len(cmd), tplBodyMax)]))
+	if key == "" {
+		return
+	}
+	scope := s.T.scope(ip)
+	if len(cmd) >= execGlobalMin {
+		scope = "*"
+	}
+	s.T.Signal(a, "tpl", key+"|"+scope, ip)
 }
 
 // sshSignal records an SSH client as an ssh signal within its /24: its HASSH (sshpeek.go) when

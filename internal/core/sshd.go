@@ -257,6 +257,7 @@ func (s *Server) sshSession(ch ssh.Channel, reqs <-chan *ssh.Request, a *Adversa
 				n := int(binary.BigEndian.Uint32(req.Payload))
 				cmd = string(req.Payload[4:min(4+n, len(req.Payload))])
 			}
+			s.execSignal(a, peer, cmd) // track lane: the command's template links clusters
 			res, ok := s.sshRun(a, host, user, nil, cmd)
 			code := 255
 			if ok {
