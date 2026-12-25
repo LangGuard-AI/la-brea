@@ -439,12 +439,14 @@ func (s *Server) viteConn(c net.Conn, a *Adversary, ip, from string, m *Module) 
 			_, layers := s.layerIntel(a, m.Match.Listener, text, "", nil)
 			s.logDecoded(a, m.Match.Listener, "chunks", append([]string{text}, layers...), nil)
 		}
-		s.viteLog(a, ip, m.Match.Listener, r, rep, trigger, tech, out, tpl)
 		sleep := 0.0
 		for _, o := range out.Outs {
 			sleep += o.Sleep
 		}
-		if !s.hold(a, m.plugin.Delay, stage, time.Duration(sleep*float64(time.Second)), 0) {
+		t0 := time.Now()
+		held := s.hold(a, m.plugin.Delay, stage, time.Duration(sleep*float64(time.Second)), 0)
+		s.viteLog(a, ip, m.Match.Listener, r, rep, trigger, tech, out, tpl, viteTiming{time.Since(t0), c.RemoteAddr().String()})
+		if !held {
 			closeAll(drop)
 			return
 		}
@@ -716,11 +718,30 @@ func (s *Server) uriIntel(a *Adversary, service, target string, calls []vite.Cal
 // at most.
 const viteURILog = 16 << 10
 
+// viteTiming is what viteLog adds of the connection: the hold the request got, and the client's
+// address (its TLS fingerprint, if a front stored one).
+type viteTiming struct {
+	delay time.Duration
+	addr  string
+}
+
+// viteErrLog is the most of a 500 reply's error message a vite event logs, in characters.
+const viteErrLog = 200
+
 // viteLog is the request's telemetry: what was asked, what the payload called, never file contents.
 // A request no middleware answered (Vite's 404) adds its body (unmatched). tpl is its payload
-// template (tplSignal), "" for none.
-func (s *Server) viteLog(a *Adversary, ip, service string, r *vite.HTTPRequest, rep vite.Reply, trigger string, tech []string, out vite.ShellResult, tpl string) {
-	ev := map[string]any{"adversary": a.ID, "ip": ip, "method": r.Method, "uri": truncate(r.Target, viteURILog), "trigger": trigger}
+// template (tplSignal), "" for none. It is logged after the hold, as request events are: delay_ms
+// is the hold, bytes the request body's length, ua and fp the client's (fp as request events
+// write it), and a 500 reply adds err, the start of its error's message.
+func (s *Server) viteLog(a *Adversary, ip, service string, r *vite.HTTPRequest, rep vite.Reply, trigger string, tech []string, out vite.ShellResult, tpl string, tm viteTiming) {
+	ua, _ := r.Get("User-Agent")
+	ua = truncate(ua, 512)
+	fp := "ua:" + ua
+	if v, ok := s.fps.Load(tm.addr); ok {
+		fp = "tls:" + v.(string) + "|" + fp
+	}
+	ev := map[string]any{"adversary": a.ID, "ip": ip, "method": r.Method, "uri": truncate(r.Target, viteURILog), "trigger": trigger,
+		"ua": ua, "fp": fp, "bytes": len(r.Body), "delay_ms": tm.delay.Milliseconds()}
 	if len(tech) > 0 {
 		ev["attack"] = tech
 	}
@@ -737,6 +758,22 @@ func (s *Server) viteLog(a *Adversary, ip, service string, r *vite.HTTPRequest, 
 		}
 		if res.Crash {
 			ev["crash"] = true
+		}
+		if res.Status == 500 && res.Error != "" {
+			var e struct{ Message string }
+			msg := res.Error
+			if json.Unmarshal([]byte(res.Error), &e) == nil && e.Message != "" {
+				msg = e.Message
+			}
+			n := 0
+			for i := range msg {
+				if n == viteErrLog {
+					msg = msg[:i]
+					break
+				}
+				n++
+			}
+			ev["err"] = msg
 		}
 		if len(res.Allowed) > 0 {
 			ev["allowed"] = res.Allowed
