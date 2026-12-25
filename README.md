@@ -246,7 +246,7 @@ These paths take issued credentials only:
 - NTLM, Kerberos and RDP (CredSSP) never show the password. Domain accounts take no guess on any
   listener, LDAP simple binds included. On RDP, La Brea tries to recover an NTLMv2 logon's password
   for telemetry only (the logon's outcome does not change): a blank password, the user name, the
-  secrets issued to any session (up to 256), the lure kits' passwords and the common-password list
+  secrets issued to any session (up to 256, the logon's own account's first), the lure kits' passwords and the common-password list
   as written, in lower and upper case and with a capital first letter. A match is logged in clear;
   with none, the response is logged for offline cracking (see [telemetry](#telemetry)).
 - SSH logons inside the network (`ssh` and `sshpass` from a shell, `ssh -J` and `-L` hops) take an
@@ -595,9 +595,12 @@ fuzz targets (`go test -fuzz`).
   in hashcat's NetNTLMv2 form (mode 5600: `user::domain:challenge:NTProofStr:blob`).
   `crack_skipped` is `busy` (past 120 tries a minute, or 20 from one address; the line is still
   logged) or `size` (a response longer than 2048 bytes; no line).
-  A logon step that holds its reply (SMB, Kerberos and RDP) is logged after the hold, with the hold
-  in `delay_ms`. WinRM's logon events have the request's `ua` and `fp`. The `cloud` record of an AD
-  step carries the step's `ua`, `fp` (`tls:<ja4>` on RDP) and `delay_ms` where it has them.
+  A step that holds its reply (an SMB, Kerberos, LDAP or RDP logon, an SMB `tree_connect`, a
+  golden ticket's `tgs_req`, an `ldap_search`, an RDP session's Client Info) is logged after the
+  hold, with the hold in `delay_ms`. WinRM's logon events have the request's `ua` and `fp`. The
+  `cloud` record of an AD step carries the step's `ua`, `fp` (`tls:<ja4>` on RDP) and `delay_ms`
+  where it has them. The `cloud` records of a web shell, SQL injection or WinRM command are logged
+  after the HTTP reply's hold, with the `request` event's `ua`, `fp` and `delay_ms`.
   The SSH and PostgreSQL events have no `phase`; their `result` names the step (see the SSH bullet
   below). Three results are not about a session:
   - `tls_failed`: a TLS handshake failed, on any TLS listener or on RDP. `reason` is one of
