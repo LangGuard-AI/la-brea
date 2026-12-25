@@ -40,8 +40,9 @@ Safety guarantees:
 - A guessed password works when it is not a common password. Common guesses fail. After the first
   password works for an account, no other guess works for it in that session. NTLM, Kerberos and
   RDP never show a password, so there only issued credentials work (see [credentials](#credentials)).
-- Attackers are not users. Telemetry logs the passwords they try in plaintext. These passwords
-  never go into the threat intelligence feed.
+- Attackers are not users. Telemetry logs the passwords they try in plaintext, also the RDP
+  passwords it recovers from NTLMv2 responses. These passwords never go into the threat
+  intelligence feed.
 - Only the core delay scheduler sets delays. No reply or hang-up comes back sooner than Dmin, 0.5 s
   (a full listener's refusal aside), and no reply waits more than Dmax, 23 s.
 - The tarpit gives no privilege escalation. `sudo` never succeeds for a user who is not root, and
@@ -243,7 +244,11 @@ and its event has `guessed: true`. A refused guess keeps the failed-logon pause.
 These paths take issued credentials only:
 
 - NTLM, Kerberos and RDP (CredSSP) never show the password. Domain accounts take no guess on any
-  listener, LDAP simple binds included.
+  listener, LDAP simple binds included. On RDP, La Brea tries to recover an NTLMv2 logon's password
+  for telemetry only (the logon's outcome does not change): a blank password, the user name, the
+  secrets issued to any session (up to 256), the lure kits' passwords and the common-password list
+  as written, in lower and upper case and with a capital first letter. A match is logged in clear;
+  with none, the response is logged for offline cracking (see [telemetry](#telemetry)).
 - SSH logons inside the network (`ssh` and `sshpass` from a shell, `ssh -J` and `-L` hops) take an
   issued password or the one the session logged on to that account with. `psql` through a tunnel
   takes an issued password only.
@@ -574,6 +579,13 @@ fuzz targets (`go test -fuzz`).
 
   A step that checks credentials has `result` (`ok` or why it failed). RDP's `tls` step has the
   client's `ja4`, `sni`, `alpn`, `tls_version` and `cipher`, and its logon events have `ja4` too.
+  An RDP NTLM `logon` whose password La Brea recovered has `password` (in clear) and `password_src`:
+  `blank`, `user` (the user name in some case), `issued`, `lure` or `common`. For a secret issued
+  for another account, `issued_realm` and `issued_user` name that account. A `cred_tried` with
+  realm `rdp` follows, with the same fields. With no match the logon has `netntlmv2`, the response
+  in hashcat's NetNTLMv2 form (mode 5600: `user::domain:challenge:NTProofStr:blob`).
+  `crack_skipped` is `busy` (past 120 tries a minute, or 20 from one address; the line is still
+  logged) or `size` (a response longer than 2048 bytes; no line).
   The SSH and PostgreSQL events have no `phase`; their `result` names the step (see the SSH bullet
   below). Three results are not about a session:
   - `tls_failed`: a TLS handshake failed, on any TLS listener or on RDP. `reason` is one of
