@@ -791,7 +791,8 @@ adversary sent and it tried no login, lure or payload, and their strings in any 
 `-public-ip` and `-dns-dc-addr` addresses and those the tarpit's listeners are bound to; any value
 that holds one of these addresses or a single address of `-feed-ignore` or the operator's (a
 scanner's SSH banner `MGLNDD_<address>_22`, a script that names its target), which is not even
-recorded, and is dropped from the store at start; anything only those sources sent; passwords, password hashes, issued fake credentials, world or persona data,
+recorded, and is dropped from the store at start (a client address stays in the store, never
+reported, so that the feed still knows the source); anything only those sources sent; passwords, password hashes, issued fake credentials, world or persona data,
 and tracker IDs. Behind NAT (an EC2 Elastic IP) the tarpit does not know its public address: add it
 to `-feed-ignore`, with any name you point at it (a lure host), or attackers' scripts that name
 their target put your sensor in the feed.

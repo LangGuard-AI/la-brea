@@ -312,7 +312,7 @@ func (c *IOCs) reportable(o *Observable, stage int, why []string, onlyHostile bo
 	if len(short) > 96 {
 		short = clean(short, 96) + "..."
 	}
-	if c.holdsSelf(v) { // a store from before SetSelf may hold one
+	if o.Kind != "ip" && c.holdsSelf(v) { // a store from before SetSelf may hold one; a client address is reportableIP's
 		return indicator{}, false
 	}
 	switch o.Kind {

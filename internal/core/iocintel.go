@@ -307,7 +307,9 @@ const selfMax = 64
 // -dns-dc-addr, -feed-ignore, the listeners' and the operator's), of which single addresses count. A
 // value that holds one (a scanner's SSH banner MGLNDD_<address>_22, a script naming its target)
 // names the sensor, not the attacker: it is never recorded or reported, and SetSelf drops what the
-// store holds of them. Call it before serving.
+// store holds of them. A client address (kind ip) stays: the feed's build ignores what such a source
+// sent only while it knows the source's address, and SetIgnore keeps the address itself out. Call it
+// before serving.
 func (c *IOCs) SetSelf(entries ...string) {
 	if c == nil {
 		return
@@ -330,7 +332,7 @@ func (c *IOCs) SetSelf(entries ...string) {
 	c.self = self
 	n := 0
 	for k, o := range c.obs {
-		if c.holdsSelf(o.Value) {
+		if o.Kind != "ip" && c.holdsSelf(o.Value) {
 			c.dropObs(k)
 			n++
 		}
