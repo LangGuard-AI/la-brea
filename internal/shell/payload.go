@@ -22,6 +22,10 @@ type Exe struct {
 	IPs    []string `json:"ips,omitempty"`
 	Hosts  []string `json:"hosts,omitempty"`
 	URLs   []string `json:"urls,omitempty"`
+	// Wallets are cryptocurrency wallet addresses (wallet.go); Mining says one of them is next to a
+	// mining pool or stratum key.
+	Wallets []string `json:"wallets,omitempty"`
+	Mining  bool     `json:"mining,omitempty"`
 }
 
 // Limits on what one inspection reads and keeps.
@@ -234,7 +238,27 @@ func (e *Exe) indicators(d []byte) {
 		}
 	}
 	full := func() bool { return len(e.URLs) >= keepMax && len(e.IPs) >= keepMax && len(e.Hosts) >= keepMax }
-	scan := func(s string) {
+	nears := 0
+	// wallets checks a token's parts (a miner's user is often wallet.worker): s[0] is d[at], and
+	// each character of s is stride bytes of d (2 for a wide string).
+	wallets := func(s string, start, end, at, stride int) {
+		for p := start; p < end; {
+			q := p
+			for q < end && s[q] != '.' && s[q] != ':' && s[q] != '-' {
+				q++
+			}
+			if w := wallet(s[p:q]); w != "" && len(e.Wallets) < keepMax && !seen[s[p:q]] && nears < walletNearMax {
+				nears++
+				near := nearPool(d, at+p*stride, stride, q-p)
+				if w == "coin" || near {
+					add(&e.Wallets, s[p:q])
+					e.Mining = e.Mining || near
+				}
+			}
+			p = q + 1
+		}
+	}
+	scan := func(s string, at, stride int) {
 		for i := 0; ; {
 			j := strings.Index(s[i:], "://")
 			if j < 0 {
@@ -255,6 +279,9 @@ func (e *Exe) indicators(d []byte) {
 			for i < len(s) && hostChar(s[i]) {
 				i++
 			}
+			if i-start >= 26 {
+				wallets(s, start, i, at, stride)
+			}
 			tok := strings.Trim(s[start:i], ".-:")
 			if len(tok) < 4 || len(tok) > 259 || !strings.Contains(tok, ".") {
 				continue
@@ -267,33 +294,36 @@ func (e *Exe) indicators(d []byte) {
 		}
 	}
 	var run []byte
-	flush := func() {
+	flush := func(end, stride int) { // the run ends at d[end], each character stride bytes
 		if len(run) >= 6 {
-			scan(string(run))
+			scan(string(run), end-len(run)*stride, stride)
 		}
 		run = run[:0]
 	}
-	for i := 0; i < len(d) && !full(); i++ {
+	i := 0
+	for ; i < len(d) && !full(); i++ {
 		if b := d[i]; b >= 0x20 && b < 0x7f && len(run) < 4096 {
 			run = append(run, b)
 			continue
 		}
-		flush()
+		flush(i, 1)
 	}
-	flush()
+	flush(i, 1)
 	if e.Kind == "pe" { // wide strings
-		for i := 0; i+1 < len(d) && !full(); i += 2 {
+		i = 0
+		for ; i+1 < len(d) && !full(); i += 2 {
 			if b := d[i]; d[i+1] == 0 && b >= 0x20 && b < 0x7f && len(run) < 4096 {
 				run = append(run, b)
 				continue
 			}
-			flush()
+			flush(i, 2)
 		}
-		flush()
+		flush(i, 2)
 	}
 	slices.Sort(e.IPs)
 	slices.Sort(e.Hosts)
 	slices.Sort(e.URLs)
+	slices.Sort(e.Wallets)
 }
 
 func hostChar(b byte) bool {

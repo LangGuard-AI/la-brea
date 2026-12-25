@@ -59,7 +59,7 @@ type IOCs struct {
 
 // Observable is one value attackers showed, with when, where and by whom.
 type Observable struct {
-	Kind     string    `json:"kind"` // ip, ua, ssh, file, url, domain, addr
+	Kind     string    `json:"kind"` // ip, ua, ssh, file, url, domain, addr, wallet
 	Value    string    `json:"value"`
 	First    time.Time `json:"first"`
 	Last     time.Time `json:"last"`
@@ -90,7 +90,9 @@ type advIOC struct {
 // last seen) is dropped, so a flood from many networks still can; move to a database, with
 // per-source quotas over time, if a deployment fills them.
 var iocCaps = map[string][2]int{"ip": {30000, 256}, "ua": {2000, 32}, "ssh": {1000, 16}, "file": {4000, 256},
-	"url": {4000, 256}, "domain": {4000, 256}, "addr": {4000, 256}}
+	"url": {4000, 256}, "domain": {4000, 256}, "addr": {4000, 256},
+	"wallet": {2000, 64}, // ioc lane: cryptocurrency wallets in payloads (a miner's payout address)
+}
 
 // shortcut: past advMax the adversaries not hostile go first, then those no observable names, then
 // the oldest; an observable keeps the first iocAdvMax adversaries only.

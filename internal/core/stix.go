@@ -380,6 +380,21 @@ func (c *IOCs) reportable(o *Observable, stage int, why []string, onlyHostile bo
 		}
 		desc := fmt.Sprintf("SHA-256 of a file (%s) an attacker %s on a La Brea sensor's emulated host; the sensor never executes what it is given.", o.Note, strings.Join(did, " and "))
 		return indicator{"Attacker file " + v[:16], desc, "[file:hashes.'SHA-256' = '" + v + "']", []string{"malicious-activity"}, 80, durableTTL}, true
+	case "wallet":
+		if len(v) < 26 || len(v) > 128 || strings.Trim(v, "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz") != "" {
+			return indicator{}, false
+		}
+		// STIX 2.1 has no wallet object: cryptocurrency-wallet is the type OpenCTI gives it.
+		ind := indicator{name: "Cryptocurrency wallet " + strconv.Quote(short), types: []string{"unknown"}, conf: 15, ttl: durableTTL,
+			pattern: "[cryptocurrency-wallet:value = " + quote(v) + "]"}
+		ind.desc = "Cryptocurrency wallet address found in a payload an attacker ran or dropped on a La Brea sensor (SHA-256 " + o.Note + "). " +
+			"It is attacker-written and unverified: it may be a decoy or someone else's. Low confidence."
+		if o.Hostile {
+			ind.types, ind.conf = []string{"malicious-activity"}, 50
+			ind.desc = "Cryptocurrency wallet address next to a mining pool or stratum setting in a payload an attacker ran or dropped on a La Brea sensor (SHA-256 " +
+				o.Note + "): a cryptominer's payout address. The sensor never runs the miner."
+		}
+		return ind, true
 	case "url", "domain", "addr":
 		host, port, pattern := v, "", ""
 		switch o.Kind {
