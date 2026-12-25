@@ -397,6 +397,57 @@ func TestFeedScannersAndClients(t *testing.T) {
 	}
 }
 
+// The research-scanner rule holds for every adversary that sent a research user agent, past the
+// iocAdvMax adversaries its observable names, and across a restart; one that also sent another user
+// agent is reported.
+func TestFeedResearchManyAdversaries(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "iocs.json")
+	c, _ := LoadIOCs(path, nil)
+	const censys = "Mozilla/5.0 (compatible; CensysInspect/1.1; +https://research.example.org/)"
+	const browser = "Mozilla/5.0 (X11; Linux x86_64; rv:128.0) Gecko/20100101 Firefox/128.0"
+	n := iocAdvMax + 8
+	for i := range n {
+		r, m := fmt.Sprint("r", i), fmt.Sprint("m", i)
+		rip, mip := fmt.Sprintf("11.80.0.%d", i), fmt.Sprintf("11.81.0.%d", i)
+		c.See("ip", rip, "http", r, rip, "", "")
+		c.See("ua", censys, "http", r, rip, "", "")
+		c.stage(r, 1)
+		c.See("ip", mip, "http", m, mip, "", "")
+		c.See("ua", browser, "http", m, mip, "", "")
+		c.See("ua", censys, "http", m, mip, "", "")
+		c.stage(m, 1)
+	}
+	check := func(c *IOCs, when string) {
+		t.Helper()
+		inds := bundleIndicators(t, c)
+		var leaked, lost []string
+		for i := range n {
+			if p := fmt.Sprintf("[ipv4-addr:value = '11.80.0.%d']", i); inds[p] != nil {
+				leaked = append(leaked, p)
+			}
+			if p := fmt.Sprintf("[ipv4-addr:value = '11.81.0.%d']", i); inds[p] == nil {
+				lost = append(lost, p)
+			}
+		}
+		if len(leaked)+len(lost) > 0 {
+			t.Errorf("%s: research scanners reported %q; others not reported %q", when, leaked, lost)
+		}
+	}
+	check(c, "live")
+	if err := c.Save(); err != nil {
+		t.Fatal(err)
+	}
+	d, err := LoadIOCs(path, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	check(d, "reloaded")
+	d.merge("m1", "r1") // a link: the record keeps what both sent
+	if a := d.adv["r1"]; a == nil || !a.ResearchUA || !a.OtherUA {
+		t.Errorf("merged record %+v", a)
+	}
+}
+
 // What only the operator's addresses sent leaves the store once, when the operator's addresses are
 // known; observables shared with others keep those others' stage and flag. A new store, and a store
 // already pruned, are left as they are.

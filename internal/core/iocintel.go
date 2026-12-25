@@ -300,6 +300,19 @@ func (c *IOCs) cleanADProbe() int {
 	return len(reset)
 }
 
+// noteUA records on adv's record, made if missing, that it sent a research scanner's user agent or
+// another one. The feed's build ignores an adversary whose user agents were all a research
+// scanner's; the record holds this for every adversary, where an observable names only its first
+// iocAdvMax. shortcut: the class is the one feed-ua.txt gave when the agent was seen. Caller holds
+// c.mu.
+func (c *IOCs) noteUA(adv string, research bool) {
+	a := c.advOf(adv)
+	if research && !a.ResearchUA || !research && !a.OtherUA {
+		a.ResearchUA, a.OtherUA = a.ResearchUA || research, a.OtherUA || !research
+		c.dirty()
+	}
+}
+
 // selfMax bounds the sensor's own addresses SetSelf keeps.
 const selfMax = 64
 

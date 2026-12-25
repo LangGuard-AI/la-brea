@@ -628,7 +628,8 @@ func (c *IOCs) build(s iocFile, now time.Time) (out []feedObj, changed bool) {
 		}
 	}
 	// One whose user agents all name a research scanner (feed-ua.txt) and that tried no login, lure or
-	// payload is no attacker either.
+	// payload is no attacker either. Its record says so (noteUA); the user agents' observables add what
+	// a record made before noteUA (an older store, or one trimmed and made again) does not hold.
 	research, otherUA := map[string]bool{}, map[string]bool{}
 	for _, o := range s.Observables {
 		if o.Kind == "ua" {
@@ -643,7 +644,8 @@ func (c *IOCs) build(s iocFile, now time.Time) (out []feedObj, changed bool) {
 	}
 	ignored := func(x string) bool {
 		a := s.Adversaries[x]
-		return ign[x] && !other[x] || research[x] && !otherUA[x] && (a == nil || len(a.Why) == 0)
+		res, oth := research[x] || a != nil && a.ResearchUA, otherUA[x] || a != nil && a.OtherUA
+		return ign[x] && !other[x] || res && !oth && (a == nil || len(a.Why) == 0)
 	}
 	hostile := func(x string) bool {
 		a := s.Adversaries[x]
