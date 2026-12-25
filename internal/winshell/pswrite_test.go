@@ -228,4 +228,32 @@ func TestPSValueCaps(t *testing.T) {
 	if n := allocMiB(func() { printed = Run(testHost(t), psEnc(double(`$a = "$a$a"`, 9)+strings.Repeat("\n$a", 100)), nil) }); n > 64 || len(printed.Uncovered) != 0 || !strings.HasPrefix(printed.Stdout, "AAAA") {
 		t.Errorf("100 prints of 512 KiB allocated %d MiB, uncovered %d", n, len(printed.Uncovered))
 	}
+	// a value given many times in a writer's list builds no more than psTextMax: 512 KiB of bytes
+	// (a number a line, or as they are), a Get-Content array of 16 Ki lines, and a list past psListMax
+	bytes := double(`$a = "$a$a"`, 9) + "\n$b = [Text.Encoding]::UTF8.GetBytes($a)"
+	lines := double(`$a = "$a$a"`, 4) + "\n$b = [Text.Encoding]::UTF8.GetBytes($a)\n$b | Set-Content C:\\ProgramData\\l.txt\n$t = Get-Content C:\\ProgramData\\l.txt"
+	for name, script := range map[string]string{
+		"bytes":     bytes + "\nSet-Content C:\\ProgramData\\x " + strings.Repeat("$b,", 99) + "$b",
+		"byte enc":  bytes + "\nSet-Content C:\\ProgramData\\x -Encoding Byte -Value " + strings.Repeat("$b,", 199) + "$b",
+		"lines":     lines + "\nSet-Content C:\\ProgramData\\x " + strings.Repeat("$t,", 999) + "$t",
+		"lines out": lines + "\nOut-File C:\\ProgramData\\x -InputObject " + strings.Repeat("$t,", 999) + "$t",
+		"long list": "Set-Content C:\\ProgramData\\x -Encoding Byte -Value " + strings.Repeat("1,", psListMax) + "1",
+	} {
+		h := testHost(t)
+		var o Out
+		n := allocMiB(func() { o = Run(h, psEnc(script+"; whoami"), nil) })
+		if _, wrote := h.Changes[`C:\ProgramData\x`]; n > 64 || wrote || len(o.Uncovered) != 1 || !strings.Contains(o.Stderr, "malicious content") {
+			t.Errorf("%s: allocated %d MiB, wrote %v, uncovered %d\n%.200s", name, n, wrote, len(o.Uncovered), o.Stderr)
+		}
+		if c := h.Changes[`C:\ProgramData\l.txt`]; name == "lines" && len(c.Data) != 4*(16<<10) { // the array is there: 16 Ki lines of "65"
+			t.Errorf("lines: l.txt holds %d bytes", len(c.Data))
+		}
+	}
+	// under the caps the same lists write
+	h = testHost(t)
+	o = Run(h, psEnc(double(`$a = "$a$a"`, 8)+"\n$b = [Text.Encoding]::UTF8.GetBytes($a)\nSet-Content C:\\ProgramData\\x -Encoding Byte -Value $b,$b\n"+
+		"Set-Content C:\\ProgramData\\s.txt 'p','q'\n$t = Get-Content C:\\ProgramData\\s.txt\nSet-Content C:\\ProgramData\\y $t,$t"), nil)
+	if h.Changes[`C:\ProgramData\x`].Size != 512<<10 || h.Changes[`C:\ProgramData\y`].Data != "p\r\nq\r\np\r\nq\r\n" || len(o.Uncovered) != 0 {
+		t.Errorf("lists under the caps: x %d, y %q, uncovered %v", h.Changes[`C:\ProgramData\x`].Size, h.Changes[`C:\ProgramData\y`].Data, o.Uncovered)
+	}
 }
