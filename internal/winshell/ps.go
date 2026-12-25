@@ -269,6 +269,9 @@ func psFilter(stage string) func([]string) []string {
 
 // psStatement runs one statement; false means it is not emulated.
 func (r *run) psStatement(c *call, st string) bool {
+	if done, ok := r.psFile(c, st); done {
+		return ok
+	}
 	parts := strings.Split(st, "|")
 	if r.psObjects(c, parts) {
 		return true
