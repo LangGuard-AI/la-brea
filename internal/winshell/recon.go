@@ -332,7 +332,7 @@ func (r *run) netStart(c *call) int {
 		c.errorf("System error 5 has occurred.\n\n%s\n\n", errDenied)
 		return 2
 	}
-	all, running := allServices(r.h.AppLocker)
+	all, running := r.h.services()
 	var names []string
 	for _, s := range all {
 		if running[s[0]] {
@@ -385,7 +385,7 @@ func (r *run) sc(c *call) int {
 			only = c.args[i]
 		}
 	}
-	all, running := allServices(r.h.AppLocker)
+	all, running := r.h.services()
 	find := func(n string) ([3]string, bool) {
 		for _, s := range all {
 			if strings.EqualFold(s[0], n) {
@@ -412,6 +412,9 @@ func (r *run) sc(c *call) int {
 		}
 		for _, s := range list {
 			st, code, pid := "4  RUNNING \n                                (STOPPABLE, NOT_PAUSABLE, ACCEPTS_SHUTDOWN)", "0  (0x0)", 700+r.h.hash(s[0])%3000
+			if p := r.h.servicePID(s[0]); p > 0 {
+				pid = uint64(p) // the host's own service: its process in tasklist
+			}
 			if !running[s[0]] {
 				st, code, pid = "1  STOPPED \n                                (NOT_STOPPABLE, NOT_PAUSABLE, IGNORES_SHUTDOWN)", "1077  (0x435)", 0
 			}

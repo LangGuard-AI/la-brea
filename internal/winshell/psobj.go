@@ -362,7 +362,7 @@ func (r *run) psSource(c *call, st string) (*psRows, bool) {
 		return t, true
 	case "get-service", "gsv":
 		t := &psRows{cols: []string{"Status", "Name", "DisplayName"}}
-		all, running := allServices(r.h.AppLocker)
+		all, running := r.h.services()
 		for _, s := range all {
 			st, start := "Stopped", "Manual"
 			if running[s[0]] {

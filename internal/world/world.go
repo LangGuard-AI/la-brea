@@ -54,6 +54,12 @@ type World struct {
 	childTLD  string
 	maze      *maze
 	dns       dnsReg
+	marks     map[string]*hostMarks // the file's optional markers, by lower-case host name
+	plugged   map[string]bool       // lower-case names of the hosts plug-ins add: fixed, as their products ship
+	varied    map[string]*hostVar
+	dropped   []string // optional hosts the seed left out
+	pods      []string // pods it added
+	Chosen    []string `yaml:"-"` // what the seed made of the hosts and services, a line a host, for labrea -identity
 }
 
 // Opts are what makes one load of a persona one world. The root world's come from the operator's
@@ -171,9 +177,13 @@ var publicLabel = regexp.MustCompile(`^(?i)[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\.
 func ParseWith(path string, b []byte, add Plugged) (*World, error) {
 	var err error
 	extra := add.Roles
+	b, marks, err := takeMarks(b)
+	if err != nil {
+		return nil, fmt.Errorf("%s: %w", path, err)
+	}
 	dec := yaml.NewDecoder(bytes.NewReader(b))
 	dec.KnownFields(true)
-	w := &World{ID: add.Opts.ID, hostsFile: add.Opts.HostsFile, pins: add.Opts.Pins, childTLD: add.Opts.ChildTLD}
+	w := &World{ID: add.Opts.ID, hostsFile: add.Opts.HostsFile, pins: add.Opts.Pins, childTLD: add.Opts.ChildTLD, marks: marks, plugged: map[string]bool{}}
 	if err := dec.Decode(w); err != nil {
 		return nil, fmt.Errorf("%s: %w", path, err)
 	}
@@ -182,6 +192,7 @@ func ParseWith(path string, b []byte, add Plugged) (*World, error) {
 			return nil, fmt.Errorf("%s: a plug-in adds host %s, which the world has", path, h.Hostname)
 		}
 		w.Hosts = append(w.Hosts, h)
+		w.plugged[strings.ToLower(h.Hostname)] = true
 	}
 	for _, pn := range add.Public {
 		if !publicLabel.MatchString(pn.Name) || w.hostAddr(pn.Host) == "" || slices.ContainsFunc(w.DNSConf.Public, func(o PublicName) bool { return strings.EqualFold(o.Name, pn.Name) }) {
@@ -238,6 +249,9 @@ func ParseWith(path string, b []byte, add Plugged) (*World, error) {
 		for p, d := range add.Crumbs[name] {
 			files[p] += d
 		}
+		if m := w.marks[strings.ToLower(name)]; m != nil {
+			m.chance = 0 // a plug-in's crumbs lead from it: it stays
+		}
 	}
 	for _, h := range w.Hosts { // every value a host derives is its world's
 		h.World = w.ID
@@ -251,6 +265,7 @@ func ParseWith(path string, b []byte, add Plugged) (*World, error) {
 	if w.Tenant != nil {
 		w.Tenant.World = w.ID
 	}
+	w.varyHosts()
 	w.jitter()
 	podHosts := map[string]bool{}
 	if c := w.Cluster; c != nil {
@@ -292,6 +307,7 @@ func ParseWith(path string, b []byte, add Plugged) (*World, error) {
 			return nil, err
 		}
 	}
+	w.varyExtras(false, podHosts)
 	for _, h := range w.WinHosts {
 		h.Peers, h.Web = map[string]string{}, strings.ToLower(w.Hostname)
 		for n, a := range peers {
@@ -322,6 +338,7 @@ func ParseWith(path string, b []byte, add Plugged) (*World, error) {
 			}
 		}
 	}
+	w.varyExtras(true, podHosts)
 	if err := w.initMaze(raws, linRaws, extra); err != nil {
 		return nil, fmt.Errorf("%s: %w", path, err)
 	}
@@ -374,6 +391,7 @@ func ParseWith(path string, b []byte, add Plugged) (*World, error) {
 	if err := w.placeBulk(); err != nil {
 		return nil, fmt.Errorf("%s: %w", path, err)
 	}
+	w.Chosen = w.report()
 	return w, nil
 }
 
