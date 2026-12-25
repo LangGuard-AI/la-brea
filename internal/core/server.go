@@ -417,6 +417,9 @@ func (s *Server) route(a *Adversary, r *http.Request) *Response {
 	if resp := s.folder(a, r, path); resp != nil { // a folder the site has (iissite.go)
 		return resp
 	}
+	if resp := s.favicon(r, path); resp != nil {
+		return resp
+	}
 	return &Response{Status: 404, Header: s.iisNative(html()), Body: s.P.notFound, own: true, unmatched: true}
 }
 

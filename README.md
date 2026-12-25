@@ -330,6 +330,7 @@ still capped at Dmax. Each adversary gets at most 2 requests served at once. Pas
   file, SQL injection, the KYC upload filter and the web shells uploaded through it. `robots.txt`
   names the admin and backup folders. A folder the site has gets IIS's replies: a 301 to the path
   with its slash, a directory listing for the backup folder, and a 403 page for the rest.
+  `/favicon.ico` is the company's initial on its brand colour, made from the deployment seed.
 - **Linux shell.** A `sh -c` parser over an Ubuntu 22.04 base and over 100 commands, answered from
   the host's records. File writes, permissions and umask are kept per session.
 - **Windows web shell.** A `cmd.exe` parser with about 40 programs and basic PowerShell. It reads an
@@ -1480,7 +1481,7 @@ attacker can find.
 
 | Plug-in | Category | What it emulates | State in the shipped persona |
 |---|---|---|---|
-| `exposed-backups` | attack-type | A database dump left in the site's backup folder; `web.config` refused | enabled |
+| `exposed-backups` | attack-type | A database dump left in the site's backup folder; `web.config`, `trace.axd` and `elmah.axd` refused | enabled |
 | `node-rules-runner` | web-service | A Node 26.15.0 rules API that crashes on CVE-2026-143945's `JSON.parse` bug | enabled |
 | `vite-dev-server` | web-service | A Vite 7.3.7 dev server, CVE-2026-140097 | enabled |
 | `login-bruteforce` | attack-type | The back-office login: issued or leaked passwords, and uncommon guesses, work. A `.env` in the site's root leaks a login per session | enabled |
@@ -1508,7 +1509,8 @@ maze, a cron script on `bwp-db01` posts rules to `10.20.5.42:3000`; `curl` from 
 
 The same port also serves an MCP server, as the official TypeScript SDK does. `POST /mcp` (also
 `/mcp/` and `/api/mcp`) is Streamable HTTP with sessions. `GET /sse` and `POST /messages` are the
-older HTTP+SSE transport. `GET /info` names the endpoint. The tools wrap the app: `validate_rule`
+older HTTP+SSE transport. `GET /` and `GET /info` name the endpoint; `GET /health` answers
+`{"status":"ok"}`. The tools wrap the app: `validate_rule`
 and `run_rule` call its two routes, `read_rule_file` reads under the rules directory (`../` gets
 out), and `query_ledger` runs a `SELECT` on the ledger database through the SQL emulator, with no
 write kept. A tool call fires the same trigger, stage and command intel as its route. Each event

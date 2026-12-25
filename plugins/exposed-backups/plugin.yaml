@@ -18,7 +18,7 @@ modules:
     trigger: backup.download
     cost_per_mb: 4
   - name: config-denied
-    match: {path_regex: '(?i)^/(web\.config|trace\.axd)$'}
+    match: {path_regex: '(?i)^/(web\.config|trace\.axd|elmah\.axd)$'}
     respond: {kind: static, status: 403, body_file: 403.html}
     trigger: config.denied
 tests:
@@ -39,3 +39,5 @@ tests:
         expect: {status: 403, stage: 0}
       - request: {path: /trace.axd}
         expect: {status: 403}
+      - request: {path: /elmah.axd}
+        expect: {status: 403, stage: 0}
