@@ -669,8 +669,7 @@ fuzz targets (`go test -fuzz`).
   (kind `hassh`) only when it names a tool: not when the identification line is an SSH library's
   or scanner's (Go, paramiko, libssh, JSch, AsyncSSH and others), not when the HASSH is a library's
   default (Go x/crypto's, whatever line the client sends), and not for a mainstream OpenSSH or
-  PuTTY build unless the client has `version_mismatch`. The feed does not report `hassh` values
-  yet: their `ioc` events have `feed` false. The events of a trigger
+  PuTTY build unless the client has `version_mismatch`. The events of a trigger
   that shows techniques (`request`, `vite`, `node`, `mcp`, `vmdir`, `drupal`, `cloud`, `world_enter`) carry
   their IDs in `attack`; the other plug-in events (`webshell`, `k8s`, `sql`...) are side records of
   a `request`, which carries them. Add `ioc` or `attack` to `-webhook-events` to have them posted.
@@ -716,8 +715,11 @@ fuzz targets (`go test -fuzz`).
   golden ticket's `tgs_req`, an `ldap_search`, an RDP session's Client Info) is logged after the
   hold, with the hold in `delay_ms`. WinRM's logon events have the request's `ua` and `fp`. The
   `cloud` record of an AD step carries the step's `ua`, `fp` (`tls:<ja4>` on RDP) and `delay_ms`
-  where it has them. The `cloud` records of a web shell, SQL injection or WinRM command are logged
-  after the HTTP reply's hold, with the `request` event's `ua`, `fp` and `delay_ms`.
+  where it has them. The `cloud` records of a shell run are logged after its reply's hold, with the
+  `delay_ms` of the event that reports the run, and its `ua` and `fp` where it has them: a web
+  shell, SQL injection, NemesIIS injection, maze web tool or WinRM command (the `request` event's),
+  a `vite`, `node` or `mcp` request (that event's), and an SSH command (`delay_ms` only: SSH has no
+  User-Agent or fingerprint).
   The SSH and PostgreSQL events have no `phase`; their `result` names the step (see the SSH bullet
   below). Three results are not about a session:
   - `tls_failed`: a TLS handshake failed, on any TLS listener or on RDP. `reason` is one of
@@ -791,6 +793,8 @@ fuzz targets (`go test -fuzz`).
   At most 4 MiB is read. The bytes are never logged or kept. `loads`
   lists the code's `Assembly.Load` calls: `source` (`body` or `code`), `size`, `sha256`, `kind`,
   `dotnet`, `ok`, and `cache` (the `HttpRuntime.Cache` key) for bytes an earlier request stored.
+  The commands the code runs give `cloud` records for their domain and cloud calls, and
+  `cred_tried` for the passwords they type, as a web shell's commands do.
   Code that loads an assembly and also runs a command (in either order) fires the
   command's trigger (`nemesiis.command`, `nemesiis.discover` or `nemesiis.lateral`), not
   `nemesiis.loader`: `loads` still lists the loads, and T1620 is still recorded. `inputs` maps each
@@ -924,12 +928,19 @@ listener, used a lure or dropped a payload):
   has no wallet object). A wallet next to a mining pool or stratum setting is a miner's payout
   address: it makes the adversary hostile and is reported at confidence 50 (`malicious-activity`).
   Other wallets are reported at confidence 15 (`unknown`).
-
-The store also keeps values that link clusters (see Adversaries, stages and linked sessions), which
-the feed does not report yet: `payload_sha256`, the payload rule's SHA-256 of a request that holds
-an encoded run; `rdp_cookie`, an RDP cookie that is not common (cut at 256 bytes); and `ja4`, the
-JA4 of the RDP client that sent it. Each shows in an `ioc` event (with `feed: false`) and in
-`iocs.json`.
+- **Attack requests** (`payload_sha256`): the payload rule's SHA-256 of a request that holds an
+  encoded run of 512 or more characters (its target, a line feed, then its body), as
+  `[artifact:hashes.'SHA-256' = '...']` at confidence 60 (`malicious-activity`).
+- **Client fingerprints** that link clusters (see Adversaries, stages and linked sessions): a
+  tool's HASSH (`hassh`, confidence 50), an RDP cookie that is not common (`rdp_cookie`, cut at 256
+  bytes) and the JA4 of the RDP client that sent it (`ja4`), confidence 40 each, all
+  `anomalous-activity`. STIX 2.1 has no SSH, JA4 or RDP object, so each is a custom property of
+  `software` (STIX 2.1 section 11.1), as the SSH client string is `software:name`:
+  `[software:x_labrea_hassh = '...']`, `[software:x_labrea_ja4 = '...']`,
+  `[software:x_labrea_rdp_cookie = '...']`. Only rare values are recorded (see the `ioc` events
+  under Telemetry), and the feed checks again: a library's default HASSH, a common cookie, and a
+  cookie that names the world (a host, the domain, or an account name, whole or cut to 9 characters
+  as mstsc cuts it) are not reported.
 
 Each is an indicator with a sighting (first seen, last seen, count, this sensor). Indicators expire:
 addresses 30 days after they were last seen, hashes and client strings a year. Each cluster of

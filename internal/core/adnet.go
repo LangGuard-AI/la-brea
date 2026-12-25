@@ -1464,6 +1464,8 @@ func (s *Server) winrm(m *Module, a *Adversary, r *http.Request) *Response {
 	}
 	// The logon events carry the request's ua and fp; the reply's hold comes after them, so they have
 	// no delay_ms (the request event has it).
+	// shortcut: their cloud records too. Logged after the hold, a record would follow the request
+	// event, and the activity view would count it as a second action (Action.repeatedBy).
 	ua, fp := truncate(r.UserAgent(), 512), s.reqFP(r)
 	logon := func(fields map[string]any, res *authResult) {
 		fields["ua"], fields["fp"] = ua, fp

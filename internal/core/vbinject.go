@@ -341,7 +341,7 @@ func (s *Server) vbinject(m *Module, a *Adversary, r *http.Request, out outFn) *
 		s.appApply(appKey, now, rs.idle, res.App)
 	}
 	s.payloads(a, w.Web.Host, "windows", res.Changes, res.Runs)
-	s.winResults(a, w.Web.Host, &res.Out)
+	s.winResultsHTTP(r, a, w.Web.Host, &res.Out)
 	outcome := "inject"
 	for _, e := range res.Events {
 		if e.Kind == "process" && strings.HasSuffix(e.Image, `\cmd.exe`) {

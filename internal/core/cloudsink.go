@@ -70,18 +70,44 @@ func (k *cloudSink) flush() {
 	}
 }
 
-// cloudLater is cloudResults for a shell run inside an HTTP request: what the run did is kept now,
-// and its cloud events carry the request's ua and fp and wait in the request's sink, to be logged
-// after the reply's hold. With no sink (a caller outside handle) they are logged at once.
-func (s *Server) cloudLater(r *http.Request, a *Adversary, calls []shell.Cloud, changes []*azure.Changes) {
-	ua, fp := truncate(r.UserAgent(), 512), s.reqFP(r)
+// done records the reply's hold d and logs the events kept: for a service that holds its own reply
+// (vite, node, MCP, SSH).
+func (k *cloudSink) done(d time.Duration) {
+	k.hold(d)
+	k.flush()
+}
+
+// cloudOut is where a run's cloud events go: k, the sink they wait in until the reply's hold, and
+// fields (ua, fp), what the request event has of the client. The zero value logs them at once.
+type cloudOut struct {
+	k      *cloudSink
+	fields map[string]any
+}
+
+// reqCloud is the cloudOut of a run inside an HTTP request: the request's sink (none outside
+// handle), its ua and its fp.
+func (s *Server) reqCloud(r *http.Request) cloudOut {
 	k, _ := r.Context().Value(cloudSinkKey{}).(*cloudSink)
+	return cloudOut{k, map[string]any{"ua": truncate(r.UserAgent(), 512), "fp": s.reqFP(r)}}
+}
+
+// cloudTo is cloudResults through o: what the run did is kept now, and its cloud events carry o's
+// fields and wait in o's sink, to be logged after the reply's hold. With no sink, or past its cap,
+// they are logged at once.
+func (s *Server) cloudTo(o cloudOut, a *Adversary, calls []shell.Cloud, changes []*azure.Changes) {
 	s.cloudRun(a, calls, changes, func(ev map[string]any) {
-		ev["ua"], ev["fp"] = ua, fp
-		if k == nil || !k.add(s.Tel, ev) {
+		for k, v := range o.fields {
+			ev[k] = v
+		}
+		if o.k == nil || !o.k.add(s.Tel, ev) {
 			s.Tel.Log("cloud", ev)
 		}
 	})
+}
+
+// cloudLater is cloudTo for a shell run inside an HTTP request.
+func (s *Server) cloudLater(r *http.Request, a *Adversary, calls []shell.Cloud, changes []*azure.Changes) {
+	s.cloudTo(s.reqCloud(r), a, calls, changes)
 }
 
 // winResultsHTTP is winResults for a run inside an HTTP request: its cloud events go through
@@ -96,8 +122,13 @@ func (s *Server) winResultsHTTP(r *http.Request, a *Adversary, from string, out 
 // applySQLHTTP is applySQL for an injection inside an HTTP request: its cloud events go through
 // cloudLater.
 func (s *Server) applySQLHTTP(r *http.Request, a *Adversary, res *sqlengine.Result) {
-	o := *res
-	o.Cloud, o.Azure = nil, nil
-	s.applySQL(a, &o)
-	s.cloudLater(r, a, res.Cloud, res.Azure)
+	s.applySQLTo(s.reqCloud(r), a, res)
+}
+
+// applySQLTo is applySQL with its cloud events through o.
+func (s *Server) applySQLTo(o cloudOut, a *Adversary, res *sqlengine.Result) {
+	c := *res
+	c.Cloud, c.Azure = nil, nil
+	s.applySQL(a, &c)
+	s.cloudTo(o, a, res.Cloud, res.Azure)
 }

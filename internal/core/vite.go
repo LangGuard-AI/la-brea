@@ -411,8 +411,10 @@ func (s *Server) viteConn(c net.Conn, a *Adversary, ip, from string, m *Module) 
 			return // the engine failed: the request hangs up, as a wedged dev server's would
 		}
 		trigger := "vite.probe"
+		ua, fp := s.viteFP(r, c.RemoteAddr().String())
+		sink := &cloudSink{} // the cloud events wait for the hold, as an HTTP request's do
 		if rep.Res != nil {
-			trigger = "vite." + s.viteResults(a, v, rep.Res, out)
+			trigger = "vite." + s.viteResults(a, v, rep.Res, out, cloudOut{sink, map[string]any{"ua": ua, "fp": fp}})
 		}
 		implant := trigger == "vite.probe" && implantPost(r)
 		if implant {
@@ -445,7 +447,9 @@ func (s *Server) viteConn(c net.Conn, a *Adversary, ip, from string, m *Module) 
 		}
 		t0 := time.Now()
 		held := s.hold(a, m.plugin.Delay, stage, time.Duration(sleep*float64(time.Second)), 0)
-		s.viteLog(a, ip, m.Match.Listener, r, rep, trigger, tech, out, tpl, viteTiming{time.Since(t0), c.RemoteAddr().String()})
+		d := time.Since(t0)
+		s.viteLog(a, ip, m.Match.Listener, r, rep, trigger, tech, out, tpl, viteTiming{d, c.RemoteAddr().String()})
+		sink.done(d)
 		if !held {
 			closeAll(drop)
 			return
@@ -549,28 +553,29 @@ func (s *Server) viteServe(a *Adversary, v *ViteSpec, req vite.Request, globalCa
 	return res, false
 }
 
-// viteResults keeps what the request's commands did, as an ssh command's are kept, and says how far it went.
-func (s *Server) viteResults(a *Adversary, v *ViteSpec, res *vite.Response, out vite.ShellResult) string {
+// viteResults keeps what the request's commands did, as an ssh command's are kept, and says how far
+// it went. The cloud events go through co.
+func (s *Server) viteResults(a *Adversary, v *ViteSpec, res *vite.Response, out vite.ShellResult, co cloudOut) string {
 	s.T.Reveal(a, []byte(res.Body), []byte(res.Error)) // a payload's reply: process.env or a file it read
 	class := res.Class
 	if class == "" {
 		class = "probe"
 	}
-	return s.shellResults(a, v.Host, out.Files, out.Outs, class)
+	return s.shellResults(a, v.Host, out.Files, out.Outs, class, co)
 }
 
 // shellResults keeps what an engine's commands did on host (its files, databases, cloud and ssh
-// writes), and says how far they went: class, or discover or lateral.
-func (s *Server) shellResults(a *Adversary, host string, files map[string]shell.Change, outs []shell.Out, class string) string {
+// writes), and says how far they went: class, or discover or lateral. The cloud events go through co.
+func (s *Server) shellResults(a *Adversary, host string, files map[string]shell.Change, outs []shell.Out, class string, co cloudOut) string {
 	s.ov(a).PutFiles(host, files)
 	for _, o := range outs {
 		for _, w := range o.PGWrites {
 			if strings.EqualFold(w.Host, s.P.world.DB.Host) {
 				r := s.pgRun(s.snapshot(a), w.SQL)
-				s.applySQL(a, &r)
+				s.applySQLTo(co, a, &r)
 			}
 		}
-		s.cloudResults(a, o.Cloud, o.Azure)
+		s.cloudTo(co, a, o.Cloud, o.Azure)
 		s.linuxResults(a, host, o.Remote, o.Reached)
 		s.T.Reveal(a, []byte(o.Stdout), []byte(o.Stderr))
 		switch {
@@ -731,6 +736,18 @@ type viteTiming struct {
 	addr  string
 }
 
+// viteFP is the client's ua (cut at 512 bytes) and fp, as request events write them, for a request
+// from addr (its TLS fingerprint, if a front stored one).
+func (s *Server) viteFP(r *vite.HTTPRequest, addr string) (ua, fp string) {
+	ua, _ = r.Get("User-Agent")
+	ua = truncate(ua, 512)
+	fp = "ua:" + ua
+	if v, ok := s.fps.Load(addr); ok {
+		fp = "tls:" + v.(string) + "|" + fp
+	}
+	return ua, fp
+}
+
 // viteErrLog is the most of a 500 reply's error message a vite event logs, in characters.
 const viteErrLog = 200
 
@@ -740,12 +757,7 @@ const viteErrLog = 200
 // is the hold, bytes the request body's length, ua and fp the client's (fp as request events
 // write it), and a 500 reply adds err, the start of its error's message.
 func (s *Server) viteLog(a *Adversary, ip, service string, r *vite.HTTPRequest, rep vite.Reply, trigger string, tech []string, out vite.ShellResult, tpl string, tm viteTiming) {
-	ua, _ := r.Get("User-Agent")
-	ua = truncate(ua, 512)
-	fp := "ua:" + ua
-	if v, ok := s.fps.Load(tm.addr); ok {
-		fp = "tls:" + v.(string) + "|" + fp
-	}
+	ua, fp := s.viteFP(r, tm.addr)
 	ev := map[string]any{"adversary": a.ID, "ip": ip, "method": r.Method, "uri": truncate(r.Target, viteURILog), "trigger": trigger,
 		"ua": ua, "fp": fp, "bytes": len(r.Body), "delay_ms": tm.delay.Milliseconds()}
 	if len(tech) > 0 {
