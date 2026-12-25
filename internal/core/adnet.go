@@ -1040,6 +1040,8 @@ func (s *Server) rdpConn(c net.Conn, cfg *tls.Config) {
 		return
 	}
 	tc, hc, err := s.tlsHandshake(c, cfg, "rdp", 0) // c's deadline (rawIdle) bounds it
+	// track lane: the tls and tls_failed steps both link clusters
+	s.rdpSignal(a, ip, cookie, x.Protocols, hc.ja4())
 	if err != nil {
 		s.tlsFailed("rdp", hc, err, a)
 		return
