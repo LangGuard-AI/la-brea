@@ -18,8 +18,8 @@ const asnFixture = "198.51.100.0\t198.51.100.255\t64500\tZZ\tEXAMPLE-NET-A\n" +
 // TestClusterASScope: each AS-scoped rule (tpl from a request, tpl from an SSH exec one-liner, rdp
 // with a rare cookie) links two clients within one AS when the feed has an AS table that holds both
 // addresses, and within one IPv4 /16 or IPv6 /32 when it has no table or the table holds neither
-// address. The rules scoped to one /24 (fp, ja4, ssh, rdp with a common cookie) do not widen with
-// the table.
+// address. The rules scoped to one /24 (fp, ja4, ssh, rdp with a common cookie or one that names
+// the world) do not widen with the table.
 func TestClusterASScope(t *testing.T) {
 	tab, err := parseASN(strings.NewReader(asnFixture))
 	if err != nil || tab.Rows() != 4 {
@@ -99,6 +99,13 @@ func TestClusterASScope(t *testing.T) {
 		"rdp-common": func(s *Server, ip string) *Adversary {
 			a := resolve(s, "rdp|"+ip)
 			s.rdpSignal(a, ip, "Administr", 3, ja4)
+			return a
+		},
+		"rdp-world": func(s *Server, ip string) *Adversary { // a cookie that names the world: many attackers learn it
+			s.T.IOC.AddOwnUser("BWPAY")
+			s.T.IOC.AddOwnUser(`BWPAY\adm_backup`)
+			a := resolve(s, "rdp|"+ip)
+			s.rdpSignal(a, ip, `BWPAY\adm`, 3, ja4)
 			return a
 		},
 	}

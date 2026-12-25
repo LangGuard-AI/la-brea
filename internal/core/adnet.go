@@ -1071,16 +1071,16 @@ func (s *Server) ServeRDP(ln net.Listener, cert func() (tls.Certificate, error))
 	})
 }
 
-// rdpSuites are the TLS 1.2 and older suites RDP offers: Go's defaults, and the two RSA key
-// exchange CBC suites that Windows Server 2019's Schannel still offers to TLS 1.0 clients. Go 1.22
-// and later leave these out of the defaults; a list set here keeps them.
+// rdpSuites are the TLS 1.2 and older suites RDP offers, those of Windows Server 2019's Schannel
+// that Go has for an RSA certificate: ECDHE with AES-GCM and AES-CBC, and the RSA key exchange
+// AES-GCM and AES-CBC suites (Go 1.22 and later leave RSA key exchange out of the defaults; a list
+// set here keeps it). No ChaCha20: Schannel never negotiates it. No ECDSA suites: the certificate
+// is RSA. shortcut: Schannel's CBC SHA-256/SHA-384 suites are left out; Go's server lacks most of them.
 var rdpSuites = []uint16{
-	tls.TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256, tls.TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256,
-	tls.TLS_ECDHE_ECDSA_WITH_AES_256_GCM_SHA384, tls.TLS_ECDHE_RSA_WITH_AES_256_GCM_SHA384,
-	tls.TLS_ECDHE_ECDSA_WITH_CHACHA20_POLY1305_SHA256, tls.TLS_ECDHE_RSA_WITH_CHACHA20_POLY1305_SHA256,
-	tls.TLS_ECDHE_ECDSA_WITH_AES_128_CBC_SHA, tls.TLS_ECDHE_RSA_WITH_AES_128_CBC_SHA,
-	tls.TLS_ECDHE_ECDSA_WITH_AES_256_CBC_SHA, tls.TLS_ECDHE_RSA_WITH_AES_256_CBC_SHA,
-	tls.TLS_RSA_WITH_AES_128_CBC_SHA, tls.TLS_RSA_WITH_AES_256_CBC_SHA,
+	tls.TLS_ECDHE_RSA_WITH_AES_256_GCM_SHA384, tls.TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256,
+	tls.TLS_ECDHE_RSA_WITH_AES_256_CBC_SHA, tls.TLS_ECDHE_RSA_WITH_AES_128_CBC_SHA,
+	tls.TLS_RSA_WITH_AES_256_GCM_SHA384, tls.TLS_RSA_WITH_AES_128_GCM_SHA256,
+	tls.TLS_RSA_WITH_AES_256_CBC_SHA, tls.TLS_RSA_WITH_AES_128_CBC_SHA,
 }
 
 // rdpTLS is RDP's TLS config for a host's certificate: TLS 1.0 to 1.2, as Schannel on Windows Server
@@ -1185,12 +1185,13 @@ func (s *Server) rdpConn(c net.Conn, cfg *tls.Config) {
 			crack := s.ntlmRecover(ip, ts.NTLM, ch, res) // telemetry only: the logon's outcome stays res
 			fields := map[string]any{"event": "logon", "user": ts.NTLM.User, "domain": ts.NTLM.Domain, "workstation": ts.NTLM.Workstation, "ja4": ja4}
 			crack.fields(fields)
-			if !s.pauseLog(a, fields) {
-				return
-			}
+			held := s.pauseLog(a, fields) // the events come after the hold, also when the session is over its budget: every password is logged
 			s.logon(a, "rdp", ip, fields, &res)
 			if crack.found() {
 				s.rdpCredTried(a, ts.NTLM, crack, res.ok, ja4)
+			}
+			if !held {
+				return
 			}
 			if !res.ok {
 				if ts.Version >= 3 {

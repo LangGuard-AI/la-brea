@@ -242,6 +242,31 @@ func TestRDPTLS10(t *testing.T) {
 	netEvent(t, log, "tls_failed", "version")
 }
 
+// The RDP front takes Schannel's TLS 1.2 suites: the RSA key exchange GCM suites work, and ChaCha20,
+// which Schannel on Windows Server 2019 never negotiates, does not.
+func TestRDPSuites(t *testing.T) {
+	for _, c := range []struct {
+		suite uint16
+		ok    bool
+	}{
+		{tls.TLS_RSA_WITH_AES_128_GCM_SHA256, true},
+		{tls.TLS_RSA_WITH_AES_256_GCM_SHA384, true},
+		{tls.TLS_ECDHE_RSA_WITH_CHACHA20_POLY1305_SHA256, false},
+	} {
+		s, _ := netServer(t)
+		rdpTry(t, s, func(conn net.Conn) {
+			tc := tls.Client(conn, &tls.Config{InsecureSkipVerify: true, MaxVersion: tls.VersionTLS12, CipherSuites: []uint16{c.suite}})
+			err := tc.Handshake()
+			if (err == nil) != c.ok {
+				t.Errorf("%s: handshake error %v, want ok %v", tls.CipherSuiteName(c.suite), err, c.ok)
+			}
+			if err == nil && tc.ConnectionState().CipherSuite != c.suite {
+				t.Errorf("%s: got %s", tls.CipherSuiteName(c.suite), tls.CipherSuiteName(tc.ConnectionState().CipherSuite))
+			}
+		})
+	}
+}
+
 // The RDP front offers Schannel's curves only: no P-521, which Go's own default adds.
 func TestRDPCurves(t *testing.T) {
 	s, _ := netServer(t)

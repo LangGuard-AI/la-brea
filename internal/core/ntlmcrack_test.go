@@ -105,6 +105,24 @@ func TestRDPNTLMRecover(t *testing.T) {
 	}
 }
 
+// A logon whose hold the budget refuses (the session is over it) is still logged, with the password
+// the recovery found and its cred_tried: every password is logged.
+func TestRDPLogonOverBudget(t *testing.T) {
+	ntlmBudgetReset()
+	s, log := netServer(t)
+	s.T.mu.Lock()
+	s.T.budget.AllHeldBytes, s.T.heldB = 1, 2 // every hold refused, as on an overloaded server
+	s.T.mu.Unlock()
+	e := rdpNTLM(t, s, log, "administrator", ".", "Letmein")
+	if e["password"] != "Letmein" || e["password_src"] != "common" {
+		t.Fatalf("logon %v", e)
+	}
+	netWait(t, "cred_tried", func() bool {
+		x := netEvents(log, "cred_tried", "")
+		return len(x) == 1 && x[0]["password"] == "Letmein"
+	})
+}
+
 // With no match the logon event has the response as hashcat's NetNTLMv2 line (mode 5600), which
 // cracks to the password; no password and no cred_tried are logged.
 func TestRDPNTLMHashcatLine(t *testing.T) {

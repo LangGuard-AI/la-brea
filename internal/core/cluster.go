@@ -377,12 +377,14 @@ func fpKey(fpIP, ip string) (key, ja4 string) {
 	return Hash(ja4 + "\x00" + ua)[:32] + "|" + clientNet(ip), ja4
 }
 
-// ja4Key is the ja4 rule's key: a TLS client's JA4 without its SNI flag (its fourth character, d
-// for a server name, i for none), hashed, and its /24. One tool that sends the server name on some
-// connections only, or rotates its User-Agent, keeps one key.
+// ja4Key is the ja4 rule's key: a TLS client's JA4 without what the server name changes, hashed,
+// and its /24. The SNI flag (the fourth character, d for a server name, i for none) and the
+// extension count (characters 7 and 8, which count the server name extension) are left out; the
+// third part still hashes every other extension but ALPN, which the ALPN characters show. One tool
+// that sends the server name on some connections only, or rotates its User-Agent, keeps one key.
 func ja4Key(ja4, ip string) string {
-	if len(ja4) > 3 && (ja4[3] == 'd' || ja4[3] == 'i') {
-		ja4 = ja4[:3] + ja4[4:]
+	if len(ja4) > 10 && ja4[10] == '_' && (ja4[3] == 'd' || ja4[3] == 'i') {
+		ja4 = ja4[:3] + ja4[4:6] + ja4[8:]
 	}
 	return Hash("j\x00" + ja4)[:32] + "|" + clientNet(ip)
 }
@@ -551,15 +553,17 @@ var rdpCommon = map[string]bool{"": true, "administrator": true, "administr": tr
 
 // rdpSignal records an RDP client at its TLS step, whether the handshake worked or failed, as an rdp
 // signal for 24 hours: its cookie, requested protocols and JA4. A rare cookie links within the
-// client's AS or /16, a common one (rdpCommon) only within its /24. A rare cookie and the JA4 of its
-// client are observables too (rdp_cookie, ja4). With no JA4 (no client hello came) it records
-// nothing. cookie is the X.224 cookie without its mstshash= prefix.
+// client's AS or /16, a common one (rdpCommon) only within its /24. A cookie that names the world (an
+// account or host name the world shows, as the feed checks it: namesWorld) counts as common: many
+// unrelated attackers learn those names. A rare cookie and the JA4 of its client are observables too
+// (rdp_cookie, ja4). With no JA4 (no client hello came) it records nothing. cookie is the X.224
+// cookie without its mstshash= prefix.
 func (s *Server) rdpSignal(a *Adversary, ip, cookie string, protocols uint32, ja4 string) {
 	if ja4 == "" {
 		return
 	}
 	cookie = truncate(cookie, rdpCookieMax)
-	common := rdpCommon[strings.ToLower(cookie)]
+	common := rdpCommon[strings.ToLower(cookie)] || s.T.IOC.NamesWorld(cookie)
 	scope := clientNet(ip)
 	if !common {
 		scope = s.T.scope(ip)

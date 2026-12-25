@@ -302,6 +302,17 @@ func (c *IOCs) namesWorld(v string) bool {
 		})
 }
 
+// NamesWorld is namesWorld for the rdp cluster rule, so the rule and the feed check one list.
+// False on nil.
+func (c *IOCs) NamesWorld(v string) bool {
+	if c == nil {
+		return false
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.namesWorld(v)
+}
+
 // worldUsers are the world's account names and its NetBIOS domain, lower case (namesWorld).
 func worldUsers(w *world.World) (out []string) {
 	add := func(n string) {
