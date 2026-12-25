@@ -65,8 +65,9 @@ func Load(inflight int64) float64 { return 1 + 0.15*math.Log1p(float64(inflight)
 // Floor holds every reply on ln's connections to the floor: a write or a close waits until Dmin,
 // with jitter, has passed since the last read that brought data, or since the connection opened (a
 // banner). A reply the scheduler held has waited that long already; this covers the rest: protocol
-// greetings and errors, hang-ups, net/http's own 400s, and SSH's and TLS's own messages. Off with
-// NoDelay. Not held: a reset (SetLinger(0)) and a refusal when a listener is full (closeNow).
+// greetings and errors, hang-ups, resets (SetLinger(0): a process that is down or crashed), net/http's
+// own 400s, and SSH's and TLS's own messages. Off with NoDelay. Not held: a refusal when a listener
+// is full (closeNow).
 func (s *Server) Floor(ln net.Listener) net.Listener {
 	if s.NoDelay || s.Lim.DMin <= 0 {
 		return ln
@@ -151,11 +152,12 @@ func (c *floorConn) Close() error {
 	return c.Conn.Close()
 }
 
-// SetLinger reaches the TCP socket, for a reset (vite, node). A reset is not held: it stands for a
-// refused connection, or a crash after the scheduler's hold.
+// SetLinger reaches the TCP socket, for a reset (vite, node): a process that is down, or one that
+// crashed after the scheduler's hold. A reset is held as Close holds a hang-up: it comes no sooner
+// than any other reply.
 func (c *floorConn) SetLinger(sec int) error {
-	if sec == 0 {
-		c.now.Store(true)
+	if sec == 0 && !c.now.Swap(true) {
+		c.s.floorUntil(c.ip, time.Unix(0, c.until.Load()))
 	}
 	if l, ok := c.Conn.(linger); ok {
 		return l.SetLinger(sec)

@@ -373,11 +373,13 @@ d = min(Dmax, L · w · (b + k · ln(1 + n))) · (1 − 0.25 · u)
 
 The floor also holds the replies the scheduler does not time: protocol greetings and errors,
 banners, hang-ups, HTTP.sys's error pages, and SSH's and TLS's own messages, failed handshakes
-included. On every listener a reply
-or a close leaves at the earliest Dmin, with the same jitter, after the request's last bytes came in.
+included. On every listener a reply, a close or a reset leaves at the earliest Dmin, with the same
+jitter, after the request's last bytes came in (or after the connection opened). A vite or node
+service that is down (it crashed) accepts, holds to the floor, then resets; the session's first
+connection of each down window logs a `down` event (`adversary`, `ip`, `service`, `until`).
 A UDP answer (DNS, Kerberos) waits the floor from the datagram's arrival; past 2048 answers waiting,
 a new one is dropped. Not held: a listener's refusal when it is full, so a flood holds no more
-sockets than the limits, and the reset a down vite or node service gives for a refused connection.
+sockets than the limits.
 The limits are 512 raw connections, 1024 HTTP ones, and on the TCP TLS listeners 256 handshakes in
 progress, 16 from one address, each to end in 10 s. RDP's TLS handshake runs inside its raw
 connection, so the raw limits apply to it and the TLS ones do not: 512 connections, 32 from one
@@ -613,7 +615,7 @@ fuzz targets (`go test -fuzz`).
   `maze`, `listener`, `dns_query`, `dns_limit`, `accept_error`, `ioc`, `ioc_dropped`, `attack`, `cluster_link`,
   `cluster_shared`, `tracker_load`, `model`, `world_load`, `world_evict`, `world_enter`,
   `world_error`, `whitelist` (an operator's change on the status page), and the plug-ins' `vite`,
-  `drupal`, `vmdir`, `node`, `mcp` and `nemesiis`. The bullets below give their fields. Events from
+  `drupal`, `vmdir`, `node`, `mcp`, `nemesiis` and `down` (vite and node). The bullets below give their fields. Events from
   a world inside the maze carry its `world` ID. `request` carries the client's User-Agent (`ua`, cut at 512 bytes),
   its fingerprint (`fp`), `delay_ms`, and `module`, the plug-in and module that answered
   (`vcenter-vmdir/sdk`; none for the site's own pages and 404s). A request that no module handled (a
@@ -622,7 +624,8 @@ fuzz targets (`go test -fuzz`).
   8 KiB is read. A body declared larger than 256 KiB is not read. An API module that answers a POST
   with its recorded reply (`POST /sdk`) logs the first 512 bytes of the body in the same fields. A
   logged body can hold credentials in clear text. The `vite` and `node` events of their 404s carry
-  the same, and so do the `mcp` events of POSTs the MCP server refuses. `node` and `mcp` events are
+  the same, with 64 KiB read, and so do the `mcp` events of POSTs the MCP server refuses. A body
+  that is not UTF-8 also gets `body_b64`: its first 12 KiB as base64. `node` and `mcp` events are
   logged after the reply's hold, with `ua`, `fp` and `delay_ms`, and `dropped: true` when the hold
   gave up and no reply went out. The URLs and addresses in the query and the body
   become IOCs, also those of every POST to the MCP server. The stage does not change. Credentials an attacker tries are logged
@@ -1752,7 +1755,20 @@ again. Past a limit the payload gets Vite's "not static" error. A restart, a cra
 `process.exit` clears them; a failed sandbox request does not. Each Function body a payload builds
 at run time (`Function` or `new Function`), and the code it gives `eval`, is logged as a decoded
 layer (`payload_decoded`, T1059.007), with the IOCs in its first 256 KiB. `eval` itself still gets
-the "not static" error. A body that only stores a chunk gives no IOCs, because a URL cut at the
+the "not static" error. The reader follows what payload stages use: `?:`, `==` and `===`, `if` and
+`else`, `try` and `catch`, function expressions, arrow functions and `.bind`. `zlib`'s inflate and
+gunzip decode a compressed stage as text with Go's decoders (at most 1 MiB), and the text is logged
+as a decoded layer, also when the reader does not follow the stage (loops). A `vite` event logs the
+whole target (16 KiB at most). It is logged after the hold, with `delay_ms`, `ua` (cut at 512
+bytes), `fp` (as `request` events write it), `bytes` (the request body's length) and, on a 500
+reply, `err`: the first 200 characters of the error's message. For a request that went as far as an exploit, the target is read
+percent-decoded: its URLs and addresses become IOCs, and a layer it carries encoded (base64 or hex,
+also deflated) that no call of the request read is logged (`payload_decoded`, api `uri`). When the
+chunks of an upload join to the base64 of a whole deflate, zlib or gzip stream of text, the text is
+inflated (nothing runs it) and logged once a session (`payload_decoded`, api `chunks`) with its
+IOCs. A POST with a body to a path that ends in `/_sw_rpc` (the hook a payload's implant installs)
+is an exploit (stage 1) with T1505.003, but it stays a 404: the implant protocol is not known, so
+it is not emulated. A body that only stores a chunk gives no IOCs, because a URL cut at the
 chunk's end would be a false one; the joined payload gives them. Its replay test checks
 it against four lab runs of the real server; the few replies that still differ are listed there
 with the reason. Serve it with `-plugin-listen vite=ADDR`, or reach it with `ssh -L` to the dev

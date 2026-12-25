@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"crypto/rand"
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -56,6 +57,9 @@ type viteState struct {
 	down  time.Time             // the process died: nothing listens until then, when the developer starts it again
 	hmr   map[net.Conn]struct{} // the connected HMR clients: errors are pushed to them, a restart drops them
 	held  int                   // the memory of st's global data (vite.GlobalCost), counted in viteGlobals
+	chunk map[string]bool       // the hashes of the chunk texts logged (chunkTexts), viteChunkLogs at most
+
+	downLogged time.Time // the down window whose down event is logged
 }
 
 // globalBudget bounds the memory of the global data (vite.State.Globals, as vite.GlobalCost
@@ -287,7 +291,7 @@ func (v *ViteSpec) start(vs *viteState) *viteState {
 	vs.held = viteGlobals.settle(vs, vs.held, 0, 0)
 	var k [9]byte
 	rand.Read(k[:])
-	vs.st, vs.token = vite.State{}, base64.RawURLEncoding.EncodeToString(k[:])
+	vs.st, vs.token, vs.chunk = vite.State{}, base64.RawURLEncoding.EncodeToString(k[:]), nil
 	vs.site = vite.Retoken(v.site, v.Token, vs.token, v.Identity)
 	return vs
 }
@@ -334,7 +338,7 @@ func (s *Server) viteConn(c net.Conn, a *Adversary, ip, from string, m *Module) 
 	v := m.Respond.Vite
 	a = s.T.Root(a)
 	vs := v.state(a)
-	if v.isDown(c, vs) {
+	if v.isDown(c, vs, func(until time.Time) { s.downLog(a, ip, m.Match.Listener, until) }) {
 		return
 	}
 	br := bufio.NewReaderSize(c, 4096)
@@ -377,6 +381,10 @@ func (s *Server) viteConn(c net.Conn, a *Adversary, ip, from string, m *Module) 
 			vs.st = old
 		}
 		vs.held = viteGlobals.settle(vs, vs.held, took, vite.GlobalCost(vs.st))
+		var chunks []string
+		if rep.Res != nil && !failed {
+			chunks = vs.chunkTexts(rep.Res.Calls)
+		}
 		var push, drop []net.Conn
 		if rep.Res != nil && rep.Res.Error != "" && len(vs.hmr) > 0 { // sent live, so not kept for the next client
 			push = slices.Collect(maps.Keys(vs.hmr))
@@ -406,17 +414,39 @@ func (s *Server) viteConn(c net.Conn, a *Adversary, ip, from string, m *Module) 
 		if rep.Res != nil {
 			trigger = "vite." + s.viteResults(a, v, rep.Res, out)
 		}
+		implant := trigger == "vite.probe" && implantPost(r)
+		if implant {
+			trigger = "vite.exploit"
+		}
 		stage, tech := s.trigger(a, m.plugin, trigger, m.Match.Listener)
+		if implant {
+			s.recordAttack(a, m.plugin, trigger, m.Match.Listener, []string{"T1505.003"})
+			tech = mergeIDs(tech, []string{"T1505.003"})
+		}
 		tpl := s.tplSignal(a, ip, r.Method, r.Target, r.Body, stage)
 		if rep.Res != nil {
 			tech = mergeIDs(tech, s.payloadIntel(a, m.plugin, trigger, m.Match.Listener, rep.Res.Calls))
+			tech = mergeIDs(tech, s.inflatedIntel(a, m.plugin, trigger, m.Match.Listener, rep.Res.Calls))
 		}
-		s.viteLog(a, ip, m.Match.Listener, r, rep, trigger, tech, out, tpl)
+		if stage >= 1 {
+			var calls []vite.Call
+			if rep.Res != nil {
+				calls = rep.Res.Calls
+			}
+			s.uriIntel(a, m.Match.Listener, r.Target, calls)
+		}
+		for _, text := range chunks {
+			_, layers := s.layerIntel(a, m.Match.Listener, text, "", nil)
+			s.logDecoded(a, m.Match.Listener, "chunks", append([]string{text}, layers...), nil)
+		}
 		sleep := 0.0
 		for _, o := range out.Outs {
 			sleep += o.Sleep
 		}
-		if !s.hold(a, m.plugin.Delay, stage, time.Duration(sleep*float64(time.Second)), 0) {
+		t0 := time.Now()
+		held := s.hold(a, m.plugin.Delay, stage, time.Duration(sleep*float64(time.Second)), 0)
+		s.viteLog(a, ip, m.Match.Listener, r, rep, trigger, tech, out, tpl, viteTiming{time.Since(t0), c.RemoteAddr().String()})
+		if !held {
 			closeAll(drop)
 			return
 		}
@@ -429,9 +459,7 @@ func (s *Server) viteConn(c net.Conn, a *Adversary, ip, from string, m *Module) 
 		}
 		if rep.Crash { // the process died mid-request: its sockets are reset
 			for _, x := range append(drop, c) {
-				if tc, ok := x.(linger); ok {
-					tc.SetLinger(0)
-				}
+				reset(x)
 			}
 			closeAll(drop)
 			return
@@ -461,22 +489,43 @@ func closeAll(cs []net.Conn) {
 	}
 }
 
-// isDown drops c with a TCP reset while the dev server is down; after that it starts afresh.
-func (v *ViteSpec) isDown(c net.Conn, vs *viteState) bool {
+// isDown drops c with a TCP reset while the dev server is down, and calls first (nil for none)
+// for the session's first connection of the window; after the window it starts afresh.
+func (v *ViteSpec) isDown(c net.Conn, vs *viteState, first func(until time.Time)) bool {
 	vs.Lock()
-	defer vs.Unlock()
-	if vs.down.IsZero() {
-		return false
-	}
-	if time.Now().After(vs.down) {
-		vs.down = time.Time{}
+	until, note := vs.down, false
+	switch {
+	case until.IsZero():
+	case time.Now().After(until):
+		vs.down, until = time.Time{}, time.Time{}
 		v.start(vs)
+	default:
+		note = !vs.downLogged.Equal(until)
+		vs.downLogged = until
+	}
+	vs.Unlock()
+	if until.IsZero() {
 		return false
 	}
+	reset(c)
+	if note && first != nil {
+		first(until)
+	}
+	return true
+}
+
+// reset ends c with a TCP reset, as a port with no process behind it does. On a floored listener
+// the reset waits for the floor (floorConn.SetLinger), so it holds no lock.
+func reset(c net.Conn) {
 	if tc, ok := c.(linger); ok {
 		tc.SetLinger(0)
 	}
-	return true
+}
+
+// downLog logs a connection reset because its process is down (vite, node): once per session and
+// down window, until it starts again.
+func (s *Server) downLog(a *Adversary, ip, service string, until time.Time) {
+	s.Tel.Log("down", map[string]any{"adversary": s.T.Root(a).ID, "ip": ip, "service": service, "until": until.UTC().Format(time.RFC3339)})
 }
 
 // viteServe runs the emulation in the parser sandbox, on the dev host as this session sees it.
@@ -539,11 +588,166 @@ func (s *Server) shellResults(a *Adversary, host string, files map[string]shell.
 	return class
 }
 
+// inflatedIntel reads the texts a payload inflated with zlib (vite.IsDecoded), which payloadIntel
+// does not read: the next stage, JavaScript a dev server would run. Each is logged (payload_decoded)
+// with the layers it carries, and its addresses go to the IOC feed. A text that a Function body
+// of the same request holds is read there, once; the bot's stub runs each body twice.
+func (s *Server) inflatedIntel(a *Adversary, pl *Plugin, trigger, service string, calls []vite.Call) []string {
+	read := map[string]bool{}
+	for _, c := range calls {
+		if vite.IsCode(c.API) {
+			read[callSum(c)] = true
+		}
+	}
+	var ids []string
+	for _, c := range calls {
+		if !vite.IsDecoded(c.API) || c.Arg == "" {
+			continue
+		}
+		sum := callSum(c)
+		if read[sum] {
+			continue
+		}
+		read[sum] = true
+		text := keptArg(c)
+		lids, layers := s.layerIntel(a, service, text, sum, codeTechniques)
+		s.logDecoded(a, service, c.API, append([]string{text}, layers...), []string{sum})
+		ids = mergeIDs(ids, lids)
+	}
+	s.recordAttack(a, pl, trigger, service, ids)
+	return ids
+}
+
+// implantPost reports whether r is a POST with a body to a path that ends in /_sw_rpc: the hook a
+// payload's implant installs in the dev server (a web shell, T1505.003). Vite still answers 404:
+// the implant's protocol is not known, so it is not emulated.
+func implantPost(r *vite.HTTPRequest) bool {
+	p, _, _ := strings.Cut(r.Target, "?")
+	return r.Method == "POST" && len(r.Body) > 0 && strings.HasSuffix(p, "/_sw_rpc")
+}
+
+// viteChunkLogs bounds the chunk texts one session logs until its dev server starts again.
+const viteChunkLogs = 16
+
+// chunkTexts are the new texts of vs's (locked) uploads in chunks: a global array of strings that,
+// joined, is the base64 or base64url of a whole deflate, zlib or gzip stream of text (64 KiB at
+// most). Nothing runs it, and the implant protocol it may speak is never answered (/_sw_rpc stays
+// 404). Core logs each one (payload_decoded, api chunks) with its IOCs, once a session; one a call
+// of the request has as its argument (zlib inflated it) was read there.
+func (vs *viteState) chunkTexts(calls []vite.Call) []string {
+	var out []string
+	for _, j := range vite.Chunks(vs.st) {
+		if len(vs.chunk) >= viteChunkLogs {
+			break
+		}
+		b, ok := unbase64(j)
+		if !ok {
+			continue
+		}
+		text, ok := shell.InflatedText(b, true)
+		sum := Hash(text)
+		if !ok || vs.chunk[sum] {
+			continue
+		}
+		if vs.chunk == nil {
+			vs.chunk = map[string]bool{}
+		}
+		vs.chunk[sum] = true
+		if !slices.ContainsFunc(calls, func(c vite.Call) bool { return c.Arg != "" && callSum(c) == sum }) {
+			out = append(out, text)
+		}
+	}
+	return out
+}
+
+// unbase64 decodes s, all base64 or base64url with optional padding and 16 characters at least.
+func unbase64(s string) ([]byte, bool) {
+	body := strings.TrimRight(s, "=")
+	if len(body) < 16 || strings.Trim(body, "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/-_") != "" {
+		return nil, false
+	}
+	enc := base64.RawStdEncoding
+	if strings.ContainsAny(body, "-_") {
+		enc = base64.RawURLEncoding
+	}
+	b, err := enc.DecodeString(body)
+	return b, err == nil
+}
+
+// uriLayers bounds the layers uriIntel logs for one request.
+const uriLayers = 16
+
+// uriIntel reads the target of a request that went as far as an exploit, percent-decoded as Vite
+// reads it (a malformed escape stays): its addresses, and those of the layers it carries encoded,
+// go to the IOC feed. A layer that a call of the request has as its argument (a Function body, an
+// inflated text) was read there with its own layers; the others are logged (payload_decoded, api
+// "uri"): what the payload carries but did not run.
+func (s *Server) uriIntel(a *Adversary, service, target string, calls []vite.Call) {
+	text := formEscape.ReplaceAllStringFunc(target, func(e string) string {
+		b, _ := hex.DecodeString(e[1:])
+		return string(b)
+	})
+	s.textIOCs(a, service, text)
+	sums := make([]string, len(calls))
+	for i, c := range calls {
+		sums[i] = callSum(c)
+	}
+	read := func(l string) bool {
+		sum := Hash(l)
+		for i, c := range calls {
+			switch {
+			case c.Arg == "":
+			case sums[i] == sum,
+				len(l) >= 1<<10 && strings.HasPrefix(c.Arg, l), // the layer is cut (at 64 KiB)
+				c.Sum != "" && strings.HasPrefix(l, c.Arg):     // the call's argument is cut
+				return true
+			}
+		}
+		return false
+	}
+	var fresh []string
+	for _, l := range shell.DecodeLayers(text, 1) {
+		if read(l) {
+			continue
+		}
+		for _, x := range append([]string{l}, shell.DecodeLayers(l, 2)...) {
+			if len(fresh) < uriLayers && !slices.Contains(fresh, x) {
+				fresh = append(fresh, x)
+				s.textIOCs(a, service, x)
+			}
+		}
+	}
+	s.logDecoded(a, service, "uri", fresh, nil)
+}
+
+// viteURILog is the most of a target a vite event logs: all of it, as Node reads 16 KiB of head
+// at most.
+const viteURILog = 16 << 10
+
+// viteTiming is what viteLog adds of the connection: the hold the request got, and the client's
+// address (its TLS fingerprint, if a front stored one).
+type viteTiming struct {
+	delay time.Duration
+	addr  string
+}
+
+// viteErrLog is the most of a 500 reply's error message a vite event logs, in characters.
+const viteErrLog = 200
+
 // viteLog is the request's telemetry: what was asked, what the payload called, never file contents.
 // A request no middleware answered (Vite's 404) adds its body (unmatched). tpl is its payload
-// template (tplSignal), "" for none.
-func (s *Server) viteLog(a *Adversary, ip, service string, r *vite.HTTPRequest, rep vite.Reply, trigger string, tech []string, out vite.ShellResult, tpl string) {
-	ev := map[string]any{"adversary": a.ID, "ip": ip, "method": r.Method, "uri": truncate(r.Target, 4096), "trigger": trigger}
+// template (tplSignal), "" for none. It is logged after the hold, as request events are: delay_ms
+// is the hold, bytes the request body's length, ua and fp the client's (fp as request events
+// write it), and a 500 reply adds err, the start of its error's message.
+func (s *Server) viteLog(a *Adversary, ip, service string, r *vite.HTTPRequest, rep vite.Reply, trigger string, tech []string, out vite.ShellResult, tpl string, tm viteTiming) {
+	ua, _ := r.Get("User-Agent")
+	ua = truncate(ua, 512)
+	fp := "ua:" + ua
+	if v, ok := s.fps.Load(tm.addr); ok {
+		fp = "tls:" + v.(string) + "|" + fp
+	}
+	ev := map[string]any{"adversary": a.ID, "ip": ip, "method": r.Method, "uri": truncate(r.Target, viteURILog), "trigger": trigger,
+		"ua": ua, "fp": fp, "bytes": len(r.Body), "delay_ms": tm.delay.Milliseconds()}
 	if len(tech) > 0 {
 		ev["attack"] = tech
 	}
@@ -560,6 +764,22 @@ func (s *Server) viteLog(a *Adversary, ip, service string, r *vite.HTTPRequest, 
 		}
 		if res.Crash {
 			ev["crash"] = true
+		}
+		if res.Status == 500 && res.Error != "" {
+			var e struct{ Message string }
+			msg := res.Error
+			if json.Unmarshal([]byte(res.Error), &e) == nil && e.Message != "" {
+				msg = e.Message
+			}
+			n := 0
+			for i := range msg {
+				if n == viteErrLog {
+					msg = msg[:i]
+					break
+				}
+				n++
+			}
+			ev["err"] = msg
 		}
 		if len(res.Allowed) > 0 {
 			ev["allowed"] = res.Allowed
