@@ -646,7 +646,12 @@ fuzz targets (`go test -fuzz`).
   last touched, and the company inside the maze), the last command it ran and how long La Brea
   slowed it down. Group by cluster, Hide whitelisted, Hide scanners and Hide operator are on by
   default; switch them off to see every adversary. Group by address and Group by cluster exclude
-  each other. A Clusters tile counts the clusters. An adversary in a cluster of more than one shows
+  each other. Click a column header in any table on the page to sort by that column, and click it
+  again to reverse the order: numbers by value, times by time, addresses by address (IPv4 before
+  IPv6), stage by stage order and text without regard to case; empty cells go last. The sort stays
+  across the 5 s refresh, and the browser keeps each table's sort in its local storage. With a
+  grouping on, the rows sort inside each group and the groups follow their first row.
+  A Clusters tile counts the clusters. An adversary in a cluster of more than one shows
   a Cluster chip, and an operator adversary an Operator chip; the operator's events show as one line
   under the event counts, and its adversaries and events show only when Hide operator is off. Saved
   state says when the tracker was last saved to `tracker.jsonl` and how many adversaries it holds.
