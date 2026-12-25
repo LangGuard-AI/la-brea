@@ -24,6 +24,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 	"unicode/utf16"
 
@@ -106,6 +107,7 @@ func (s *Server) passwords(u *winshell.DomainUser) (realm, user string, pws []st
 type authResult struct {
 	user   *winshell.DomainUser
 	key    []byte // the NTLM session key, for SMB signing
+	pw     string // the password that verified an NTLM logon
 	ok     bool
 	reason string // unknown, disabled, bad_password, ok
 }
@@ -162,6 +164,7 @@ func (s *Server) ntlmCheck(a *Adversary, m *proto.NTLM, ch [8]byte) authResult {
 		return authResult{reason: "unknown"}
 	}
 	var key []byte
+	var matched string
 	check := s.check
 	if s.localLogon(m.Domain, m.User) {
 		check = s.checkLocal
@@ -170,10 +173,14 @@ func (s *Server) ntlmCheck(a *Adversary, m *proto.NTLM, ch [8]byte) authResult {
 		ok := proto.VerifyV2(proto.NTHash(pw), m.User, m.Domain, ch, m.NTResp)
 		if ok {
 			key = proto.SessionKeyV2(proto.NTHash(pw), m.User, m.Domain, m.NTResp, m.EncKey, m.Flags)
+			matched = pw
 		}
 		return ok
 	})
 	res.key = key
+	if res.ok {
+		res.pw = matched
+	}
 	return res
 }
 
@@ -205,12 +212,53 @@ func (s *Server) logon(a *Adversary, service, ip string, fields map[string]any, 
 		why = "login"
 	}
 	s.T.See("ip", ip, service, a.ID, ip, why, "")
-	s.cloudResults(a, []shell.Cloud{{Service: "ad", Class: class, Principal: strField(fields, "user"), Call: service}}, nil)
+	if class == "connect" { // its stage (0) only: a cloud record would repeat the listener event
+		if pl := s.adPlugin(); pl != nil {
+			stage, _ := s.trigger(a, pl, "ad.connect", "ad")
+			s.T.Advance(a, stage)
+		}
+		return
+	}
+	s.cloudResults(a, []shell.Cloud{{Service: "ad", Class: class, Principal: strField(fields, "user"), Call: service}}, nil, cloudFields(fields))
 }
 
 func strField(m map[string]any, k string) string {
 	v, _ := m[k].(string)
 	return v
+}
+
+// cloudFields are the fields of a listener event that its cloud record carries too, where the
+// listener has them: ua, fp and delay_ms. fp is tls:<ja4> for a listener with only a JA4, as the
+// request event writes it.
+func cloudFields(fields map[string]any) map[string]any {
+	out := map[string]any{}
+	for _, k := range []string{"ua", "fp", "delay_ms"} {
+		if v, ok := fields[k]; ok {
+			out[k] = v
+		}
+	}
+	if j := strField(fields, "ja4"); j != "" && out["fp"] == nil {
+		out["fp"] = "tls:" + j
+	}
+	return out
+}
+
+// pauseLog is pause, and puts the time it held the reply in fields as delay_ms.
+func (s *Server) pauseLog(a *Adversary, fields map[string]any) bool {
+	t0 := time.Now()
+	ok := s.pause(a)
+	fields["delay_ms"] = time.Since(t0).Milliseconds()
+	return ok
+}
+
+// reqFP is an HTTP request's fingerprint, as the request event writes it: ua:<user agent>, after
+// tls:<ja4> on TLS.
+func (s *Server) reqFP(r *http.Request) string {
+	fp := "ua:" + truncate(r.UserAgent(), 512)
+	if v, ok := s.fps.Load(r.RemoteAddr); ok {
+		fp = "tls:" + v.(string) + "|" + fp
+	}
+	return fp
 }
 
 // pause holds a reply for the core's delay at the session's stage, as the HTTP path does.
@@ -474,10 +522,11 @@ func (s *Server) smbCmd(st *smbState, m *proto.SMB, raw []byte) (out []byte, end
 			return srv.SessionSetup(m, raw, proto.StatusMoreProcessing, st.sessID, wrap(1, proto.Challenge(m.NTLM.Flags, st.ch, s.names(), time.Now())), nil), false
 		case m.NTLM != nil && m.NTLM.Type == 3 && st.sessID != 0:
 			res := s.ntlmCheck(a, m.NTLM, st.ch)
-			if !s.pause(a) {
+			fields := map[string]any{"event": "logon", "user": m.NTLM.User, "domain": m.NTLM.Domain, "workstation": m.NTLM.Workstation}
+			if !s.pauseLog(a, fields) {
 				return nil, true
 			}
-			s.logon(a, "smb", ip, map[string]any{"event": "logon", "user": m.NTLM.User, "domain": m.NTLM.Domain, "workstation": m.NTLM.Workstation}, &res)
+			s.logon(a, "smb", ip, fields, &res)
 			if res.ok {
 				st.user = res.user
 				tok := []byte(nil)
@@ -493,10 +542,11 @@ func (s *Server) smbCmd(st *smbState, m *proto.SMB, raw []byte) (out []byte, end
 			return srv.SessionSetup(m, raw, proto.StatusLogonFailure, st.sessID, nil, nil), true
 		case m.APReq != nil && m.APReq.HasAPReq:
 			res, apRep := s.smbKerberos(st, m.APReq)
-			if !s.pause(a) {
+			fields := map[string]any{"event": "logon", "mech": "kerberos", "spn": strings.Join(m.APReq.TicketSName, "/")}
+			if !s.pauseLog(a, fields) {
 				return nil, true
 			}
-			s.logon(a, "smb", ip, map[string]any{"event": "logon", "mech": "kerberos", "spn": strings.Join(m.APReq.TicketSName, "/")}, &res)
+			s.logon(a, "smb", ip, fields, &res)
 			if !res.ok {
 				return srv.SessionSetup(m, raw, proto.StatusLogonFailure, m.SessionID, nil, nil), true
 			}
@@ -634,12 +684,12 @@ func (s *Server) kdc(ip string, msg []byte) []byte {
 		if pr != "" {
 			pw = s.T.Issue(a, pr, pu)
 		}
-		if !s.pause(a) {
+		if !s.pauseLog(a, fields) {
 			return nil
 		}
 		fields["event"] = "as_rep_roast"
 		s.logon(a, "kerberos", ip, fields, nil)
-		s.cloudResults(s.T.Root(a), []shell.Cloud{{Service: "ad", Class: "asrep", Principal: u.Name, Call: "asreproast"}}, nil)
+		s.cloudResults(s.T.Root(a), []shell.Cloud{{Service: "ad", Class: "asrep", Principal: u.Name, Call: "asreproast"}}, nil, cloudFields(fields))
 		rep, _ := proto.KDCReply(11, etype, s.krbKey(etype, pw, salt), 3, realm, []string{u.Name}, krbtgt, r, salt, now, proto.ETypeAES256, s.tgtKey(), etype)
 		return rep
 	}
@@ -651,7 +701,7 @@ func (s *Server) kdc(ip string, msg []byte) []byte {
 		return fail(proto.ErrETypeNoSupp, "etype", nil, "")
 	}
 	var key, plain []byte
-	if !s.pause(a) {
+	if !s.pauseLog(a, fields) {
 		return nil
 	}
 	res := s.check(a, user, func(pw string) bool {
@@ -716,10 +766,23 @@ func (s *Server) tgs(a *Adversary, ip string, r *proto.KDCReq, fields map[string
 	if r.TicketEType == proto.ETypeAES256 {
 		tk, ok = proto.OpenTicket(r.TicketEType, s.tgtKey(), r.TicketCipher)
 	}
+	// A forged TGT's record comes just before the step's logon event: after the reply's hold, with
+	// delay_ms, or at once on a refusal, which has no hold.
+	golden := ""
+	goldenLog := func() {
+		if golden != "" {
+			s.cloudResults(s.T.Root(a), []shell.Cloud{{Service: "ad", Class: "golden", Principal: golden, Call: "golden ticket"}}, nil, cloudFields(fields))
+			golden = ""
+		}
+	}
+	refuse := fail
+	fail = func(code int, reason string, etypes []int, salt string) []byte {
+		goldenLog()
+		return refuse(code, reason, etypes, salt)
+	}
 	if !ok {
 		if tk, ok = s.goldenTicket(a, r, realm); ok {
-			fields["golden"] = true
-			s.cloudResults(s.T.Root(a), []shell.Cloud{{Service: "ad", Class: "golden", Principal: strings.Join(tk.CName, "/"), Call: "golden ticket"}}, nil)
+			fields["golden"], golden = true, strings.Join(tk.CName, "/")
 		}
 	}
 	if !ok || len(r.TicketSName) == 0 || !strings.EqualFold(r.TicketSName[0], "krbtgt") {
@@ -814,7 +877,9 @@ func (s *Server) tgs(a *Adversary, ip string, r *proto.KDCReq, fields map[string
 	if sessEType == 0 {
 		return fail(proto.ErrETypeNoSupp, "etype", nil, "")
 	}
-	if !s.pause(a) {
+	held := s.pauseLog(a, fields)
+	goldenLog() // also when the session is over its budget, as before the hold
+	if !held {
 		return nil
 	}
 	replyKey, usage := tk.SessKey, uint32(8)
@@ -824,10 +889,10 @@ func (s *Server) tgs(a *Adversary, ip string, r *proto.KDCReq, fields map[string
 	}
 	s.logon(a, "kerberos", ip, fields, &authResult{user: u, ok: true, reason: "ok"})
 	if class == "kerberoast" {
-		s.cloudResults(s.T.Root(a), []shell.Cloud{{Service: "ad", Class: "kerberoast", Principal: u.Name, Call: "kerberoast " + strings.Join(sname, "/")}}, nil)
+		s.cloudResults(s.T.Root(a), []shell.Cloud{{Service: "ad", Class: "kerberoast", Principal: u.Name, Call: "kerberoast " + strings.Join(sname, "/")}}, nil, cloudFields(fields))
 	}
 	if r.S4UProxy {
-		s.cloudResults(s.T.Root(a), []shell.Cloud{{Service: "ad", Class: "s4u", Principal: u.Name, Call: "s4u " + strings.Join(cname, "/") + " " + strings.Join(sname, "/")}}, nil)
+		s.cloudResults(s.T.Root(a), []shell.Cloud{{Service: "ad", Class: "s4u", Principal: u.Name, Call: "s4u " + strings.Join(cname, "/") + " " + strings.Join(sname, "/")}}, nil, cloudFields(fields))
 	}
 	rep, sessKey := proto.KDCReply(13, replyEType, replyKey, usage, realm, cname, sname, r, "", now, svcEType, svcKey, sessEType)
 	if s.ownService(sname) != "" { // the SMB listener links the session presenting this ticket back here
@@ -1002,8 +1067,27 @@ func (s *Server) ServeRDP(ln net.Listener, cert func() (tls.Certificate, error))
 		if err != nil {
 			return
 		}
-		s.rdpConn(c, &tls.Config{Certificates: []tls.Certificate{kp}, MaxVersion: tls.VersionTLS12})
+		s.rdpConn(c, rdpTLS(kp))
 	})
+}
+
+// rdpSuites are the TLS 1.2 and older suites RDP offers: Go's defaults, and the two RSA key
+// exchange CBC suites that Windows Server 2019's Schannel still offers to TLS 1.0 clients. Go 1.22
+// and later leave these out of the defaults; a list set here keeps them.
+var rdpSuites = []uint16{
+	tls.TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256, tls.TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256,
+	tls.TLS_ECDHE_ECDSA_WITH_AES_256_GCM_SHA384, tls.TLS_ECDHE_RSA_WITH_AES_256_GCM_SHA384,
+	tls.TLS_ECDHE_ECDSA_WITH_CHACHA20_POLY1305_SHA256, tls.TLS_ECDHE_RSA_WITH_CHACHA20_POLY1305_SHA256,
+	tls.TLS_ECDHE_ECDSA_WITH_AES_128_CBC_SHA, tls.TLS_ECDHE_RSA_WITH_AES_128_CBC_SHA,
+	tls.TLS_ECDHE_ECDSA_WITH_AES_256_CBC_SHA, tls.TLS_ECDHE_RSA_WITH_AES_256_CBC_SHA,
+	tls.TLS_RSA_WITH_AES_128_CBC_SHA, tls.TLS_RSA_WITH_AES_256_CBC_SHA,
+}
+
+// rdpTLS is RDP's TLS config for a host's certificate: TLS 1.0 to 1.2, as Schannel on Windows Server
+// 2019 takes. Every RDP path uses it (the listener, SSH tunnels, the self-test); the other TLS
+// listeners keep TLS 1.2 as their minimum.
+func rdpTLS(cert tls.Certificate) *tls.Config {
+	return &tls.Config{Certificates: []tls.Certificate{cert}, MinVersion: tls.VersionTLS10, MaxVersion: tls.VersionTLS12, CipherSuites: rdpSuites}
 }
 
 func (s *Server) rdpConn(c net.Conn, cfg *tls.Config) {
@@ -1054,15 +1138,24 @@ func (s *Server) rdpConn(c net.Conn, cfg *tls.Config) {
 		h.fields(tev)
 	}
 	s.Tel.Log("listener", tev) // not logon: no cloud record, no stage change
+	// closed records a connection that ends before its logon (phase closed): after which step, why,
+	// and when. Like tls and negotiate, it changes no stage.
+	after := "tls"
+	closed := func(reason string) {
+		s.Tel.Log("listener", map[string]any{"adversary": s.T.Root(a).ID, "service": "rdp", "ip": ip, "event": "closed", "after": after,
+			"reason": reason, "dur_ms": time.Since(hc.start).Milliseconds(), "ja4": ja4})
+	}
 	var ch [8]byte
 	for i := 0; i < 8; i++ {
 		tc.SetDeadline(time.Now().Add(rawIdle))
 		msg, err := readDER(tc)
 		if err != nil {
+			closed(rdpEndReason(err))
 			return
 		}
 		p, ok := s.parse("credssp", msg)
 		if !ok || p.TS == nil {
+			closed("bad_message")
 			return
 		}
 		ts := p.TS
@@ -1071,6 +1164,7 @@ func (s *Server) rdpConn(c net.Conn, cfg *tls.Config) {
 			return
 		}
 		if ts.NTLM == nil {
+			closed("unsupported")
 			return
 		}
 		wrap := func(tok []byte) []byte {
@@ -1083,12 +1177,21 @@ func (s *Server) rdpConn(c net.Conn, cfg *tls.Config) {
 		case 1:
 			ch = challenge()
 			tc.Write(proto.TSChallenge(ts.Version, wrap(proto.Challenge(ts.NTLM.Flags, ch, s.names(), time.Now()))))
+			after = "negotiate"
+			s.Tel.Log("listener", map[string]any{"adversary": s.T.Root(a).ID, "service": "rdp", "ip": ip, "event": "negotiate", "ja4": ja4,
+				"credssp": ts.Version, "spnego": ts.SPNEGO, "ntlm_flags": fmt.Sprintf("%08x", ts.NTLM.Flags)})
 		case 3:
 			res := s.ntlmCheck(a, ts.NTLM, ch)
-			if !s.pause(a) {
+			crack := s.ntlmRecover(ip, ts.NTLM, ch, res) // telemetry only: the logon's outcome stays res
+			fields := map[string]any{"event": "logon", "user": ts.NTLM.User, "domain": ts.NTLM.Domain, "workstation": ts.NTLM.Workstation, "ja4": ja4}
+			crack.fields(fields)
+			if !s.pauseLog(a, fields) {
 				return
 			}
-			s.logon(a, "rdp", ip, map[string]any{"event": "logon", "user": ts.NTLM.User, "domain": ts.NTLM.Domain, "workstation": ts.NTLM.Workstation, "ja4": ja4}, &res)
+			s.logon(a, "rdp", ip, fields, &res)
+			if crack.found() {
+				s.rdpCredTried(a, ts.NTLM, crack, res.ok, ja4)
+			}
 			if !res.ok {
 				if ts.Version >= 3 {
 					// Older clients get a TLS access_denied alert from Windows; Go's TLS cannot
@@ -1110,9 +1213,26 @@ func (s *Server) rdpConn(c net.Conn, cfg *tls.Config) {
 			s.rdpSession(a, ip, tc, ts, res, seal, x, cfg.Certificates[0].Certificate[0])
 			return
 		default:
+			closed("bad_message")
 			return
 		}
 	}
+	closed("too_many")
+}
+
+// rdpEndReason is why a CredSSP read failed: the client closed (eof), went quiet (timeout) or reset
+// the connection, or sent what is not a TSRequest (bad_message).
+func rdpEndReason(err error) string {
+	var ne net.Error
+	switch {
+	case errors.Is(err, io.EOF), errors.Is(err, io.ErrUnexpectedEOF):
+		return "eof"
+	case errors.As(err, &ne) && ne.Timeout():
+		return "timeout"
+	case errors.Is(err, syscall.ECONNRESET):
+		return "reset"
+	}
+	return "bad_message"
 }
 
 // rdpSession carries a verified NLA logon on: the CredSSP key binding and credentials, early user
@@ -1123,10 +1243,11 @@ func (s *Server) rdpConn(c net.Conn, cfg *tls.Config) {
 // in the first TSRequest, the AP-REP back, then the key binding sealed with the context.
 func (s *Server) rdpKerberos(a *Adversary, ip string, tc *tls.Conn, ts *proto.TSRequest, x *proto.X224, certDER []byte) {
 	k := s.krbAccept(a, ts.KDC)
-	if !s.pause(a) {
+	fields := map[string]any{"event": "logon", "mech": "kerberos", "spn": strings.Join(ts.KDC.TicketSName, "/"), "ja4": connJA4(tc)}
+	if !s.pauseLog(a, fields) {
 		return
 	}
-	s.logon(a, "rdp", ip, map[string]any{"event": "logon", "mech": "kerberos", "spn": strings.Join(ts.KDC.TicketSName, "/"), "ja4": connJA4(tc)}, &k.res)
+	s.logon(a, "rdp", ip, fields, &k.res)
 	if !k.res.ok {
 		if ts.Version >= 3 {
 			tc.Write(proto.TSError(ts.Version, proto.StatusLogonFailure))
@@ -1228,8 +1349,7 @@ func (s *Server) rdpSession(a *Adversary, ip string, tc *tls.Conn, ts *proto.TSR
 			tc.Write(proto.MCSChannelJoinConfirm(m.Channel))
 		case "info":
 			s.rdpCreds(a, ip, "client_info", ja4, 1, m.Domain, m.User, m.Password)
-			s.cloudResults(s.T.Root(a), []shell.Cloud{{Service: "ad", Class: "lateral", Principal: res.user.Name, Call: "rdp session"}}, nil)
-			if !s.pause(a) {
+			if !s.rdpSessionRecord(a, res.user.Name, ja4) {
 				return
 			}
 			code := uint32(0x101) // ERRINFO_LICENSE_NO_LICENSE_SERVER
@@ -1242,6 +1362,16 @@ func (s *Server) rdpSession(a *Adversary, ip string, tc *tls.Conn, ts *proto.TSR
 			return
 		}
 	}
+}
+
+// rdpSessionRecord holds the reply to a Client Info PDU, then logs the session's cloud record with
+// the hold (delay_ms) and the client's fingerprint (fp). The record comes also when the session is
+// over its budget; false says it is.
+func (s *Server) rdpSessionRecord(a *Adversary, user, ja4 string) bool {
+	f := map[string]any{"ja4": ja4}
+	held := s.pauseLog(a, f)
+	s.cloudResults(s.T.Root(a), []shell.Cloud{{Service: "ad", Class: "lateral", Principal: user, Call: "rdp session"}}, nil, cloudFields(f))
+	return held
 }
 
 // rdpCreds logs credentials an RDP client sent after logging on (CredSSP's TSCredentials or the
@@ -1332,6 +1462,13 @@ func (s *Server) winrm(m *Module, a *Adversary, r *http.Request) *Response {
 	if err != nil || r.Method != http.MethodPost {
 		return deny()
 	}
+	// The logon events carry the request's ua and fp; the reply's hold comes after them, so they have
+	// no delay_ms (the request event has it).
+	ua, fp := truncate(r.UserAgent(), 512), s.reqFP(r)
+	logon := func(fields map[string]any, res *authResult) {
+		fields["ua"], fields["fp"] = ua, fp
+		s.logon(a, "winrm", ip, fields, res)
+	}
 	auth := r.Header.Get("Authorization")
 	scheme, tok, _ := strings.Cut(auth, " ")
 	if auth == "" {
@@ -1348,7 +1485,7 @@ func (s *Server) winrm(m *Module, a *Adversary, r *http.Request) *Response {
 				res = &authResult{reason: "bad_password"}
 			}
 		}
-		s.logon(a, "winrm", ip, fields, res)
+		logon(fields, res)
 		return deny()
 	}
 	raw, err := base64.StdEncoding.DecodeString(strings.TrimSpace(tok))
@@ -1358,7 +1495,7 @@ func (s *Server) winrm(m *Module, a *Adversary, r *http.Request) *Response {
 	p, ok := s.parse("ntlm", raw)
 	if ok && p.NTLM == nil && p.KDC != nil && p.KDC.HasAPReq {
 		k := s.krbAccept(a, p.KDC)
-		s.logon(a, "winrm", ip, map[string]any{"event": "logon", "mech": "kerberos", "spn": strings.Join(p.KDC.TicketSName, "/")}, &k.res)
+		logon(map[string]any{"event": "logon", "mech": "kerberos", "spn": strings.Join(p.KDC.TicketSName, "/")}, &k.res)
 		if !k.res.ok {
 			return deny()
 		}
@@ -1373,7 +1510,7 @@ func (s *Server) winrm(m *Module, a *Adversary, r *http.Request) *Response {
 		return s.winrmLogon(m, a, r, body, k.res.user, k.host, proto.NewKrbWrap(k.etype, k.key, k.seq), strings.EqualFold(scheme, "Kerberos"), h)
 	}
 	if !ok || p.NTLM == nil {
-		s.logon(a, "winrm", ip, map[string]any{"event": "logon", "mech": "other"}, &authResult{reason: "unsupported"})
+		logon(map[string]any{"event": "logon", "mech": "other"}, &authResult{reason: "unsupported"})
 		return deny()
 	}
 	spnego := len(raw) > 0 && (raw[0] == 0x60 || raw[0] == 0xa1)
@@ -1393,7 +1530,7 @@ func (s *Server) winrm(m *Module, a *Adversary, r *http.Request) *Response {
 		}
 		pend := v.(winrmPending)
 		res := s.ntlmCheck(a, p.NTLM, pend.ch)
-		s.logon(a, "winrm", ip, map[string]any{"event": "logon", "user": p.NTLM.User, "domain": p.NTLM.Domain, "workstation": p.NTLM.Workstation}, &res)
+		logon(map[string]any{"event": "logon", "user": p.NTLM.User, "domain": p.NTLM.Domain, "workstation": p.NTLM.Workstation}, &res)
 		if !res.ok {
 			return deny()
 		}
@@ -1759,7 +1896,7 @@ func (s *Server) winrmExec(r *http.Request, a *Adversary, sess *winrmSess, line,
 	}
 	s.ov(a).PutFiles(host, res.Changes)
 	s.payloads(a, host, "windows", res.Changes, res.Runs)
-	s.winResults(a, host, &res.Out)
+	s.winResultsHTTP(r, a, host, &res.Out)
 	s.Tel.Log("winrm_command", map[string]any{"adversary": a.ID, "host": strings.ToLower(host), "user": sess.user.Name, "cmdline": truncate(line, 4096), "exit": res.Exit,
 		"targets": res.Targets, "uncovered": res.Uncovered, "class": res.Class, "files_written": slices.Sorted(maps.Keys(res.Changes)), "out_bytes": len(res.Stdout) + len(res.Stderr)})
 	for _, e := range res.Events {
