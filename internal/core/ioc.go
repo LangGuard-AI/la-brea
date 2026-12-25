@@ -587,8 +587,8 @@ func (c *IOCs) trim(kind string) {
 }
 
 // trimAdv drops a tenth of the adversaries: first those not hostile (only a user agent, or only the
-// techniques of a recon trigger, such as a failed logon), then those no observable names (a flood of one-request clients),
-// then the oldest. Caller holds c.mu.
+// techniques of a recon trigger, such as a failed logon), then those no observable names (a flood of
+// one-request clients), then the oldest. Caller holds c.mu.
 func (c *IOCs) trimAdv() {
 	c.flattenClusters()
 	named := map[string]bool{}
