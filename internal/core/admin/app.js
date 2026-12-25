@@ -4,6 +4,7 @@
 // The lookups (reverse DNS, RDAP, the threat intelligence tabs) run here, in the operator's browser:
 // La Brea itself never contacts those services. admin.go's CSP lists their hosts.
 // map.js (loaded first) draws the map section and the Path tab from /api/world and /api/status?adv=.
+// sort.js (loaded before map.js) orders each table's rows by the column picked in its header.
 const $ = (id) => document.getElementById(id);
 const ACTIVE_MS = 15 * 60 * 1000;
 const TAGS = new Set(["ts", "event", "adversary", "persona", "sensor"]);
@@ -532,6 +533,48 @@ function renderDetail(advs) {
   if (f !== undefined) for (const b of panel.querySelectorAll("[data-world]")) if (b.dataset.world === f) b.focus({ preventScroll: true });
 }
 
+// ---- sortable tables (sort.js) ----
+// sortState is each table's sort, {col, dir} or null; it lives across the 5 s poll and in localStorage.
+const sortState = {};
+function initSort() {
+  for (const t of document.querySelectorAll("table[data-sort]")) {
+    const name = t.dataset.sort;
+    sortState[name] = loadSort(localStorage, name, Object.keys(SORTS[name] || {}));
+    for (const th of t.querySelectorAll("th[data-col]")) {
+      th.querySelector("button").onclick = () => {
+        sortState[name] = nextSort(sortState[name], th.dataset.col);
+        saveSort(localStorage, name, sortState[name]);
+        showSort(t);
+        if (state.s) render(state.s);
+      };
+    }
+    showSort(t);
+  }
+}
+// showSort marks the sorted column: aria-sort for assistive technology, an arrow for the eye.
+function showSort(t) {
+  const s = sortState[t.dataset.sort];
+  for (const th of t.querySelectorAll("th[data-col]")) {
+    const on = !!s && s.col === th.dataset.col;
+    if (on) th.setAttribute("aria-sort", s.dir === "asc" ? "ascending" : "descending");
+    else th.removeAttribute("aria-sort");
+    th.querySelector(".arrow").textContent = on ? (s.dir === "asc" ? "▲" : "▼") : "";
+  }
+}
+// sorted orders a table's rows by the column picked in its header; with none picked, by dflt, or as
+// they come.
+function sorted(table, rows, dflt, ctx) {
+  const s = sortState[table];
+  const c = s && SORTS[table] && SORTS[table][s.col];
+  if (!c) return dflt ? dflt(rows) : rows;
+  return sortRows(rows, (r) => c[1](r, ctx || {}), c[0], s.dir);
+}
+// sinkLevel is an outbound sink's health: 0 OK, 1 backlog, 2 dropping; null when it is not configured.
+function sinkLevel(k) {
+  if (!k) return null;
+  return k.dropped ? 2 : k.pending > 1000 || k.spooled ? 1 : 0;
+}
+
 // ---- the page ----
 function render(s) {
   state.s = s;
@@ -555,7 +598,11 @@ function render(s) {
   const group = $("f-group").checked;
   const byCluster = !group && $("f-cluster").checked;
   const cid = (a) => a.cluster_id || a.id;
-  if (group) shown = shown.slice().sort((x, y) => x.ips[0].localeCompare(y.ips[0], undefined, { numeric: true }) || new Date(y.last_seen) - new Date(x.last_seen));
+  if (sortState.adv) { // the picked column orders the rows inside each group, and the groups by their first row
+    shown = sorted("adv", shown, null, { active: new Set(active) });
+    if (group) shown = groupRows(shown, (a) => a.ips[0]);
+    else if (byCluster) shown = groupRows(shown, cid);
+  } else if (group) shown = shown.slice().sort((x, y) => x.ips[0].localeCompare(y.ips[0], undefined, { numeric: true }) || new Date(y.last_seen) - new Date(x.last_seen));
   else if (byCluster) shown = shown.slice().sort((x, y) => cid(x).localeCompare(cid(y)) || new Date(y.last_seen) - new Date(x.last_seen));
   $("t-slowed").textContent = dur(shown.reduce((n, a) => n + (Number(a.slowed_ms) || 0), 0));
   const adv = $("adv");
@@ -608,7 +655,7 @@ function render(s) {
 
   const wl = $("wl");
   wl.replaceChildren();
-  for (const p of s.whitelist || []) {
+  for (const p of sorted("wl", s.whitelist || [])) {
     const b = el("button", "Remove");
     b.type = "button";
     b.setAttribute("aria-label", "Take " + p + " off the whitelist");
@@ -621,7 +668,7 @@ function render(s) {
 
   const ls = $("listeners");
   ls.replaceChildren();
-  for (const l of s.listeners || []) row(ls, [td(l.name), td(l.addr, "mono")]);
+  for (const l of sorted("listeners", s.listeners || [])) row(ls, [td(l.name), td(l.addr, "mono")]);
   $("plugins").textContent = (s.plugins || []).join(", ") || "None";
   const ts = s.tracker_store;
   const store = $("store");
@@ -633,28 +680,27 @@ function render(s) {
 
   const sk = $("sinks");
   sk.replaceChildren();
-  let worst = 0;
   const sinks = [["Export", s.export], ["Webhook", s.webhook]];
   if (s.model) sinks.push(["Model", { host: s.model.host + " (" + s.model.name + ")" }]);
-  for (const [name, k] of sinks) {
+  const worst = Math.max(0, ...sinks.map(([, k]) => sinkLevel(k) || 0));
+  for (const [name, k] of sorted("sinks", sinks)) {
     if (!k) { row(sk, [td(name), Object.assign(td("Not configured", "muted"), { colSpan: 5 })]); continue; }
     const c = td("");
-    if (k.dropped) { c.append(status("critical", "✕", "Dropping")); worst = Math.max(worst, 2); }
-    else if (k.pending > 1000 || k.spooled) { c.append(status("warning", "!", "Backlog")); worst = Math.max(worst, 1); }
-    else c.append(status("good", "✓", "OK"));
+    const lv = sinkLevel(k);
+    c.append(lv === 2 ? status("critical", "✕", "Dropping") : lv === 1 ? status("warning", "!", "Backlog") : status("good", "✓", "OK"));
     row(sk, [td(name), td(k.host, "mono"), c, td(k.pending ?? "–", "num"), td(k.dropped ?? "–", "num"), td(k.spooled ?? "–", "num")]);
   }
 
   const cs = $("counts");
   cs.replaceChildren();
-  for (const [k, v] of Object.entries(s.counts || {}).sort((a, b) => b[1] - a[1])) row(cs, [td(k, "mono"), td(v.toLocaleString(), "num")]);
+  const byCount = (r) => r.sort((a, b) => b[1] - a[1]); // the most frequent first by default
+  for (const [k, v] of sorted("counts", Object.entries(s.counts || {}), byCount)) row(cs, [td(k, "mono"), td(v.toLocaleString(), "num")]);
   const opn = Object.values(s.operator_counts || {}).reduce((a, b) => a + b, 0);
   if (opn) row(cs, [Object.assign(td("Operator events (not counted above): " + opn.toLocaleString(), "muted"), { colSpan: 2 })]);
 
   const ev = $("events");
   ev.replaceChildren();
-  for (const e of (s.events || []).slice().reverse()) {
-    if (hideOp && e.operator) continue;
+  for (const e of sorted("events", (s.events || []).filter((x) => !(hideOp && x.operator)), (r) => r.reverse())) { // newest first by default
     row(ev, [td(new Date(e.ts).toLocaleTimeString(), "time"), td(e.event, "mono"), td(e.adversary ?? "", "mono"), td(details(e), "details mono")]);
   }
 
@@ -731,4 +777,5 @@ for (const [id, k] of [["k-ipinfo", "ipinfo"], ["k-otx", "otx"], ["k-vt", "vt"]]
     if (state.s) render(state.s);
   };
 }
+initSort();
 poll();
