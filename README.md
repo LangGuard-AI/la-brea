@@ -344,7 +344,9 @@ still capped at Dmax. Each adversary gets at most 2 requests served at once. Pas
   the process's user and root. `/proc/uptime`, `/proc/sys/kernel/{osrelease,hostname,random/boot_id}`
   and `/etc/debian_version` agree with `uptime`, `uname -r` and `hostname`. `stat` (`-L`, `-c`,
   `--printf`), `readlink` and `realpath` give the sizes, modes and owners `ls -l` gives. `find` has
-  `-size` and `-exec ... {} \;` or `{} +`, which run the emulated commands. An installed coreutils
+  `-size` and `-exec ... {} \;` or `{} +`, which run the emulated commands. `find` stops its walk and
+  its `-exec` commands when its output is full (4 MiB) or the run is out of steps or time. A `stat`
+  or `printf` field width or precision above 4096 is cut to 4096. An installed coreutils
   program the shell does not emulate gives coreutils' usage error, never `Permission denied`.
 - **Windows web shell.** A `cmd.exe` parser with about 40 programs and basic PowerShell. It reads an
   uploaded handler to find what it does (run a command, put, read or fetch a file). A domain engine
