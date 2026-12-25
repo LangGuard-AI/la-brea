@@ -341,7 +341,9 @@ still capped at Dmax. Each adversary gets at most 2 requests served at once. Pas
   the host's records. File writes, permissions and umask are kept per session. `/proc` has a
   directory for each process `ps` shows (`cmdline`, `comm`, `cwd`, `environ`, `exe`, `root`,
   `stat`, `status`), and `/proc/self` is the command that reads it. `environ` is readable only by
-  the process's user and root. `/proc/uptime`, `/proc/sys/kernel/{osrelease,hostname,random/boot_id}`
+  the process's user and root. A login's processes (also tmux or screen under init) have the
+  login's environment, a service has systemd's, and a `sh -c` has the one of the command it runs
+  (on the Vite host: npm's script shell, node and esbuild show the dev server's). `/proc/uptime`, `/proc/sys/kernel/{osrelease,hostname,random/boot_id}`
   and `/etc/debian_version` agree with `uptime`, `uname -r` and `hostname`. `stat` (`-L`, `-c`,
   `--printf`), `readlink` and `realpath` give the sizes, modes and owners `ls -l` gives. `find` has
   `-size` and `-exec ... {} \;` or `{} +`, which run the emulated commands. `find` stops its walk and
