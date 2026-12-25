@@ -167,6 +167,28 @@ func TestSSHHoneypotCheck(t *testing.T) {
 	}
 }
 
+// TestRandomPassword: a checker's made-up password, with digits or letters only, is random; a
+// word, CamelCase words, a common password or a short one is not.
+func TestRandomPassword(t *testing.T) {
+	for pw, want := range map[string]bool{
+		"Np4kWq8ZrT2m":      true,
+		"qWzRtkPLmxBvNs":    true, // letters only, cases mixed at random
+		"xKqbTRwmLpZv":      true,
+		"HelloWorldAgain":   false, // CamelCase words
+		"PASSWORDsecret":    false,
+		"Correcthorsebattr": false,
+		"abcdefghijkl":      false,
+		"ABCDEFGHIJKL":      false,
+		"qWzRtkPLmx":        false, // letters only and under 12
+		"Password123":       false, // common
+		"Np4kWq8Z!T2m":      false,
+	} {
+		if got := randomPassword(pw); got != want {
+			t.Errorf("randomPassword(%q) = %v, want %v", pw, got, want)
+		}
+	}
+}
+
 // TestSSHCmdMissing: ssh_cmd lists the reads under /proc, /sys and /etc that found nothing.
 func TestSSHCmdMissing(t *testing.T) {
 	_, log, cl := sshCmdServer(t)

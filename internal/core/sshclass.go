@@ -119,8 +119,9 @@ func (o *sshOKs) recent(ip string, at time.Time) bool {
 // sshHKUser is a checker's made-up account: "hk" and 10 lowercase letters or digits.
 var sshHKUser = regexp.MustCompile(`^hk[a-z0-9]{10}$`)
 
-// randomPassword is a password a checker makes up: 10 to 64 ASCII letters and digits with an
-// uppercase letter, a lowercase letter and a digit, and not a common password.
+// randomPassword is a password a checker makes up, not a common password: 10 to 64 ASCII letters
+// and digits with an uppercase letter, a lowercase letter and a digit; or 12 to 64 letters only,
+// with cases mixed at random (randomCase).
 // shortcut: a shape, not an entropy test; a real user's strong password has the same shape.
 func randomPassword(pw string) bool {
 	if len(pw) < 10 || len(pw) > 64 || commonPassword(pw) {
@@ -139,7 +140,35 @@ func randomPassword(pw string) bool {
 			return false
 		}
 	}
-	return up && lo && dig
+	if !dig {
+		return len(pw) >= 12 && randomCase(pw)
+	}
+	return up && lo
+}
+
+// randCaseChanges is how often the case must change in a letters-only made-up password: a random
+// 12 letters changes about 6 times, "PASSWORDsecret" once.
+const randCaseChanges = 4
+
+// randomCase is true when the letters of s change case at least randCaseChanges times and not in
+// CamelCase words: some uppercase run is longer than one letter, or some lowercase run after the
+// first is one letter ("HelloWorldAgain" is CamelCase; "qWzRtkPLmxBv" is not).
+func randomCase(s string) bool {
+	changes, irregular := 0, false
+	for i := 0; i < len(s); {
+		j, upper := i, s[i] >= 'A' && s[i] <= 'Z'
+		for j < len(s) && (s[j] >= 'A' && s[j] <= 'Z') == upper {
+			j++
+		}
+		if upper && j-i > 1 || !upper && j-i == 1 && i > 0 {
+			irregular = true
+		}
+		if i > 0 {
+			changes++
+		}
+		i = j
+	}
+	return changes >= randCaseChanges && irregular
 }
 
 // honeypotCheck records an ok logon from ip, or for a refused one tells whether it is a honeypot
