@@ -1,6 +1,7 @@
 package core
 
 import (
+	"bytes"
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
@@ -101,6 +102,49 @@ func TestNemesIISBase64PE(t *testing.T) {
 		t.Errorf("twice: %v", ev["body"])
 	} else if d, _ := ev["decoded"].([]any); len(d) != 2 {
 		t.Errorf("twice: decoded %v", d)
+	}
+}
+
+// A program in a body cut short (Content-Length not reached), whose bytes run to the end of what
+// was read, is a part of a program: decoded marks it truncated, and neither its hash nor the hash
+// of a raw program cut so is a file IOC.
+func TestNemesIISCutPE(t *testing.T) {
+	n := newNemTest(t)
+	pe := nemPE(0x8664, false, "\x00http://198.51.100.9/cut\x00"+strings.Repeat("\x00", 600))
+	b64 := base64.StdEncoding.EncodeToString(pe)
+	code := []string{`Response.Write("ok")`}
+	send := func(ua string, body []byte) map[string]any {
+		t.Helper()
+		req := httptest.NewRequest("POST", nemPath(code...), bytes.NewReader(body))
+		req.ContentLength = int64(len(body)) + 4096 // the client stopped before its Content-Length
+		req.Header.Set("User-Agent", ua)
+		req.Header.Set("Content-Type", "application/octet-stream")
+		n.s.handle(httptest.NewRecorder(), req)
+		return n.last("nemesiis", ua)
+	}
+	part := []byte(b64[:len(b64)/2&^3])
+	ev := send("cut-b64", part)
+	var m map[string]any
+	if d, _ := ev["decoded"].([]any); len(d) == 1 {
+		m, _ = d[0].(map[string]any)
+	}
+	if ev["body_truncated"] != true || m == nil || m["truncated"] != true {
+		t.Fatalf("cut base64: body_truncated %v, decoded %v", ev["body_truncated"], ev["decoded"])
+	}
+	if o := n.s.T.IOC.obs["file\x00"+m["sha256"].(string)]; o != nil {
+		t.Errorf("a part of a program is a file IOC: %+v", o)
+	}
+	ev = send("cut-raw", pe[:len(pe)/2])
+	if sum, _ := ev["body_sha256"].(string); ev["body_truncated"] != true || ev["body_kind"] == nil || n.s.T.IOC.obs["file\x00"+sum] != nil {
+		t.Errorf("cut raw program: truncated %v, kind %v, file IOC %v", ev["body_truncated"], ev["body_kind"], n.s.T.IOC.obs["file\x00"+sum] != nil)
+	}
+	// the whole program, sent in full, is one
+	req := httptest.NewRequest("POST", nemPath(code...), strings.NewReader(b64))
+	req.Header.Set("User-Agent", "whole")
+	n.s.handle(httptest.NewRecorder(), req)
+	h := sha256.Sum256(pe)
+	if o := n.s.T.IOC.obs["file\x00"+hex.EncodeToString(h[:])]; o == nil {
+		t.Error("the whole program is not a file IOC")
 	}
 }
 

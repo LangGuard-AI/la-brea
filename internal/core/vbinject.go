@@ -83,7 +83,7 @@ func (s *Server) nemesiisBody(a *Adversary, body []byte, declared int64, cut boo
 	if len(body) > 0 {
 		info := s.fileInfo(a, "body", body)
 		nb.exe, nb.tool = info.Exe, info.Tool
-		nb.pes = s.nemesiisPEs(a, body)
+		nb.pes = s.nemesiisPEs(a, body, cut)
 	}
 	return nb
 }
@@ -245,11 +245,20 @@ func (s *Server) nemesiisBodyIntel(a *Adversary, service string, nb *nemBody, cm
 	if nb == nil {
 		return nil
 	}
-	if nb.exe != nil {
-		s.payloadIOCs(a, "nemesiis body", nb.sum, nb.tool, nb.exe, nil)
+	// the hash of a part of a program (a body cut short) matches no sample: not a file IOC, but the
+	// addresses in the part's strings are
+	if sum := nb.sum; nb.exe != nil {
+		if nb.cut {
+			sum = ""
+		}
+		s.payloadIOCs(a, "nemesiis body", sum, nb.tool, nb.exe, nil)
 	}
 	for _, p := range nb.pes { // a program sent as base64: the decoded bytes' hash, as a load's
-		s.payloadIOCs(a, "nemesiis decoded", p.sum, p.tool, p.exe, nil)
+		sum := p.sum
+		if p.cut {
+			sum = ""
+		}
+		s.payloadIOCs(a, "nemesiis decoded", sum, p.tool, p.exe, nil)
 	}
 	if nb.text == "" {
 		return nil

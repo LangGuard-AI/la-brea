@@ -234,7 +234,8 @@ func blocksOK(st []string) bool {
 // run reads statements in order; the first Catch of a Try block that names the exception's class
 // (or a base of it, or none) takes an exception a statement raised.
 func (e *vbEval) run(st []string) {
-	for i := 0; i < len(st) && !e.stop && e.exc == ""; i++ {
+	for i := 0; i < len(st) && !e.stop && e.exc == "" && e.steps < maxStatements; i++ {
+		e.steps++
 		if !reTry.MatchString(st[i]) {
 			e.memo, e.failed = nil, nil // a load is read once a statement
 			if !e.statement(st[i]) && e.exc == "" {
@@ -319,7 +320,8 @@ func extractVB(path string) string {
 }
 
 // maxStatements bounds the work one request can ask for: a real injected segment (at most 260
-// characters, http.sys's UrlSegmentMaxLength) holds far fewer. Statements past it are dropped.
+// characters, http.sys's UrlSegmentMaxLength) holds far fewer. Statements past it are dropped, and
+// a request runs no more than it in all (vbEval.steps), the bodies of single-line Ifs included.
 const maxStatements = 256
 
 // vbMax bounds a string value and the reply body, so concatenation and Base64 cannot grow without end.
@@ -385,6 +387,7 @@ type vbEval struct {
 	outVar string
 	memo   map[string]memoLoad
 	depth  int             // single-line Ifs read inside one another
+	steps  int             // statements the request has run, the bodies of single-line Ifs included
 	rdepth int             // object expressions read inside one another (reflect)
 	failed map[string]bool // the object expressions of the statement being read that failed
 }

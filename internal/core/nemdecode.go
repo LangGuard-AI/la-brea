@@ -33,12 +33,14 @@ type nemProg struct {
 	sum        string
 	exe        *shell.Exe
 	tool       string
+	cut        bool // its text runs to the end of a body cut short: the bytes are a part of a program
 }
 
 // nemesiisPEs decodes the base64 programs in a body read, in body order: the whole body, else each
 // part of a multipart form, else each value of an urlencoded form. Only text that starts with "TV"
-// (MZ in base64) is decoded. A program sent twice is inspected once.
-func (s *Server) nemesiisPEs(a *Adversary, body []byte) []nemProg {
+// (MZ in base64) is decoded. A program sent twice is inspected once. cut says the read stopped
+// before the body's end: a program whose text runs to the end of the bytes read is marked cut.
+func (s *Server) nemesiisPEs(a *Adversary, body []byte, cut bool) []nemProg {
 	var out []nemProg
 	add := func(source string, text []byte, start, end int) {
 		b := decodePE(text)
@@ -46,7 +48,7 @@ func (s *Server) nemesiisPEs(a *Adversary, body []byte) []nemProg {
 			return
 		}
 		h := sha256.Sum256(b)
-		p := nemProg{source: source, start: start, end: end, size: len(b), sum: hex.EncodeToString(h[:])}
+		p := nemProg{source: source, start: start, end: end, size: len(b), sum: hex.EncodeToString(h[:]), cut: cut && end >= len(body)}
 		for _, q := range out {
 			if q.sum == p.sum {
 				p.exe, p.tool = q.exe, q.tool
@@ -173,7 +175,11 @@ func (nb *nemBody) wholePE() bool {
 func (nb *nemBody) decoded() []map[string]any {
 	var out []map[string]any
 	for _, p := range nb.pes {
-		out = append(out, map[string]any{"source": p.source, "size": p.size, "sha256": p.sum, "kind": p.exe.Kind, "arch": p.exe.Arch, "dotnet": p.exe.DotNet})
+		d := map[string]any{"source": p.source, "size": p.size, "sha256": p.sum, "kind": p.exe.Kind, "arch": p.exe.Arch, "dotnet": p.exe.DotNet}
+		if p.cut {
+			d["truncated"] = true
+		}
+		out = append(out, d)
 	}
 	return out
 }

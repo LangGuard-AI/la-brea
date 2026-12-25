@@ -349,7 +349,7 @@ func psFormatValue(v any) string {
 		var b strings.Builder
 		b.WriteString("\n")
 		for _, k := range keys {
-			fmt.Fprintf(&b, "%-*s : %s\n", width, k, psText(x[k]))
+			fmt.Fprintf(&b, "%-*s : %s\n", width, k, psShow(x[k]))
 		}
 		return b.String() + "\n"
 	case []any:
@@ -360,7 +360,7 @@ func psFormatValue(v any) string {
 				b.WriteString(strings.TrimSuffix(psFormatValue(e), "\n"))
 				objs = true
 			} else {
-				b.WriteString(psText(e) + "\n")
+				b.WriteString(psShow(e) + "\n")
 			}
 		}
 		if objs { // strings alone print one a line, with no blank line after them
@@ -371,7 +371,28 @@ func psFormatValue(v any) string {
 	return psText(v) + "\n"
 }
 
-// psText is a value inside a line: nested objects as @{k=v; ...}, arrays as {a, b}.
+// psShow is a value inside a displayed line (a property of a list or a table): nested objects as
+// @{k=v; ...}, arrays as {a, b}.
+func psShow(v any) string {
+	switch x := v.(type) {
+	case map[string]any:
+		var parts []string
+		for _, k := range slices.Sorted(maps.Keys(x)) {
+			parts = append(parts, k+"="+psShow(x[k]))
+		}
+		return "@{" + strings.Join(parts, "; ") + "}"
+	case []any:
+		var parts []string
+		for _, e := range x {
+			parts = append(parts, psShow(e))
+		}
+		return "{" + strings.Join(parts, ", ") + "}"
+	}
+	return psText(v)
+}
+
+// psText is a value as a string ([string]$v, "$v", a method's string argument): an array joins its
+// items with one space ($OFS), as Get-Content's lines do; an object is as psShow gives it.
 func psText(v any) string {
 	switch x := v.(type) {
 	case nil:
@@ -388,17 +409,13 @@ func psText(v any) string {
 	case psBytes: // a byte array inside a string: its numbers between blanks
 		return psByteList(x, " ")
 	case map[string]any:
-		var parts []string
-		for _, k := range slices.Sorted(maps.Keys(x)) {
-			parts = append(parts, k+"="+psText(x[k]))
-		}
-		return "@{" + strings.Join(parts, "; ") + "}"
+		return psShow(x)
 	case []any:
 		var parts []string
 		for _, e := range x {
 			parts = append(parts, psText(e))
 		}
-		return "{" + strings.Join(parts, ", ") + "}"
+		return strings.Join(parts, " ")
 	}
 	return fmt.Sprint(v)
 }
@@ -425,7 +442,7 @@ func psTable(v any) *psRows {
 	for _, o := range objs {
 		row := map[string]string{}
 		for k, x := range o.(map[string]any) {
-			row[k] = psText(x)
+			row[k] = psShow(x)
 		}
 		t.rows = append(t.rows, row)
 	}
@@ -454,10 +471,10 @@ func psJSON(v any, depth int, compress bool) string {
 			return str(x)
 		case map[string]any, []any:
 			if d > depth {
-				return str(psText(x))
+				return str(psShow(x))
 			}
 		default:
-			return str(psText(x))
+			return str(psShow(x))
 		}
 		pad := strings.Repeat(" ", col)
 		var items []string

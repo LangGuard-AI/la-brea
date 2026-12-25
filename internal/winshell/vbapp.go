@@ -170,6 +170,9 @@ func (d *AppDomain) Apply(c *AppChange) {
 	}
 	if c.Out != nil {
 		d.Out = *c.Out
+		if len(d.Out) > cacheKeyMax { // never a cache key, so it refers to nothing
+			d.Out = ""
+		}
 	}
 }
 
@@ -279,6 +282,9 @@ func (e *vbEval) cacheSet(kExpr, rhs string) bool {
 		return false
 	}
 	e.cachePut(k, c)
+	if _, kept := e.app.Cache[k]; !kept { // the bounds dropped it (a key over cacheKeyMax): nothing refers to it
+		return true
+	}
 	if name := strings.ToLower(strings.TrimSpace(rhs)); reIdent.MatchString(name) {
 		if o, ok := e.objs[name]; ok && o.kind != "nothing" {
 			o.ref = k
@@ -941,6 +947,9 @@ func (e *vbEval) setOut(arg string) bool {
 		return false
 	}
 	e.outVar = ""
+	if len(o.ref) > cacheKeyMax { // never a cache key: the writer is this request's only
+		o.ref = ""
+	}
 	if name := strings.ToLower(strings.TrimSpace(arg)); o.ref == "" && reIdent.MatchString(name) {
 		e.outVar = name
 	}

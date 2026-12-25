@@ -72,6 +72,30 @@ func TestPSWrite(t *testing.T) {
 	}
 }
 
+// A file of more lines that Get-Content reads is a string array: as a string ("$t", a method's
+// string argument) its lines join with one space, as PowerShell's $OFS does; displayed, one a line.
+func TestPSGetContentText(t *testing.T) {
+	h := testHost(t)
+	script := strings.Join([]string{
+		`Set-Content C:\ProgramData\x.txt 'QUJD','REVG'`,
+		`$t = Get-Content C:\ProgramData\x.txt`,
+		`[IO.File]::WriteAllBytes('C:\ProgramData\a.bin', [Convert]::FromBase64String($t))`,
+		`[IO.File]::WriteAllText('C:\ProgramData\t.txt', $t)`,
+		`"t=$t"`,
+		`$t`,
+	}, "\n")
+	o := Run(h, psEnc(script), nil)
+	if out := strings.ReplaceAll(o.Stdout, "\r\n", "\n"); out != "t=QUJD REVG\nQUJD\nREVG\n" || o.Stderr != "" {
+		t.Errorf("stdout %q stderr %q", out, o.Stderr)
+	}
+	if c := h.Changes[`C:\ProgramData\a.bin`]; c.Data != "ABCDEF" {
+		t.Errorf("a.bin: %q", c.Data)
+	}
+	if c := h.Changes[`C:\ProgramData\t.txt`]; c.Data != "QUJD REVG" {
+		t.Errorf("t.txt: %q", c.Data)
+	}
+}
+
 // Invoke-Expression runs decoded text statement by statement here; nothing is executed.
 func TestPSInvokeExpression(t *testing.T) {
 	inner := `'PSRUN' | Out-File C:/ProgramData/wuauclt.ack; whoami`

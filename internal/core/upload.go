@@ -525,7 +525,9 @@ func (s *Server) payloadIOCs(a *Adversary, how, sum, tool string, exe *shell.Exe
 	if tool != "" {
 		note += ", La Brea's " + tool + " profile"
 	}
-	s.T.See("file", sum, how, adv, "", "payload", note)
+	if sum != "" { // "": a part of a program, whose hash matches no sample
+		s.T.See("file", sum, how, adv, "", "payload", note)
+	}
 	see := func(kind, v string) {
 		if v != "" && !holdsIssued(s.T, a, v) {
 			s.T.See(kind, v, "payload", adv, "", "", sum)
