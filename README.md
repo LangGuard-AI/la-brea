@@ -1543,7 +1543,9 @@ percent-decoded: its URLs and addresses become IOCs, and a layer it carries enco
 also deflated) that no call of the request read is logged (`payload_decoded`, api `uri`). When the
 chunks of an upload join to the base64 of a whole deflate, zlib or gzip stream of text, the text is
 inflated (nothing runs it) and logged once a session (`payload_decoded`, api `chunks`) with its
-IOCs. `POST /_sw_rpc` stays a 404: the implant protocol is not known, so it is not emulated. A body that only stores a chunk gives no IOCs, because a URL cut at the
+IOCs. A POST with a body to a path that ends in `/_sw_rpc` (the hook a payload's implant installs)
+is an exploit (stage 1) with T1505.003, but it stays a 404: the implant protocol is not known, so
+it is not emulated. A body that only stores a chunk gives no IOCs, because a URL cut at the
 chunk's end would be a false one; the joined payload gives them. Its replay test checks
 it against four lab runs of the real server; the few replies that still differ are listed there
 with the reason. Serve it with `-plugin-listen vite=ADDR`, or reach it with `ssh -L` to the dev
