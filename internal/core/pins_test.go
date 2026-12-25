@@ -46,6 +46,36 @@ func TestClusterPins(t *testing.T) {
 	}
 }
 
+// TestClusterPinsJoined: a pin made in a cluster still holds after that cluster joins an older one:
+// a later adversary of the joined cluster, and a member of the older one, log on with the pinned
+// password only.
+func TestClusterPinsJoined(t *testing.T) {
+	tr, _, clk := trackTracker(t)
+	join := func(ip, sig string) *Adversary {
+		a, _ := tr.Resolve(nil, "ssh|"+ip)
+		tr.Signal(a, "ssh", sig, "")
+		return a
+	}
+	a := join("192.0.2.10", "SSH-2.0-pin-old")
+	clk.add(time.Minute) // a's cluster is the older one, so it wins the join
+	x, y := join("198.51.100.20", "SSH-2.0-pin-new"), join("198.51.100.21", "SSH-2.0-pin-new")
+	const acct = "root@db01"
+	if !tr.Guess(y, "ssh", acct, "root", "Tulip-Quartz-41") {
+		t.Fatal("the first guess failed")
+	}
+	tr.Signal(x, "ssh", "SSH-2.0-pin-old", "") // x's cluster joins a's
+	d := join("192.0.2.44", "SSH-2.0-pin-old")
+	if id := tr.clusterID(a.ID); tr.clusterID(y.ID) != id || tr.clusterID(d.ID) != id {
+		t.Fatalf("clusters did not join: a %s, y %s, d %s", id, tr.clusterID(y.ID), tr.clusterID(d.ID))
+	}
+	if tr.Guess(d, "ssh", acct, "root", "Fern-Cobalt-92") || tr.Guess(a, "ssh", acct, "root", "Fern-Cobalt-92") {
+		t.Error("another password logged on after the clusters joined")
+	}
+	if !tr.Guess(d, "ssh", acct, "root", "Tulip-Quartz-41") || !tr.Guess(a, "ssh", acct, "root", "Tulip-Quartz-41") {
+		t.Error("the joined cluster's pin failed")
+	}
+}
+
 // TestClusterPinsSaved: cluster pins go to tracker.jsonl in clear and come back after a restart;
 // a pin older than pinTTL is dropped at load.
 func TestClusterPinsSaved(t *testing.T) {
