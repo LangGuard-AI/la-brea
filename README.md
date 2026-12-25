@@ -570,7 +570,7 @@ fuzz targets (`go test -fuzz`).
 - **Events.** One JSON object per line, to `-telemetry` (default stdout). Events include
   `adversary_new`, `adversary_detected`, `stage`, `link`, `request`, `cred_tried`, `cred_issued`,
   `lure_used`, `ssh_cmd`, `ssh_forward`, `sql`, `webshell`, `upload`, `payload_drop`, `payload_run`,
-  `maze`, `listener`, `dns_query`, `dns_limit`, `accept_error`, `ioc`, `attack`, `cluster_link`,
+  `maze`, `listener`, `dns_query`, `dns_limit`, `accept_error`, `ioc`, `ioc_dropped`, `attack`, `cluster_link`,
   `cluster_shared`, `tracker_load`, `model`, `world_load`, `world_evict`, `world_enter`,
   `world_error`, `whitelist` (an operator's change on the status page), and the plug-ins' `vite`,
   `drupal`, `vmdir`, `node`, `mcp` and `nemesiis`. The bullets below give their fields. Events from
@@ -597,14 +597,26 @@ fuzz targets (`go test -fuzz`).
   `via: use`.
 - **Feed records.** What the threat intelligence feed records is logged too. `ioc` is logged the
   first time an observable is recorded for an adversary: `adversary`, `kind` (`ip`, `ua`, `ssh`,
-  `file`, `url`, `domain`, `addr`), `value` (cut at 512 bytes), `service`, and `feed`, whether the
-  feed reports it once the adversary is past recon. `attack` is logged the first time an adversary
+  `file`, `url`, `domain`, `addr`, `wallet`), `value` (cut at 512 bytes), `service`, and `feed`, whether the
+  feed reports it at that time, with the stage and the logins, lures and payloads its adversaries
+  have so far. An adversary's first request is often a page view: its address shows `feed: false`,
+  and the feed reports it later, when the adversary goes past recon (no new `ioc` event is logged
+  then). `attack` is logged the first time an adversary
   shows an ATT&CK technique (its first 32): `adversary`, `technique`, `name`, `tactics`, `trigger`,
   `plugin` and `service`. Both are logged once per adversary and value or technique, so a busy
   scanner does not flood the log, and both carry `world` inside the maze. The store's bounds apply to
   `ioc` too: a value is recorded, and logged, for its first 32 adversaries only, and a client network
   (a /24, an IPv6 /48) adds at most 256 new addresses, 32 User-Agents and 16 SSH client strings;
-  past these, nothing more is logged for them. The events of a trigger
+  past these, nothing more is logged for them. `ioc_dropped` counts the new values a full share
+  left out: `adversary`, `kind`, `src` (the client network, or the adversary for what a payload
+  holds), `service` and `dropped`, logged at the 1st, 2nd, 4th, 8th... drop of that kind and source.
+  A payload's text with more than 3 bare IPv4 addresses (no port) holds a list of targets, such as a
+  scan task: its bare addresses are recorded only where the text connects to them (a URL's host, or
+  after `curl`, `wget`, `nc`, `ssh`, `telnet`, `Invoke-WebRequest`, `WebClient`, `-h` or `--host`),
+  and the list is one `ioc` event of kind `targets`: `value` (the SHA-256 of the sorted list), `count`,
+  `sample` (its first 8 addresses), `note` (the text's SHA-256) and `feed: false`, once per adversary
+  and list. Addresses with a port (a URL's, `IP:port`) have a share of their own, so a list cannot
+  crowd them out. The events of a trigger
   that shows techniques (`request`, `vite`, `node`, `mcp`, `vmdir`, `drupal`, `cloud`, `world_enter`) carry
   their IDs in `attack`; the other plug-in events (`webshell`, `k8s`, `sql`...) are side records of
   a `request`, which carries them. Add `ioc` or `attack` to `-webhook-events` to have them posted.
@@ -781,15 +793,34 @@ services, the adversaries that used it and their highest stage. With `-seed-file
 in `iocs.json` beside it (rewritten atomically within 30 s of a change, and at shutdown). Without
 it, the store lives in memory. Self-tests and `-replay` add nothing.
 
+A store that an older La Brea wrote is cleaned once when it loads, and `cleaned` in `iocs.json` names
+the cleanups done (a new store starts with all of them done). No manual step is needed:
+
+- `victim-lists`: the bare addresses taken from one payload text that held more than 3 of them (a
+  list of targets, see Feed records under Telemetry).
+- `url-paths`: URLs with a path that a store from before the origin-only rule holds. They were kept
+  without the filters that path URLs now pass.
+- `ad-probe`: adversaries that an older version put at stage 1 for a bare connection to an Active
+  Directory listener (`ad.probe`, now `ad.connect` at stage 0) go back to stage 0: stage 1 with no
+  login, lure, payload or ATT&CK technique, named only by addresses seen on RDP, SMB, LDAP or
+  Kerberos. Their addresses take the highest stage of their other adversaries.
+- `operator`: what only the operator's addresses (`-operator-nets` and the defaults it adds) sent,
+  which an older version recorded as adversaries: those addresses, the adversaries only they name,
+  and the entries only those adversaries used. An entry they shared with others keeps the others,
+  their highest stage, and its hostile flag only if one of them tried a login, lure or payload. This
+  one runs at start, once the operator's addresses are known, and only if there are some.
+
 What is reported, only for hostile adversaries (past recon, or one that tried a login on any
 listener, used a lure or dropped a payload):
 
 - **Source addresses**, IPv4 and IPv6, with their autonomous system and hosting provider when
   `-asn-db` is set. An address indicator expires 30 days after it was last seen.
-- **Unusual User-Agents.** Attack tools and scripting clients (the token list in
-  `internal/core/feed-ua.txt`), empty or malformed strings, and strings that are not a mainstream
-  browser's and that only hostile clients sent. A browser's string is never reported on its own:
-  scanners spoof them.
+- **Unusual User-Agents.** Attack tools (the token list in `internal/core/feed-ua.txt`), malformed
+  strings, and strings that are not a mainstream browser's and that only hostile clients sent. A
+  browser's string is never reported on its own: scanners spoof them. An empty string is never
+  reported. A scripting client's or library's string (`python-requests`, `undici`, `curl/`) is no
+  indicator: legitimate tools send it too. It goes out as context, a `software` object (its `name`
+  is the string) in the grouping of the hostile adversaries that sent it.
 - **SSH client strings** other than mainstream OpenSSH and PuTTY builds, as `software:name`. STIX has
   no SSH object, and the string names the client's software.
 - **SHA-256 of dropped programs** (ELF, PE, `#!` scripts, web shells, uploaded archives) and of
@@ -797,9 +828,21 @@ listener, used a lure or dropped a payload):
   own script run where it lies.
 - **URLs, domains and `IP:port`** read from dropped programs, at confidence 15 with type `unknown`,
   described as attacker-controlled and unverified: the program never ran, and they may be decoys. A
-  URL is cut to its scheme, host and port: its user name, password, path and query are free text and
-  may hold what the attacker read. Well-known infrastructure (`internal/core/feed-benign.txt`: code
-  and package hosts, public resolvers, address checks) is never reported from a program.
+  URL is recorded as its origin (scheme, host and port) and, when it has a path, as the URL without
+  its user name, password, query and fragment (`http://203.0.113.80/ps/ball_b64.ps1`): those are free
+  text and may hold what the attacker read. A URL that holds a secret issued to the session (as
+  written or percent-encoded), or a path URL that names one of the world's hosts or addresses, is not recorded. Well-known infrastructure (`internal/core/feed-benign.txt`: code
+  and package hosts, public resolvers, address checks) is never reported from a program. .NET type
+  names (`System.Net`, `ASP.NET`: a name that starts with `System.`, `Microsoft.`, `ASP.` or
+  `Windows.`) and the parts of a Windows path (a name next to a backslash) are not host names. A UNC
+  host (`\\host\share`) is.
+- **Cryptocurrency wallets** read from dropped programs and exploit payloads: Monero (95 characters
+  from 4 or 8, 106 for an integrated address), Bitcoin (from 1 or 3 with a correct checksum, and
+  `bc1` segwit addresses) and Ethereum (`0x` and 40 hex digits, only next to a mining pool or stratum
+  setting). The pattern is `[cryptocurrency-wallet:value = '...']`, the type OpenCTI uses (STIX 2.1
+  has no wallet object). A wallet next to a mining pool or stratum setting is a miner's payout
+  address: it makes the adversary hostile and is reported at confidence 50 (`malicious-activity`).
+  Other wallets are reported at confidence 15 (`unknown`).
 
 The store also keeps values that link clusters (see Adversaries, stages and linked sessions), which
 the feed does not report yet: `payload_sha256`, the payload rule's SHA-256 of a request that holds
@@ -829,10 +872,17 @@ One client network (a /24, or an IPv6 /48) can add only so many entries of each 
 flooding the tarpit with made-up user agents or programs does not push out the rest.
 
 Never reported: private, loopback, link-local, multicast, documentation, shared, benchmarking and
-other reserved ranges; the world's own addresses and names; anything in `-feed-ignore` or on the
-status page's whitelist, the
-`-public-ip` and `-dns-dc-addr` addresses and those the tarpit's listeners are bound to; anything
-only those sources sent; passwords, password hashes, issued fake credentials, world or persona data,
+other reserved ranges; the world's own addresses and names; the ranges internet scanning services
+publish (`internal/core/scanners.txt`, the list the status page labels them by); internet research
+scanners that name themselves in their User-Agent (the `research` tokens in
+`internal/core/feed-ua.txt`: Censys, Palo Alto Xpanse, Modat, Infrawatch...) when that is all an
+adversary sent and it tried no login, lure or payload, and their strings in any case; anything in
+`-feed-ignore` or on the status page's whitelist, the
+`-public-ip` and `-dns-dc-addr` addresses and those the tarpit's listeners are bound to; any value
+that holds one of these addresses or a single address of `-feed-ignore` or the operator's (a
+scanner's SSH banner `MGLNDD_<address>_22`, a script that names its target), which is not even
+recorded, and is dropped from the store at start (a client address stays in the store, never
+reported, so that the feed still knows the source); anything only those sources sent; passwords, password hashes, issued fake credentials, world or persona data,
 and tracker IDs. Behind NAT (an EC2 Elastic IP) the tarpit does not know its public address: add it
 to `-feed-ignore`, with any name you point at it (a lure host), or attackers' scripts that name
 their target put your sensor in the feed.

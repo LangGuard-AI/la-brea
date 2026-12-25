@@ -274,6 +274,7 @@ func main() {
 	if err != nil {
 		log.Fatalf("-operator-nets: %v", err)
 	}
+	iocs.PruneOperator(opNets) // once: what an older version recorded of the operator's tests
 	opList := make([]string, len(opNets))
 	for i, p := range opNets {
 		opList[i] = p.String()
@@ -285,6 +286,9 @@ func main() {
 	if err := iocs.SetIgnore(strings.Join(own, ",")); err != nil {
 		log.Fatal(err)
 	}
+	// a value holding one of these addresses names the sensor: never an IOC
+	iocs.SetSelf(own...)
+
 	iocs.Fresh = 30 * time.Second // a platform paging through the feed reads one build
 	if *asnDB != "" {
 		if iocs.ASN, err = core.LoadASN(*asnDB); err != nil {

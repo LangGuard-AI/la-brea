@@ -55,11 +55,21 @@ type IOCs struct {
 	ownNames []string
 
 	clusterJoins map[string]string // track lane: cluster -> the cluster it joined (joinCluster), until the next flatten
+
+	// ioc lane (iocintel.go): new observables a full share dropped, per kind\x00source; target lists
+	// already logged, per adversary\x00SHA-256; the load-time cleanups this store has had; the
+	// sensor's own addresses (SetSelf); internet scanning services' ranges (scanners.txt), never
+	// reported.
+	drops    map[string]int
+	targets  map[string]bool
+	cleaned  []string
+	self     []string
+	scanNets []netip.Prefix
 }
 
 // Observable is one value attackers showed, with when, where and by whom.
 type Observable struct {
-	Kind     string    `json:"kind"` // ip, ua, ssh, file, url, domain, addr
+	Kind     string    `json:"kind"` // ip, ua, ssh, file, url, domain, addr, wallet
 	Value    string    `json:"value"`
 	First    time.Time `json:"first"`
 	Last     time.Time `json:"last"`
@@ -82,6 +92,10 @@ type advIOC struct {
 	// Cluster is the tracker's cluster it is in, when not its own ID: the feed makes one grouping per
 	// cluster. Follow clusterJoins from it for a join made since the last save.
 	Cluster string `json:"cluster,omitempty"`
+	// ResearchUA and OtherUA say it sent a research scanner's user agent (feed-ua.txt), or another
+	// one (noteUA). ioc lane.
+	ResearchUA bool `json:"research_ua,omitempty"`
+	OtherUA    bool `json:"other_ua,omitempty"`
 }
 
 // iocCaps bounds each kind of observable: how many the store keeps, and how many new ones one source
@@ -91,7 +105,9 @@ type advIOC struct {
 // per-source quotas over time, if a deployment fills them.
 var iocCaps = map[string][2]int{"ip": {30000, 256}, "ua": {2000, 32}, "ssh": {1000, 16}, "file": {4000, 256},
 	"url": {4000, 256}, "domain": {4000, 256}, "addr": {4000, 256},
-	"payload_sha256": {4000, 64}, "rdp_cookie": {1000, 16}, "ja4": {2000, 16}} // track lane: the cluster signals' own kinds (cluster.go)
+	"payload_sha256": {4000, 64}, "rdp_cookie": {1000, 16}, "ja4": {2000, 16}, // track lane: the cluster signals' own kinds (cluster.go)
+	"wallet": {2000, 64}, // ioc lane: cryptocurrency wallets in payloads (a miner's payout address)
+}
 
 // shortcut: past advMax the adversaries not hostile go first, then those no observable names, then
 // the oldest; an observable keeps the first iocAdvMax adversaries only.
@@ -124,6 +140,8 @@ type iocFile struct {
 	Allow       []netip.Prefix     `json:"allow,omitempty"`
 	// ClusterJoins: cluster -> the cluster it joined, since the last flatten (clusterJoinsMax).
 	ClusterJoins map[string]string `json:"cluster_joins,omitempty"`
+	// Cleaned names the load-time cleanups this store has had (iocintel.go). ioc lane.
+	Cleaned []string `json:"cleaned,omitempty"`
 }
 
 // AddOwn adds a name of a world inside the maze to the world's own, which are never reported.
@@ -150,6 +168,8 @@ func LoadIOCs(path string, p *Persona) (*IOCs, error) {
 	if p != nil && p.world != nil {
 		c.ownNets, c.ownNames = p.world.Own()
 	}
+	c.cleaned = allCleaned() // a new store has nothing to clean up
+	c.scanNets = scannerPrefixes()
 	if path == "" {
 		return c, nil
 	}
@@ -188,6 +208,7 @@ func LoadIOCs(path string, p *Persona) (*IOCs, error) {
 		c.clusterJoins = f.ClusterJoins
 		c.flattenClusters()
 	}
+	c.cleanAtLoad(f.Cleaned)
 	ids := slices.Collect(maps.Keys(f.Published)) // past pubMax, the live records first, then the newest revoked
 	sort.Slice(ids, func(i, j int) bool {
 		a, b := f.Published[ids[i]], f.Published[ids[j]]
@@ -236,6 +257,13 @@ func srcNet(a netip.Addr) string {
 // for the feed (see Observable). ev is the "ioc" event's fields the first time value is recorded for
 // adv, else nil: the caller logs it (Tracker.See), with its world's tag.
 func (c *IOCs) See(kind, value, service, adv, from, why, note string) (ev map[string]any) {
+	ev, _ = c.see(kind, value, service, adv, from, why, note)
+	return ev
+}
+
+// see is See, and drop the "ioc_dropped" event's fields when a full share dropped a new value
+// (dropped): the caller logs it.
+func (c *IOCs) see(kind, value, service, adv, from, why, note string) (ev, drop map[string]any) {
 	lim, ok := iocCaps[kind]
 	if c == nil || !ok {
 		return
@@ -250,6 +278,17 @@ func (c *IOCs) See(kind, value, service, adv, from, why, note string) (ev map[st
 	value = clean(value, iocTextMax)
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	if kind == "ua" && adv != "" {
+		c.noteUA(adv, uaClass(value) == "research")
+	}
+	if kind == "url" && urlOrigin(value) != value && c.ownURL(value) {
+		return // a URL's path that names the world is the world's: never recorded
+	}
+	// A value naming the sensor (a scanner's banner, a script's target) is not the attacker's. A
+	// client's own address is kept: the feed's build tells an ignored source by it (reportableIP).
+	if kind != "ip" && c.holdsSelf(value) {
+		return
+	}
 	now := c.now().UTC()
 	k := kind + "\x00" + value
 	o := c.obs[k]
@@ -257,13 +296,15 @@ func (c *IOCs) See(kind, value, service, adv, from, why, note string) (ev map[st
 		src := adv
 		if a, err := netip.ParseAddr(from); err == nil {
 			src = srcNet(a)
+		} else if kind == "addr" && strings.Contains(value, ":") {
+			src = adv + " dial" // an address with the port it dials (a URL's, ip:port): a share of its own, which bare ones cannot fill
 		}
 		if c.n[kind+"\x00"+src] >= lim[1] { // this source's share is full: what it did still counts
 			if why != "" {
 				c.flagLocked(adv, why)
 				c.dirty()
 			}
-			return
+			return nil, c.dropCount(kind, src, adv, service)
 		}
 		if c.n[kind] >= lim[0] {
 			c.trim(kind)
@@ -296,17 +337,32 @@ func (c *IOCs) See(kind, value, service, adv, from, why, note string) (ev map[st
 		ev["feed"] = c.wouldReport(o, from)
 	}
 	c.dirty()
-	return ev
+	return ev, nil
 }
 
-// wouldReport says whether the feed reports o once an adversary that used it is past recon, for
-// the "ioc" event: an adversary's first request is often a page view, which is not reported yet.
-// Caller holds c.mu.
+// wouldReport says whether the feed reports o now, for the "ioc" event: with the stage and the
+// logins, lures and payloads its adversaries have so far. An adversary's first request is often a
+// page view, which is not reported (yet). shortcut: an adversary that is ignored only in the
+// feed's build (all its user agents a research scanner's) still shows true here. Caller holds c.mu.
 func (c *IOCs) wouldReport(o *Observable, from string) bool {
 	if a, err := netip.ParseAddr(from); err == nil && !c.reportableIP(a) {
-		return false // its client is one the feed never reports: an ignored or an inside address
+		return false // its client is one the feed never reports: an ignored, inside or scanner address
 	}
-	_, ok := c.reportable(o, max(o.Stage, 1), nil, true)
+	stage, why := o.Stage, []string(nil)
+	for _, x := range o.Advs {
+		if a := c.adv[x]; a != nil {
+			stage = max(stage, a.Stage)
+			for _, w := range a.Why {
+				if !slices.Contains(why, w) {
+					why = append(why, w)
+				}
+			}
+		}
+	}
+	if stage < 1 && len(why) == 0 && !o.Hostile {
+		return false
+	}
+	_, ok := c.reportable(o, stage, why, true)
 	return ok
 }
 
@@ -487,6 +543,7 @@ func (c *IOCs) merge(from, to string) {
 		for _, id := range slices.Sorted(maps.Keys(f.Attack)) {
 			addAttack(t, id, f.Attack[id])
 		}
+		t.ResearchUA, t.OtherUA = t.ResearchUA || f.ResearchUA, t.OtherUA || f.OtherUA
 		delete(c.adv, from)
 	}
 	for _, o := range c.obs {
@@ -530,9 +587,9 @@ func (c *IOCs) trim(kind string) {
 	}
 }
 
-// trimAdv drops a tenth of the adversaries: first those not hostile (only the techniques of a recon
-// trigger, such as a failed logon), then those no observable names (a flood of one-request clients),
-// then the oldest. Caller holds c.mu.
+// trimAdv drops a tenth of the adversaries: first those not hostile (only a user agent, or only the
+// techniques of a recon trigger, such as a failed logon), then those no observable names (a flood of
+// one-request clients), then the oldest. Caller holds c.mu.
 func (c *IOCs) trimAdv() {
 	c.flattenClusters()
 	named := map[string]bool{}
@@ -606,7 +663,7 @@ func (c *IOCs) Save() error {
 func (c *IOCs) snapshot() iocFile {
 	f := iocFile{Created: c.created, Observables: make([]*Observable, 0, len(c.obs)), Adversaries: make(map[string]*advIOC, len(c.adv)),
 		Published: make(map[string]*pubRec, len(c.pub)), Settings: c.settings, Epoch: c.epoch, Pushed: maps.Clone(c.pushed), PushTo: c.pushTo, Allow: slices.Clone(c.allow),
-		ClusterJoins: maps.Clone(c.clusterJoins)}
+		ClusterJoins: maps.Clone(c.clusterJoins), Cleaned: slices.Clone(c.cleaned)}
 	for _, o := range c.obs {
 		x := *o
 		x.Services, x.Advs = slices.Clone(o.Services), slices.Clone(o.Advs)

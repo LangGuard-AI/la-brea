@@ -199,10 +199,12 @@ func inAny(a netip.Addr, ps []netip.Prefix) bool {
 	return slices.ContainsFunc(ps, func(p netip.Prefix) bool { return p.Contains(a) })
 }
 
-// reportableIP: a public address, none of the world's own, none the operator ignores.
+// reportableIP: a public address, none of the world's own, none the operator ignores, none of an
+// internet scanning service's published ranges (scanners.txt).
 func (c *IOCs) reportableIP(a netip.Addr) bool {
 	a = a.Unmap()
-	return a.IsGlobalUnicast() && !a.IsPrivate() && !inAny(a, specialNets) && !inAny(a, c.ownNets) && !inAny(a, c.Ignore) && !inAny(a, c.allow)
+	return a.IsGlobalUnicast() && !a.IsPrivate() && !inAny(a, specialNets) && !inAny(a, c.ownNets) && !inAny(a, c.Ignore) && !inAny(a, c.allow) &&
+		!inAny(a, c.scanNets)
 }
 
 // reportableHost says whether a host a program names is reported: an address as reportableIP says,
@@ -240,7 +242,7 @@ var uaTokens = func() (t [][2]string) {
 	return t
 }()
 
-// uaClass is "attack" or "client" for a string naming a token of feed-ua.txt, "" for none.
+// uaClass is "research", "attack" or "client" for a string naming a token of feed-ua.txt, "" for none.
 func uaClass(v string) string {
 	l := strings.ToLower(v)
 	for _, t := range uaTokens {
@@ -310,6 +312,9 @@ func (c *IOCs) reportable(o *Observable, stage int, why []string, onlyHostile bo
 	if len(short) > 96 {
 		short = clean(short, 96) + "..."
 	}
+	if o.Kind != "ip" && c.holdsSelf(v) { // a store from before SetSelf may hold one; a client address is reportableIP's
+		return indicator{}, false
+	}
 	switch o.Kind {
 	case "ip":
 		a, err := netip.ParseAddr(v)
@@ -340,12 +345,12 @@ func (c *IOCs) reportable(o *Observable, stage int, why []string, onlyHostile bo
 		var what string
 		ind := indicator{types: []string{"anomalous-activity"}, ttl: durableTTL}
 		switch cls := uaClass(v); {
+		case v == "" || cls == "research" || cls == "client":
+			return indicator{}, false // none says nothing; a research scanner's is no attacker's; a client library's is context (build)
 		case cls == "attack":
 			what, ind.types, ind.conf = "an attack tool's", []string{"malicious-activity"}, 70
-		case cls == "client":
-			what, ind.conf = "a scripting client's or library's", 40
-		case v == "" || strings.ContainsRune(v, utf8.RuneError) || len(v) >= iocTextMax:
-			what, ind.conf = "empty or malformed", 35
+		case strings.ContainsRune(v, utf8.RuneError) || len(v) >= iocTextMax:
+			what, ind.conf = "malformed", 35
 		case !browserUA.MatchString(v) && onlyHostile:
 			what, ind.conf = "not a browser's, and used only by hostile clients", 30
 		default:
@@ -380,12 +385,27 @@ func (c *IOCs) reportable(o *Observable, stage int, why []string, onlyHostile bo
 		}
 		desc := fmt.Sprintf("SHA-256 of a file (%s) an attacker %s on a La Brea sensor's emulated host; the sensor never executes what it is given.", o.Note, strings.Join(did, " and "))
 		return indicator{"Attacker file " + v[:16], desc, "[file:hashes.'SHA-256' = '" + v + "']", []string{"malicious-activity"}, 80, durableTTL}, true
+	case "wallet":
+		if len(v) < 26 || len(v) > 128 || strings.Trim(v, "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz") != "" {
+			return indicator{}, false
+		}
+		// STIX 2.1 has no wallet object: cryptocurrency-wallet is the type OpenCTI gives it.
+		ind := indicator{name: "Cryptocurrency wallet " + strconv.Quote(short), types: []string{"unknown"}, conf: 15, ttl: durableTTL,
+			pattern: "[cryptocurrency-wallet:value = " + quote(v) + "]"}
+		ind.desc = "Cryptocurrency wallet address found in a payload an attacker ran or dropped on a La Brea sensor (SHA-256 " + o.Note + "). " +
+			"It is attacker-written and unverified: it may be a decoy or someone else's. Low confidence."
+		if o.Hostile {
+			ind.types, ind.conf = []string{"malicious-activity"}, 50
+			ind.desc = "Cryptocurrency wallet address next to a mining pool or stratum setting in a payload an attacker ran or dropped on a La Brea sensor (SHA-256 " +
+				o.Note + "): a cryptominer's payout address. The sensor never runs the miner."
+		}
+		return ind, true
 	case "url", "domain", "addr":
 		host, port, pattern := v, "", ""
 		switch o.Kind {
 		case "url":
 			u, err := url.Parse(v)
-			if err != nil || urlOrigin(v) != v { // the store keeps origins only; a store from before is cut here too
+			if err != nil || urlOrigin(v) != v && (urlPath(v) != v || c.ownURL(v)) { // an origin, or a URL with a path but no user info, query or fragment
 				return indicator{}, false
 			}
 			host, pattern = u.Hostname(), "[url:value = "+quote(v)+"]"
@@ -423,14 +443,41 @@ func (c *IOCs) reportable(o *Observable, stage int, why []string, onlyHostile bo
 	return indicator{}, false
 }
 
-// urlOrigin is a URL cut to its scheme, host and port, "" for one without a host: its user info,
-// path and query are free text an attacker wrote, which may hold credentials or world data they read.
+// urlOrigin is a URL cut to its scheme, host and port, "" for one without a host. The feed records
+// it, and urlPath when the URL has a path.
 func urlOrigin(s string) string {
 	u, err := url.Parse(s)
 	if err != nil || u.Host == "" {
 		return ""
 	}
 	return strings.ToLower(u.Scheme+"://"+u.Host) + "/"
+}
+
+// urlPath is a URL without its user info, query and fragment, "" for one without a host or without
+// a path past "/": the file a payload fetches (/ps/ball_b64.ps1). User info and the query are free
+// text an attacker wrote, which may hold credentials or world data they read; the path may too, so
+// the callers drop a URL that holds a secret issued to the session (Tracker.Holds) and the store one
+// that names the world (ownURL).
+func urlPath(s string) string {
+	u, err := url.Parse(s)
+	if err != nil || u.Host == "" || u.Path == "" || u.Path == "/" {
+		return ""
+	}
+	return strings.ToLower(u.Scheme+"://"+u.Host) + u.EscapedPath()
+}
+
+// ownURL says whether a URL names the world: its host is one of the world's addresses, or it holds
+// one of the world's names. Caller holds c.mu or c.buildMu (AddOwn takes both).
+func (c *IOCs) ownURL(v string) bool {
+	u, err := url.Parse(v)
+	if err != nil {
+		return true
+	}
+	if a, err := netip.ParseAddr(u.Hostname()); err == nil && inAny(a.Unmap(), c.ownNets) {
+		return true
+	}
+	l := strings.ToLower(v)
+	return slices.ContainsFunc(c.ownNames, func(n string) bool { return n != "" && strings.Contains(l, n) })
 }
 
 // feedObj is one STIX object as sent, and when it took its current form (TAXII's date_added).
@@ -580,7 +627,26 @@ func (c *IOCs) build(s iocFile, now time.Time) (out []feedObj, changed bool) {
 			}
 		}
 	}
-	ignored := func(x string) bool { return ign[x] && !other[x] }
+	// One whose user agents all name a research scanner (feed-ua.txt) and that tried no login, lure or
+	// payload is no attacker either. Its record says so (noteUA); the user agents' observables add what
+	// a record made before noteUA (an older store, or one trimmed and made again) does not hold.
+	research, otherUA := map[string]bool{}, map[string]bool{}
+	for _, o := range s.Observables {
+		if o.Kind == "ua" {
+			m := otherUA
+			if uaClass(o.Value) == "research" {
+				m = research
+			}
+			for _, x := range o.Advs {
+				m[x] = true
+			}
+		}
+	}
+	ignored := func(x string) bool {
+		a := s.Adversaries[x]
+		res, oth := research[x] || a != nil && a.ResearchUA, otherUA[x] || a != nil && a.OtherUA
+		return ign[x] && !other[x] || res && !oth && (a == nil || len(a.Why) == 0)
+	}
 	hostile := func(x string) bool {
 		a := s.Adversaries[x]
 		return a != nil && (a.Stage >= 1 || len(a.Why) > 0) && !ignored(x)
@@ -615,6 +681,11 @@ func (c *IOCs) build(s iocFile, now time.Time) (out []feedObj, changed bool) {
 		return c
 	}
 	asAdded := map[string]int{} // autonomous-system ID -> its index in out
+	type clientUA struct {
+		o   *Observable
+		mod time.Time
+	}
+	var clients []clientUA // hostile clients' scripting-library user agents
 	for _, o := range s.Observables {
 		stage, mod, why := o.Stage, o.Last, []string(nil)
 		some, all, allIgn := false, len(o.Advs) > 0 && !o.More, len(o.Advs) > 0
@@ -631,6 +702,10 @@ func (c *IOCs) build(s iocFile, now time.Time) (out []feedObj, changed bool) {
 			some, all, allIgn = some || h, all && h, allIgn && ignored(x)
 		}
 		if !some && !(o.Hostile && !allIgn) {
+			continue
+		}
+		if o.Kind == "ua" && uaClass(o.Value) == "client" && !c.holdsSelf(o.Value) {
+			clients = append(clients, clientUA{o, at(mod)}) // context, after the indicators
 			continue
 		}
 		ind, ok := c.reportable(o, stage, why, all)
@@ -684,6 +759,23 @@ func (c *IOCs) build(s iocFile, now time.Time) (out []feedObj, changed bool) {
 				}
 				ctime[c] = [2]time.Time{ct[0], maxTime(ct[1], mod)}
 			}
+		}
+	}
+
+	// A scripting library's user agent (python-requests, undici) tells nothing on its own: legitimate
+	// tools send it too. It goes out as context only: a software object (STIX 2.1 has no user-agent
+	// object; the feed writes SSH client strings as software too) in the groupings of the hostile
+	// adversaries that sent it, when they have one.
+	for _, u := range clients {
+		sid := scoID("software", `{"name":`+jcsString(u.o.Value)+`}`)
+		used := false
+		for _, x := range u.o.Advs {
+			if g := cl(x); hostile(x) && len(groups[g]) > 0 && !slices.Contains(groups[g], sid) {
+				groups[g], used = append(groups[g], sid), true
+			}
+		}
+		if used {
+			add(map[string]any{"type": "software", "spec_version": "2.1", "id": sid, "name": u.o.Value, "object_marking_refs": marks}, u.mod)
 		}
 	}
 
