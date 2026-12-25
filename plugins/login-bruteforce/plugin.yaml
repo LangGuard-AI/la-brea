@@ -15,6 +15,7 @@ stage_map:
   admin: 3
   admin.denied: 0
   env.download: 1
+  login.redirect: 0
 # MITRE ATT&CK techniques each trigger shows (attack.go); a trigger left out shows none.
 attack:
   login.fail: [T1110.001]
@@ -37,8 +38,14 @@ modules:
       # A lure kit (labrea -lure) leaks the reporting service account's login at this address.
       login: "${admin_login}"
       lure_user: '{%template "au_svc"%}'
+  # The site's old login addresses (before the back office moved): their stub sends the client on.
+  - name: old-logins
+    match: {path_regex: '(?i)^/(login\.aspx|account/login)$'}
+    trigger: login.redirect
+    respond: {kind: redirect, login: "${admin_login}"}
+  # Forms authentication guards every file in the folder, static ones too (index.html).
   - name: admin-pages
-    match: {path_regex: '(?i)^/admin/[a-z]+\.aspx$'}
+    match: {path_regex: '(?i)^/admin/([a-z]+\.aspx|index\.html)$'}
     trigger: admin
     respond:
       kind: page
@@ -90,6 +97,22 @@ tests:
     steps:
       - request: {path: '/admin/{%template "admin_pg" "Users"%}.aspx'}
         expect: {status: 302, header: {Location: '${admin_login}?ReturnUrl=%2fadmin%2f{%template "admin_pg" "Users"%}.aspx'}}
+  - name: login guesses of an ASP.NET site go to the back office; other platforms' stay 404
+    steps:
+      - request: {path: /login.aspx}
+        expect: {status: 302, header: {Location: "${admin_login}"}, stage: 0}
+      - request: {path: /Account/Login, method: POST, form: {UserName: admin, Password: Winter2026!}}
+        expect: {status: 302, header: {Location: "${admin_login}"}, stage: 0}
+      - request: {path: /admin/login.aspx}
+        expect: {status: 302, header: {Location: "${admin_login}?ReturnUrl=%2fadmin%2flogin.aspx"}}
+      - request: {path: /admin/index.html}
+        expect: {status: 302, header: {Location: "${admin_login}?ReturnUrl=%2fadmin%2findex.html"}}
+      - request: {path: /login.php}
+        expect: {status: 404}
+      - request: {path: /admin/login.jsp}
+        expect: {status: 404}
+      - request: {path: /cgi-bin/login.cgi}
+        expect: {status: 404}
   - name: password from the backup dump logs in
     requires: [exposed-backups]
     steps:

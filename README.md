@@ -1235,7 +1235,7 @@ only. The persona enables it by listing its name in `plugins:`. The top-level ke
 - `category`: `attack-type` (a weakness: SQL injection, uploads, AD), `web-service` (a product with
   its own CVE) or `hosts` (only adds kinds of host to the maze).
 - `modules`: each has a `match` (`listener`, `methods`, `path` or `path_regex`), a `respond` (a core
-  responder `kind` such as `static`, `dump`, `env`, `login`, `page`, `sql`, `upload`, `webshell`,
+  responder `kind` such as `static`, `dump`, `env`, `login`, `page`, `redirect`, `sql`, `upload`, `webshell`,
   `k8s`, `winrm`, `vite`, `drupal`, `vmdir`, `vcenter` or `node`, with its settings), a `trigger`, and optionally
   `cost` or `cost_per_mb`.
 - `stage_map`: trigger and outcome to stage, e.g. `backup.download: 3`.
@@ -1484,7 +1484,7 @@ attacker can find.
 | `exposed-backups` | attack-type | A database dump left in the site's backup folder; `web.config`, `trace.axd` and `elmah.axd` refused | enabled |
 | `node-rules-runner` | web-service | A Node 26.15.0 rules API that crashes on CVE-2026-143945's `JSON.parse` bug | enabled |
 | `vite-dev-server` | web-service | A Vite 7.3.7 dev server, CVE-2026-140097 | enabled |
-| `login-bruteforce` | attack-type | The back-office login: issued or leaked passwords, and uncommon guesses, work. A `.env` in the site's root leaks a login per session | enabled |
+| `login-bruteforce` | attack-type | The back-office login: issued or leaked passwords, and uncommon guesses, work. Old login addresses (`/login.aspx`, `/Account/Login`) redirect to it. A `.env` in the site's root leaks a login per session | enabled |
 | `sqli-os-command` | attack-type | SQL injection in the tracking page, to `COPY FROM PROGRAM` on the database host | enabled |
 | `upload-webshell` | attack-type | The KYC upload's case-sensitive filter and the web shells uploaded through it | enabled |
 | `kubernetes` | attack-type | The k3s API server and kubelet, `kubectl` from the database host | enabled |
