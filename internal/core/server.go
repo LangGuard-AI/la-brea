@@ -57,6 +57,9 @@ type Server struct {
 	tgtK     []byte   // this process's krbtgt key: TGTs from before a restart fail, as after a key roll
 	sshTries sync.Map // host -> *authTries: the failed ssh logins its listener really received
 
+	// shell lane
+	sshOK sshOKs // the last ok ssh logon per address (honeypot_check, sshclass.go)
+
 	// dns lane
 	dnsLim *dnsLimit // tests: the UDP DNS limit; nil is newDNSLimit()
 	// net lane: the TLS front (tlsfront.go) and the bad-request events (httpsys.go)

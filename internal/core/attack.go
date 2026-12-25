@@ -60,6 +60,7 @@ var techniques = map[string]technique{
 	"T1199":     {"Trusted Relationship", []string{"initial-access"}},
 	"T1212":     {"Exploitation for Credential Access", []string{"credential-access"}},
 	"T1213":     {"Data from Information Repositories", []string{"collection"}},
+	"T1497.001": {"Virtualization/Sandbox Evasion: System Checks", []string{"stealth", "discovery"}},
 	"T1505":     {"Server Software Component", []string{"persistence"}},
 	"T1505.003": {"Server Software Component: Web Shell", []string{"persistence"}},
 	"T1552":     {"Unsecured Credentials", []string{"credential-access"}},
@@ -136,13 +137,17 @@ func (s *Server) attackShown(a *Adversary, plugin, trig, service string, ids []s
 
 // sshTriggers are the SSH listener's triggers. The core serves SSH, so no plug-in's stage_map and
 // attack hold them. An issued password's logon sets no stage, so a guessed one counts as an attack
-// attempt, as a refused one does.
+// attempt, as a refused one does. A command after the logon is code execution (stage 2), and
+// discovery or a sandbox check is stage 3.
 var sshTriggers = map[string]struct {
 	stage  int
 	attack []string
 }{
-	"ssh.fail":    {1, []string{"T1110.001"}},          // a password or keyboard-interactive answer refused
-	"ssh.guessed": {1, []string{"T1110.001", "T1078"}}, // a guessed password logged on
+	"ssh.fail":     {1, []string{"T1110.001"}},          // a password or keyboard-interactive answer refused
+	"ssh.guessed":  {1, []string{"T1110.001", "T1078"}}, // a guessed password logged on
+	"ssh.cmd":      {2, []string{"T1059.004"}},          // a command line (sshclass.go)
+	"ssh.discover": {3, []string{"T1082", "T1033"}},     // uname, id, hostname, a read under /proc or /etc
+	"ssh.sandbox":  {3, []string{"T1497.001"}},          // /proc/1/exe, boot_id, a search for a canary string, a honeypot check
 }
 
 // sshTrigger records the techniques of one of sshTriggers for a and returns its stage.

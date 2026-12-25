@@ -168,8 +168,8 @@ adversary when its address changes. Each adversary climbs stages, and a stage ne
 |---|---|---|
 | 0 | Recon | crawling the site, probing for files |
 | 1 | Attack attempts | refused logins, a guessed SSH login, an injection probe, an unauthenticated logon |
-| 2 | Code execution | a command through SQL injection or an injected payload |
-| 3 | Credentials and discovery | a backup dump, a working admin login, a web shell |
+| 2 | Code execution | a command through SQL injection or an injected payload, a command over SSH |
+| 3 | Credentials and discovery | a backup dump, a working admin login, a web shell, SSH discovery or sandbox checks |
 | 4 | Lateral movement | SMB, Kerberos, WinRM or RDP logons with stolen credentials, hops |
 | 5 | Domain and high-value data | Domain Admin hashes, forged tickets, the DC's NTDS |
 
@@ -613,11 +613,18 @@ fuzz targets (`go test -fuzz`).
   `kexinit`, `newkeys` or `auth`. `hassh` is the client's HASSH: the MD5 of the key exchange, cipher,
   MAC and compression lists of its KEXINIT, client to server. `hassh_algorithms` is that string. For
   SSH, `cred_tried` also has `client` and `hassh`, the `publickey` result has `client` and `hassh`,
-  and the `ok` result has `hassh`.
+  and the `ok` result has `hassh`. `cred_tried` has `honeypot_check: true` for a honeypot check: a
+  refused try from an address that logged on in the last 60 s, with a made-up account (`hk` and 10
+  lowercase letters or digits) or a made-up password (10 to 64 letters and digits with an uppercase
+  letter, a lowercase letter and a digit, not a common password). It records T1497.001 and stage 3.
 - **SSH commands.** `ssh_cmd` has `adversary`, `host`, `user`, `cmd` (cut at 4 KiB), `exit`,
-  `uncovered`, `targets` and `out_bytes`. `missing` lists the reads under `/proc`, `/sys` and `/etc`
-  that found no file: what a checker looked for that the host does not have. It holds at most 32
-  paths, each cut at 256 bytes.
+  `uncovered`, `targets`, `out_bytes` and `class`. `missing` lists the reads under `/proc`, `/sys`
+  and `/etc` that found no file: what a checker looked for that the host does not have. It holds at
+  most 32 paths, each cut at 256 bytes. `class` is `ssh.cmd` for any command (stage 2, T1059.004),
+  `ssh.discover` for `uname`, `id`, `hostname` and reads under `/proc` or `/etc` (stage 3, T1082 and
+  T1033), and `ssh.sandbox` for `/proc/1/exe`, `boot_id` and a search of files (`grep -r`,
+  `find -exec grep`, `xargs grep`) for a fixed rare string (stage 3, T1497.001). The techniques the
+  command text shows (as for payloads) are recorded too; `attack` events come before `ssh_cmd`.
 - **Clusters, operator and saved state.** Every event with `adversary` carries `cluster_id`, the
   cluster the adversary is in (its own ID when it is in no other). Every event of an operator
   adversary, and every event of no adversary whose `ip` is an operator address, carries
