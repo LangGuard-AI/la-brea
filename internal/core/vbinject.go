@@ -69,6 +69,7 @@ type nemBody struct {
 	exe      *shell.Exe // the sandbox's inspection, for a program
 	tool     string     // the tool profile the bytes match
 	text     string     // the first nemesiisText bytes, for text
+	pes      []nemProg  // the programs its base64 holds (nemdecode.go)
 }
 
 // nemesiisBody inspects a body read: hashed here, its type read in the sandbox, as a drop is. Nil
@@ -82,6 +83,7 @@ func (s *Server) nemesiisBody(a *Adversary, body []byte, declared int64, cut boo
 	if len(body) > 0 {
 		info := s.fileInfo(a, "body", body)
 		nb.exe, nb.tool = info.Exe, info.Tool
+		nb.pes = s.nemesiisPEs(a, body)
 	}
 	return nb
 }
@@ -115,8 +117,9 @@ func bodyKind(exe *shell.Exe) string {
 }
 
 // fields adds the body to a nemesiis event: body_len (declared, -1 when unsized, and read),
-// body_sha256 of the bytes read, body_truncated, body_kind for a program, and body for text,
-// cleaned and cut at 2 KiB.
+// body_sha256 of the bytes read, body_truncated, body_kind for a program, decoded for the programs
+// its base64 holds, and body for text, cleaned and cut at 16 KiB, with logged_truncated (a
+// program's base64 shows as its hash, and a body that is one program's base64 is not shown).
 func (nb *nemBody) fields(ev map[string]any) {
 	if nb == nil {
 		return
@@ -127,8 +130,11 @@ func (nb *nemBody) fields(ev map[string]any) {
 	if nb.exe != nil {
 		ev["body_kind"] = map[string]any{"kind": nb.exe.Kind, "arch": nb.exe.Arch, "dotnet": nb.exe.DotNet}
 	}
-	if nb.text != "" {
-		ev["body"] = clean(nb.text, unmatchedLog)
+	if d := nb.decoded(); d != nil {
+		ev["decoded"] = d
+	}
+	if nb.text != "" && !nb.wholePE() {
+		ev["body"], ev["logged_truncated"] = loggedText(nb.shownText())
 	}
 }
 
@@ -187,6 +193,9 @@ func (s *Server) nemesiisBodyIntel(a *Adversary, service string, nb *nemBody, cm
 	}
 	if nb.exe != nil {
 		s.payloadIOCs(a, "nemesiis body", nb.sum, nb.tool, nb.exe, nil)
+	}
+	for _, p := range nb.pes { // a program sent as base64: the decoded bytes' hash, as a load's
+		s.payloadIOCs(a, "nemesiis decoded", p.sum, p.tool, p.exe, nil)
 	}
 	if nb.text == "" {
 		return nil
@@ -376,7 +385,6 @@ func (s *Server) nemesiisIntel(a *Adversary, pl *Plugin, trigger, service string
 			ids = mergeIDs(ids, s.textIntel(a, service, "process", line, true))
 		}
 	}
-	ids = mergeIDs(ids, s.nemesiisBodyIntel(a, service, nb, true))
 	if len(res.Loads) > 0 {
 		ids = mergeIDs(ids, []string{"T1620"})
 	}
@@ -385,6 +393,8 @@ func (s *Server) nemesiisIntel(a *Adversary, pl *Plugin, trigger, service string
 			s.payloadIOCs(a, "nemesiis load", l.SHA256, "", l.Exe, nil)
 		}
 	}
+	// after the loads: a program the code loaded from a form field is first a load, then a decoded body part
+	ids = mergeIDs(ids, s.nemesiisBodyIntel(a, service, nb, true))
 	s.recordAttack(a, pl, trigger, service, ids)
 	return ids
 }

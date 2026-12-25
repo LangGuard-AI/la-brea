@@ -416,7 +416,21 @@ still capped at Dmax. Each adversary gets at most 2 requests served at once. Pas
   program the shell does not emulate gives coreutils' usage error, never `Permission denied`.
 - **Windows web shell.** A `cmd.exe` parser with about 40 programs and basic PowerShell. It reads an
   uploaded handler to find what it does (run a command, put, read or fetch a file). A domain engine
-  answers `net use`, `winrs`, `nltest`, `ntdsutil`, mimikatz, Rubeus and Certify.
+  answers `net use`, `winrs`, `nltest`, `ntdsutil`, mimikatz, Rubeus and Certify. As on a stock
+  Windows Server, the app pool identity can add files and folders to `C:\ProgramData` and change
+  what it added, also in later requests; the vendor folders already there stay read-only.
+  PowerShell writes files with `Out-File` (and `>`, `>>`), `Set-Content`, `Add-Content` and
+  `[IO.File]::WriteAllText`/`AppendAllText`/`WriteAllBytes`, with the size each encoding gives, and
+  reads them back with `Get-Content` and `[IO.File]::ReadAllText`. It knows `Join-Path`,
+  `[IO.Path]::Combine`, `$env:` values, `[Convert]::FromBase64String` and
+  `[Text.Encoding]::<UTF8|Unicode|ASCII|Default>.GetString`. `Invoke-Expression` (`iex`) of text
+  the script holds, for example decoded base64, reads that text statement by statement with the same
+  emulator, at most 4 layers deep. Nothing is executed. `> $null`, `>> $null` and writes to `nul`
+  discard the output; `Out-File $null` gives PowerShell's binding error. Each value a script builds
+  is at most 1 MiB, one run builds at most 8 MiB of values, values nest at most 32 deep, a
+  pipeline in front of a writer or `iex` has at most 16 stages, the text one write makes (each
+  line with its CR LF, counted while it is made) is at most 1 MiB and a comma list has at most
+  65536 values: a script past a limit goes to the model whole. A script stops when it has printed 4 MiB, which is all the reply shows.
 - **SQL engine.** PostgreSQL 16 emulation: lexer, parser, evaluator, error messages, catalogs and
   `COPY ... FROM PROGRAM`, which goes to the Linux shell on the database host.
 - **AD listeners.** SMB2 (shares, PsExec-style services, DCERPC pipes), Kerberos over TCP and UDP
@@ -764,8 +778,14 @@ fuzz targets (`go test -fuzz`).
   `moved_aside` when the file could not be read.
 - **NemesIIS events.** The `nemesiis` event of a request with a body (any method) carries
   `body_len` (`declared`, -1 if unsized, and `read`), `body_sha256` of the bytes read,
-  `body_truncated`, `body_kind` (`kind`, `arch`, `dotnet`) for a program, and `body` for text,
-  cleaned and cut at 2 KiB. At most 4 MiB is read. The bytes are never logged or kept. `loads`
+  `body_truncated`, `body_kind` (`kind`, `arch`, `dotnet`) for a program, and `body` for text
+  (tasks, forms), cleaned and cut at 16 KiB. `logged_truncated` is true exactly when the logged
+  `body` does not hold all the body read. A program sent as base64 text, as the whole body, a
+  multipart form part or an urlencoded form field, is decoded (at most 4 a request) and listed in
+  `decoded`: `source` (`body` or `form:<name>`), `size`, `sha256` of the decoded bytes, `kind`, `arch` and `dotnet`. Each one
+  is a hostile file IOC with the note `pe <arch>`, as a loaded program is. In `body` the base64 of
+  a program shows as `[program sha256:<hash>]`, and a body that is only that base64 has no `body`.
+  At most 4 MiB is read. The bytes are never logged or kept. `loads`
   lists the code's `Assembly.Load` calls: `source` (`body` or `code`), `size`, `sha256`, `kind`,
   `dotnet` and `ok`. Code that loads an assembly and also runs a command (in either order) fires the
   command's trigger (`nemesiis.command`, `nemesiis.discover` or `nemesiis.lateral`), not

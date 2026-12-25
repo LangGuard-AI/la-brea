@@ -45,6 +45,7 @@ type Host struct {
 	Env         map[string]string   `yaml:"env" json:"env"`
 	Hotfixes    []string            `yaml:"hotfixes" json:"hotfixes"`
 	Writable    []string            `yaml:"writable" json:"writable"`       // folders the service identity may write under
+	Create      []string            `yaml:"create" json:"create"`           // folders it may add files and folders to, but not change (C:\ProgramData); it owns what it adds
 	Private     []string            `yaml:"private" json:"private"`         // folders it may not read
 	Sizes       map[string]int64    `yaml:"-" json:"sizes"`                 // binaries: size shown
 	Peers       map[string]string   `yaml:"-" json:"peers"`                 // other world hosts: name -> addr
@@ -153,6 +154,9 @@ func (h *Host) Fill() error {
 	h.Listen = append(listen, h.Listen...)
 	h.Private = append(h.Private, `C:\Users\Administrator`, `C:\Windows\System32\config`, `C:\Windows\CSC`)
 	h.Writable = append(append(h.Writable, `C:\Windows\Temp`, `C:\Users\Public`), userWritable...)
+	// BUILTIN\Users may create files and folders in C:\ProgramData itself (CREATOR OWNER then has
+	// full control of them); the vendor folders already there stay read-only.
+	h.Create = append(h.Create, `C:\ProgramData`)
 	env := map[string]string{
 		"ALLUSERSPROFILE": `C:\ProgramData`, "APPDATA": `C:\Windows\system32\config\systemprofile\AppData\Roaming`,
 		"CommonProgramFiles": `C:\Program Files\Common Files`, "COMPUTERNAME": h.Hostname, "ComSpec": `C:\Windows\system32\cmd.exe`,
@@ -280,8 +284,36 @@ func under(p string, roots []string) bool {
 	return false
 }
 
-func (h *Host) canRead(p string) bool  { return !under(p, h.Private) }
-func (h *Host) canWrite(p string) bool { return under(p, h.Writable) && !under(p, h.Private) }
+func (h *Host) canRead(p string) bool { return !under(p, h.Private) }
+func (h *Host) canWrite(p string) bool {
+	return (under(p, h.Writable) || h.creatable(p)) && !under(p, h.Private)
+}
+
+// creatable reports whether p is in a Create folder and is either a new entry there or inside an
+// entry the identity added (Meta names its owner): an entry that was there stays read-only.
+func (h *Host) creatable(p string) bool {
+	for _, r := range h.Create {
+		r = strings.TrimSuffix(r, `\`)
+		if len(p) <= len(r)+1 || p[len(r)] != '\\' || !strings.EqualFold(p[:len(r)], r) {
+			continue
+		}
+		top := p // the entry directly in r that p is, or is under
+		if i := strings.IndexByte(p[len(r)+1:], '\\'); i >= 0 {
+			top = p[:len(r)+1+i]
+		}
+		canon, _, exists := h.find(top)
+		return !exists || h.Info[canon].Meta != "" && strings.EqualFold(h.Info[canon].Meta, h.owner())
+	}
+	return false
+}
+
+// owner is the account a new file or folder belongs to: the identity of this view.
+func (h *Host) owner() string {
+	if h.User != "" {
+		return h.User
+	}
+	return h.identity().Name
+}
 
 const (
 	errNotFound   = "The system cannot find the file specified."
@@ -352,8 +384,9 @@ func (h *Host) write(p, data string, info shell.Change) string {
 		return errDiskFull
 	}
 	h.Quota -= len(data)
+	info.Meta = h.Info[canon].Meta // Windows: the account that created the file, which a copy does not carry
 	if !ok {
-		canon = p
+		canon, info.Meta = p, h.owner()
 	}
 	info.Data, info.Size, info.Mtime = data, size, time.Now().Unix()
 	if h.Changes == nil {
@@ -381,14 +414,14 @@ func (h *Host) dirTouched(d string) {
 	now := time.Now().Unix()
 	c, had := h.Changes[canon]
 	if !had || c.Gone {
-		c = shell.Change{Dir: true}
+		c = shell.Change{Dir: true, Meta: h.Info[canon].Meta}
 	}
 	c.Mtime = now
 	h.Changes[canon] = c
 	if h.Info == nil {
 		h.Info = map[string]shell.Change{}
 	}
-	h.Info[canon] = shell.Change{Dir: true, Mtime: now}
+	h.Info[canon] = shell.Change{Dir: true, Mtime: now, Meta: c.Meta}
 }
 
 func (h *Host) mkdir(p string) string {
@@ -402,7 +435,9 @@ func (h *Host) mkdir(p string) string {
 	if h.Changes == nil {
 		h.Changes = map[string]shell.Change{}
 	}
-	// md creates missing parents, but only inside writable folders.
+	// md creates missing parents, but only inside writable folders. Each gets its own record, from
+	// the top down, so the owner of every folder made is known.
+	var missing []string
 	for d := p; len(d) > 3; d = parent(d) {
 		if _, _, ok := h.find(d); ok {
 			break
@@ -410,7 +445,11 @@ func (h *Host) mkdir(p string) string {
 		if !h.canWrite(d) {
 			return errDenied
 		}
-		h.Changes[d] = shell.Change{Dir: true, Mtime: time.Now().Unix()}
+		missing = append(missing, d)
+	}
+	for i := len(missing) - 1; i >= 0; i-- {
+		d := missing[i]
+		h.Changes[d] = shell.Change{Dir: true, Mtime: time.Now().Unix(), Meta: h.owner()}
 		h.Dirs = append(h.Dirs, d)
 		h.dirty()
 		h.dirTouched(d)
@@ -486,8 +525,8 @@ func (h *Host) Apply(ch map[string]shell.Change) {
 			if !slices.ContainsFunc(h.Dirs, func(d string) bool { return strings.EqualFold(d, p) }) {
 				h.Dirs = append(h.Dirs, p)
 			}
-			if c.Mtime != 0 {
-				h.Info[p] = shell.Change{Dir: true, Mtime: c.Mtime}
+			if c.Mtime != 0 || c.Meta != "" {
+				h.Info[p] = shell.Change{Dir: true, Mtime: c.Mtime, Meta: c.Meta}
 			}
 		default:
 			h.Files[p] = c.Data
