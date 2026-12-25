@@ -211,8 +211,8 @@ var outcomes = map[string][]string{
 	"vmdir": {"probe", "exploit", "create", "command", "secrets", "discover"},
 	// vcenter: the vSphere Client's and the REST API's logons and inventory. fail is a refused
 	// logon, login one that worked, guessed one an uncommon guess passed, discover an inventory read
-	// with its session.
-	"vcenter": {"probe", "fail", "login", "guessed", "discover"},
+	// with its session; page a file the landing page links (the VMCA root's download.zip).
+	"vcenter": {"probe", "fail", "login", "guessed", "discover", "page"},
 	// env: a dotenv file at the site's root that leaks the login its plug-in's login module names
 	// (lure_user), with each session's own issued passwords (iissite.go).
 	"env": {""},
