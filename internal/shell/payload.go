@@ -26,6 +26,14 @@ type Exe struct {
 	// mining pool or stratum key.
 	Wallets []string `json:"wallets,omitempty"`
 	Mining  bool     `json:"mining,omitempty"`
+	// For ScanText only, and not logged (a text's IPs holds only addresses with a port): Bare is the
+	// text's distinct bare IPv4 addresses (no port, not a URL's host), in the order written, at most
+	// bareMax (BareMore: more were left out); Dial is the bare addresses that are a URL's host or that a
+	// dial word comes before (dialBefore). A text with many bare addresses holds a list of targets,
+	// not the addresses it connects to.
+	Bare     []string `json:"-"`
+	BareMore bool     `json:"-"`
+	Dial     []string `json:"-"`
 }
 
 // Limits on what one inspection reads and keeps.
@@ -34,6 +42,8 @@ const (
 	headScan = 768 << 10
 	tailScan = 256 << 10 // bytes scanned for strings: the head and the tail
 	keepMax  = 16        // indicators kept of each kind
+	bareMax  = 4096      // distinct bare addresses a text's Bare keeps: enough to tell a list, and to hash it
+	dialMax  = 4096      // dialBefore checks an inspection makes, each reading at most 256 bytes
 	phdrMax  = 64        // program headers read
 	dynMax   = 512       // dynamic entries read
 	neededOK = 32
@@ -237,7 +247,29 @@ func (e *Exe) indicators(d []byte) {
 			*list = append(*list, v)
 		}
 	}
-	full := func() bool { return len(e.URLs) >= keepMax && len(e.IPs) >= keepMax && len(e.Hosts) >= keepMax }
+	// a text is read to its end, so that Bare counts all of its addresses
+	full := func() bool {
+		return e.Kind != "text" && len(e.URLs) >= keepMax && len(e.IPs) >= keepMax && len(e.Hosts) >= keepMax
+	}
+	bare, dials := map[string]bool{}, 0
+	bareIP := func(ip, s string, i int) { // ip, with no port, is at s[i] in a text
+		w := wordStart(s, i)
+		url := strings.Contains(s[w:i], "://") // a URL's host: the URL gives its port
+		if !url && !bare[ip] {
+			if len(bare) >= bareMax {
+				e.BareMore = true
+			} else {
+				bare[ip] = true
+				e.Bare = append(e.Bare, ip)
+			}
+		}
+		if len(e.Dial) < keepMax && dials < dialMax && !slices.Contains(e.Dial, ip) {
+			dials++
+			if url || dialBefore(s, w, i) {
+				e.Dial = append(e.Dial, ip)
+			}
+		}
+	}
 	nears := 0
 	// wallets checks a token's parts (a miner's user is often wallet.worker): s[0] is d[at], and
 	// each character of s is stride bytes of d (2 for a wide string).
@@ -287,7 +319,11 @@ func (e *Exe) indicators(d []byte) {
 				continue
 			}
 			if ip, ok := ipToken(tok); ok {
-				add(&e.IPs, ip)
+				if e.Kind == "text" && !strings.Contains(ip, ":") {
+					bareIP(ip, s, start)
+				} else {
+					add(&e.IPs, ip)
+				}
 			} else if hostToken(tok) && !dotNetName(tok) && !inPath(s, start, i) {
 				add(&e.Hosts, strings.ToLower(tok))
 			}
@@ -414,6 +450,49 @@ func inPath(s string, i, j int) bool {
 		return !unc
 	}
 	return j < len(s) && s[j] == '\\'
+}
+
+// wordStart is where the shell word holding s[i] starts: after a space, a quote, a bracket or a
+// command separator, at most 256 bytes back.
+func wordStart(s string, i int) int {
+	k := i
+	for k > 0 && i-k < 256 && !strings.ContainsRune(" \t\"'()<>;|&`,=", rune(s[k-1])) {
+		k--
+	}
+	return k
+}
+
+// dialWords are programs and PowerShell cmdlets whose arguments name a host they connect to.
+var dialWords = map[string]bool{"curl": true, "wget": true, "nc": true, "ncat": true, "netcat": true, "ssh": true, "telnet": true,
+	"invoke-webrequest": true, "iwr": true, "invoke-restmethod": true, "irm": true}
+
+// dialBefore says whether the address at s[i], in the word that starts at s[w], is one its command
+// connects to: a dial word or WebClient comes before it in its command (since the last ; | & or `,
+// at most 256 bytes back), or the word before it is -h, --host or -host (or -h= and the like).
+func dialBefore(s string, w, i int) bool {
+	seg := s[max(0, w-256):w]
+	if j := strings.LastIndexAny(seg, ";|&`"); j >= 0 {
+		seg = seg[j+1:]
+	}
+	words := strings.Fields(seg)
+	host := func(x string) bool {
+		x = strings.TrimRight(strings.ToLower(x), "=")
+		return x == "-h" || x == "--host" || x == "-host"
+	}
+	if len(words) > 0 && host(words[len(words)-1]) {
+		return true
+	}
+	for _, x := range words {
+		x = strings.ToLower(strings.Trim(x, `"'()[]{}$=`))
+		if strings.Contains(x, "webclient") {
+			return true
+		}
+		x = strings.TrimSuffix(x[strings.LastIndexAny(x, `/\`)+1:], ".exe")
+		if dialWords[x] {
+			return true
+		}
+	}
+	return false
 }
 
 // Endpoints are the address:port pairs the program would dial straight away: literal IPv4

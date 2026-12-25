@@ -514,7 +514,7 @@ fuzz targets (`go test -fuzz`).
 - **Events.** One JSON object per line, to `-telemetry` (default stdout). Events include
   `adversary_new`, `adversary_detected`, `stage`, `link`, `request`, `cred_tried`, `cred_issued`,
   `lure_used`, `ssh_cmd`, `ssh_forward`, `sql`, `webshell`, `upload`, `payload_drop`, `payload_run`,
-  `maze`, `listener`, `dns_query`, `dns_limit`, `accept_error`, `ioc`, `attack`, `cluster_link`,
+  `maze`, `listener`, `dns_query`, `dns_limit`, `accept_error`, `ioc`, `ioc_dropped`, `attack`, `cluster_link`,
   `cluster_shared`, `tracker_load`, `model`, `world_load`, `world_evict`, `world_enter`,
   `world_error`, `whitelist` (an operator's change on the status page), and the plug-ins' `vite`,
   `drupal`, `vmdir`, `node`, `mcp` and `nemesiis`. The bullets below give their fields. Events from
@@ -548,7 +548,16 @@ fuzz targets (`go test -fuzz`).
   scanner does not flood the log, and both carry `world` inside the maze. The store's bounds apply to
   `ioc` too: a value is recorded, and logged, for its first 32 adversaries only, and a client network
   (a /24, an IPv6 /48) adds at most 256 new addresses, 32 User-Agents and 16 SSH client strings;
-  past these, nothing more is logged for them. The events of a trigger
+  past these, nothing more is logged for them. `ioc_dropped` counts the new values a full share
+  left out: `adversary`, `kind`, `src` (the client network, or the adversary for what a payload
+  holds), `service` and `dropped`, logged at the 1st, 2nd, 4th, 8th... drop of that kind and source.
+  A payload's text with more than 3 bare IPv4 addresses (no port) holds a list of targets, such as a
+  scan task: its bare addresses are recorded only where the text connects to them (a URL's host, or
+  after `curl`, `wget`, `nc`, `ssh`, `telnet`, `Invoke-WebRequest`, `WebClient`, `-h` or `--host`),
+  and the list is one `ioc` event of kind `targets`: `value` (the SHA-256 of the sorted list), `count`,
+  `sample` (its first 8 addresses), `note` (the text's SHA-256) and `feed: false`, once per adversary
+  and list. Addresses with a port (a URL's, `IP:port`) have a share of their own, so a list cannot
+  crowd them out. The events of a trigger
   that shows techniques (`request`, `vite`, `node`, `mcp`, `vmdir`, `drupal`, `cloud`, `world_enter`) carry
   their IDs in `attack`; the other plug-in events (`webshell`, `k8s`, `sql`...) are side records of
   a `request`, which carries them. Add `ioc` or `attack` to `-webhook-events` to have them posted.
@@ -696,6 +705,12 @@ The listeners feed an in-process store: per observable its first and last sighti
 services, the adversaries that used it and their highest stage. With `-seed-file` the store is kept
 in `iocs.json` beside it (rewritten atomically within 30 s of a change, and at shutdown). Without
 it, the store lives in memory. Self-tests and `-replay` add nothing.
+
+A store that an older La Brea wrote is cleaned once when it loads, and `cleaned` in `iocs.json` names
+the cleanups done (a new store starts with all of them done). No manual step is needed:
+
+- `victim-lists`: the bare addresses taken from one payload text that held more than 3 of them (a
+  list of targets, see Feed records under Telemetry).
 
 What is reported, only for hostile adversaries (past recon, or one that tried a login on any
 listener, used a lure or dropped a payload):
