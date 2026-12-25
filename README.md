@@ -1557,7 +1557,9 @@ attacker may tell it from the real product:
   layers it carries encoded. The injected code reads the body through `HttpContext.Current`,
   `Items`, `Request.BinaryRead`, `InputStream`, `ContentLength` and `TotalBytes`. `Assembly.Load` of
   the body, or of bytes the code decoded, answers as .NET does: a .NET assembly loads and its code
-  does not run; anything else raises `BadImageFormatException` (the 500 page). Such a request fires
+  does not run; anything else raises `BadImageFormatException` (the 500 page). The load is logged
+  whatever members follow it: a call on what `CreateInstance` made is logged in `invokes` and gives
+  `Nothing`. Such a request fires
   `nemesiis.loader` (stage 2, T1190 and T1620). When the code also runs a command, the command's
   trigger fires instead, and the loads are still logged. Each session has its own app domain on the
   site, kept in memory: `HttpRuntime.Cache` (and `HttpContext.Current.Cache`) keeps strings, bytes
@@ -1569,7 +1571,9 @@ attacker may tell it from the real product:
   app pool has recycled:
   the cache is empty and the initialiser runs again from the built assembly, with no compile. A
   restart of La Brea is an app pool restart. VB's `Shell` gives the new process ID at once (0 with
-  `Wait` set) and the program shows in `tasklist` until it would have ended.
+  `Wait` set) and the program shows in `tasklist` until it would have ended. A session's process
+  table keeps at most 64 started programs; past that a `Shell` program runs and is logged, but does
+  not show.
 - `drupal-newsroom`: pages are recordings, but filtered JSON:API documents are composed from
   recorded objects. It answers on its vhost, `ssh -L` to port 80 of its host, or `-plugin-listen cms=ADDR`.
 - `vcenter-vmdir`: the SRP exchange replays lab recordings; the HTTPS and VAMI replies are not
