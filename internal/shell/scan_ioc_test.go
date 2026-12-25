@@ -2,6 +2,7 @@ package shell
 
 import (
 	"crypto/sha256"
+	"fmt"
 	"slices"
 	"strings"
 	"testing"
@@ -16,6 +17,22 @@ func TestScanTextDotNetAndPaths(t *testing.T) {
 	e := ScanText([]byte(text))
 	if got := strings.Join(e.Hosts, ","); got != "beacon.example.org,c2.example.net,files.example.com,share.example.net" {
 		t.Errorf("hosts %s", got)
+	}
+}
+
+// A list of more than dialMax bare addresses on lines with no command uses no dial checks: the
+// address a later command dials is still found, and none of the list is.
+func TestScanTextDialAfterLongList(t *testing.T) {
+	var b strings.Builder
+	for i := range 50 {
+		for j := range 100 {
+			fmt.Fprintf(&b, "198.51.100.%d ", (i*100+j)%250+1)
+		}
+		b.WriteString("\n")
+	}
+	b.WriteString("curl -s 203.0.113.9 -o x\n")
+	if e := ScanText([]byte(b.String())); !slices.Equal(e.Dial, []string{"203.0.113.9"}) {
+		t.Errorf("dial %q", e.Dial)
 	}
 }
 
