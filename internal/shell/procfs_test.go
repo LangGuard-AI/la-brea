@@ -83,6 +83,14 @@ func TestProcEnviron(t *testing.T) {
 	if out := Run(h.Clone(), "cat /proc/1/environ", ""); out.Exit != 1 || !strings.Contains(out.Stderr, "Permission denied") {
 		t.Errorf("another user's environ: %+v", out)
 	}
+	// a key harvester's pipeline: tr's "\0" is NUL, so grep reads lines, not a binary file
+	bot := `export TOKEN_X=t1; ( env; for p in /proc/[0-9]*/environ; do tr "\0" "\n" < $p 2>/dev/null; done ) 2>/dev/null | sort -u | grep -iE "key|token" | head -80`
+	if out := Run(h.Clone(), bot, ""); !strings.Contains(out.Stdout, "TOKEN_X=t1\n") || strings.Contains(out.Stdout, "\x00") || out.Stderr != "" {
+		t.Errorf("harvester: %+v", out)
+	}
+	if out := Run(h.Clone(), `tr '\0' '\n' < /proc/self/environ | grep -c '^USER=azureuser$'; echo abc | tr b '\101'`, ""); out.Stdout != "1\naAc\n" {
+		t.Errorf("tr escapes: %+v", out)
+	}
 	root := h.Clone()
 	root.User = "root"
 	if out := Run(root, "cat /proc/1/environ", ""); !strings.Contains(out.Stdout, "init=/sbin/init\x00") {
