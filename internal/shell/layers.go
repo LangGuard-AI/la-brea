@@ -15,22 +15,27 @@ const (
 	layerMin  = 16       // characters of an encoded run worth decoding
 	layerMax  = 64 << 10 // bytes of one decoded layer
 	layersMax = 16       // layers kept
+	// bytes all the inflates of one DecodeLayers call make: many runs that inflate to binary
+	// (a deflate bomb of zeros in each) cost no more than four layers
+	inflateBudget = 4 * layerMax
 )
 
 // DecodeLayers returns the text written inside text as base64 (either alphabet) or hex that
 // decodes to printable text, and the text inside that, up to depth levels: the commands and code
 // a payload carries encoded (Buffer.from('...','base64'), atob, echo ... | base64 -d, PowerShell's
-// -EncodedCommand, whose base64 holds UTF-16LE). Results
-// that are not text (hashes, keys) are dropped. At most layersMax layers of layerMax bytes each.
+// -EncodedCommand, whose base64 holds UTF-16LE, and a stage deflated before its base64, as
+// zlib.inflateRawSync reads it). Results that are not text (hashes, keys) are dropped. At most
+// layersMax layers of layerMax bytes each.
 func DecodeLayers(text string, depth int) []string {
 	var out []string
+	budget := inflateBudget
 	var walk func(s string, d int)
 	walk = func(s string, d int) {
 		for _, run := range encodedRuns(s) {
 			if len(out) >= layersMax {
 				return
 			}
-			dec, ok := decodeRun(run)
+			dec, ok := decodeRun(run, &budget)
 			if !ok || slices.Contains(out, dec) {
 				continue
 			}
@@ -74,8 +79,9 @@ func encodedRuns(s string) []string {
 	return runs
 }
 
-// decodeRun decodes a run as hex (hex digits are base64 digits too), else as base64.
-func decodeRun(run string) (string, bool) {
+// decodeRun decodes a run as hex (hex digits are base64 digits too), else as base64: text, UTF-16LE
+// text, or a raw deflate, zlib or gzip stream of text. budget is what inflates may still make.
+func decodeRun(run string, budget *int) (string, bool) {
 	body := strings.TrimRight(run, "=")
 	if len(body)%2 == 0 && strings.Trim(body, "0123456789abcdefABCDEF") == "" {
 		if b, err := hex.DecodeString(body); err == nil && text(b) {
@@ -93,7 +99,15 @@ func decodeRun(run string) (string, bool) {
 	if text(b) {
 		return string(b), true
 	}
-	return utf16LE(b)
+	if s, ok := utf16LE(b); ok {
+		return s, true
+	}
+	if *budget <= 0 {
+		return "", false
+	}
+	s, ok, n := inflatedText(b, min(layerMax, *budget), false)
+	*budget -= n
+	return s, ok
 }
 
 // utf16LE decodes b as UTF-16LE text, as PowerShell's -EncodedCommand carries a command. The text
