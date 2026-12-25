@@ -316,27 +316,37 @@ func (c *IOCs) noteUA(adv string, research bool) {
 // selfMax bounds the sensor's own addresses SetSelf keeps.
 const selfMax = 64
 
-// SetSelf sets the sensor's own addresses: entries are comma-separated lists (-public-ip,
-// -dns-dc-addr, -feed-ignore, the listeners' and the operator's), of which single addresses count. A
-// value that holds one (a scanner's SSH banner MGLNDD_<address>_22, a script naming its target)
-// names the sensor, not the attacker: it is never recorded or reported, and SetSelf drops what the
-// store holds of them. A client address (kind ip) stays: the feed's build ignores what such a source
-// sent only while it knows the source's address, and SetIgnore keeps the address itself out. Call it
-// before serving.
-func (c *IOCs) SetSelf(entries ...string) {
+// SetSelf sets the sensor's own addresses: sensor and ignore are comma-separated lists, of which
+// single addresses count. sensor is the sensor's own (-public-ip, -dns-dc-addr, the listeners' and
+// the operator's), ignore is -feed-ignore's; the sensor's are kept first, so ignore's never push
+// them out of the selfMax kept. A value that holds one (a scanner's SSH banner
+// MGLNDD_<address>_22, a script naming its target) names the sensor, not the attacker: it is never
+// recorded or reported, and SetSelf drops what the store holds of them. A client address (kind ip)
+// stays: the feed's build ignores what such a source sent only while it knows the source's address,
+// and SetIgnore keeps the address itself out. Call it before serving.
+func (c *IOCs) SetSelf(sensor []string, ignore ...string) {
 	if c == nil {
 		return
 	}
 	var self []string
-	for _, f := range strings.Split(strings.Join(entries, ","), ",") {
+	over := 0
+	for _, f := range strings.Split(strings.Join(append(slices.Clone(sensor), ignore...), ","), ",") {
 		f = strings.TrimSpace(f)
 		a, err := netip.ParseAddr(f)
 		if p, perr := netip.ParsePrefix(f); perr == nil && p.IsSingleIP() {
 			a, err = p.Addr(), nil
 		}
-		if a = a.Unmap().WithZone(""); err == nil && !a.IsLoopback() && !a.IsUnspecified() && len(self) < selfMax && !slices.Contains(self, a.String()) {
-			self = append(self, a.String())
+		if a = a.Unmap().WithZone(""); err != nil || a.IsLoopback() || a.IsUnspecified() || slices.Contains(self, a.String()) {
+			continue
 		}
+		if len(self) >= selfMax {
+			over++
+			continue
+		}
+		self = append(self, a.String())
+	}
+	if over > 0 {
+		log.Printf("feed store: %d single addresses past the first %d are not checked in values (-feed-ignore holds too many)", over, selfMax)
 	}
 	c.buildMu.Lock() // the feed's build reads them outside c.mu
 	defer c.buildMu.Unlock()

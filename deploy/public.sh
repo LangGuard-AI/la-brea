@@ -30,6 +30,23 @@ public_plan() {
 	printf '%s\n' "$p"
 }
 
+# public_ipline OUTPUT: the public address in labrea -public-plan's OUTPUT (its public-ip= line),
+# when the DNS address it was given is public; empty otherwise
+public_ipline() {
+	p=$(printf '%s\n' "$1" | sed -n 's/^public-ip=//p' | head -n 1)
+	case $p in *[!0-9A-Fa-f.:]*) p= ;; esac
+	printf '%s' "$p"
+}
+
+# public_ip_keep FILE ADDR: gives LABREA_FLAGS in FILE -public-ip=ADDR when it has no -public-ip.
+# It is the sensor's own public address (on EC2 the Elastic IP, which no interface holds): with it
+# the feed never reports a value that names the sensor, whether the plan serves DNS (-dns-dc-addr)
+# or not. A re-plan keeps it (it is not in public_names); one written by hand stays.
+public_ip_keep() {
+	case $2 in '' | *[!0-9A-Fa-f.:]*) return 0 ;; esac
+	flag_has "$1" public-ip || flag_set "$1" public-ip "$2"
+}
+
 # public_conf FILE FLAGS: LABREA_FLAGS in FILE without the listener flags it has (public_names, in
 # each form: -NAME=V, -NAME V, --NAME=V, --NAME V), and FLAGS, the plan's, at its start. The other
 # flags stay as they are, in their order. FLAGS is public_plan's: no sed special characters.
@@ -46,6 +63,24 @@ public_conf() {
 # public_port_list OUTPUT KEY: the port list after KEY= in labrea -public-ports' OUTPUT
 public_port_list() {
 	printf '%s\n' "$1" | sed -n "s/^$2=//p" | head -n 1
+}
+
+# public_write CONF PUB PSSH: writes $public_file from labrea -public-ports for CONF's flags: the
+# public pool's ports they do not serve on PUB, the tarpit address, dropped there. PSSH is
+# -public-ssh when the plan may serve SSH. It sets $ports to -public-ports' output. install.sh runs
+# it, and public-start.sh at each start of the service, so the file follows labrea.conf.
+public_file=/etc/labrea/nftables.d/public.nft
+public_write() {
+	install -d -m 0755 "${public_file%/*}"
+	ports=
+	if [ -z "$2" ]; then # a file that drops nothing, so the firewall's include still finds one
+		printf '# Written by install.sh: %s names no tarpit address, so nothing is dropped.\ntable inet labrea_public\ndelete table inet labrea_public\n' "$1" >"$public_file"
+		echo "warning: $1 names no tarpit address (-listen=<address>:<port>): the pool's unused ports are not dropped"
+		return 0
+	fi
+	ports=$(cd /opt/labrea && runuser -u labrea -- /opt/labrea/bin/labrea $(public_flags "$1") -public-ports -public-addr="$2" $3) || return 1
+	public_nft "$2" "$(public_port_list "$ports" drop-tcp)" "$(public_port_list "$ports" drop-udp)" >"$public_file.new"
+	mv "$public_file.new" "$public_file"
 }
 
 # public_nft ADDR TCP UDP: the nftables table that drops the ports TCP and UDP (space-separated

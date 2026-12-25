@@ -27,7 +27,7 @@ func TestFeedNewKinds(t *testing.T) {
 		t.Fatal(err)
 	}
 	s.T.IOC = c
-	c.SetSelf("11.80.0.1")
+	c.SetSelf([]string{"11.80.0.1"})
 	s.T.SetOperatorNets(netsOf(t, "11.81.0.0/16"))
 	a, _ := s.T.Resolve(nil, "fp|11.80.1.2")
 	id := s.T.Root(a).ID

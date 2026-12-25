@@ -64,6 +64,35 @@ func TestPublicConf(t *testing.T) {
 	}
 }
 
+// The sensor's public address: public_ipline reads labrea -public-plan's public-ip= line;
+// public_ip_keep adds -public-ip when labrea.conf has none and keeps one there; a re-plan whose plan
+// has no DNS (no -dns-dc-addr) keeps it.
+func TestPublicIPKeep(t *testing.T) {
+	for out, want := range map[string]string{
+		"flags=-listen=192.0.2.10:80\nservices=site tcp/80\npublic-ip=203.0.113.10\n": "203.0.113.10",
+		"flags=-listen=192.0.2.10:80\nservices=site tcp/80\n":                         "",
+		"public-ip=203.0.113.10;reboot\n":                                             "",
+		"public-ip=2001:db8::10\n":                                                    "2001:db8::10",
+	} {
+		if got, err := pubSh(`public_ipline "$1"`, out); err != nil || got != want {
+			t.Errorf("public_ipline %q: %v %q, want %q", out, err, got, want)
+		}
+	}
+	f := filepath.Join(t.TempDir(), "labrea.conf")
+	const plan = "-listen=192.0.2.10:80 -rdp-listen=192.0.2.10:3389" // no DNS
+	writeFile(t, f, []byte(confHead+`LABREA_FLAGS="`+oldFlags+`"`+"\n"))
+	out, err := pubSh(`public_ip_keep "$1" "$(public_dns "$1")" && public_conf "$1" "$2" && public_ip_keep "$1" 203.0.113.99 && public_flags "$1"`, f, plan)
+	if want := plan + " " + keptFlags + " -public-ip=203.0.113.10\n"; err != nil || out != want {
+		t.Errorf("upgrade, then a re-plan without DNS: %v\n got %q\nwant %q", err, out, want)
+	}
+	for _, v := range []string{"", "203.0.113.10;reboot", "$(id)"} {
+		writeFile(t, f, []byte(`LABREA_FLAGS="-listen=192.0.2.10:80"`+"\n"))
+		if out, err := pubSh(`public_ip_keep "$1" "$2" && public_flags "$1"`, f, v); err != nil || out != "-listen=192.0.2.10:80\n" {
+			t.Errorf("public_ip_keep %q: %v %q", v, err, out)
+		}
+	}
+}
+
 // public_plan takes the flags= line of labrea -public-plan, and nothing a listener flag cannot hold.
 func TestPublicPlanLine(t *testing.T) {
 	for out, want := range map[string]string{
@@ -117,16 +146,22 @@ func TestPublicWiring(t *testing.T) {
 		return string(b)
 	}
 	in, nft, pk, ec := read("install.sh"), read("nftables.conf"), read("package.sh"), read("ec2.sh")
+	pub, start, unit := read("public.sh"), read("public-start.sh"), read("labrea.service")
 	for _, c := range []struct {
 		name, s string
 		wants   []string
 	}{
 		{"install.sh", in, []string{`. ./public.sh`, `[ "${LABREA_PUBLIC_REPLAN:-}" = 1 ]`, `public_conf "$conf" "$plan"`,
 			`-public-plan -public-addr="$pub" -public-dns="$dns" $pssh`, `LABREA_FLAGS="$plan $f"`,
-			`-public-ports -public-addr="$pub" $pssh`, `>/etc/labrea/nftables.d/public.nft`, `$LABREA_FLAGS $pssh -identity`,
-			`{ echo; sed -n '/^# The public pool/,$p' nftables.conf; } >>"$fw"`}},
+			`public_write "$conf" "$pub" "$pssh"`, `$LABREA_FLAGS $pssh -identity`,
+			`{ echo; sed -n '/^# The public pool/,$p' nftables.conf; } >>"$fw"`,
+			`pip=$(public_ipline "$out")`, `[ -z "$pip" ] || f="$f -public-ip=$pip"`, `public_ip_keep "$conf" "$pip"`,
+			`pip=${LABREA_DNS_ADDR:-$(public_dns "$conf")}`, ` public.sh public-start.sh /opt/labrea/`}},
+		{"public.sh", pub, []string{`-public-ports -public-addr="$2" $3`, `public_file=/etc/labrea/nftables.d/public.nft`}},
+		{"public-start.sh", start, []string{`. ./public.sh`, `public_write "$conf" "$(public_pub "$conf")" "$pssh"`, `nft -f "$public_file"`}},
+		{"labrea.service", unit, []string{"\nExecStartPre=+/bin/sh /opt/labrea/public-start.sh\nExecStart="}},
 		{"nftables.conf", nft, []string{"\n# The public pool", `include "/etc/labrea/nftables.d/*.nft"`}},
-		{"package.sh", pk, []string{`cp install.sh flags.sh asn.sh public.sh `}},
+		{"package.sh", pk, []string{`cp install.sh flags.sh asn.sh public.sh public-start.sh `}},
 		{"ec2.sh", ec, []string{`tcp:443 tcp:3000 tcp:5173 tcp:8080; do`}},
 	} {
 		for _, w := range c.wants {
@@ -143,9 +178,11 @@ func TestPublicWiring(t *testing.T) {
 	}
 	before("install -d -o labrea -g labrea -m 0700 /var/lib/labrea", "-public-plan -public-addr=")
 	before("-public-plan -public-addr=", `cat >"$conf" <<EOF`)
-	before(`public_conf "$conf" "$plan"`, "-public-ports -public-addr=")
-	before(">/etc/labrea/nftables.d/public.nft", `nft -f "$fw"`)
+	before(`public_conf "$conf" "$plan"`, `public_write "$conf"`)
+	before(`public_write "$conf"`, `nft -f "$fw"`)
 	before(`flag_set "$conf" floor`, `public_conf "$conf" "$plan"`)
+	before(`pip=${LABREA_DNS_ADDR:-$(public_dns "$conf")}`, `public_conf "$conf" "$plan"`)
+	before(`public_conf "$conf" "$plan"`, `public_ip_keep "$conf" "$pip"`)
 	// the firewall's tail is what install.sh appends: an unedited older La Brea file then equals it
 	if i := strings.Index(nft, "\n# The public pool"); i < 0 || !strings.HasSuffix(nft[:i+1], "}\n\n") {
 		t.Error("nftables.conf: the include block does not follow the table after one blank line")
@@ -204,10 +241,21 @@ func TestPublicBinary(t *testing.T) {
 	if err != nil || !strings.HasPrefix(plan, "-listen=192.0.2.10:80 ") || !strings.Contains(out, "\nservices=site tcp/80, ") {
 		t.Fatalf("plan %v %q from:\n%s", err, plan, out)
 	}
+	if !strings.HasSuffix(out, "\npublic-ip=203.0.113.10\n") { // with DNS in the plan or not
+		t.Errorf("no public-ip line:\n%s", out)
+	}
 	t.Logf("plan: %s", plan)
 	if o, stderr := run(nil, "-seed-file="+seed, "-public-plan", "-public-addr=192.0.2.10", "-public-dns=10.0.1.10"); strings.Contains(o, "-dns-listen") ||
-		strings.Contains(o, "-ssh-listen") || !strings.Contains(stderr, "DNS listener off: 10.0.1.10") {
+		strings.Contains(o, "-ssh-listen") || strings.Contains(o, "public-ip=") || !strings.Contains(stderr, "DNS listener off: 10.0.1.10") {
 		t.Errorf("without SSH, with a private DNS address:\n%s%s", o, stderr)
+	}
+	// a -plugin-tls service the listener flags do not serve: -public-ports and -identity fail, so
+	// install.sh stops before the firewall and the restart
+	for _, mode := range [][]string{{"-public-ports", "-public-addr=192.0.2.10"}, {"-identity"}} {
+		args := append(slices.Clone(base), "-seed-file="+seed, "-listen=192.0.2.10:80", "-plugin-tls=rules=/c.pem:/k.pem")
+		if b, err := exec.Command(bin, append(args, mode...)...).CombinedOutput(); err == nil || !strings.Contains(string(b), "-plugin-tls: rules is not in -plugin-listen") {
+			t.Errorf("%v with a stale -plugin-tls: %v %s", mode, err, b)
+		}
 	}
 
 	conf := filepath.Join(dir, "labrea.conf")

@@ -209,9 +209,22 @@ func TestSelfAddrIOCs(t *testing.T) {
 	c.See("ssh", near, "ssh", "a", "198.51.100.9", "login", "")
 	c.See("ip", "2001:db8::25", "http", "a", "2001:db8::25", "", "")
 	old := *c.obs["ssh\x00"+banner]
-	c.SetSelf("labrea-test-ignored.net, 11.77.0.0/16", "203.0.113.250", "10.0.1.10/32", "2001:DB8::25", "0.0.0.0", "")
+	c.SetSelf([]string{"203.0.113.250", "10.0.1.10/32", "2001:DB8::25", "0.0.0.0", ""}, "labrea-test-ignored.net, 11.77.0.0/16")
 	if fmt.Sprint(c.self) != "[203.0.113.250 10.0.1.10 2001:db8::25]" {
 		t.Fatalf("self %q", c.self)
+	}
+	// a -feed-ignore list of more single addresses than selfMax never pushes out the sensor's own
+	var many []string
+	for i := range selfMax + 6 {
+		many = append(many, fmt.Sprintf("198.51.100.%d", i+1))
+	}
+	d, _ := LoadIOCs("", nil)
+	d.SetSelf([]string{"203.0.113.250"}, strings.Join(many, ","))
+	if len(d.self) != selfMax || d.self[0] != "203.0.113.250" {
+		t.Errorf("long -feed-ignore: %d kept, first %q", len(d.self), d.self[0])
+	}
+	if ev := d.See("ssh", banner, "ssh", "a", "192.0.2.9", "login", ""); ev != nil {
+		t.Error("the sensor's address is recorded behind a long -feed-ignore")
 	}
 	if c.obs["ssh\x00"+banner] != nil || c.obs["ip\x002001:db8::25"] == nil || c.obs["ssh\x00"+near] == nil {
 		t.Errorf("after SetSelf: %d observables", len(c.obs))
@@ -247,7 +260,7 @@ func TestSelfIgnoredSource(t *testing.T) {
 		if err := c.SetIgnore(src); err != nil {
 			t.Fatal(err)
 		}
-		c.SetSelf(src)
+		c.SetSelf(nil, src)
 	}
 	c, _ := LoadIOCs("", nil)
 	ignore(c)

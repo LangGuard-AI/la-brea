@@ -995,9 +995,11 @@ that holds one of these addresses or a single address of `-feed-ignore` or the o
 scanner's SSH banner `MGLNDD_<address>_22`, a script that names its target), which is not even
 recorded, and is dropped from the store at start (a client address stays in the store, never
 reported, so that the feed still knows the source); anything only those sources sent; passwords, password hashes, issued fake credentials, world or persona data,
-and tracker IDs. Behind NAT (an EC2 Elastic IP) the tarpit does not know its public address: add it
-to `-feed-ignore`, with any name you point at it (a lure host), or attackers' scripts that name
-their target put your sensor in the feed.
+and tracker IDs. Behind NAT (an EC2 Elastic IP) the tarpit does not know its public address from its
+interfaces: give it with `-public-ip` (`install.sh` writes it from a public `LABREA_DNS_ADDR`, whether
+the plan serves DNS or not), and add any name you point at it (a lure host) to `-feed-ignore`, or
+attackers' scripts that name their target put your sensor in the feed. The sensor's own addresses
+are kept before `-feed-ignore`'s single addresses, of which the first 64 in all are checked in values.
 
 - **AS and hosting provider.** `-asn-db FILE` reads iptoasn.com's table (`ip2asn-combined.tsv.gz`
   for IPv4 and IPv6, or `ip2asn-v4.tsv.gz`), plain or gzipped, from https://iptoasn.com. It is read
@@ -1247,23 +1249,26 @@ and installs La Brea; runbook in [deploy/ec2.md](deploy/ec2.md). In short:
   API on 3000 or 8080 and the Vite dev server on 5173 or 3000 (`labrea -public-plan`). The first
   install writes the plan's listener flags into `labrea.conf`. The host drops the pool's other ports
   on the tarpit address (`/etc/labrea/nftables.d/public.nft`), with no answer and no reset, as the
-  security group does with every port it does not open. `-identity` and the status page's Listeners
+  security group does with every port it does not open. `install.sh` writes that file, and the
+  service writes it again from `labrea.conf` and loads it at each start (`ExecStartPre`,
+  `public-start.sh`), so an edit of the listener flags and a restart keep it in step. `-identity` and the status page's Listeners
   table show what is served; the start log has a `public services:` line. Everything that names a
   public port follows the plan: the lure kit, `-dns-records` (the AD zone's delegation only with the
   DNS listener) and the Vite client's HMR port. Inside the world each service keeps its own port
   (the rules API listens on 3000 on its host; a public 8080 is a NAT forward to it).
 - **Package.** `deploy/package.sh` builds `dist/labrea-<version>-linux-<arch>.tar.gz` for amd64 and
   arm64 from the last commit. It holds the binary, personas, plug-ins, `install.sh` (with `flags.sh`,
-  `asn.sh` and `public.sh`, which it reads), the systemd unit, the firewall and `aws.md`. With
+  `asn.sh`, `public.sh` and `public-start.sh`), the systemd unit, the firewall and `aws.md`. With
   `ASN_DB=<file>` it also holds that IP-to-ASN table (The ASN table, below). The instance downloads
   nothing.
 - **Install.** `sudo ./install.sh` in the unpacked package. It adds a `labrea` user, installs to
   `/opt/labrea`, writes the flags to `/etc/labrea/labrea.conf` and new `LABREA_ADMIN_TOKEN` and
   `LABREA_LURE_KEY` values to `/etc/labrea/secrets.env` (root only). It turns on every plug-in, the
   gated and the off ones too (`-enable-plugins=all`), and writes the seed's public plan as the
-  listener flags (`-listen`, `-rdp-listen`, `-plugin-listen`, `-ssh-listen`, `-dns-listen`); to run
-  fewer plug-ins, edit `-enable-plugins` and `-plugin-listen` in `labrea.conf`
-  ([Shipped plug-ins](#shipped-plug-ins)). It writes the drop file for the pool's unused ports, loads
+  listener flags (`-listen`, `-rdp-listen`, `-plugin-listen`, `-ssh-listen`, `-dns-listen`), and
+  `-public-ip` from a public `LABREA_DNS_ADDR`; to run fewer plug-ins, edit `-enable-plugins` and
+  `-plugin-listen` in `labrea.conf` and restart ([Shipped plug-ins](#shipped-plug-ins)); the start
+  drops the ports you take out. It writes the drop file for the pool's unused ports, loads
   the firewall, then starts `labrea.service`. State is in `/var/lib/labrea`. Running a newer
   package's `install.sh` upgrades the program and keeps the configuration, the seed and the firewall
   as you left them; with `LABREA_PUBLIC_REPLAN=1` it writes the listener flags again from the seed
@@ -1470,7 +1475,7 @@ All flags, from `labrea -h`:
 | | `-domain-tld TLD` | End the company's domain in this TLD (falls back to `LABREA_DOMAIN_TLD`) |
 | | `-dns-zone LABELS` | The AD zone, as labels under the domain, e.g. `ad` (falls back to `LABREA_DNS_ZONE`; default `corp`) |
 | | `-dns-records` | Print the records to publish as a BIND zone file, and exit. Needs `-public-ip`. With listener flags, only the names of what they serve (the delegation only with `-dns-listen`) |
-| | `-public-ip ADDR` | The public address, for `-dns-records` |
+| | `-public-ip ADDR` | The public address (on EC2 the Elastic IP; `install.sh` writes it): for `-dns-records`, and a value that holds it names the sensor, so the feed never reports it |
 | Public plan | `-public-plan` | Print the seed's public plan (which pool services the tarpit address serves, on which common port) as listener flags (`flags=` line) and a `services=` line, and exit. Needs `-seed-file` (created if missing) and `-public-addr` |
 | | `-public-addr ADDR` | The tarpit address, for `-public-plan` and `-public-ports` |
 | | `-public-ssh` | The plan may serve SSH (`install.sh`'s `LABREA_SSH=1`); also for `-public-ports` and `-identity` |

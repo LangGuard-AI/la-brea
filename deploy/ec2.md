@@ -139,8 +139,9 @@ on the Elastic IP (`<NAME>-tarpit` opens all of it, from anywhere):
 At least two services besides the site are on when two or more are available, and two never share
 a port. The same seed always gives the same plan. The host drops the pool's other ports on the
 tarpit address, with no answer and no reset, as the security group drops every port it does not
-open: `install.sh` writes `/etc/labrea/nftables.d/public.nft` from `labrea.conf` on each run, and the
-firewall file includes it. It never touches the management address or outbound traffic. Inside the
+open: `install.sh` writes `/etc/labrea/nftables.d/public.nft` from `labrea.conf` on each run, the
+service writes it again and loads it at each start (`ExecStartPre`, `/opt/labrea/public-start.sh`),
+and the firewall file includes it. It never touches the management address or outbound traffic. Inside the
 company each service keeps its own port: the rules API listens on 3000 on its host, and a public
 8080 is a NAT forward to it; a Vite dev server on public 3000 names 3000 as its HMR port.
 
@@ -154,13 +155,19 @@ To see the plan of an instance:
 
 To re-plan, run a package's `install.sh` with `LABREA_PUBLIC_REPLAN=1` (Upgrade, below). It writes
 the seed's plan in place of the listener flags (`-listen`, `-rdp-listen`, `-plugin-listen`,
-`-ssh-listen`, `-dns-listen`, `-dns-dc-addr`) and keeps every other flag. Without it, an upgrade
-keeps the listener flags as they are.
+`-ssh-listen`, `-dns-listen`, `-dns-dc-addr`) and keeps every other flag, `-public-ip` too. Without
+it, an upgrade keeps the listener flags as they are.
 
-To pin a set by hand, edit those flags in `LABREA_FLAGS` in `/etc/labrea/labrea.conf`, run
-`sudo systemctl restart labrea`, then run `install.sh` again without `LABREA_PUBLIC_REPLAN` (on EC2
-the first boot left the package in `/root/labrea-<version>-linux-<arch>/`), so the drop file follows
-the flags. Use only the pool's ports: the security group opens no other. An upgrade keeps your flags.
+`install.sh` also writes `-public-ip=<Elastic IP>` (from `LABREA_DNS_ADDR`, which `ec2.sh` sets, or
+an older `-dns-dc-addr`), whether the plan serves DNS or not. The Elastic IP is on no interface of the
+instance, so this flag is how La Brea knows it: a value that names it (a scanner's
+`SSH-2.0-MGLNDD_<Elastic IP>_22` banner, a payload URL `http://<Elastic IP>:5173/...`) names the
+sensor, and the feed never reports it.
+
+To pin a set by hand, edit those flags in `LABREA_FLAGS` in `/etc/labrea/labrea.conf` and run
+`sudo systemctl restart labrea`. The start writes the drop file again from the flags, so it follows
+them with no `install.sh` run. Use only the pool's ports: the security group opens no other. An
+upgrade keeps your flags.
 
 These are ports a real company commonly leaves open. The company's other services get no listener on
 the internet: the DC's SMB, Kerberos, LDAP, global catalog and WinRM, the Kubernetes API and kubelet,
@@ -174,7 +181,8 @@ since that moves the host's own sshd; without it there are no tunnels.
 Every plug-in is on (`-enable-plugins=all` in `/etc/labrea/labrea.conf`), the gated and the off ones
 too (README, gated plug-ins). The Drupal newsroom answers on port 80 by its own name, which
 `-dns-records` lists with the site's. To run fewer, edit `-enable-plugins` and `-plugin-listen` there
-and restart; the security group can keep its rules.
+and restart (remove a `-plugin-tls` entry of a service you take out); the security group can keep its
+rules, since the start drops a pool port that no listener serves.
 
 An instance installed before the public plan serves the old fixed set (80, 3389, 53, 443, 3000, 5173,
 and 22 with `LABREA_SSH=1`) until you upgrade it with `LABREA_PUBLIC_REPLAN=1`, and its security

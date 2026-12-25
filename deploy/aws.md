@@ -42,7 +42,7 @@ Example addresses: `10.0.1.10` and `10.0.2.10`. Use your own.
 The tarpit is one static binary, so the instance needs nothing installed and nothing downloaded.
 `deploy/package.sh` builds one archive per architecture in `dist/` (amd64, and arm64 for Graviton
 such as t4g.small; 2 GiB of memory is plenty). Each holds the binary, the personas and plug-ins,
-the licence files, `install.sh` (with `flags.sh`, `asn.sh` and `public.sh`, which it reads), the
+the licence files, `install.sh` (with `flags.sh`, `asn.sh`, `public.sh` and `public-start.sh`), the
 systemd unit and the firewall, and the IP-to-ASN table when you build it with `ASN_DB` (The ASN
 table, below). `install.sh` then:
 
@@ -52,11 +52,13 @@ table, below). `install.sh` then:
 - writes `/etc/labrea/labrea.conf` (the flags: the plan's tarpit listeners on the tarpit ENI's IP,
   the status page on the management ENI's IP) and `/etc/labrea/secrets.env` (root only, with a new
   `LABREA_ADMIN_TOKEN` and `LABREA_LURE_KEY`; add the other keys there, such as `LABREA_FEED_TOKEN`
-  for the threat intelligence feed; installed without `LABREA_DNS_ADDR`, also add
-  `-feed-ignore=<Elastic IP>` to the flags, so the feed never names your own sensor);
+  for the threat intelligence feed). With a public `LABREA_DNS_ADDR` it writes `-public-ip=<Elastic
+  IP>` too, whether the plan serves DNS or not, so the feed never names your own sensor; installed
+  without one, add `-public-ip=<Elastic IP>` to the flags yourself;
 - writes `/etc/labrea/nftables.d/public.nft`, which drops the pool's ports the flags do not serve on
   the tarpit address (labrea -public-ports), then loads the no-egress firewall (`nftables.conf`,
-  which includes that file) and enables it at boot;
+  which includes that file) and enables it at boot. The service writes the file again and loads it
+  at each start (`/opt/labrea/public-start.sh`), so it follows an edit of `labrea.conf`;
 - starts `labrea.service`: the same confinement as the container (its own user, read-only system,
   no capabilities but binding low ports, no new privileges), state in `/var/lib/labrea`.
 
