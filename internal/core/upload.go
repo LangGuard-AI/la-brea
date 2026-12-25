@@ -511,8 +511,9 @@ func archive(name string, c shell.Change) bool {
 }
 
 // payloadIOCs feeds a dropped or run program to the feed's store: its hash, and the network
-// indicators read from its bytes or its command line, which the attacker controls: URLs cut to their
-// origin, host names without their port, and none holding a secret the session was given.
+// indicators read from its bytes or its command line, which the attacker controls: URLs as their
+// origin and as their path without user info, query and fragment, host names without their port,
+// wallets, and none holding a secret the session was given.
 func (s *Server) payloadIOCs(a *Adversary, how, sum, tool string, exe *shell.Exe, dial []string) {
 	adv := s.T.Root(a).ID
 	note := "archive"
@@ -531,6 +532,7 @@ func (s *Server) payloadIOCs(a *Adversary, how, sum, tool string, exe *shell.Exe
 	if exe != nil {
 		for _, u := range exe.URLs {
 			see("url", urlOrigin(u))
+			see("url", urlPath(u))
 		}
 		for _, h := range exe.Hosts {
 			h, _, _ = strings.Cut(h, ":")

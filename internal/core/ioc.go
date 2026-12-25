@@ -268,6 +268,9 @@ func (c *IOCs) see(kind, value, service, adv, from, why, note string) (ev, drop 
 	value = clean(value, iocTextMax)
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	if kind == "url" && urlOrigin(value) != value && c.ownURL(value) {
+		return // a URL's path that names the world is the world's: never recorded
+	}
 	now := c.now().UTC()
 	k := kind + "\x00" + value
 	o := c.obs[k]
