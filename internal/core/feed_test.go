@@ -227,8 +227,10 @@ func TestFeedFromHostileTraffic(t *testing.T) {
 		"[software:name = 'SSH-2.0-libssh_0.9.6']",
 		"[ipv4-addr:value = '11.22.66.1']", // SSH guesses
 		"[file:hashes.'SHA-256' = '" + webShell(t) + "']",
-		"[url:value = 'http://c2.labrea-test-relay.net/']", // URLs as origins only: user info, path and query are free text
+		"[url:value = 'http://c2.labrea-test-relay.net/']", // URLs as origins, and paths without user info, query and fragment (free text)
 		"[url:value = 'https://c2.labrea-test-relay.net:8443/']",
+		"[url:value = 'http://c2.labrea-test-relay.net/stage2.bin']", // the program's
+		"[url:value = 'http://c2.labrea-test-relay.net/x']",          // the script's, without bwpadmin's password and the query
 		"[domain-name:value = 'c2.labrea-test-relay.net']",
 		"[network-traffic:dst_ref.type = 'ipv4-addr' AND network-traffic:dst_ref.value = '11.66.7.9' AND network-traffic:dst_port = 4444]",
 		"[network-traffic:dst_ref.type = 'ipv4-addr' AND network-traffic:dst_ref.value = '11.66.7.10' AND network-traffic:dst_port = 8080]",

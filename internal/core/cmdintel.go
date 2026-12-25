@@ -246,7 +246,7 @@ func (s *Server) logDecoded(a *Adversary, service, api string, layers, sums []st
 }
 
 // textIOCs records the network addresses written in a payload's text as the adversary's: each
-// URL's origin and its host (an IPv4 address with the port it dials, or a DNS name), IPv4 addresses
+// URL's origin, its path (urlPath) and its host (an IPv4 address with the port it dials, or a DNS name), IPv4 addresses
 // with a port, bare ones (all of them in a text with at most targetListMin, else only those it
 // dials), DNS names and wallets. The note is the text's SHA-256.
 func (s *Server) textIOCs(a *Adversary, service, text string) { s.noteIOCs(a, service, text, "") }
@@ -270,6 +270,7 @@ func (s *Server) noteIOCs(a *Adversary, service, text, note string) {
 	}
 	for _, raw := range e.URLs {
 		see("url", urlOrigin(raw))
+		see("url", urlPath(raw))
 		u, err := url.Parse(raw)
 		if err != nil || u.Hostname() == "" {
 			continue

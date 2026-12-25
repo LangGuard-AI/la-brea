@@ -81,6 +81,7 @@ var loadCleanups = []struct {
 	run  func(c *IOCs) int // observables or records it changed
 }{
 	{"victim-lists", (*IOCs).cleanVictimLists},
+	{"url-paths", (*IOCs).cleanURLPaths},
 }
 
 // cleanAtLoad runs the cleanups done lists as not yet run. Caller holds c.mu or owns c.
@@ -139,6 +140,19 @@ func (c *IOCs) cleanVictimLists() int {
 				c.dropObs(k)
 				n++
 			}
+		}
+	}
+	return n
+}
+
+// cleanURLPaths drops the URLs with a path that a store older than the origin-only rule may hold:
+// they were kept without the filters urlPath's callers now apply (P3-28).
+func (c *IOCs) cleanURLPaths() int {
+	n := 0
+	for k, o := range c.obs {
+		if o.Kind == "url" && urlOrigin(o.Value) != o.Value {
+			c.dropObs(k)
+			n++
 		}
 	}
 	return n

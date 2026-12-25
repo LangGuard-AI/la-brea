@@ -711,6 +711,8 @@ the cleanups done (a new store starts with all of them done). No manual step is 
 
 - `victim-lists`: the bare addresses taken from one payload text that held more than 3 of them (a
   list of targets, see Feed records under Telemetry).
+- `url-paths`: URLs with a path that a store from before the origin-only rule holds. They were kept
+  without the filters that path URLs now pass.
 
 What is reported, only for hostile adversaries (past recon, or one that tried a login on any
 listener, used a lure or dropped a payload):
@@ -728,8 +730,10 @@ listener, used a lure or dropped a payload):
   own script run where it lies.
 - **URLs, domains and `IP:port`** read from dropped programs, at confidence 15 with type `unknown`,
   described as attacker-controlled and unverified: the program never ran, and they may be decoys. A
-  URL is cut to its scheme, host and port: its user name, password, path and query are free text and
-  may hold what the attacker read. Well-known infrastructure (`internal/core/feed-benign.txt`: code
+  URL is recorded as its origin (scheme, host and port) and, when it has a path, as the URL without
+  its user name, password, query and fragment (`http://203.0.113.80/ps/ball_b64.ps1`): those are free
+  text and may hold what the attacker read. A URL that holds a secret issued to the session, or a
+  path URL that names one of the world's hosts or addresses, is not recorded. Well-known infrastructure (`internal/core/feed-benign.txt`: code
   and package hosts, public resolvers, address checks) is never reported from a program. .NET type
   names (`System.Net`, `ASP.NET`: a name that starts with `System.`, `Microsoft.`, `ASP.` or
   `Windows.`) and the parts of a Windows path (a name next to a backslash) are not host names. A UNC

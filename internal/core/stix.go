@@ -400,7 +400,7 @@ func (c *IOCs) reportable(o *Observable, stage int, why []string, onlyHostile bo
 		switch o.Kind {
 		case "url":
 			u, err := url.Parse(v)
-			if err != nil || urlOrigin(v) != v { // the store keeps origins only; a store from before is cut here too
+			if err != nil || urlOrigin(v) != v && (urlPath(v) != v || c.ownURL(v)) { // an origin, or a URL with a path but no user info, query or fragment
 				return indicator{}, false
 			}
 			host, pattern = u.Hostname(), "[url:value = "+quote(v)+"]"
@@ -438,14 +438,41 @@ func (c *IOCs) reportable(o *Observable, stage int, why []string, onlyHostile bo
 	return indicator{}, false
 }
 
-// urlOrigin is a URL cut to its scheme, host and port, "" for one without a host: its user info,
-// path and query are free text an attacker wrote, which may hold credentials or world data they read.
+// urlOrigin is a URL cut to its scheme, host and port, "" for one without a host. The feed records
+// it, and urlPath when the URL has a path.
 func urlOrigin(s string) string {
 	u, err := url.Parse(s)
 	if err != nil || u.Host == "" {
 		return ""
 	}
 	return strings.ToLower(u.Scheme+"://"+u.Host) + "/"
+}
+
+// urlPath is a URL without its user info, query and fragment, "" for one without a host or without
+// a path past "/": the file a payload fetches (/ps/ball_b64.ps1). User info and the query are free
+// text an attacker wrote, which may hold credentials or world data they read; the path may too, so
+// the callers drop a URL that holds a secret issued to the session (Tracker.Holds) and the store one
+// that names the world (ownURL).
+func urlPath(s string) string {
+	u, err := url.Parse(s)
+	if err != nil || u.Host == "" || u.Path == "" || u.Path == "/" {
+		return ""
+	}
+	return strings.ToLower(u.Scheme+"://"+u.Host) + u.EscapedPath()
+}
+
+// ownURL says whether a URL names the world: its host is one of the world's addresses, or it holds
+// one of the world's names. Caller holds c.mu or c.buildMu (AddOwn takes both).
+func (c *IOCs) ownURL(v string) bool {
+	u, err := url.Parse(v)
+	if err != nil {
+		return true
+	}
+	if a, err := netip.ParseAddr(u.Hostname()); err == nil && inAny(a.Unmap(), c.ownNets) {
+		return true
+	}
+	l := strings.ToLower(v)
+	return slices.ContainsFunc(c.ownNames, func(n string) bool { return n != "" && strings.Contains(l, n) })
 }
 
 // feedObj is one STIX object as sent, and when it took its current form (TAXII's date_added).
