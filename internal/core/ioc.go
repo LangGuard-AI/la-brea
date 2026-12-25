@@ -15,6 +15,8 @@ import (
 	"time"
 	"unicode"
 	"unicode/utf8"
+
+	"labrea/internal/world"
 )
 
 // IOCs is what attackers showed of themselves, kept for the threat intelligence feed (stix.go,
@@ -149,16 +151,45 @@ type iocFile struct {
 // AddOwn adds a name of a world inside the maze to the world's own, which are never reported.
 // shortcut: kept in memory up to 4096 names, so after a restart a name dropped before anyone
 // reaches its world again could be; persist them beside the store if that shows.
-func (c *IOCs) AddOwn(name string) {
-	if c == nil || name == "" {
+func (c *IOCs) AddOwn(name string) { c.addOwn([]string{name}, nil) }
+
+// AddOwnUser adds an account name of a world inside the maze (a DOMAIN\ part aside), as namesWorld
+// reads them.
+func (c *IOCs) AddOwnUser(name string) { c.addOwn(nil, []string{name}) }
+
+// AddOwnWorld adds a loaded world's own names, as LoadIOCs takes the root world's: its hosts' and
+// domains' names, and its account names and NetBIOS domain.
+func (c *IOCs) AddOwnWorld(w *world.World) {
+	if c == nil || w == nil {
+		return
+	}
+	_, names := w.Own()
+	c.addOwn(names, worldUsers(w))
+}
+
+// ownMax bounds the names and the account names worlds inside the maze add (AddOwn).
+const ownMax = 4096
+
+func (c *IOCs) addOwn(names, users []string) {
+	if c == nil {
 		return
 	}
 	c.buildMu.Lock() // the feed's build reads the names outside c.mu
 	defer c.buildMu.Unlock()
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if !slices.Contains(c.ownNames, name) && len(c.ownNames) < 4096 {
-		c.ownNames = append(c.ownNames, name)
+	for _, n := range names {
+		if n = strings.ToLower(strings.TrimSuffix(n, ".")); n != "" && !slices.Contains(c.ownNames, n) && len(c.ownNames) < ownMax {
+			c.ownNames = append(c.ownNames, n)
+		}
+	}
+	for _, u := range users {
+		if _, x, ok := strings.Cut(u, `\`); ok {
+			u = x
+		}
+		if u = strings.ToLower(u); u != "" && !slices.Contains(c.ownUsers, u) && len(c.ownUsers) < ownMax {
+			c.ownUsers = append(c.ownUsers, u)
+		}
 	}
 }
 

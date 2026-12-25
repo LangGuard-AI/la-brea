@@ -186,8 +186,13 @@ func (w *Worlds) desc(pd *worldDesc, g *world.Gateway) (*worldDesc, error) {
 	if err != nil {
 		return nil, err
 	}
-	for _, n := range []string{d.Tenant, d.Domain, d.AD} { // the child's names: never the attackers'
+	// the child's names, which its crumbs show before it loads: never the attackers' (its load adds
+	// the rest, serve)
+	for _, n := range []string{d.Tenant, d.Domain, d.AD, d.DC, d.FS, d.DB, d.Web, d.Relay} {
 		w.root.T.IOC.AddOwn(n)
+	}
+	for _, u := range []string{d.NetBIOS, d.Login, d.Account} {
+		w.root.T.IOC.AddOwnUser(u)
 	}
 	w.mu.Lock()
 	defer w.mu.Unlock()
@@ -447,6 +452,7 @@ func (w *Worlds) serve(p *Persona, d *worldDesc) *Server {
 	root := w.root
 	s := &Server{P: p, Tel: root.Tel.With("world", d.ID), Lim: root.Lim, NoDelay: root.NoDelay, Pool: root.Pool, Model: root.Model, top: root, worlds: w, desc: d}
 	s.T = root.T.For(d.ID, p.world.Cluster, s.Tel)
+	root.T.IOC.AddOwnWorld(p.world) // its hosts' and accounts' names: never the attackers'
 	on := root.Enabled()
 	for _, pl := range p.plugins { // the plug-ins the root company serves, by name
 		if slices.Contains(on, pl.Name) {

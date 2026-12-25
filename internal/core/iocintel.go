@@ -10,6 +10,8 @@ import (
 	"net/netip"
 	"slices"
 	"strings"
+
+	"labrea/internal/shell"
 )
 
 // Bounds on what the IOC store keeps of its own bookkeeping. shortcut: past them the map starts
@@ -234,14 +236,21 @@ func (c *IOCs) dropObs(k string) {
 }
 
 // cleanVictimLists drops the bare addresses older versions took from lists of targets in a payload's
-// text (P3-2): addr observables with no port, from text (no "payload" program strings, and a source
-// that is an adversary, not a client network), whose text (Note) gave more than targetListMin of
-// them. shortcut: an address of such a text that a dial word came before goes too; the text is gone.
+// text (P3-2): addr observables with no port, from text or a #! script's strings (not a binary's,
+// and from a source that is an adversary, not a client network), whose text or script (Note) gave
+// more than targetListMin of them. As shell.BareSplit reads a text, all of them go when more than
+// targetListMin are public, or none is; else only the ones that are not public. shortcut: an address
+// of such a text that a dial word came before goes too; the text is gone.
 func (c *IOCs) cleanVictimLists() int {
 	groups := map[string][]string{}
 	for k, o := range c.obs {
-		if o.Kind != "addr" || o.Note == "" || strings.Contains(o.Value, ":") || slices.Contains(o.Services, "payload") {
+		if o.Kind != "addr" || o.Note == "" || strings.Contains(o.Value, ":") {
 			continue
+		}
+		if slices.Contains(o.Services, "payload") { // a program's strings: only a script's are a text
+			if f := c.obs["file\x00"+o.Note]; f == nil || !strings.HasPrefix(f.Note, "script") {
+				continue
+			}
 		}
 		if _, err := netip.ParsePrefix(o.Src); err == nil {
 			continue
@@ -250,8 +259,16 @@ func (c *IOCs) cleanVictimLists() int {
 	}
 	n := 0
 	for _, ks := range groups {
-		if len(ks) > targetListMin {
-			for _, k := range ks {
+		if len(ks) <= targetListMin {
+			continue
+		}
+		vals := make([]string, len(ks))
+		for i, k := range ks {
+			vals[i] = c.obs[k].Value
+		}
+		rec, _ := shell.BareSplit(vals, false)
+		for _, k := range ks {
+			if !slices.Contains(rec, c.obs[k].Value) {
 				c.dropObs(k)
 				n++
 			}

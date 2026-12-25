@@ -559,8 +559,11 @@ func (t *Tracker) IssuedIn(a *Adversary, realm string) map[string]string {
 	return out
 }
 
-// Holds reports whether s contains, case aside, a secret issued or shown to a: what an attacker writes
-// after reading it is the world's, never theirs to publish (the threat intelligence feed).
+// Holds reports whether s contains, case aside, a secret issued or shown to a, or issued to any
+// other adversary (a second, unlinked tool can use what the first one read): what an attacker
+// writes after reading it is the world's, never theirs to publish (the threat intelligence feed).
+// shortcut: a lure kit's password counts only once a (or its root) used it: lure passwords are
+// derived per account and listed nowhere.
 func (t *Tracker) Holds(a *Adversary, s string) bool {
 	t.mu.Lock()
 	defer t.mu.Unlock()
@@ -576,6 +579,11 @@ func (t *Tracker) Holds(a *Adversary, s string) bool {
 		}
 	}
 	for k := range a.lures {
+		if in(k) {
+			return true
+		}
+	}
+	for k := range t.cred {
 		if in(k) {
 			return true
 		}

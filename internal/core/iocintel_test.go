@@ -98,6 +98,51 @@ func TestTargetListIOCs(t *testing.T) {
 	if !few {
 		t.Error("a short text's bare addresses were not recorded")
 	}
+	// a config: one public address among local ones and a netmask is no list; the public one is kept
+	s.textIntel(a, "web", "process", "IP=10.0.0.5 MASK=255.255.255.0 GW=10.0.0.1 DNS=192.168.1.1 C2=203.0.113.50", true)
+	c.mu.Lock()
+	c2, local := c.obs["addr\x00203.0.113.50"] != nil, c.obs["addr\x0010.0.0.5"] != nil
+	c.mu.Unlock()
+	if !c2 || local {
+		t.Errorf("config text: the public address recorded %v, a local one %v", c2, local)
+	}
+}
+
+// The load-time cleanup reads a store's groups as BareSplit reads a text: a config's public address
+// stays and its local ones go; a #! script's list goes, a binary's addresses stay.
+func TestCleanVictimListsSplit(t *testing.T) {
+	when := time.Date(2026, 12, 20, 19, 23, 12, 0, time.UTC)
+	var obs []*Observable
+	add := func(kind, v, note, svc, fnote string) {
+		obs = append(obs, &Observable{Kind: kind, Value: v, First: when, Last: when, Count: 1, Services: []string{svc}, Advs: []string{"listadv"}, Note: note + fnote, Src: "listadv"})
+	}
+	cfg := strings.Repeat("a", 64)
+	for _, v := range []string{"10.0.0.5", "255.255.255.0", "10.0.0.1", "192.168.1.1", "203.0.113.50"} {
+		add("addr", v, cfg, "http", "")
+	}
+	script, bin := strings.Repeat("b", 64), strings.Repeat("c", 64)
+	add("file", script, "", "payload", "script")
+	add("file", bin, "", "payload", "elf x86-64")
+	for i := 1; i <= 6; i++ {
+		add("addr", fmt.Sprintf("198.51.100.%d", i), script, "payload", "")
+		add("addr", fmt.Sprintf("203.0.113.%d", 10+i), bin, "payload", "")
+	}
+	c, err := LoadIOCs(writeStore(t, obs, map[string]*advIOC{"listadv": {Stage: 2, Last: when}}), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	var got []string
+	for _, o := range c.obs {
+		if o.Kind == "addr" {
+			got = append(got, o.Value)
+		}
+	}
+	slices.Sort(got)
+	if want := "203.0.113.11 203.0.113.12 203.0.113.13 203.0.113.14 203.0.113.15 203.0.113.16 203.0.113.50"; strings.Join(got, " ") != want {
+		t.Errorf("after the cleanup: %s\nwant %s", strings.Join(got, " "), want)
+	}
 }
 
 // A source's full share of bare addresses leaves room for the addresses it dials, and each drop it

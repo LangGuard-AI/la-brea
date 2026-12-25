@@ -14,7 +14,9 @@ import (
 const base58 = "123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz"
 
 // walletNearMax bounds the context checks (nearPool) one inspection makes: each reads about 512
-// bytes, and a crafted text can hold many 0x-hex tokens.
+// bytes, and a crafted text can hold many 0x-hex tokens. Past it a coin wallet is kept with no
+// check (it is not marked a miner's), and an Ethereum one is not kept; a token turned down is not
+// checked again.
 const walletNearMax = 64
 
 func isBase58(s string) bool {
@@ -130,8 +132,10 @@ func wallet(s string) string {
 	return ""
 }
 
-// nearPool says whether d, read every stride bytes from at, holds "pool" or "stratum" (case aside)
-// within 256 characters of the n characters there.
+// nearPool says whether d, read every stride bytes from at, holds a mining pool setting (case
+// aside) within 256 characters of the n characters there: a stratum URL (stratum+tcp://), a
+// "pool" or "pools" key, a host name with "pool" in it (pool.example.com), or the host:port
+// after a miner's -o or --url. A bare word is not one: ThreadPool, AppPool and spool are not.
 func nearPool(d []byte, at, stride, n int) bool {
 	lo := at - 256*stride
 	for lo < 0 {
@@ -146,5 +150,42 @@ func nearPool(d []byte, at, stride, n int) bool {
 		}
 		w = append(w, c)
 	}
-	return bytes.Contains(w, []byte("pool")) || bytes.Contains(w, []byte("stratum"))
+	for _, k := range []string{"stratum+", "stratum://", `"pool"`, `"pools"`} {
+		if bytes.Contains(w, []byte(k)) {
+			return true
+		}
+	}
+	for i := 0; i < len(w); {
+		if !hostChar(w[i]) {
+			i++
+			continue
+		}
+		j := i
+		for j < len(w) && hostChar(w[j]) {
+			j++
+		}
+		tok := strings.Trim(string(w[i:j]), ".-:")
+		h, port, hasPort := strings.Cut(tok, ":")
+		if hostToken(tok) && strings.Contains(h, "pool") {
+			return true
+		}
+		if hasPort && port != "" && len(port) <= 5 && strings.Trim(port, "0123456789") == "" && minerFlag(w[:i]) {
+			return true
+		}
+		i = j
+	}
+	return false
+}
+
+// minerFlag says whether pre ends in a miner's pool flag and its blanks or "=": -o, -url, --url.
+func minerFlag(pre []byte) bool {
+	k := len(pre)
+	for k > 0 && (pre[k-1] == ' ' || pre[k-1] == '=') {
+		k--
+	}
+	if k == len(pre) {
+		return false
+	}
+	p := pre[:k]
+	return bytes.HasSuffix(p, []byte("-url")) || bytes.HasSuffix(p, []byte("-o")) && (k == 2 || !hostChar(p[k-3]))
 }
