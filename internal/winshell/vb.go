@@ -236,7 +236,7 @@ func blocksOK(st []string) bool {
 func (e *vbEval) run(st []string) {
 	for i := 0; i < len(st) && !e.stop && e.exc == ""; i++ {
 		if !reTry.MatchString(st[i]) {
-			e.memo = nil // a load is read once a statement
+			e.memo, e.failed = nil, nil // a load is read once a statement
 			if !e.statement(st[i]) && e.exc == "" {
 				e.resp.Unparsed = append(e.resp.Unparsed, st[i])
 			}
@@ -384,7 +384,9 @@ type vbEval struct {
 	blobs  []CacheItem
 	outVar string
 	memo   map[string]memoLoad
-	depth  int // single-line Ifs read inside one another
+	depth  int             // single-line Ifs read inside one another
+	rdepth int             // object expressions read inside one another (reflect)
+	failed map[string]bool // the object expressions of the statement being read that failed
 }
 
 // ifDepthMax bounds single-line Ifs nested in one another; a deeper one is not read.

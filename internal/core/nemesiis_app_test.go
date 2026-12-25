@@ -82,6 +82,36 @@ func TestNemesIISRecycleRunsInitialiser(t *testing.T) {
 	}
 }
 
+// idle_timeout is a Go duration: empty is IIS's 20m, 0 turns recycling off, a negative or
+// unreadable value is refused.
+func TestNemesIISIdleTimeoutConfig(t *testing.T) {
+	n := newNemTest(t)
+	found := false
+	for _, pl := range n.s.enabled {
+		for _, m := range pl.Modules {
+			if m.Respond.Kind != "vbinject" {
+				continue
+			}
+			found = true
+			for v, want := range map[string]time.Duration{"": 20 * time.Minute, "0": 0, "45m": 45 * time.Minute} {
+				m.Respond.IdleTimeout = v
+				if err := m.prepare(n.s.P); err != nil || m.Respond.idle != want {
+					t.Errorf("%q: %v, idle %v", v, err, m.Respond.idle)
+				}
+			}
+			for _, v := range []string{"-1m", "soon"} {
+				m.Respond.IdleTimeout = v
+				if err := m.prepare(n.s.P); err == nil {
+					t.Errorf("%q accepted", v)
+				}
+			}
+		}
+	}
+	if !found {
+		t.Fatal("no vbinject module")
+	}
+}
+
 // The header and cookie values the code reads are logged in clear and give their indicators; a
 // header it does not read gives none.
 func TestNemesIISInputIntel(t *testing.T) {
