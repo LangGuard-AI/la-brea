@@ -320,6 +320,8 @@ func describe(root *Persona, pd *worldDesc, g *world.Gateway, id string, avoid w
 			}
 		}
 	}
+	// the hosts the gateway's crumbs and story name stay in the far side, whatever its seed rolls
+	d.Opts.Keep = slices.DeleteFunc([]string{d.DC, d.Web, d.FS, d.DB}, func(n string) bool { return n == "" })
 	kind, acct, _ := strings.Cut(g.Account, ":")
 	d.Account = strings.ReplaceAll(acct, "{parent}", strings.ToLower(pd.Initials))
 	d.ADAccount = kind == "ad"

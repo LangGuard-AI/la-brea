@@ -205,6 +205,11 @@ func TestWorldOwnNames(t *testing.T) {
 	rootUsers := slices.Clone(c.ownUsers)
 	c.mu.Unlock()
 	d := gateOf(t, s, "subsidiary-gw")
+	for _, h := range []string{d.DC, d.Web, d.FS, d.DB} { // the far side keeps what the gateway names
+		if h == "" || !slices.Contains(d.Opts.Keep, h) {
+			t.Errorf("%q not kept in the far side: %v", h, d.Opts.Keep)
+		}
+	}
 	names := func(v string) bool {
 		c.mu.Lock()
 		defer c.mu.Unlock()

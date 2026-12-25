@@ -71,10 +71,15 @@ func LurePassword(key []byte, lure, realm, user string) string {
 	return from("0123456789abcdef", size(32, 40, 48)) // openssl rand -hex
 }
 
+// SiteAt puts the back office at base, the site's public base URL when it is not the planned
+// http://host on tcp 80 (https://host with -tls-cert). Call it before WriteLureKit.
+func (k *LureKit) SiteAt(base string) { k.LoginURL = base + k.LoginPath }
+
 // LureKit is what one lure leaks.
 type LureKit struct {
 	Name, Host string
-	LoginURL   string // the back office's login page at Host
+	LoginURL   string // the back office's login page at Host: the site's base URL (SiteAt) and LoginPath
+	LoginPath  string // the login page's path
 	Realm      string // the back-office account's credential realm
 	User, Pass string
 	// SSH, when this deployment serves it: a login as SSHUser on the host the listener poses as.
@@ -103,7 +108,9 @@ func (p *Persona) Lure(key []byte, name, host, sshHost, sshPort string, services
 				if t == nil || t.Credential == nil || !slices.ContainsFunc(t.Rows, func(row []string) bool { return row[t.Col(t.Credential.UserColumn)] == r.LureUser }) {
 					return nil, fmt.Errorf("%s: lure_user %q is not an account in %s", m.Name, r.LureUser, r.Table)
 				}
-				k.LoginURL, k.Realm, k.User = "https://"+host+r.Login, t.Credential.Realm, r.LureUser
+				// the planned site port is 80 (public.go): SiteAt sets the base this deployment serves
+				k.LoginPath, k.Realm, k.User = r.Login, t.Credential.Realm, r.LureUser
+				k.LoginURL = "http://" + host + r.Login
 			}
 		}
 	}
@@ -308,6 +315,15 @@ const lurePathRe = `^/\.env(\.bak|\.backup|\.local|\.old|\.prod|\.production|\.s
 
 var lurePaths = []string{"/.env", "/.env.bak", "/.env.backup", "/.env.local", "/.env.old", "/.env.prod", "/.env.production", "/.env.save"}
 
+// siteStep is the kit's step for the site's port: the installed plan serves the site on tcp 80 with
+// no certificate; a deployment that serves it with -tls-cert needs one for the lure host.
+func siteStep(k *LureKit) string {
+	if strings.HasPrefix(k.LoginURL, "https://") {
+		return fmt.Sprintf("TLS: La Brea serves the back office at %s. Keep a certificate for %s\n   (for example from Let's Encrypt, with DNS validation or on another machine) in -tls-cert and -tls-key.", k.LoginURL, k.Host)
+	}
+	return fmt.Sprintf("Port: La Brea serves the back office at %s, on tcp 80, the site's planned\n   port (an installed host's -listen, compose's port 80 line). No certificate is needed. Do not add\n   another -listen.", k.LoginURL)
+}
+
 // WriteLureKit writes k's kit into dir: the leak, robots.txt lines, snippets that serve the leak
 // from the operator's web server or app, and the steps.
 func WriteLureKit(dir string, k *LureKit) error {
@@ -422,8 +438,7 @@ event. Its other settings (database, mail, session keys) point at localhost or a
 nowhere.
 
 1. DNS: point %[4]s at La Brea's public IP address (an A record).
-2. TLS: get a certificate for %[4]s (for example from Let's Encrypt, with DNS
-   validation or on another machine) and start La Brea with -listen :443 -tls-cert FILE -tls-key FILE.
+2. %[7]s
 3. La Brea: set the same $LABREA_LURE_KEY you made this kit with, keep the same -seed-file,
    -persona and -plugins, and add -lures %[1]s (comma-separate several kits). Remove the name to
    retire this lure. Add lure_used to -webhook-events to be alerted.
@@ -431,12 +446,13 @@ nowhere.
    nginx.conf, apache.htaccess, Caddyfile, express.js, aspnetcore.cs or flask_lure.py. Each serves the
    leak on %[5]s
    as text/plain with X-Robots-Tag: noindex. Add the robots.txt lines.
-5. Check: curl -i https://YOUR-SITE/.env shows the file; https://YOUR-SITE/lure-%[1]s/env does not.
+5. Check on your own site (not La Brea): curl -i https://YOUR-SITE/.env shows the file;
+   https://YOUR-SITE/lure-%[1]s/env does not.
 6. Tell your own scanning, pentest and bug-bounty programme about these paths, so nobody reports
    the "leak" or tries its credentials.
 %[6]s
 Do not put the real $LABREA_LURE_KEY anywhere near your site: it is only needed where La Brea runs.
-`, n, k.LoginURL, ssh, k.Host, strings.Join(lurePaths, " "), api)
+`, n, k.LoginURL, ssh, k.Host, strings.Join(lurePaths, " "), api, siteStep(k))
 	for f, body := range files {
 		if err := os.WriteFile(filepath.Join(dir, f), []byte(body), 0o644); err != nil {
 			return err

@@ -683,8 +683,16 @@ func (s *Server) svcctl(st *smbState, f *smbFile, r *proto.RPC) []byte {
 		if v := h.service(r.Service); v != nil {
 			return werr(newHandle(v), 0)
 		}
-		wh := s.P.world.WinHost(f.tree.host)
+		wh := s.winHostView(a, f.tree.host) // its own services too (extras, the seed's), as sc lists them
 		name, running, ok := winshell.StockService(r.Service, wh != nil && wh.AppLocker)
+		if wh != nil && !ok {
+			for _, v := range wh.Services {
+				if strings.EqualFold(v.Name, r.Service) {
+					name, running, ok = v.Name, true, true
+					break
+				}
+			}
+		}
 		if !ok {
 			return werr(make([]byte, 20), 1060) // ERROR_SERVICE_DOES_NOT_EXIST
 		}

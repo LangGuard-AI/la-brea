@@ -148,6 +148,16 @@ func TestLureKitLogsIn(t *testing.T) {
 	if err != nil || u.Host != "backoffice.example.net" || get("_SSH_HOST") != "backoffice.example.net" || get("_SSH_PORT") != "22" {
 		t.Fatalf("leak:\n%s", env)
 	}
+	// the back office is on the planned site port, tcp 80: no https, no -listen :443 step
+	readme, _ := os.ReadFile(filepath.Join(dir, "README.txt"))
+	if u.Scheme != "http" || u.Port() != "" || strings.Contains(string(readme), ":443") || !strings.Contains(string(readme), "http://backoffice.example.net/") {
+		t.Fatalf("back office %s, README:\n%s", u, readme)
+	}
+	k2 := *k // a deployment that serves the site with -tls-cert
+	k2.SiteAt("https://backoffice.example.net")
+	if k2.LoginURL != "https://backoffice.example.net"+k.LoginPath || !strings.Contains(siteStep(&k2), "certificate for backoffice.example.net") {
+		t.Fatalf("TLS site: %s, %s", k2.LoginURL, siteStep(&k2))
+	}
 	var rs *Respond
 	for _, pl := range s.P.plugins {
 		for _, m := range pl.Modules {

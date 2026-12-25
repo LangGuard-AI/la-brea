@@ -79,6 +79,9 @@ type Opts struct {
 	// name) draws no gateway to any.
 	ChildTLD string
 	AddUsers []winshell.DomainUser // domain accounts another world has here (its migration account)
+	// Keep are hosts that stay whatever their markers say: another world's files name them (a
+	// gateway's far side: its DC, web, file and database hosts, core/worlds.go).
+	Keep []string
 }
 
 // Avoid are what the worlds next to one use: its brand word, initials and nets differ from all of them.
@@ -251,6 +254,11 @@ func ParseWith(path string, b []byte, add Plugged) (*World, error) {
 		}
 		if m := w.marks[strings.ToLower(name)]; m != nil {
 			m.chance = 0 // a plug-in's crumbs lead from it: it stays
+		}
+	}
+	for _, name := range add.Opts.Keep {
+		if m := w.marks[strings.ToLower(name)]; m != nil {
+			m.chance = 0 // another world's files name it: it stays
 		}
 	}
 	for _, h := range w.Hosts { // every value a host derives is its world's

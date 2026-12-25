@@ -161,9 +161,10 @@ what runs on them (`internal/world/vary.go`):
   so no breadcrumb points to a host or service that is not there. Plug-in hosts stay as their
   products ship.
 - Each persona server also gets 0 to 2 extra services from a pool for its kind: Ubuntu servers
-  (node exporter, Redis, Zabbix agent, snmpd, Docker), Windows member servers (Zabbix agent,
+  (node exporter, Redis, Zabbix agent, snmpd), Windows member servers (Zabbix agent,
   windows_exporter, SNMP, Splunk forwarder, Microsoft Monitoring Agent) and DCs (DHCP Server, NPS,
-  and the agents). The cluster gets 0 to 2 extra pods without a shell, each a Deployment's. Each
+  and the agents). The cluster gets 0 to 2 extra pods, each a Deployment's, from the company's own
+  distroless images (no shell, as `kubectl exec` answers). Each
   extra has its process, PID, account, port and config file; a Windows extra is a service too, in
   `sc`, `net start` and `Get-Service`.
 - One host record feeds `ps`, `tasklist`, `ss`, `netstat`, `systemctl`, `sc`, `Get-Service`,
@@ -1444,8 +1445,10 @@ to different hosts.
      The kit is in `/var/lib/labrea/lure-shop`, readable only by root and `labrea`. For step 4, add
      `-lures=shop` to `LABREA_FLAGS` in `/etc/labrea/labrea.conf` and run
      `sudo systemctl restart labrea`.
-3. Point an A record for the lure host at La Brea's public address. Serve the site on 443 with a
-   certificate for that name (`-listen :443 -tls-cert -tls-key`).
+3. Point an A record for the lure host at La Brea's public address. The kit's back-office URL is
+   `http://` on tcp 80, the site's planned port (an installed host's `-listen`, compose's port 80
+   line), or `https://` when La Brea runs with `-tls-cert` (then keep a certificate for that name).
+   Do not add another `-listen`.
 4. Run La Brea with `-lures shop` (names separated by commas) and the same key and seed.
 5. Add the snippet and the robots line to your site. Tell your own scanners and bug bounty programme
    about the paths.

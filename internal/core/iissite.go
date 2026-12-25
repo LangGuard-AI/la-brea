@@ -284,19 +284,19 @@ func (s *Server) publicHost(r *http.Request) (host, port string) {
 	return strings.ToLower(s.P.world.Web.Host), ""
 }
 
-// siteJobs is the .env's settings for the nightly settlement export, a script on the web server
-// that reads the same file: the ledger database (its issued password works with psql through the
-// SSH login), the mail account it sends the export with, at the host the client reached, and the
-// S3 key it copies it with (the world's made-up AWS key, the cluster's etcd backup key). Each
-// secret is this session's own, issued as it is shown. "" when the world has none of them.
+// siteJobs is the .env's settings for the nightly settlement export: the ledger database (its
+// issued password works with psql through the SSH login), then the site's outgoing mail account,
+// at the host the client reached, and the backups bucket's key (the world's made-up AWS key, the
+// cluster's etcd backup key). The comments say only what the world shows: the export copies CSVs to
+// the backup share (settle-export.bat in the root world); no script name, time, mail or S3 step.
+// Each secret is this session's own, issued as it is shown. "" when the world has none of them.
 // shortcut: no SMTP listener or S3 endpoint answers, so a use of the mail or AWS pair is not seen (IMPROVEMENTS).
 func (s *Server) siteJobs(a *Adversary, key []byte, host string, t *world.Table, user string) string {
 	w := s.P.world
 	r := lureRand(key, "site", "jobs") // its own stream: the file's other choices stay as they were
 	pick := func(opts ...string) string { return opts[r.IntN(len(opts))] }
 	var b strings.Builder
-	b.WriteString("\n" + pick("# settlement export (scheduled task, 02:15): reads the ledger, mails finance, copies to S3",
-		"# nightly export job (scripts\\export-settlements.js reads this file too)", "# reports job: ledger -> CSV -> mail to finance + S3 copy") + "\n")
+	b.WriteString("\n" + pick(siteJobNotes...) + "\n")
 	if w.DB.User != "" && w.DB.Host != "" {
 		short, _, _ := strings.Cut(strings.ToLower(w.DB.Host), ".")
 		envLines(&b, "DB_HOST", short, "DB_PORT", "5432", "DB_DATABASE", w.DBName, "DB_USERNAME", w.DB.User, "DB_PASSWORD", s.T.Issue(a, "postgres", w.DB.User))
@@ -309,11 +309,21 @@ func (s *Server) siteJobs(a *Adversary, key []byte, host string, t *world.Table,
 			}
 		}
 	}
+	b.WriteString("# outgoing mail\n")
 	envLines(&b, "MAIL_HOST", host, "MAIL_PORT", "587", "MAIL_USERNAME", mail, "MAIL_PASSWORD", s.T.Issue(a, "smtp", mail))
 	if u := s.awsKeyUser(); u != "" {
+		b.WriteString("# backups bucket (the key the cluster's etcd backups use)\n")
 		envLines(&b, "AWS_ACCESS_KEY_ID", s.T.Issue(a, "awskey", u), "AWS_SECRET_ACCESS_KEY", s.T.Issue(a, "awssecret", u), "AWS_DEFAULT_REGION", "eu-west-2")
 	}
 	return b.String()
+}
+
+// siteJobNotes are the .env's comments on the export job. They say only what the world shows: the
+// export copies the ledger's CSVs to the backup share (settle-export.bat).
+var siteJobNotes = []string{
+	"# settlement export (nightly): ledger -> CSV -> backup share",
+	"# nightly settlement export: the ledger's CSVs go to the backup share",
+	"# reports job: ledger -> CSV -> backup share",
 }
 
 var reAWSKey = regexp.MustCompile(`\$\{issued:awskey:([^}]+)\}`)
