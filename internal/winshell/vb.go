@@ -1305,6 +1305,8 @@ func (e *vbEval) exec(line string) (stdout, stderr string) {
 	r.Sleep += o.Sleep
 	r.Uncovered = append(r.Uncovered, o.Uncovered...)
 	r.Events = append(r.Events, o.Events...)
+	// its domain and cloud calls, and the passwords it typed: the core logs them (cloud, cred_tried)
+	r.Cloud, r.Azure = append(r.Cloud, o.Cloud...), append(r.Azure, o.Azure...)
 	if o.Class == "lateral" || r.Class == "" || r.Class == "loader" { // a command's class, or none, goes before a load's
 		r.Class = o.Class
 	}

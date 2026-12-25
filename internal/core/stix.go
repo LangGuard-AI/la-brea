@@ -266,7 +266,70 @@ var browserUA = func() *regexp.Regexp {
 // sshMainstream is a mainstream OpenSSH or PuTTY build's identification string.
 var sshMainstream = regexp.MustCompile(`^SSH-2\.0-(OpenSSH_(for_Windows_)?[0-9][0-9A-Za-z.]*|PuTTY_[0-9A-Za-z_.-]+)( [ -~]{1,200})?$`)
 
-var sha256Hex = regexp.MustCompile(`^[0-9a-f]{64}$`)
+var (
+	sha256Hex = regexp.MustCompile(`^[0-9a-f]{64}$`)
+	hasshHex  = regexp.MustCompile(`^[0-9a-f]{32}$`)
+	ja4Form   = regexp.MustCompile(`^[tqd][0-9a-z]{2}[di][0-9]{4}[0-9A-Za-z]{2}_[0-9a-f]{12}_[0-9a-f]{12}$`)
+)
+
+// clientFPs are the client fingerprints the feed reports as a custom property of software (STIX
+// 2.1, 11.1): STIX 2.1 has no SSH, TLS fingerprint or RDP object, and what each value marks is the
+// client's software, as an SSH client's identification string (software:name) does.
+var clientFPs = map[string]struct {
+	prop, name, what string
+	conf             int
+}{
+	"hassh": {"x_labrea_hassh", "Unusual SSH client HASSH ", "HASSH (MD5 of the key exchange, cipher, MAC and compression lists an SSH client offers) " +
+		"of login attempts at a La Brea sensor: a tool's own, not an SSH library's default nor that of the mainstream OpenSSH or PuTTY build its identification string claims", 50},
+	"ja4": {"x_labrea_ja4", "RDP client TLS fingerprint ", "JA4 fingerprint of the TLS client hello of an RDP client at a La Brea sensor that sent a rare RDP cookie", 40},
+	"rdp_cookie": {"x_labrea_rdp_cookie", "Unusual RDP cookie ", "RDP cookie (mstshash=, the user name an RDP client sends in its first packet) of a client at a La Brea sensor, " +
+		"not one that brute-force tools and people send alike", 40},
+}
+
+// rdpCookieCut is the length mstsc cuts the user name in its cookie to.
+const rdpCookieCut = 9
+
+// namesWorld says whether an RDP cookie names the world: it holds one of the world's host or domain
+// names or its NetBIOS domain, or it is one of its account names (after a DOMAIN\ part too), whole
+// or cut as mstsc cuts it. Caller holds c.mu or c.buildMu.
+func (c *IOCs) namesWorld(v string) bool {
+	l := strings.ToLower(v)
+	_, user, _ := strings.Cut(l, `\`)
+	cut := func(n string) bool { return len(l) == rdpCookieCut && strings.HasPrefix(n, l) }
+	return slices.ContainsFunc(c.ownNames, func(n string) bool { return n != "" && (strings.Contains(l, n) || cut(n)) }) ||
+		slices.ContainsFunc(c.ownUsers, func(n string) bool {
+			return n != "" && (l == n || user == n || cut(n) || strings.HasPrefix(l, n+`\`))
+		})
+}
+
+// worldUsers are the world's account names and its NetBIOS domain, lower case (namesWorld).
+func worldUsers(w *world.World) (out []string) {
+	add := func(n string) {
+		if _, u, ok := strings.Cut(n, `\`); ok {
+			n = u
+		}
+		if n = strings.ToLower(n); n != "" && !slices.Contains(out, n) {
+			out = append(out, n)
+		}
+	}
+	if w.AD != nil {
+		add(w.AD.NetBIOS)
+		for _, u := range w.AD.Users {
+			add(u.Name)
+		}
+	}
+	for _, h := range w.Hosts {
+		for _, u := range h.Users {
+			add(u.Name)
+		}
+	}
+	for _, h := range w.WinHosts {
+		for _, u := range h.Users {
+			add(u.Name)
+		}
+	}
+	return out
+}
 
 // quote is s as a STIX pattern string literal (STIX 2.1, 9.3): quoted, with ' and \ escaped.
 func quote(s string) string {
@@ -385,6 +448,25 @@ func (c *IOCs) reportable(o *Observable, stage int, why []string, onlyHostile bo
 		}
 		desc := fmt.Sprintf("SHA-256 of a file (%s) an attacker %s on a La Brea sensor's emulated host; the sensor never executes what it is given.", o.Note, strings.Join(did, " and "))
 		return indicator{"Attacker file " + v[:16], desc, "[file:hashes.'SHA-256' = '" + v + "']", []string{"malicious-activity"}, 80, durableTTL}, true
+	case "payload_sha256": // cluster.go payloadSum: only a request with an encoded run of 512 or more characters has one
+		if !sha256Hex.MatchString(v) {
+			return indicator{}, false
+		}
+		desc := "SHA-256 of an HTTP request a hostile client sent to a La Brea sensor: its target, a line feed, then its body, as sent (" + o.Note + "). " +
+			"The request carries an encoded payload of 512 or more characters, which one campaign's tool sends unchanged from every address." + seen
+		return indicator{"Attack request " + v[:16], desc, "[artifact:hashes.'SHA-256' = '" + v + "']", []string{"malicious-activity"}, 60, durableTTL}, true
+	case "hassh", "ja4", "rdp_cookie": // recorded for rare values only (hasshRare, rdpSignal); the checks here hold for any store
+		switch {
+		case o.Kind == "hassh" && (!hasshHex.MatchString(v) || sshGenericHASSH[v]),
+			o.Kind == "ja4" && !ja4Form.MatchString(v),
+			o.Kind == "rdp_cookie" && (rdpCommon[strings.ToLower(v)] || len(v) > rdpCookieMax || c.namesWorld(v)):
+			return indicator{}, false
+		}
+		f := clientFPs[o.Kind]
+		ind := indicator{name: f.name + strconv.Quote(short), types: []string{"anomalous-activity"}, conf: f.conf, ttl: durableTTL}
+		ind.desc = f.what + "; written as a custom property of software (" + f.prop + "), as STIX 2.1 has no object for it." + seen
+		ind.pattern = "[software:" + f.prop + " = " + quote(v) + "]"
+		return ind, true
 	case "wallet":
 		if len(v) < 26 || len(v) > 128 || strings.Trim(v, "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz") != "" {
 			return indicator{}, false

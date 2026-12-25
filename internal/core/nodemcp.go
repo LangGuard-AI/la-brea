@@ -126,11 +126,16 @@ type mcpReq struct {
 	r    *vite.HTTPRequest
 	keep bool
 	body map[string]any // a POST's body fields (unmatched), for the event of a refused request
-	// The request's events wait for its hold, then go out with the time it took (nodeHeld).
+	// The request's events wait for its hold, then go out with the time it took (nodeHeld). The
+	// cloud events of the tools it runs wait in cloud.
 	pending []map[string]any
 	held    bool
 	delay   time.Duration
+	cloud   *cloudSink
 }
+
+// co is where the cloud events of the tools the request runs go: they wait for its hold.
+func (x *mcpReq) co() cloudOut { return cloudOut{x.cloud, nodeClient(x.r)} }
 
 // mcpSource is the key of the streams' per-source cap for a client at ip: its address, an IPv6
 // client's /64. Through a tunnel (from is "") ip is the world host the tunnel leaves from, which
@@ -176,7 +181,7 @@ func (s *Server) mcpServe(c net.Conn, br *bufio.Reader, a *Adversary, ip, src st
 	if v, ok := r.Get("Connection"); ok && strings.EqualFold(strings.TrimSpace(v), "close") {
 		keep = false
 	}
-	x := &mcpReq{s: s, c: c, a: a, ip: ip, src: src, m: m, r: r, keep: keep}
+	x := &mcpReq{s: s, c: c, a: a, ip: ip, src: src, m: m, r: r, keep: keep, cloud: &cloudSink{}}
 	defer x.flush(true) // every path holds first; this keeps an event a path did not hold for
 	if r.Method == "POST" {
 		x.body = map[string]any{}
@@ -214,12 +219,13 @@ func (x *mcpReq) log(f map[string]any, trigger string, tech []string) {
 	}
 }
 
-// flush logs the events that waited for the hold. ok false says it gave up.
+// flush logs the events that waited for the hold, then the cloud events. ok false says it gave up.
 func (x *mcpReq) flush(ok bool) {
 	for _, f := range x.pending {
 		x.s.Tel.Log("mcp", nodeHeld(f, x.r, x.delay, ok))
 	}
 	x.pending = nil
+	x.cloud.flush()
 }
 
 // hold waits the core's delay at stage plus the commands' seconds, size the bytes of the reply it
@@ -228,6 +234,7 @@ func (x *mcpReq) hold(stage int, work float64, size int) bool {
 	t0 := time.Now()
 	ok := x.s.hold(x.a, x.m.plugin.Delay, stage, time.Duration(work*float64(time.Second)), size)
 	x.held, x.delay = true, time.Since(t0)
+	x.cloud.hold(x.delay)
 	x.flush(ok)
 	return ok
 }

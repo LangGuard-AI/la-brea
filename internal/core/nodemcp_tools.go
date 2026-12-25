@@ -64,7 +64,7 @@ func (x *mcpReq) call(params json.RawMessage, f map[string]any) (string, *mcpErr
 		if !strings.HasPrefix(full, rules+"/") {
 			res.Class = "exploit"
 		}
-		trigger, stage, tech := x.s.nodeOutcome(x.a, x.m, res, []vite.Call{{API: "fs.readFileSync", Arg: full}})
+		trigger, stage, tech := x.s.nodeOutcome(x.a, x.m, res, []vite.Call{{API: "fs.readFileSync", Arg: full}}, x.co())
 		f["status"] = res.Status
 		return mcpToolResult(res.Body, res.Status != 200, false), nil, mcpOut{trigger: trigger, stage: stage, tech: tech}
 	case "query_ledger":
@@ -90,7 +90,7 @@ func (x *mcpReq) route(app string, body []byte, f map[string]any) (string, *mcpE
 	if failed {
 		return "", nil, mcpOut{trigger: "node.probe", drop: true}
 	}
-	trigger, stage, tech := x.s.nodeOutcome(x.a, x.m, res, nil)
+	trigger, stage, tech := x.s.nodeOutcome(x.a, x.m, res, nil, x.co())
 	runFields(f, res)
 	o := mcpOut{trigger: trigger, stage: stage, tech: tech, sleep: res.Sleep, crash: res.Crash}
 	return mcpToolResult(res.Body, res.Status < 200 || res.Status > 299, true), nil, o

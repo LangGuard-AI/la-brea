@@ -53,6 +53,7 @@ type IOCs struct {
 	ASN      *ASNTable      // nil: no AS data
 	ownNets  []netip.Prefix
 	ownNames []string
+	ownUsers []string // the world's account names and NetBIOS domain (namesWorld)
 
 	clusterJoins map[string]string // track lane: cluster -> the cluster it joined (joinCluster), until the next flatten
 
@@ -69,7 +70,7 @@ type IOCs struct {
 
 // Observable is one value attackers showed, with when, where and by whom.
 type Observable struct {
-	Kind     string    `json:"kind"` // ip, ua, ssh, file, url, domain, addr, wallet
+	Kind     string    `json:"kind"` // ip, ua, ssh, file, url, domain, addr, wallet, hassh, payload_sha256, rdp_cookie, ja4
 	Value    string    `json:"value"`
 	First    time.Time `json:"first"`
 	Last     time.Time `json:"last"`
@@ -168,6 +169,7 @@ func LoadIOCs(path string, p *Persona) (*IOCs, error) {
 		pushed: map[string]string{}, path: path, now: time.Now, TLP: "white"}
 	if p != nil && p.world != nil {
 		c.ownNets, c.ownNames = p.world.Own()
+		c.ownUsers = worldUsers(p.world)
 	}
 	c.cleaned = allCleaned() // a new store has nothing to clean up
 	c.scanNets = scannerPrefixes()

@@ -322,6 +322,21 @@ func TestSSHEventsCarryHASSH(t *testing.T) {
 	}
 	cl.Close()
 	hex32 := regexp.MustCompile(`^[0-9a-f]{32}$`)
+	results := map[string]bool{}
+	for end := time.Now().Add(5 * time.Second); ; time.Sleep(10 * time.Millisecond) { // the "ok" event is logged after the client returns
+		clear(results)
+		for _, e := range eventsNamed(l.log, "listener") {
+			if hex32.MatchString(fmt.Sprint(e["hassh"])) {
+				results[fmt.Sprint(e["result"])] = true
+			}
+		}
+		if results["publickey"] && results["ok"] && results["failed"] || time.Now().After(end) {
+			break
+		}
+	}
+	if !results["publickey"] || !results["ok"] || !results["failed"] {
+		t.Errorf("listener events with hassh: %v", results)
+	}
 	var pws []string
 	for _, e := range eventsNamed(l.log, "cred_tried") {
 		if e["user"] == "nosuch" && hex32.MatchString(fmt.Sprint(e["hassh"])) && e["client"] == "SSH-2.0-PuTTY_Release_0.81" {
@@ -331,14 +346,5 @@ func TestSSHEventsCarryHASSH(t *testing.T) {
 	slices.Sort(pws)
 	if !slices.Equal(pws, []string{"Orchid-Basalt-31", "Quartz-Meadow-77"}) {
 		t.Errorf("cred_tried with hassh and client: %v", pws)
-	}
-	results := map[string]bool{}
-	for _, e := range eventsNamed(l.log, "listener") {
-		if hex32.MatchString(fmt.Sprint(e["hassh"])) {
-			results[fmt.Sprint(e["result"])] = true
-		}
-	}
-	if !results["publickey"] || !results["ok"] || !results["failed"] {
-		t.Errorf("listener events with hassh: %v", results)
 	}
 }

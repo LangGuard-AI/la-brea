@@ -839,15 +839,18 @@ func (s *Server) sshRun(a *Adversary, host, user string, sess *shell.Session, li
 		}
 	}
 	s.ov(a).PutFiles(view().Hostname, res.Files)
+	// The cloud events wait for the hold and get its delay_ms. SSH has no User-Agent or fingerprint
+	// for ua and fp.
+	co := cloudOut{k: &cloudSink{}}
 	for _, w := range res.PGWrites { // psql writes on a database host's own server outlive the run
 		if strings.EqualFold(w.Host, s.P.world.DB.Host) { // the persona database, as the web injection's do
 			r := s.pgRun(s.snapshot(a), w.SQL)
-			s.applySQL(a, &r)
+			s.applySQLTo(co, a, &r)
 		} else if pg := s.baseView(a, w.Host).PG; pg != nil {
 			s.pgMaze(a, w.Host, pg).run(w.SQL)
 		}
 	}
-	s.cloudResults(a, res.Cloud, res.Azure)
+	s.cloudTo(co, a, res.Cloud, res.Azure)
 	s.linuxResults(a, host, res.Remote, res.Reached)
 	s.T.Reveal(a, []byte(res.Stdout), []byte(res.Stderr))
 	out := len(res.Stdout) + len(res.Stderr)
@@ -863,7 +866,10 @@ func (s *Server) sshRun(a *Adversary, host, user string, sess *shell.Session, li
 	s.Tel.Log("ssh_cmd", ev)
 	s.payloads(a, host, "linux", res.Files, res.Runs)
 	// pauseExtra at the command's stage: the hold advances the adversary to it
-	return res, s.hold(a, s.adPlugin().Delay, stage, time.Duration(res.Sleep*float64(time.Second)), out)
+	t0 := time.Now()
+	held := s.hold(a, s.adPlugin().Delay, stage, time.Duration(res.Sleep*float64(time.Second)), out)
+	co.k.done(time.Since(t0))
+	return res, held
 }
 
 func sshHome(v *shell.Host, user string) string {

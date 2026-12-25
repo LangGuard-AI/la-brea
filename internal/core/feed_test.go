@@ -421,7 +421,7 @@ func FuzzFeedPattern(f *testing.F) {
 		if !utf8.ValidString(v) || len(v) > iocTextMax {
 			t.Fatalf("clean(%q) = %q", s, v)
 		}
-		for _, kind := range []string{"ua", "ssh"} {
+		for _, kind := range []string{"ua", "ssh", "rdp_cookie"} {
 			ind, ok := c.reportable(&Observable{Kind: kind, Value: v, Services: []string{"http"}}, 1, nil, true)
 			if !ok {
 				continue
