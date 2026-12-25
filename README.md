@@ -631,9 +631,9 @@ fuzz targets (`go test -fuzz`).
   with its recorded reply (`POST /sdk`) logs the first 512 bytes of the body in the same fields. A
   logged body can hold credentials in clear text. The `vite` and `node` events of their 404s carry
   the same, with 64 KiB read, and so do the `mcp` events of POSTs the MCP server refuses. A body
-  that is not UTF-8 also gets `body_b64`: its first 12 KiB as base64. `node` and `mcp` events are
-  logged after the reply's hold, with `ua`, `fp` and `delay_ms`, and `dropped: true` when the hold
-  gave up and no reply went out. The URLs and addresses in the query and the body
+  that is not UTF-8 also gets `body_b64`: its first 12 KiB as base64. `vite`, `node` and `mcp`
+  events are logged after the reply's hold, with `ua`, `fp` and `delay_ms`; `node` and `mcp` events
+  also have `dropped: true` when the hold gave up and no reply went out. The URLs and addresses in the query and the body
   become IOCs, also those of every POST to the MCP server. The stage does not change. Credentials an attacker tries are logged
   in plaintext, in `cred_tried` and the protocol events (`vcenter_logon`, `listener`), as
   `user` and `password`, cleaned of control characters and cut at 256 bytes. A logon that a guess
