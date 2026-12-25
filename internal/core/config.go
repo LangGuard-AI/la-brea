@@ -48,6 +48,7 @@ type Persona struct {
 	ownPaths  []string // plug-in folders whose product has its own paths (paths: own)
 	path      string   // the persona file and plug-in folder it was loaded from: worlds inside the maze load them again
 	pluginDir string
+	icon      []byte // the site's favicon.ico (favicon.go); nil without a brand
 }
 
 // Generated is what the deployment seed made of the persona's identity; nil without one.
@@ -210,11 +211,13 @@ var outcomes = map[string][]string{
 	"vmdir": {"probe", "exploit", "create", "command", "secrets", "discover"},
 	// vcenter: the vSphere Client's and the REST API's logons and inventory. fail is a refused
 	// logon, login one that worked, guessed one an uncommon guess passed, discover an inventory read
-	// with its session.
-	"vcenter": {"probe", "fail", "login", "guessed", "discover"},
+	// with its session; page a file the landing page links (the VMCA root's download.zip).
+	"vcenter": {"probe", "fail", "login", "guessed", "discover", "page"},
 	// env: a dotenv file at the site's root that leaks the login its plug-in's login module names
 	// (lure_user), with each session's own issued passwords (iissite.go).
 	"env": {""},
+	// redirect: a retired login address that sends the client on to the back office's login.
+	"redirect": {""},
 }
 
 // listeners are the core's own-address services besides the web server; a module names one, or a
@@ -233,7 +236,7 @@ type Respond struct {
 	Template    string              `yaml:"template"`   // login, page
 	Success     string              `yaml:"success"`    // login: redirect after login
 	AuthCookie  string              `yaml:"auth_cookie"`
-	Login       string              `yaml:"login"`      // page: where unauthenticated requests go; login: its own address, for lure kits
+	Login       string              `yaml:"login"`      // page: where unauthenticated requests go; login: its own address, for lure kits; redirect: where it sends
 	LureUser    string              `yaml:"lure_user"`  // login: the integration account in table a lure kit leaks (labrea -lure)
 	Pages       map[string]PageSpec `yaml:"pages"`      // page: name -> content
 	Param       string              `yaml:"param"`      // sql: query-string parameter the app concatenates
@@ -539,6 +542,7 @@ func LoadPersonaWith(path, pluginDir string, o world.Opts) (*Persona, error) {
 		return nil, fmt.Errorf("%s: %w", path, err)
 	}
 	p.path, p.pluginDir = path, pluginDir
+	p.icon = p.siteIcon()
 	return p, nil
 }
 
@@ -677,6 +681,8 @@ func (m *Module) prepare(p *Persona) error {
 		need(r.body != nil, "static needs body_file")
 	case "env":
 		need(m.Match.Listener == "" && m.plugin.lureLogin() != nil, "env answers on the web and needs a login module in its plug-in that names a lure_user")
+	case "redirect":
+		need(m.Match.Listener == "" && strings.HasPrefix(r.Login, "/"), "redirect answers on the web and needs login, a path")
 	case "dump":
 		need(len(r.Tables) > 0, "dump needs tables")
 		for _, t := range r.Tables {

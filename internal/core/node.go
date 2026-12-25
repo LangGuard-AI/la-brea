@@ -172,8 +172,11 @@ func (s *Server) nodeRequest(a *Adversary, ip string, m *Module, r *vite.HTTPReq
 	}
 	trigger, stage, tech := s.nodeOutcome(a, m, res, nil)
 	tpl := s.tplSignal(a, ip, r.Method, r.Target, r.Body, stage)
-	s.nodeLog(a, ip, m.Match.Listener, r, rt, res, trigger, tech, tpl)
-	if !s.hold(a, m.plugin.Delay, stage, time.Duration(res.Sleep*float64(time.Second)), 0) {
+	t0 := time.Now()
+	held := s.hold(a, m.plugin.Delay, stage, time.Duration(res.Sleep*float64(time.Second)), 0)
+	ev := s.nodeLog(a, ip, m.Match.Listener, r, rt, res, trigger, tech, tpl)
+	s.Tel.Log("node", nodeHeld(ev, r, time.Since(t0), held))
+	if !held {
 		return res, false
 	}
 	if res.Crash {
@@ -272,10 +275,23 @@ func (s *Server) nodeServe(a *Adversary, n *NodeSpec, route string, body []byte)
 	return res, false
 }
 
+// nodeHeld adds to ev, a node or MCP request's event, what the web server's request event has: the
+// client's User-Agent and fingerprint (fp, as handle writes it; no TLS here) and the time the reply
+// was held. dropped says the hold gave up and no reply went out. The event is logged after the hold.
+func nodeHeld(ev map[string]any, r *vite.HTTPRequest, d time.Duration, held bool) map[string]any {
+	ua, _ := r.Get("User-Agent")
+	ua = truncate(ua, 512)
+	ev["ua"], ev["fp"], ev["delay_ms"] = ua, "ua:"+ua, d.Milliseconds()
+	if !held {
+		ev["dropped"] = true
+	}
+	return ev
+}
+
 // nodeLog is the request's telemetry: the route, what the script was and ran, never file contents.
 // A request no route matched (the app's 404) adds its body (unmatched). tpl is its payload template
-// (tplSignal), "" for none.
-func (s *Server) nodeLog(a *Adversary, ip, service string, r *vite.HTTPRequest, rt *NodeRoute, res nodeapi.Result, trigger string, tech []string, tpl string) {
+// (tplSignal), "" for none. The caller logs it after the hold (nodeHeld).
+func (s *Server) nodeLog(a *Adversary, ip, service string, r *vite.HTTPRequest, rt *NodeRoute, res nodeapi.Result, trigger string, tech []string, tpl string) map[string]any {
 	ev := map[string]any{"adversary": a.ID, "ip": ip, "method": r.Method, "uri": truncate(r.Target, 4096), "trigger": trigger, "status": res.Status, "bytes": len(r.Body)}
 	if len(tech) > 0 {
 		ev["attack"] = tech
@@ -308,5 +324,5 @@ func (s *Server) nodeLog(a *Adversary, ip, service string, r *vite.HTTPRequest, 
 	if rt == nil {
 		s.unmatchedRaw(a, service, r, ev)
 	}
-	s.Tel.Log("node", ev)
+	return ev
 }
