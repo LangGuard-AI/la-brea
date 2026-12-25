@@ -23,6 +23,9 @@ import (
 	"labrea/internal/salt"
 )
 
+// clockTime is a time of day, as a scheduled job's comment would give it.
+var clockTime = regexp.MustCompile(`\d{1,2}:\d{2}`)
+
 // iisGet sends a request to s's IIS site as a client at the given address would.
 func iisGet(s *Server, method, target, from string) *httptest.ResponseRecorder {
 	req := httptest.NewRequest(method, target, nil)
@@ -361,6 +364,19 @@ func TestEnvFile(t *testing.T) {
 	// a front-end build's and a script's file, deployed to the web server; no web framework's settings
 	if bad := envMisfit(env); bad != "" {
 		t.Errorf("the .env has %q", bad)
+	}
+	// its comments on the export job say only what the world shows: settle-export.bat copies CSVs to
+	// the backup share; no other script, scheduled time, mail or S3 step
+	if wf := w.WinHost(w.Web.Host); wf == nil || !strings.Contains(wf.Files[`C:\Temp\settle-export.bat`], `backups$`) {
+		t.Fatal("the world's export script is gone: update siteJobNotes")
+	}
+	if !slices.ContainsFunc(siteJobNotes, func(n string) bool { return strings.Contains(env, n+"\n") }) {
+		t.Errorf("no export note in the .env:\n%s", env)
+	}
+	for _, n := range siteJobNotes {
+		if l := strings.ToLower(n); !strings.Contains(l, "backup share") || strings.Contains(l, "s3") || strings.Contains(l, "mail") || strings.Contains(l, ".js") || clockTime.MatchString(l) {
+			t.Errorf("export note %q says what the world does not show", n)
+		}
 	}
 	// the host the client named: a name in the company's domain or an address is used, with its port;
 	// a made-up name is not, and the web server's own name stands in

@@ -423,9 +423,86 @@ windows_hosts:
   - {hostname: VARY-WLONE, optional: 1, addr: 10.20.1.53, prefix: 24, gateway: 10.20.1.1, dns: [10.20.1.10], domain: BWPAY, dns_domain: corp.brindlewoodpay.example, os: windows-server-2019, install_date: "2024-01-15", users: [{name: 'nt authority\system', sid: S-1-5-18}]}
 `
 
+// The pool does not add back a service the seed left out of the host: across many keys, a host
+// whose node exporter (or Zabbix agent) is gone never gets it from the pool, though a host without
+// that report does.
+func TestExtrasSkipGone(t *testing.T) {
+	salt.Set([]byte("extras-gone-0123456789"))
+	defer salt.Set(nil)
+	gone := &World{varied: map[string]*hostVar{"bwp-x": {gone: []string{"prometheus-node-exporter", "zabbix_agentd.exe"}}}}
+	plain := &World{varied: map[string]*hostVar{}}
+	has := func(added []string, name string) bool {
+		return slices.ContainsFunc(added, func(a string) bool { return strings.HasPrefix(a, name) })
+	}
+	var lin, win int
+	for i := range 200 {
+		key := fmt.Sprintf("k%03d", i)
+		if has(gone.linExtras(&shell.Host{Hostname: "bwp-x"}, key, 0), "prometheus-node-exporter") {
+			t.Fatalf("key %s: the pool added back the node exporter the seed left out", key)
+		}
+		if has(gone.winExtras(&winshell.Host{Hostname: "BWP-X"}, key, false, 0), "Zabbix Agent") {
+			t.Fatalf("key %s: the pool added back the Zabbix agent the seed left out", key)
+		}
+		if has(plain.linExtras(&shell.Host{Hostname: "bwp-x"}, key, 0), "prometheus-node-exporter") {
+			lin++
+		}
+		if has(plain.winExtras(&winshell.Host{Hostname: "BWP-X"}, key, false, 0), "Zabbix Agent") {
+			win++
+		}
+	}
+	if lin == 0 || win == 0 {
+		t.Fatalf("the pool never added them without the report (%d, %d): the test shows nothing", lin, win)
+	}
+}
+
+// Extra pods have no container host, so kubectl exec says no shell is found: each image must be
+// one with no shell, the company's own distroless build ("@/"), not a public image that ships one.
+func TestPodPoolNoShell(t *testing.T) {
+	for _, p := range podPool {
+		if !strings.HasPrefix(p.image, "@/") {
+			t.Errorf("%s: image %s ships a shell", p.app, p.image)
+		}
+	}
+}
+
+// No Docker in the Linux pool: a real install has a docker group, /run/docker.sock and a docker0
+// bridge, which an extra does not add.
+func TestLinPoolNoDocker(t *testing.T) {
+	for _, e := range linPool {
+		for _, p := range e.procs {
+			if g := linProg(p.cmd); g == "dockerd" || g == "containerd" {
+				t.Errorf("%s: runs %s without its group, socket and bridge", e.name, g)
+			}
+		}
+	}
+}
+
 // fixtureWorld is the persona with varyFixture's hosts, under seed ("" none), and a plug-in's
 // crumbs: on vary-crumb, and on vary-core02 naming vary-crumbed.
-func fixtureWorld(t *testing.T, seed string) *World {
+func fixtureWorld(t *testing.T, seed string) *World { return fixtureWorldKeep(t, seed, nil) }
+
+// A host another world's files name (Opts.Keep, as core/worlds.go's describe gives a world inside
+// the maze its DC, web, file and database hosts) stays whatever its marker; others still vary.
+func TestVaryOptsKeep(t *testing.T) {
+	defer salt.Set(nil)
+	keep := []string{"vary-lone", "VARY-WLONE"}
+	lone := 0
+	for i := range 8 {
+		seed := fmt.Sprintf("vary-keep-%02d-0123456789", i)
+		w := fixtureWorldKeep(t, seed, keep)
+		if w.Host("vary-lone") == nil || w.WinHost("VARY-WLONE") == nil {
+			t.Errorf("seed %d: a kept host left out", i)
+		}
+		if fixtureWorld(t, seed).Host("vary-lone") == nil {
+			lone++
+		}
+	}
+	if lone == 0 {
+		t.Error("vary-lone never left out without Keep: the test shows nothing")
+	}
+}
+
+func fixtureWorldKeep(t *testing.T, seed string, keep []string) *World {
 	t.Helper()
 	salt.Set([]byte(seed))
 	if seed == "" {
@@ -454,7 +531,9 @@ func fixtureWorld(t *testing.T, seed string) *World {
 	if err != nil {
 		t.Fatal(err)
 	}
-	w, err := ParseWith(varyPersona, b, Plugged{Opts: RootOpts(), Crumbs: map[string]map[string]string{
+	opts := RootOpts()
+	opts.Keep = keep
+	w, err := ParseWith(varyPersona, b, Plugged{Opts: opts, Crumbs: map[string]map[string]string{
 		"vary-crumb":  {"/etc/vary/agent.conf": "server plugin.example.invalid\n"},
 		"vary-core02": {"/etc/vary/relay.conf": "relay vary-crumbed\n"},
 	}})

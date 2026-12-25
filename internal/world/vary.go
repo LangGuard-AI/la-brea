@@ -492,13 +492,13 @@ type linExtra struct {
 }
 
 // linPool is what an Ubuntu 22.04 server may also run, from the distribution's own packages at
-// their default settings; each needs its program in shell's unitNames.
+// their default settings; each needs its program in shell's unitNames. No Docker: a real docker.io
+// install has a docker group, /run/docker.sock and a docker0 bridge, which the shell does not show.
 var linPool = []linExtra{
 	{name: "prometheus-node-exporter", procs: []linProc{{"prometheus", "/usr/bin/prometheus-node-exporter", -1}}, listen: []string{"tcp6 [::]:9100"}, prog: "prometheus-node", files: map[string]string{"/etc/default/prometheus-node-exporter": "# Set the command-line arguments to pass to the server.\n# Due to shell scaping, to pass backslashes for regexes, you need to double\n# them (\\\\d for \\d). If running under systemd, you need to double them again\n# (\\\\\\\\d to mean \\d), and escape newlines too.\nARGS=\"\"\n"}, dirs: []string{"/var/lib/prometheus", "/var/lib/prometheus/node-exporter"}, bins: map[string]int64{"/usr/bin/prometheus-node-exporter": 11670616}, user: &shell.User{Name: "prometheus", Gecos: "Prometheus daemon", Home: "/var/lib/prometheus", Shell: "/usr/sbin/nologin"}},
 	{name: "redis-server", procs: []linProc{{"redis", "/usr/bin/redis-server 127.0.0.1:6379", -1}}, listen: []string{"tcp 127.0.0.1:6379", "tcp6 [::1]:6379"}, prog: "redis-server", files: map[string]string{"/etc/redis/redis.conf": "bind 127.0.0.1 -::1\nprotected-mode yes\nport 6379\ntcp-backlog 511\ntimeout 0\ntcp-keepalive 300\ndaemonize yes\nsupervised auto\npidfile /run/redis/redis-server.pid\nloglevel notice\nlogfile /var/log/redis/redis-server.log\ndatabases 16\nsave 3600 1 300 100 60 10000\ndbfilename dump.rdb\ndir /var/lib/redis\nappendonly no\n", "/run/redis/redis-server.pid": "${pid}\n"}, dirs: []string{"/etc/redis", "/var/lib/redis", "/var/log/redis", "/run/redis"}, bins: map[string]int64{"/usr/bin/redis-server": 1767280, "/usr/bin/redis-cli": 822536}, user: &shell.User{Name: "redis", Home: "/var/lib/redis", Shell: "/usr/sbin/nologin"}},
 	{name: "zabbix-agent", procs: []linProc{{"zabbix", "/usr/sbin/zabbix_agentd -c /etc/zabbix/zabbix_agentd.conf", -1}, {"zabbix", "/usr/sbin/zabbix_agentd: collector [idle 1 sec]", 0}, {"zabbix", "/usr/sbin/zabbix_agentd: listener #1 [waiting for connection]", 0}, {"zabbix", "/usr/sbin/zabbix_agentd: active checks #1 [idle 1 sec]", 0}}, listen: []string{"tcp 0.0.0.0:10050", "tcp6 [::]:10050"}, prog: "zabbix_agentd", files: map[string]string{"/etc/zabbix/zabbix_agentd.conf": "PidFile=/run/zabbix/zabbix_agentd.pid\nLogFile=/var/log/zabbix-agent/zabbix_agentd.log\nLogFileSize=0\nServer=127.0.0.1\nServerActive=127.0.0.1\nHostname=${host}\nInclude=/etc/zabbix/zabbix_agentd.conf.d/*.conf\n", "/run/zabbix/zabbix_agentd.pid": "${pid}\n"}, dirs: []string{"/etc/zabbix", "/etc/zabbix/zabbix_agentd.conf.d", "/var/log/zabbix-agent", "/run/zabbix"}, bins: map[string]int64{"/usr/sbin/zabbix_agentd": 1019336}, user: &shell.User{Name: "zabbix", Home: "/nonexistent", Shell: "/usr/sbin/nologin"}},
 	{name: "snmpd", procs: []linProc{{"Debian-snmp", "/usr/sbin/snmpd -LOw -u Debian-snmp -g Debian-snmp -I -smux mteTrigger mteTriggerConf -f -p /run/snmpd.pid", -1}}, listen: []string{"udp 0.0.0.0:161", "udp6 [::1]:161"}, prog: "snmpd", files: map[string]string{"/etc/snmp/snmpd.conf": "sysLocation    Server room\nsysContact     IT Operations\nsysServices    72\nmaster  agentx\nagentaddress  udp:161,udp6:[::1]:161\nview   systemonly  included   .1.3.6.1.2.1.1\nview   systemonly  included   .1.3.6.1.2.1.25.1\nrocommunity  public default -V systemonly\nrocommunity6 public default -V systemonly\nincludeDir /etc/snmp/snmpd.conf.d\n", "/run/snmpd.pid": "${pid}\n"}, dirs: []string{"/etc/snmp", "/etc/snmp/snmpd.conf.d", "/var/lib/snmp"}, bins: map[string]int64{"/usr/sbin/snmpd": 31104}, user: &shell.User{Name: "Debian-snmp", Home: "/var/lib/snmp", Shell: "/bin/false"}},
-	{name: "docker", procs: []linProc{{"root", "/usr/bin/containerd", -1}, {"root", "/usr/bin/dockerd -H fd:// --containerd=/run/containerd/containerd.sock", -1}}, files: map[string]string{"/etc/docker/daemon.json": "{\n  \"log-driver\": \"json-file\",\n  \"log-opts\": { \"max-size\": \"10m\", \"max-file\": \"3\" }\n}\n"}, dirs: []string{"/etc/docker", "/var/lib/docker", "/var/lib/containerd", "/run/containerd"}, bins: map[string]int64{"/usr/bin/dockerd": 99158136, "/usr/bin/containerd": 49045360, "/usr/bin/docker": 34680392}},
 }
 
 // winExtra is a service a Windows server's pool can add: its images (the first is the service's),
@@ -547,8 +547,17 @@ func freePID(used func(int) bool, r *mrand.Rand, lo, n, step, shift int) int {
 	return p
 }
 
+// goneOf is the programs the seed left out of host (dropLinux, dropWin): the pool does not add them
+// back.
+func (w *World) goneOf(host string) []string {
+	if v := w.varied[strings.ToLower(host)]; v != nil {
+		return v.gone
+	}
+	return nil
+}
+
 // linExtras adds 0 to maxExtras services from the Linux pool to h, from key's seed; shift is what
-// the host's PIDs moved by. It gives what it added.
+// the host's PIDs moved by. It gives what it added. A service the seed left out of h is not added.
 func (w *World) linExtras(h *shell.Host, key string, shift int) []string {
 	s := w.salt()
 	if !s.Active() {
@@ -556,13 +565,15 @@ func (w *World) linExtras(h *shell.Host, key string, shift int) []string {
 	}
 	r := rng(s, "extras\x00"+key)
 	n, order := r.IntN(maxExtras+1), r.Perm(len(linPool))
+	gone := w.goneOf(h.Hostname)
 	var added []string
 	for _, i := range order {
 		if len(added) == n {
 			break
 		}
 		e := linPool[i]
-		if slices.ContainsFunc(h.Procs, func(p shell.Proc) bool {
+		left := slices.ContainsFunc(e.procs, func(q linProc) bool { return slices.Contains(gone, linProg(q.cmd)) }) // the seed left it out
+		if left || slices.ContainsFunc(h.Procs, func(p shell.Proc) bool {
 			return slices.ContainsFunc(e.procs, func(q linProc) bool { return linProg(q.cmd) == linProg(p.Cmd) })
 		}) ||
 			slices.ContainsFunc(e.listen, func(l string) bool {
@@ -635,6 +646,7 @@ func (w *World) winExtras(h *winshell.Host, key string, dc bool, shift int) []st
 	}
 	r := rng(s, "extras\x00"+key)
 	n, order := r.IntN(maxExtras+1), r.Perm(len(winPool))
+	gone := w.goneOf(h.Hostname)
 	var added []string
 	for _, i := range order {
 		if len(added) == n {
@@ -642,6 +654,7 @@ func (w *World) winExtras(h *winshell.Host, key string, dc bool, shift int) []st
 		}
 		e := winPool[i]
 		if e.dcOnly && !dc || e.members && dc ||
+			e.images[0] != "svchost.exe" && slices.ContainsFunc(gone, func(g string) bool { return strings.EqualFold(g, e.images[0]) }) || // the seed left it out
 			slices.ContainsFunc(h.Services, func(v winshell.Service) bool { return strings.EqualFold(v.Name, e.svc[0]) }) ||
 			e.images[0] != "svchost.exe" && slices.ContainsFunc(h.Procs, func(p winshell.Proc) bool { return strings.EqualFold(p.Name, e.images[0]) }) ||
 			slices.ContainsFunc(e.listen, func(l string) bool {
@@ -681,11 +694,13 @@ func (w *World) winExtras(h *winshell.Host, key string, dc bool, shift int) []st
 
 // podPool is what the cluster may also run, each one pod of a Deployment (no DaemonSets: one of
 // those has a pod on every node): app is its Deployment, image its image, "@" the namespace's own
-// registry path as its other pods have it (no such pod: the namespace gets none).
+// registry path as its other pods have it (no such pod: the namespace gets none). Every image is the
+// company's own distroless build: an extra pod has no container host, so kubectl exec answers that
+// no program is found, which is true only of an image with no shell (not redis or pgbouncer).
 var podPool = []struct{ ns, app, container, image string }{
-	{"payments", "payments-redis", "redis", "redis:7.2.4-alpine"},
+	{"payments", "settlement-metrics", "exporter", "@/settlement-metrics:0.7.3"},
 	{"payments", "payout-scheduler", "scheduler", "@/payout-scheduler:1.3.2"},
-	{"payments", "pgbouncer", "pgbouncer", "bitnami/pgbouncer:1.21.0"},
+	{"payments", "ledger-archiver", "archiver", "@/ledger-archiver:1.0.4"},
 	{"kyc", "kyc-webhook", "webhook", "@/kyc-webhook:0.4.1"},
 }
 
@@ -693,7 +708,7 @@ var podPool = []struct{ ns, app, container, image string }{
 const podAlphabet = "bcdfghjklmnpqrstvwxz2456789"
 
 // podExtras adds 0 to maxPodExtras pods from podPool to the cluster, in namespaces it has, on a
-// node and in a pod subnet its pods there already use. They have no shell, as most pods do not.
+// node and in a pod subnet its pods there already use. They have no shell: their images have none.
 func (w *World) podExtras(s salt.S) {
 	c := w.Cluster
 	if c == nil || len(c.Pods) == 0 {

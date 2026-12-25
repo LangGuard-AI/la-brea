@@ -313,6 +313,12 @@ func main() {
 		if err != nil {
 			log.Fatal(err)
 		}
+		// the back office is on the site's public port: tcp 80 in the plan (an installed host's -listen,
+		// compose's 80 port line), 443 when the site serves TLS (-tls-cert). shortcut: a TLS site is
+		// taken to be on 443; -listen's port is not read, as compose maps host 80 to the container's 8080.
+		if *cert != "" {
+			k.SiteAt("https://" + *lureHost)
+		}
 		dir := *lureOut
 		if dir == "" {
 			dir = "lure-" + *lure
