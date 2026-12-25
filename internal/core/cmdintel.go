@@ -264,7 +264,7 @@ func (s *Server) noteIOCs(a *Adversary, service, text, note string) {
 		note = hex.EncodeToString(sum[:])
 	}
 	see := func(kind, v string) {
-		if v != "" && !s.T.Holds(a, v) {
+		if v != "" && !holdsIssued(s.T, a, v) {
 			s.T.See(kind, v, service, adv, "", "", note)
 		}
 	}
@@ -313,6 +313,26 @@ func (s *Server) noteIOCs(a *Adversary, service, text, note string) {
 
 // targetListMin is the most bare addresses a text may hold and still have them all recorded.
 const targetListMin = 3
+
+// unescapeMax bounds the percent-decodings holdsIssued tries: a secret encoded more times than
+// that is not found.
+const unescapeMax = 4
+
+// holdsIssued says whether v holds a secret issued or shown to a (Tracker.Holds), as written or
+// percent-decoded (a URL's path keeps its escapes, and a secret can be written encoded).
+func holdsIssued(t *Tracker, a *Adversary, v string) bool {
+	for range unescapeMax {
+		if t.Holds(a, v) {
+			return true
+		}
+		u, err := url.PathUnescape(v)
+		if err != nil || u == v {
+			return false
+		}
+		v = u
+	}
+	return t.Holds(a, v)
+}
 
 // seeWallets records the cryptocurrency wallets in e as adv's. A wallet next to a mining pool or
 // stratum key is a miner's payout address: it makes the adversary hostile ("payload").

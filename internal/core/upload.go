@@ -525,7 +525,7 @@ func (s *Server) payloadIOCs(a *Adversary, how, sum, tool string, exe *shell.Exe
 	}
 	s.T.See("file", sum, how, adv, "", "payload", note)
 	see := func(kind, v string) {
-		if v != "" && !s.T.Holds(a, v) {
+		if v != "" && !holdsIssued(s.T, a, v) {
 			s.T.See(kind, v, "payload", adv, "", "", sum)
 		}
 	}
