@@ -105,7 +105,7 @@ func decodeRun(run string, budget *int) (string, bool) {
 	if *budget <= 0 {
 		return "", false
 	}
-	s, ok, n := inflatedText(b, min(layerMax, *budget))
+	s, ok, n := inflatedText(b, min(layerMax, *budget), false)
 	*budget -= n
 	return s, ok
 }

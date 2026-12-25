@@ -57,6 +57,7 @@ type viteState struct {
 	down  time.Time             // the process died: nothing listens until then, when the developer starts it again
 	hmr   map[net.Conn]struct{} // the connected HMR clients: errors are pushed to them, a restart drops them
 	held  int                   // the memory of st's global data (vite.GlobalCost), counted in viteGlobals
+	chunk map[string]bool       // the hashes of the chunk texts logged (chunkTexts), viteChunkLogs at most
 }
 
 // globalBudget bounds the memory of the global data (vite.State.Globals, as vite.GlobalCost
@@ -288,7 +289,7 @@ func (v *ViteSpec) start(vs *viteState) *viteState {
 	vs.held = viteGlobals.settle(vs, vs.held, 0, 0)
 	var k [9]byte
 	rand.Read(k[:])
-	vs.st, vs.token = vite.State{}, base64.RawURLEncoding.EncodeToString(k[:])
+	vs.st, vs.token, vs.chunk = vite.State{}, base64.RawURLEncoding.EncodeToString(k[:]), nil
 	vs.site = vite.Retoken(v.site, v.Token, vs.token, v.Identity)
 	return vs
 }
@@ -378,6 +379,10 @@ func (s *Server) viteConn(c net.Conn, a *Adversary, ip, from string, m *Module) 
 			vs.st = old
 		}
 		vs.held = viteGlobals.settle(vs, vs.held, took, vite.GlobalCost(vs.st))
+		var chunks []string
+		if rep.Res != nil && !failed {
+			chunks = vs.chunkTexts(rep.Res.Calls)
+		}
 		var push, drop []net.Conn
 		if rep.Res != nil && rep.Res.Error != "" && len(vs.hmr) > 0 { // sent live, so not kept for the next client
 			push = slices.Collect(maps.Keys(vs.hmr))
@@ -419,6 +424,10 @@ func (s *Server) viteConn(c net.Conn, a *Adversary, ip, from string, m *Module) 
 				calls = rep.Res.Calls
 			}
 			s.uriIntel(a, m.Match.Listener, r.Target, calls)
+		}
+		for _, text := range chunks {
+			_, layers := s.layerIntel(a, m.Match.Listener, text, "", nil)
+			s.logDecoded(a, m.Match.Listener, "chunks", append([]string{text}, layers...), nil)
 		}
 		s.viteLog(a, ip, m.Match.Listener, r, rep, trigger, tech, out, tpl)
 		sleep := 0.0
@@ -576,6 +585,52 @@ func (s *Server) inflatedIntel(a *Adversary, pl *Plugin, trigger, service string
 	}
 	s.recordAttack(a, pl, trigger, service, ids)
 	return ids
+}
+
+// viteChunkLogs bounds the chunk texts one session logs until its dev server starts again.
+const viteChunkLogs = 16
+
+// chunkTexts are the new texts of vs's (locked) uploads in chunks: a global array of strings that,
+// joined, is the base64 or base64url of a whole deflate, zlib or gzip stream of text (64 KiB at
+// most). Nothing runs it, and the implant protocol it may speak is never answered (/_sw_rpc stays
+// 404). Core logs each one (payload_decoded, api chunks) with its IOCs, once a session; one a call
+// of the request has as its argument (zlib inflated it) was read there.
+func (vs *viteState) chunkTexts(calls []vite.Call) []string {
+	var out []string
+	for _, j := range vite.Chunks(vs.st) {
+		if len(vs.chunk) >= viteChunkLogs {
+			break
+		}
+		b, ok := unbase64(j)
+		if !ok {
+			continue
+		}
+		text, ok := shell.InflatedText(b, true)
+		sum := Hash(text)
+		if !ok || vs.chunk[sum] || slices.ContainsFunc(calls, func(c vite.Call) bool { return c.Arg != "" && callSum(c) == sum }) {
+			continue
+		}
+		if vs.chunk == nil {
+			vs.chunk = map[string]bool{}
+		}
+		vs.chunk[sum] = true
+		out = append(out, text)
+	}
+	return out
+}
+
+// unbase64 decodes s, all base64 or base64url with optional padding and 16 characters at least.
+func unbase64(s string) ([]byte, bool) {
+	body := strings.TrimRight(s, "=")
+	if len(body) < 16 || strings.Trim(body, "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/-_") != "" {
+		return nil, false
+	}
+	enc := base64.RawStdEncoding
+	if strings.ContainsAny(body, "-_") {
+		enc = base64.RawURLEncoding
+	}
+	b, err := enc.DecodeString(body)
+	return b, err == nil
 }
 
 // uriLayers bounds the layers uriIntel logs for one request.

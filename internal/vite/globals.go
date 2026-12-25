@@ -1,8 +1,10 @@
 package vite
 
 import (
+	"maps"
 	"slices"
 	"strconv"
+	"strings"
 )
 
 // Global properties that a payload's code sets (globalThis.x = ..., or x = ... in sloppy mode). A
@@ -81,6 +83,30 @@ func GlobalBytes(st State) int { return newGlobals(&st, 0).bytes }
 // GlobalCost is the memory the globals of st take: their bytes, and globalOverhead for each name
 // and element. The caller's cap and its budget across sessions count this.
 func GlobalCost(st State) int { return newGlobals(&st, 0).cost }
+
+// Chunks are the globals of st that are arrays of strings, each joined, in name order: an upload
+// in chunks (globalThis._pc[i] = "..."), whole or not yet. An array with a hole is not joined.
+func Chunks(st State) []string {
+	var out []string
+	for _, name := range slices.Sorted(maps.Keys(st.Globals)) {
+		g := st.Globals[name]
+		if g.Kind != "array" || len(g.Elem) == 0 {
+			continue
+		}
+		var b strings.Builder
+		for _, e := range g.Elem {
+			if e.Kind != "string" {
+				b.Reset()
+				break
+			}
+			b.WriteString(e.Val)
+		}
+		if b.Len() > 0 {
+			out = append(out, b.String())
+		}
+	}
+	return out
+}
 
 // size is what g counts: the bytes of its strings (and of an object's keys), 8 for a number, and
 // its elements.
