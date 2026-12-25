@@ -399,8 +399,8 @@ const ifDepthMax = 8
 // output can be read. dir is the WorkingDirectory. The kinds vbapp.go adds: Nothing ("nothing"),
 // a string ("string", in out), bytes from the cache ("bytes": sum, size, exe, body), a loaded
 // assembly ("asm") and what reflection gives of it ("types", "type", "method", "instance": name),
-// a StringWriter ("writer": what it holds in out), WindowsIdentity.GetCurrent ("identity"), and
-// the worker process itself ("self"). ref is the cache key an object read from the cache, or stored
+// a StringWriter ("writer": what it holds in out), WindowsIdentity.GetCurrent ("identity"), the
+// worker process itself ("self"), and HttpRuntime.Cache itself ("cache"). ref is the cache key an object read from the cache, or stored
 // there, is held under: a change to it shows there.
 type vbObj struct {
 	kind, file, args, dir, out, errOut      string
@@ -505,13 +505,13 @@ func callee(name string) string {
 	return name
 }
 
-// callee also reads a variable holding the response or request as the object itself (r.Write is
-// Response.Write), and one holding HttpContext.Current as the context (t.Request.BinaryRead is
-// Request.BinaryRead, t.Items is Items).
+// callee also reads a variable holding the response, request or cache as the object itself
+// (r.Write is Response.Write, c("k") is Cache("k")), and one holding HttpContext.Current as the
+// context (t.Request.BinaryRead is Request.BinaryRead, t.Items is Items).
 func (e *vbEval) callee(name string) string {
 	c := callee(name)
 	head, rest, _ := strings.Cut(c, ".")
-	if o, ok := e.objs[head]; ok && (o.kind == "response" || o.kind == "request") {
+	if o, ok := e.objs[head]; ok && (o.kind == "response" || o.kind == "request" || o.kind == "cache") {
 		return strings.TrimSuffix(o.kind+"."+rest, ".")
 	} else if ok && o.kind == "context" {
 		return cmp.Or(rest, "httpcontext.current")
@@ -1152,6 +1152,10 @@ func (e *vbEval) object(s string) (vbObj, bool) {
 		return vbObj{kind: c}, true
 	case "httpcontext.current":
 		return vbObj{kind: "context"}, true
+	case "cache", "httpruntime.cache": // Page.Cache, unless a variable of that name hides it
+		if _, v := e.vars[strings.ToLower(s)]; !v {
+			return vbObj{kind: "cache"}, true
+		}
 	case "nothing":
 		return vbObj{kind: "nothing"}, true
 	}
@@ -1199,6 +1203,8 @@ func (e *vbEval) object(s string) (vbObj, bool) {
 		}
 		if p, ok := e.object(vals[0]); ok && p.kind == "psi" && len(vals) == 1 {
 			return e.start(p.file+" "+p.args, p)
+		} else if ok && p.kind == "nothing" && p.ref != "" { // a cache key that is not there: unparsed, as for Assembly.Load
+			return vbObj{}, false
 		}
 		file, ok := e.expr(vals[0])
 		argv := ""

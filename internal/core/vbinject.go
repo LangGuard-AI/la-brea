@@ -329,7 +329,7 @@ func (s *Server) vbinject(m *Module, a *Adversary, r *http.Request, out outFn) *
 	}
 	s.ov(a).PutFiles(w.Web.Host, res.Changes)
 	if res.App != nil {
-		s.appApply(appKey, now, res.App)
+		s.appApply(appKey, now, rs.idle, res.App)
 	}
 	s.payloads(a, w.Web.Host, "windows", res.Changes, res.Runs)
 	s.winResults(a, w.Web.Host, &res.Out)

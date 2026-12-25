@@ -389,6 +389,9 @@ func (s *Server) route(a *Adversary, r *http.Request) *Response {
 	if s.P.Server.CaseInsensitive && lis == "" {
 		path = strings.ToLower(path)
 	}
+	if lis == "" { // vb lane: any request to the site keeps the session's app pool alive (appdomain.go)
+		defer s.appTouch(a, time.Now())
+	}
 	for _, pl := range s.enabled {
 		for _, m := range pl.Modules {
 			if m.Match.Listener == lis && m.matches(r.Method, path) {
