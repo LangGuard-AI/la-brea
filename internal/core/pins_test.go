@@ -1,11 +1,53 @@
 package core
 
 import (
+	"fmt"
 	"os"
 	"strings"
 	"testing"
 	"time"
 )
+
+// TestClusterPinsBudget: the pin lines have a byte budget of their own, newest first. Long guesses
+// of control characters (6 bytes each in JSON) do not push the adversaries out of the file.
+func TestClusterPinsBudget(t *testing.T) {
+	defer func(n int64) { trackerFileMax = n }(trackerFileMax)
+	trackerFileMax = 64 << 10
+	tr, _, clk := trackTracker(t)
+	path := trackPath(t)
+	var ids []string
+	for i := range 20 {
+		a, _ := tr.Resolve(nil, fmt.Sprintf("ssh|198.51.100.%d", i+1))
+		tr.Advance(a, 3)
+		ids = append(ids, a.ID)
+	}
+	now := clk.now()
+	tr.mu.Lock()
+	if tr.cpins == nil {
+		tr.cpins = map[string]clusterPin{}
+	}
+	for i := range 200 {
+		tr.cpins[fmt.Sprintf("%016x\x00ssh\x00root@db%03d", i, i)] = clusterPin{pw: strings.Repeat("\x01", 128), at: now.Add(-time.Duration(i) * time.Second)}
+	}
+	tr.mu.Unlock()
+	tr2, _, _ := trackReload(t, tr, path, clk)
+	for _, id := range ids {
+		if advByID(tr2, id) == nil {
+			t.Fatalf("adversary %s pushed out by pin lines", id)
+		}
+	}
+	raw, _ := os.ReadFile(path)
+	pinB, newest := 0, false
+	for _, l := range strings.Split(string(raw), "\n") {
+		if strings.Contains(l, `"t":"pin"`) {
+			pinB += len(l) + 1
+			newest = newest || strings.Contains(l, "root@db000")
+		}
+	}
+	if pinB == 0 || pinB > int(trackerFileMax/16) || !newest {
+		t.Errorf("pin lines: %d bytes (budget %d), newest kept %v", pinB, trackerFileMax/16, newest)
+	}
+}
 
 // TestClusterPins: the first guess accepted for an account pins it for the whole cluster; a
 // cluster-mate's other guess fails, the pinned one works, another cluster guesses on its own, and

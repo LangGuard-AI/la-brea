@@ -209,6 +209,13 @@ func TestMissingList(t *testing.T) {
 	if strings.Join(out.Missing, " ") != "/etc/worker /proc/nope /sys/hypervisor/q /etc/zz" {
 		t.Errorf("missing: %q", out.Missing)
 	}
+	// checkers mostly probe with test, [ ], readlink, realpath and find
+	h = rootHost(t)
+	out = Run(h, "[ -e /proc/self/nope ] && echo y; test -f /etc/worker; test -L /etc/lk; [ -d /sys/x ]; test -n /etc/str; test -e /etc/hostname; "+
+		"readlink /proc/1/ns/nope; readlink -f /etc/a/b; realpath /sys/q/r 2>/dev/null; find /etc/none 2>/dev/null; echo end", "")
+	if got := strings.Join(out.Missing, " "); got != "/proc/self/nope /etc/worker /etc/lk /sys/x /proc/1/ns/nope /etc/a/b /sys/q/r /etc/none" || out.Stdout != "end\n" {
+		t.Errorf("missing from probes: %q (stdout %q)", got, out.Stdout)
+	}
 	h = rootHost(t)
 	out = Run(h, "for i in $(seq 1 100); do cat /etc/m$i; done 2>/dev/null", "")
 	if len(out.Missing) != missMax {
