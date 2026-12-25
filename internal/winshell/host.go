@@ -41,6 +41,7 @@ type Host struct {
 	Dirs        []string            `yaml:"dirs" json:"dirs"`
 	Procs       []Proc              `yaml:"procs" json:"procs"`
 	Listen      []Sock              `yaml:"listen" json:"listen"`
+	Services    []Service           `yaml:"services" json:"services,omitempty"`
 	Env         map[string]string   `yaml:"env" json:"env"`
 	Hotfixes    []string            `yaml:"hotfixes" json:"hotfixes"`
 	Writable    []string            `yaml:"writable" json:"writable"`       // folders the service identity may write under

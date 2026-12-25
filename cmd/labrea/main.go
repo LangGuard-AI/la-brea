@@ -157,6 +157,12 @@ func main() {
 			log.Fatal("the persona has no identity block")
 		}
 		fmt.Printf("brand     %s (initials %s)\ndomain    %s (AD domain %s)\naddresses %v\npartners  %v\npeople    %v\nhosts     %v\ndates     %d days earlier\n", g.Brand, g.Initials, g.Domain, g.AD, g.Nets, g.Partners, g.People, g.Hosts, g.DateShift)
+		if len(g.World) > 0 {
+			fmt.Println("world     the hosts and services this seed chose:")
+			for _, l := range g.World {
+				fmt.Println("  " + l)
+			}
+		}
 		if w := g.Warning(*seedFile != ""); w != "" {
 			fmt.Println(w)
 		}
