@@ -44,8 +44,8 @@ Safety guarantees:
   passwords it recovers from NTLMv2 responses. These passwords never go into the threat
   intelligence feed.
 - Only the core delay scheduler sets delays. No reply or hang-up comes back sooner than Dmin, the
-  floor that `-floor` sets (750 ms by default; a full listener's refusal aside), and no reply waits
-  more than Dmax, 23 s.
+  floor that `-floor` sets (750 ms by default; a full listener's refusal past 256 waiting aside),
+  and no reply waits more than Dmax, 23 s.
 - The tarpit gives no privilege escalation. `sudo` never succeeds for a user who is not root, and
   privilege-escalation exploits fail. A root shell comes only from an SSH logon as root, and that
   shell is emulated too. Root runs `sudo` and `su` with no password, as on a real host.
@@ -389,11 +389,13 @@ The floor also holds the replies the scheduler does not time: protocol greetings
 banners, hang-ups, HTTP.sys's error pages, and SSH's and TLS's own messages, failed handshakes
 included. On every listener a reply, a close or a reset leaves at the earliest Dmin, with the same
 jitter, after the request's last bytes came in (or after the connection opened). A vite or node
-service that is down (it crashed) accepts, holds to the floor, then resets; the session's first
-connection of each down window logs a `down` event (`adversary`, `ip`, `service`, `until`).
+service that is down (it crashed) accepts, holds to the floor, then resets, and a keep-alive
+connection of the session that opened before the crash is reset at its next request; the session's
+first connection of each down window logs a `down` event (`adversary`, `ip`, `service`, `until`).
 A UDP answer (DNS, Kerberos) waits the floor from the datagram's arrival; past 2048 answers waiting,
-a new one is dropped. Not held: a listener's refusal when it is full, so a flood holds no more
-sockets than the limits.
+a new one is dropped. A listener's refusal when it is full is held too: a timer closes it at the
+floor, and the accept loop does not wait. Past 256 refusals waiting, a new one closes at once, so a
+flood holds no more than 256 sockets past the limits.
 The limits are 512 raw connections, 1024 HTTP ones, and on the TCP TLS listeners 256 handshakes in
 progress, 16 from one address, each to end in 10 s. RDP's TLS handshake runs inside its raw
 connection, so the raw limits apply to it and the TLS ones do not: 512 connections, 32 from one

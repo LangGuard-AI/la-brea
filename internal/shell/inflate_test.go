@@ -106,3 +106,35 @@ func TestDecodeLayersInflate(t *testing.T) {
 		t.Errorf("past the budget: %q", l)
 	}
 }
+
+// Each inflate try costs inflateTry at least, so a budget makes a bounded number of tries however
+// many runs fail; a run that cannot start a stream (16 A's: a stored block whose LEN and NLEN do
+// not agree) is no try at all. Callers of one request share a budget.
+func TestDecodeLayersTries(t *testing.T) {
+	zeros := strings.Repeat(strings.Repeat("A", 16)+".", 3800) // 64 KiB of runs of 12 zero bytes
+	bomb := base64.StdEncoding.EncodeToString(compress("raw", bytes.Repeat([]byte("AAAAAAAAAAAAAAAA."), 64<<10/17)))
+	tries := func(f func()) int64 {
+		n := inflateTries.Load()
+		f()
+		return inflateTries.Load() - n
+	}
+	if n := tries(func() { DecodeLayers(zeros, 3) }); n != 0 {
+		t.Errorf("runs of zeros: %d tries", n)
+	}
+	if n := tries(func() { DecodeLayers(strings.Repeat(bomb+" ", 4)+zeros, 3) }); n > 4+int64(inflateBudget/inflateTry) {
+		t.Errorf("four inflating streams and runs of zeros: %d tries", n)
+	}
+	bad := base64.RawStdEncoding.EncodeToString(append([]byte{4}, bytes.Repeat([]byte{0xff}, 11)...)) // a dynamic block with 288 literal codes
+	if n := tries(func() { DecodeLayers(strings.Repeat(bad+".", 1000), 3) }); n != inflateBudget/inflateTry {
+		t.Errorf("1000 runs that fail to inflate: %d tries, want %d", n, inflateBudget/inflateTry)
+	}
+	b := NewLayerBudget()
+	n := tries(func() {
+		for range 3 {
+			DecodeLayersIn(strings.Repeat(bad+".", 1000), 2, b)
+		}
+	})
+	if n != inflateBudget/inflateTry || *b > 0 {
+		t.Errorf("one budget for three texts: %d tries, %d left", n, *b)
+	}
+}

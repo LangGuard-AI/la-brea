@@ -19,7 +19,7 @@ func IsDecoded(api string) bool { return strings.HasPrefix(api, "zlib.") }
 // zlib is Node's zlib module, as far as payloads use it: its sync calls. Inflate and gunzip use
 // Go's decoders (nothing runs) and make at most maxDecoded bytes; deflate and gzip make such data.
 func (ev *evaluator) zlib() value {
-	o := newObj()
+	o := hostObj(nodeZlib)
 	for _, d := range [][2]string{{"inflateRawSync", "raw"}, {"inflateSync", "zlib"}, {"gunzipSync", "gzip"}, {"unzipSync", "auto"}} {
 		name, kind := d[0], d[1]
 		o.set(name, native(name, func(_ value, args []value) (value, error) { return ev.inflate(name, kind, args) }))
@@ -54,12 +54,13 @@ func (ev *evaluator) inflate(name, kind string, args []value) (value, error) {
 	if err != nil {
 		return undef, err
 	}
-	var out []byte
-	if kind == "auto" {
-		out, err = shell.InflateAny(in, maxDecoded)
-	} else {
-		out, err = shell.Inflate(in, kind, maxDecoded)
+	if kind == "auto" { // Node's unzip finds gzip by its magic, else reads zlib: raw deflate is a header error
+		kind = "zlib"
+		if len(in) >= 2 && in[0] == 0x1f && in[1] == 0x8b {
+			kind = "gzip"
+		}
 	}
+	out, err := shell.Inflate(in, kind, maxDecoded)
 	ev.steps += (len(in) + len(out)) >> 10
 	if rerr := ev.record("zlib."+name, toValid(string(out)), errExit(err)); rerr != nil {
 		return undef, rerr

@@ -176,6 +176,37 @@ func TestViteChunkIntel(t *testing.T) {
 	}
 }
 
+// A request that completes an upload in chunks and runs it at once logs the text once, as the
+// Function body it ran, also when the text is longer than the 64 KiB a chunk text keeps.
+func TestViteChunkRunLong(t *testing.T) {
+	p, err := LoadPersona("../../personas/brindlewood/persona.yaml", "../../plugins")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var log intelLog
+	s := NewServer(p, NewTelemetry(&log))
+	s.Pool, s.NoDelay = pool, true
+	s.T.IOC, _ = LoadIOCs("", p)
+	stage := `var u="http://198.51.100.89:8443/j.js";return "ok"/*` + strings.Repeat("x", 80<<10) + `*/`
+	z := base64.RawURLEncoding.EncodeToString(rawDeflate([]byte(stage)))
+	put := func(js string) string {
+		return viteBreakout("import.meta.glob('/*',{[Function`" + js + "```]:1})")
+	}
+	run := `globalThis._q[1]="` + z[len(z)/2:] + `";return Function(process.getBuiltinModule("zlib").inflateRawSync(Buffer.from(globalThis._q.join(""),"base64url")).toString())()`
+	evs := viteEvents(t, s, &log, put(`globalThis._q=[];globalThis._q[0]="`+z[:len(z)/2]+`";return"C0"`), put(run))
+	var apis []string
+	for _, ev := range evs {
+		if ev["event"] == "payload_decoded" {
+			if l := ev["layers"].([]any); len(l) > 0 && strings.HasPrefix(l[0].(string), `var u="http://198.51.100.89:8443/j.js"`) {
+				apis = append(apis, ev["api"].(string))
+			}
+		}
+	}
+	if !slices.Equal(apis, []string{"Function"}) {
+		t.Errorf("the long stage is logged by %q, want once by Function", apis)
+	}
+}
+
 // A vite event is logged after the hold: delay_ms is the hold, with ua (cut at 512 bytes), fp as
 // request events write it, bytes (the request body's length) and, on a 500 reply, err: the first
 // 200 characters of its error's message.
@@ -367,7 +398,15 @@ func TestViteInflatedIntel(t *testing.T) {
 	sum := func(s string) string { h := sha256.Sum256([]byte(s)); return hex.EncodeToString(h[:]) }
 	decoded := map[string][]string{} // sha256 -> the apis that logged it
 	iocs := map[string][]string{}
+	seen := false
 	for _, ev := range evs {
+		if u, _ := ev["uri"].(string); ev["event"] == "vite" && strings.Contains(u, ".inflateRawSync(Buffer.from(") {
+			// a text the payload only inflated: nothing ran it, so no technique beyond the trigger's
+			seen = true
+			if att := fmt.Sprint(ev["attack"]); strings.Contains(att, "T1105") {
+				t.Errorf("inflate only: attack %s", att)
+			}
+		}
 		switch ev["event"] {
 		case "payload_decoded":
 			sums := ev["sha256"].([]any)
@@ -375,6 +414,9 @@ func TestViteInflatedIntel(t *testing.T) {
 		case "ioc":
 			iocs[ev["kind"].(string)] = append(iocs[ev["kind"].(string)], ev["value"].(string))
 		}
+	}
+	if !seen {
+		t.Error("no vite event for the inflate-only request")
 	}
 	if got := decoded[sum(only)]; !slices.Equal(got, []string{"zlib.inflateRawSync"}) {
 		t.Errorf("inflated text: logged by %q", got)

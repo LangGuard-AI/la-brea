@@ -5,6 +5,7 @@ import (
 	"encoding/hex"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"unicode"
 	"unicode/utf16"
 	"unicode/utf8"
@@ -15,27 +16,44 @@ const (
 	layerMin  = 16       // characters of an encoded run worth decoding
 	layerMax  = 64 << 10 // bytes of one decoded layer
 	layersMax = 16       // layers kept
-	// bytes all the inflates of one DecodeLayers call make: many runs that inflate to binary
-	// (a deflate bomb of zeros in each) cost no more than four layers
+	// bytes all the inflates of one budget make: many runs that inflate to binary (a deflate bomb
+	// of zeros in each) cost no more than four layers
 	inflateBudget = 4 * layerMax
+	// what each inflate try costs at least: a try that fails at once makes nothing, but allocates a
+	// decompressor (a 32 KiB window and its tables), so one budget makes at most 64 tries
+	inflateTry = 4 << 10
 )
+
+// LayerBudget is what the inflates of DecodeLayersIn calls may still cost, in bytes made, each try
+// costing inflateTry at least. A caller that reads several texts of one request shares one.
+type LayerBudget int
+
+// NewLayerBudget is a full budget: inflateBudget.
+func NewLayerBudget() *LayerBudget {
+	b := LayerBudget(inflateBudget)
+	return &b
+}
 
 // DecodeLayers returns the text written inside text as base64 (either alphabet) or hex that
 // decodes to printable text, and the text inside that, up to depth levels: the commands and code
 // a payload carries encoded (Buffer.from('...','base64'), atob, echo ... | base64 -d, PowerShell's
 // -EncodedCommand, whose base64 holds UTF-16LE, and a stage deflated before its base64, as
 // zlib.inflateRawSync reads it). Results that are not text (hashes, keys) are dropped. At most
-// layersMax layers of layerMax bytes each.
+// layersMax layers of layerMax bytes each, with a budget of its own.
 func DecodeLayers(text string, depth int) []string {
+	return DecodeLayersIn(text, depth, NewLayerBudget())
+}
+
+// DecodeLayersIn is DecodeLayers with the inflates charged to budget.
+func DecodeLayersIn(text string, depth int, budget *LayerBudget) []string {
 	var out []string
-	budget := inflateBudget
 	var walk func(s string, d int)
 	walk = func(s string, d int) {
 		for _, run := range encodedRuns(s) {
 			if len(out) >= layersMax {
 				return
 			}
-			dec, ok := decodeRun(run, &budget)
+			dec, ok := decodeRun(run, budget)
 			if !ok || slices.Contains(out, dec) {
 				continue
 			}
@@ -80,8 +98,8 @@ func encodedRuns(s string) []string {
 }
 
 // decodeRun decodes a run as hex (hex digits are base64 digits too), else as base64: text, UTF-16LE
-// text, or a raw deflate, zlib or gzip stream of text. budget is what inflates may still make.
-func decodeRun(run string, budget *int) (string, bool) {
+// text, or a raw deflate, zlib or gzip stream of text. budget is what inflates may still cost.
+func decodeRun(run string, budget *LayerBudget) (string, bool) {
 	body := strings.TrimRight(run, "=")
 	if len(body)%2 == 0 && strings.Trim(body, "0123456789abcdefABCDEF") == "" {
 		if b, err := hex.DecodeString(body); err == nil && text(b) {
@@ -102,13 +120,38 @@ func decodeRun(run string, budget *int) (string, bool) {
 	if s, ok := utf16LE(b); ok {
 		return s, true
 	}
-	if *budget <= 0 {
+	if *budget <= 0 || !maybeDeflate(b) {
 		return "", false
 	}
-	s, ok, n := inflatedText(b, min(layerMax, *budget), false)
-	*budget -= n
+	inflateTries.Add(1)
+	s, ok, n := inflatedText(b, min(layerMax, int(*budget)), false)
+	*budget -= LayerBudget(max(n, inflateTry))
 	return s, ok
 }
+
+// maybeDeflate says b may start a gzip, zlib or raw deflate stream. It reads at most 5 bytes and
+// allocates nothing: a raw stream's first block cannot have the reserved type 3, and a stored first
+// block's LEN and NLEN must agree (12 zero bytes, a run of 16 A's, fail that).
+func maybeDeflate(b []byte) bool {
+	switch {
+	case len(b) >= 2 && b[0] == 0x1f && b[1] == 0x8b:
+		return true
+	case len(b) >= 2 && b[0]&0x0f == 8 && b[0]>>4 <= 7 && (uint16(b[0])<<8|uint16(b[1]))%31 == 0:
+		return true // a zlib header (InflateAny tries it as raw too)
+	case len(b) == 0:
+		return false
+	}
+	switch b[0] >> 1 & 3 {
+	case 3:
+		return false
+	case 0:
+		return len(b) >= 5 && uint16(b[1])|uint16(b[2])<<8 == ^(uint16(b[3])|uint16(b[4])<<8)
+	}
+	return true
+}
+
+// inflateTries counts the inflates decodeRun tries (tests read it).
+var inflateTries atomic.Int64
 
 // utf16LE decodes b as UTF-16LE text, as PowerShell's -EncodedCommand carries a command. The text
 // must be mostly ASCII: at most one code unit in 20 has a high byte, so binary is no layer.

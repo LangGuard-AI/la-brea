@@ -247,6 +247,52 @@ func TestHTTPConnCap(t *testing.T) {
 	}
 }
 
+// A full listener's refusal (refuseFull) waits out the floor since the connection opened, as every
+// other close, and holds up no accept loop; past refusePen refusals waiting, one closes at once.
+func TestRefuseHeld(t *testing.T) {
+	s := &Server{Lim: DefaultLimits}
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	fl := s.Floor(ln)
+	refused := func() (time.Duration, time.Duration) {
+		t.Helper()
+		cl, err := net.Dial("tcp", ln.Addr().String())
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer cl.Close()
+		t0 := time.Now()
+		c, err := fl.Accept()
+		if err != nil {
+			t.Fatal(err)
+		}
+		refuseFull(c)
+		inLoop := time.Since(t0)
+		cl.SetReadDeadline(time.Now().Add(5 * time.Second))
+		if _, err := cl.Read(make([]byte, 1)); !errors.Is(err, io.EOF) {
+			t.Fatalf("refused: %v, want the close", err)
+		}
+		return inLoop, time.Since(t0)
+	}
+	if inLoop, took := refused(); inLoop > 50*time.Millisecond || took < s.Lim.Floor() {
+		t.Errorf("refusal: %v in the accept loop, closed after %v, want after the floor %v", inLoop, took, s.Lim.Floor())
+	}
+	for range cap(refusePen) { // the pen is full
+		refusePen <- struct{}{}
+	}
+	defer func() {
+		for range cap(refusePen) {
+			<-refusePen
+		}
+	}()
+	if _, took := refused(); took >= s.Lim.Floor() {
+		t.Errorf("past the pen: closed after %v, want at once", took)
+	}
+}
+
 // Large bodies wait for room in MaxBodyBytes; the room comes back once the responder is done with
 // the body, not when the held response ends.
 func TestBodyBudget(t *testing.T) {

@@ -183,7 +183,7 @@ func (s *Server) TLSListener(ln net.Listener, cfg *tls.Config, service string, g
 			}
 			ip := remoteIP(c)
 			if !takeTLS(ip) {
-				closeNow(c) // full: a flooded server refuses
+				refuseFull(c) // full: a flooded server refuses
 				continue
 			}
 			go s.tlsFront(cl, c, ip, cfg, service, goPlain)

@@ -406,7 +406,7 @@ func serve(ln net.Listener, handle func(net.Conn)) error {
 		}
 		ip := remoteIP(c)
 		if !takeFor(ip) {
-			closeNow(c) // full: a flooded service refuses, as a real one would
+			refuseFull(c) // full: a flooded service refuses, as a real one would
 			continue
 		}
 		go func() {

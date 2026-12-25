@@ -384,6 +384,11 @@ func (s *Server) viteConn(c net.Conn, a *Adversary, ip, from string, m *Module) 
 		case err != nil:
 			return
 		}
+		// the process died since this keep-alive connection opened (another connection's crash
+		// or exit): Node reset every socket it had, so this one is reset too
+		if v.isDown(c, vs, func(until time.Time) { s.downLog(a, ip, m.Match.Listener, until) }) {
+			return
+		}
 		c.SetReadDeadline(time.Time{})
 		a = s.T.Root(a)
 		ua, _ := r.Get("User-Agent")
@@ -453,7 +458,7 @@ func (s *Server) viteConn(c net.Conn, a *Adversary, ip, from string, m *Module) 
 		tpl := s.tplSignal(a, ip, r.Method, r.Target, r.Body, stage)
 		if rep.Res != nil {
 			tech = mergeIDs(tech, s.payloadIntel(a, m.plugin, trigger, m.Match.Listener, rep.Res.Calls))
-			tech = mergeIDs(tech, s.inflatedIntel(a, m.plugin, trigger, m.Match.Listener, rep.Res.Calls))
+			s.inflatedIntel(a, m.Match.Listener, rep.Res.Calls)
 		}
 		if stage >= 1 {
 			var calls []vite.Call
@@ -621,15 +626,15 @@ func (s *Server) shellResults(a *Adversary, host string, files map[string]shell.
 // inflatedIntel reads the texts a payload inflated with zlib (vite.IsDecoded), which payloadIntel
 // does not read: the next stage, JavaScript a dev server would run. Each is logged (payload_decoded)
 // with the layers it carries, and its addresses go to the IOC feed. A text that a Function body
-// of the same request holds is read there, once; the bot's stub runs each body twice.
-func (s *Server) inflatedIntel(a *Adversary, pl *Plugin, trigger, service string, calls []vite.Call) []string {
+// of the same request holds is read there, once; the bot's stub runs each body twice. The texts
+// left are ones nothing ran, so they record no ATT&CK technique, as a target's layers record none.
+func (s *Server) inflatedIntel(a *Adversary, service string, calls []vite.Call) {
 	read := map[string]bool{}
 	for _, c := range calls {
 		if vite.IsCode(c.API) {
 			read[callSum(c)] = true
 		}
 	}
-	var ids []string
 	for _, c := range calls {
 		if !vite.IsDecoded(c.API) || c.Arg == "" {
 			continue
@@ -640,12 +645,9 @@ func (s *Server) inflatedIntel(a *Adversary, pl *Plugin, trigger, service string
 		}
 		read[sum] = true
 		text := keptArg(c)
-		lids, layers := s.layerIntel(a, service, text, sum, codeTechniques)
+		_, layers := s.layerIntel(a, service, text, sum, nil)
 		s.logDecoded(a, service, c.API, append([]string{text}, layers...), []string{sum})
-		ids = mergeIDs(ids, lids)
 	}
-	s.recordAttack(a, pl, trigger, service, ids)
-	return ids
 }
 
 // implantPost reports whether r is a POST with a body to a path that ends in /_sw_rpc: the hook a
@@ -663,7 +665,9 @@ const viteChunkLogs = 16
 // joined, is the base64 or base64url of a whole deflate, zlib or gzip stream of text (64 KiB at
 // most). Nothing runs it, and the implant protocol it may speak is never answered (/_sw_rpc stays
 // 404). Core logs each one (payload_decoded, api chunks) with its IOCs, once a session; one a call
-// of the request has as its argument (zlib inflated it) was read there.
+// of the request has as its argument (zlib inflated it, a Function ran it), whole or as the start
+// of a longer one (the text is cut at 64 KiB), was read there. shortcut: a text logged at the last
+// upload and run by a later request is logged again then, as that request's call.
 func (vs *viteState) chunkTexts(calls []vite.Call) []string {
 	var out []string
 	for _, j := range vite.Chunks(vs.st) {
@@ -683,7 +687,9 @@ func (vs *viteState) chunkTexts(calls []vite.Call) []string {
 			vs.chunk = map[string]bool{}
 		}
 		vs.chunk[sum] = true
-		if !slices.ContainsFunc(calls, func(c vite.Call) bool { return c.Arg != "" && callSum(c) == sum }) {
+		if !slices.ContainsFunc(calls, func(c vite.Call) bool {
+			return c.Arg != "" && (callSum(c) == sum || len(text) >= 1<<10 && strings.HasPrefix(c.Arg, text))
+		}) {
 			out = append(out, text)
 		}
 	}
@@ -736,11 +742,12 @@ func (s *Server) uriIntel(a *Adversary, service, target string, calls []vite.Cal
 		return false
 	}
 	var fresh []string
-	for _, l := range shell.DecodeLayers(text, 1) {
+	budget := shell.NewLayerBudget() // one for the request's every layer
+	for _, l := range shell.DecodeLayersIn(text, 1, budget) {
 		if read(l) {
 			continue
 		}
-		for _, x := range append([]string{l}, shell.DecodeLayers(l, 2)...) {
+		for _, x := range append([]string{l}, shell.DecodeLayersIn(l, 2, budget)...) {
 			if len(fresh) < uriLayers && !slices.Contains(fresh, x) {
 				fresh = append(fresh, x)
 				s.textIOCs(a, service, x)

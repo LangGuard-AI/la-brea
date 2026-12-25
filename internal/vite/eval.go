@@ -66,6 +66,18 @@ type object struct {
 	m     map[string]value
 	proto *object // set by a __proto__: property
 	tag   string  // String(o) when it is not "[object Object]"
+	// host marks an object the reader makes for one of Node's (process, a builtin module): Node's
+	// has more than the reader's. node names the functions Node's has; nil means the reader does
+	// not know them (a module it does not follow), so a call of any missing one is unsupported.
+	host bool
+	node map[string]bool
+}
+
+// hostObj is a host object with Node's function names node.
+func hostObj(node map[string]bool) *object {
+	o := newObj()
+	o.host, o.node = true, node
+	return o
 }
 
 // get is o[k], up the prototype chain.
@@ -138,10 +150,12 @@ func native(name string, f func(this value, args []value) (value, error)) value 
 	return value{k: vFn, f: &fn{name: name, native: f}}
 }
 
-// jsErr is a thrown error; unsupported marks a construct the reader will not follow.
+// jsErr is a thrown error; unsupported marks a construct the reader will not follow, parse a
+// syntax error the reader's parser found while it ran the code.
 type jsErr struct {
 	msg         string
 	unsupported bool
+	parse       bool
 	val         *value // what a throw statement threw
 }
 
@@ -150,11 +164,16 @@ func (e *jsErr) Error() string { return e.msg }
 func throwf(msg string) error       { return &jsErr{msg: msg} }
 func unsupported(what string) error { return &jsErr{msg: what, unsupported: true} }
 
+// syntaxErr is a syntax error the parser finds as it runs a body. Node parses a body whole before
+// any of it runs, so such an error never reaches a catch there: it is the reader's (a construct it
+// does not parse, such as < inside brackets), and a catch does not take it.
+func syntaxErr(msg string) error { return &jsErr{msg: msg, parse: true} }
+
 // caught is err as a catch clause takes it: an error thrown in JavaScript, not a construct the
-// reader does not follow (nor process.exit, nor a bound).
+// reader does not follow (nor a syntax error its parser found, nor process.exit, nor a bound).
 func caught(err error) (*jsErr, bool) {
 	var e *jsErr
-	return e, errors.As(err, &e) && !e.unsupported
+	return e, errors.As(err, &e) && !e.unsupported && !e.parse
 }
 
 // value is the error a catch binds: what a throw threw, or an Error object whose String is the
@@ -432,7 +451,7 @@ func (ev *evaluator) evalOptions(raw string) (value, error) {
 		return undef, err
 	}
 	if p.peek().kind != tEOF {
-		return undef, throwf("SyntaxError")
+		return undef, syntaxErr("SyntaxError")
 	}
 	return v, nil
 }
@@ -464,7 +483,7 @@ func (p *parser) conditional() (value, error) {
 			return undef, err
 		}
 		if !p.eat(":") {
-			return undef, throwf("SyntaxError: Unexpected token")
+			return undef, syntaxErr("SyntaxError: Unexpected token")
 		}
 		return p.expr()
 	}
@@ -473,7 +492,7 @@ func (p *parser) conditional() (value, error) {
 		return undef, err
 	}
 	if !p.eat(":") {
-		return undef, throwf("SyntaxError: Unexpected token")
+		return undef, syntaxErr("SyntaxError: Unexpected token")
 	}
 	return v, p.skipExpr(skipElse)
 }
@@ -641,7 +660,7 @@ func (p *parser) skipExpr(mode int) error {
 		case punct && (t.text == "(" || t.text == "[" || t.text == "{"):
 			e := p.close(p.i)
 			if e < 0 {
-				return throwf("SyntaxError: Unexpected end of input")
+				return syntaxErr("SyntaxError: Unexpected end of input")
 			}
 			p.i = e
 			continue
@@ -666,7 +685,7 @@ func (p *parser) skipExpr(mode int) error {
 		}
 		if end {
 			if p.i == start {
-				return throwf("SyntaxError: Unexpected token")
+				return syntaxErr("SyntaxError: Unexpected token")
 			}
 			return nil
 		}
@@ -755,7 +774,15 @@ func (p *parser) unary() (value, error) {
 		v, err := p.unary()
 		return num(v.toNum()), err
 	case p.eat("typeof"):
+		bare := p.peek().kind == tIdent // a name alone, with no member, index or call after it
+		if n := p.i + 1; n < len(p.ts) {
+			t := p.ts[n]
+			bare = bare && t.kind != tTmpl && !(t.kind == tPunct && (t.text == "." || t.text == "?." || t.text == "[" || t.text == "("))
+		}
 		v, err := p.unary()
+		if e, ok := caught(err); ok && bare && e.val == nil && strings.HasPrefix(e.msg, "ReferenceError: ") {
+			return str("undefined"), nil // require, module, exports in a Function body: Node has none there
+		}
 		return str(v.typeOf()), err
 	case p.eat("void"):
 		_, err := p.unary()
@@ -793,7 +820,7 @@ func (p *parser) remove() (value, error) {
 				return undef, err
 			}
 			if !p.eat("]") {
-				return undef, throwf("SyntaxError")
+				return undef, syntaxErr("SyntaxError")
 			}
 			if name, err = ev.toString(k); err != nil {
 				return undef, err
@@ -813,11 +840,30 @@ func (p *parser) remove() (value, error) {
 }
 
 func (p *parser) postfix() (value, error) {
+	first, start := p.peek(), p.i
 	v, err := p.primary()
 	if err != nil {
 		return v, err
 	}
 	var this value
+	// callee is the expression so far as V8 names it in "x.y is not a function", "" when it is not
+	// a plain name, member and call chain; member is the name of the last member read
+	callee, member := "", ""
+	if first.kind == tIdent && p.i == start+1 {
+		callee = first.text
+	}
+	call := func(args []value) (value, error) {
+		if v.k == vFn {
+			return p.ev.call(v, this, args)
+		}
+		if this.k == vObj && this.o.host && member != "" && (this.o.node == nil || this.o.node[member]) {
+			return undef, unsupported("host function " + member) // Node's has it: not followed
+		}
+		if callee == "" {
+			return undef, unsupported("call of an expression that is not a function")
+		}
+		return undef, throwf("TypeError: " + callee + " is not a function")
+	}
 	for {
 		if err := p.ev.step(); err != nil {
 			return undef, err
@@ -831,13 +877,16 @@ func (p *parser) postfix() (value, error) {
 				if t.text == "?." && n.kind == tPunct && (n.text == "(" || n.text == "[") {
 					return undef, unsupported("optional call")
 				}
-				return undef, throwf("SyntaxError")
+				return undef, syntaxErr("SyntaxError")
 			}
 			p.i++
 			if t.text == "?." && (v.k == vUndef || v.k == vNull) {
 				continue
 			}
-			this = v
+			this, member = v, n.text
+			if callee != "" {
+				callee += t.text + n.text
+			}
 			if v, err = p.ev.member(v, n.text); err != nil {
 				return v, err
 			}
@@ -848,9 +897,12 @@ func (p *parser) postfix() (value, error) {
 				return undef, err
 			}
 			if !p.eat("]") {
-				return undef, throwf("SyntaxError")
+				return undef, syntaxErr("SyntaxError")
 			}
-			this = v
+			this, callee, member = v, "", ""
+			if k.k == vStr {
+				member = k.s
+			}
 			if v, err = p.ev.index(v, k); err != nil {
 				return v, err
 			}
@@ -860,20 +912,23 @@ func (p *parser) postfix() (value, error) {
 			if err != nil {
 				return undef, err
 			}
-			if v, err = p.ev.call(v, this, args); err != nil {
+			if v, err = call(args); err != nil {
 				return v, err
 			}
-			this = undef
+			this, member = undef, ""
+			if callee != "" {
+				callee += "(...)"
+			}
 		case t.kind == tTmpl:
 			p.i++
 			args, err := p.ev.tmplArgs(t)
 			if err != nil {
 				return undef, err
 			}
-			if v, err = p.ev.call(v, this, args); err != nil {
+			if v, err = call(args); err != nil {
 				return v, err
 			}
-			this = undef
+			this, callee, member = undef, "", ""
 		default:
 			return v, nil
 		}
@@ -884,7 +939,7 @@ func (p *parser) args(close string) ([]value, error) {
 	var out []value
 	for !p.eat(close) {
 		if p.peek().kind == tEOF {
-			return nil, throwf("SyntaxError")
+			return nil, syntaxErr("SyntaxError")
 		}
 		if p.eat("...") {
 			v, err := p.expr()
@@ -906,7 +961,7 @@ func (p *parser) args(close string) ([]value, error) {
 			return nil, unsupported("too many")
 		}
 		if !p.eat(",") && !p.is(close) {
-			return nil, throwf("SyntaxError")
+			return nil, syntaxErr("SyntaxError")
 		}
 	}
 	return out, nil
@@ -937,17 +992,17 @@ func (p *parser) primary() (value, error) {
 	case tNum:
 		n, ok := numLit(t.text)
 		if !ok {
-			return undef, throwf("SyntaxError")
+			return undef, syntaxErr("SyntaxError")
 		}
 		return num(n), nil
 	case tStr:
 		if !t.ok {
-			return undef, throwf("SyntaxError: Invalid or unexpected token")
+			return undef, syntaxErr("SyntaxError: Invalid or unexpected token")
 		}
 		return str(t.val), nil
 	case tTmpl:
 		if !t.ok {
-			return undef, throwf("SyntaxError")
+			return undef, syntaxErr("SyntaxError")
 		}
 		var b strings.Builder
 		for i, q := range t.tmpl.quasis {
@@ -987,7 +1042,7 @@ func (p *parser) primary() (value, error) {
 				return v, err
 			}
 			if !p.eat(")") {
-				return undef, throwf("SyntaxError")
+				return undef, syntaxErr("SyntaxError")
 			}
 			return v, nil
 		case "{":
@@ -997,7 +1052,7 @@ func (p *parser) primary() (value, error) {
 			return value{k: vArr, a: args}, err
 		}
 	}
-	return undef, throwf("SyntaxError: Unexpected token")
+	return undef, syntaxErr("SyntaxError: Unexpected token")
 }
 
 // function is a function expression, after the function keyword: its name, its parameters and its
@@ -1009,7 +1064,7 @@ func (p *parser) function() (value, error) {
 	name := ""
 	if t := p.peek(); t.kind == tIdent {
 		if reserved[t.text] {
-			return undef, throwf("SyntaxError: Unexpected token '" + t.text + "'")
+			return undef, syntaxErr("SyntaxError: Unexpected token '" + t.text + "'")
 		}
 		name = t.text
 		p.i++
@@ -1020,7 +1075,7 @@ func (p *parser) function() (value, error) {
 	}
 	end := p.close(p.i)
 	if !p.is("{") || end < 0 {
-		return undef, throwf("SyntaxError: Unexpected token")
+		return undef, syntaxErr("SyntaxError: Unexpected token")
 	}
 	f, err := p.closure(name, params, rest, p.i+1, end, false, false)
 	p.i = end + 1
@@ -1053,7 +1108,7 @@ func (p *parser) arrow() (value, bool, error) {
 	if p.is("{") {
 		end := p.close(p.i)
 		if end < 0 {
-			return undef, true, throwf("SyntaxError: Unexpected end of input")
+			return undef, true, syntaxErr("SyntaxError: Unexpected end of input")
 		}
 		f, err := p.closure("", params, rest, p.i+1, end, true, false)
 		p.i = end + 1
@@ -1070,7 +1125,7 @@ func (p *parser) arrow() (value, bool, error) {
 // params passes a parameter list: names, the last maybe a rest parameter (...r). Each is a step.
 func (p *parser) params() ([]string, string, error) {
 	if !p.eat("(") {
-		return nil, "", throwf("SyntaxError: Unexpected token")
+		return nil, "", syntaxErr("SyntaxError: Unexpected token")
 	}
 	var names []string
 	rest := ""
@@ -1079,7 +1134,7 @@ func (p *parser) params() ([]string, string, error) {
 			return nil, "", err
 		}
 		if rest != "" {
-			return nil, "", throwf("SyntaxError: Rest parameter must be last formal parameter")
+			return nil, "", syntaxErr("SyntaxError: Rest parameter must be last formal parameter")
 		}
 		spread := p.eat("...")
 		t := p.peek()
@@ -1087,7 +1142,7 @@ func (p *parser) params() ([]string, string, error) {
 		case t.kind == tPunct && (t.text == "{" || t.text == "["):
 			return nil, "", unsupported("destructuring")
 		case t.kind != tIdent || reserved[t.text]:
-			return nil, "", throwf("SyntaxError: Unexpected token")
+			return nil, "", syntaxErr("SyntaxError: Unexpected token")
 		}
 		p.i++
 		if p.is("=") {
@@ -1099,7 +1154,7 @@ func (p *parser) params() ([]string, string, error) {
 			names = append(names, t.text)
 		}
 		if !p.eat(",") && !p.is(")") {
-			return nil, "", throwf("SyntaxError: Unexpected token")
+			return nil, "", syntaxErr("SyntaxError: Unexpected token")
 		}
 	}
 	return names, rest, nil
@@ -1167,7 +1222,7 @@ func (p *parser) object() (value, error) {
 			case tNum:
 				n, ok := numLit(kt.text)
 				if !ok {
-					return undef, throwf("SyntaxError")
+					return undef, syntaxErr("SyntaxError")
 				}
 				key = numStr(n)
 			default:
@@ -1180,7 +1235,7 @@ func (p *parser) object() (value, error) {
 					return undef, err
 				}
 				if !p.eat("]") {
-					return undef, throwf("SyntaxError")
+					return undef, syntaxErr("SyntaxError")
 				}
 				if key, err = p.ev.toString(k); err != nil {
 					return undef, err
@@ -1214,7 +1269,7 @@ func (p *parser) object() (value, error) {
 			} else if p.is("(") {
 				// a method: a function, its body runs only when it is called
 				if !p.skip("(", ")") || !p.skip("{", "}") {
-					return undef, throwf("SyntaxError")
+					return undef, syntaxErr("SyntaxError")
 				}
 				o.set(key, native(key, func(value, []value) (value, error) { return undef, unsupported("method call") }))
 			} else {
@@ -1225,7 +1280,7 @@ func (p *parser) object() (value, error) {
 			return undef, unsupported("too many")
 		}
 		if !p.eat(",") && !p.is("}") {
-			return undef, throwf("SyntaxError")
+			return undef, syntaxErr("SyntaxError")
 		}
 	}
 	return objv(o), nil
@@ -1646,7 +1701,7 @@ func (ev *evaluator) call(f, this value, args []value) (value, error) {
 	if f.f.expr {
 		v, err := p.expr()
 		if err == nil && p.peek().kind != tEOF {
-			err = throwf("SyntaxError: Unexpected token")
+			err = syntaxErr("SyntaxError: Unexpected token")
 		}
 		return v, err
 	}
@@ -1681,7 +1736,7 @@ func (p *parser) statement() (value, bool, error) {
 		return p.tryStatement()
 	case p.eat("throw"):
 		if p.peek().nl {
-			return undef, false, throwf("SyntaxError: Illegal newline after throw")
+			return undef, false, syntaxErr("SyntaxError: Illegal newline after throw")
 		}
 		v, err := p.sequence()
 		if err != nil {
@@ -1730,7 +1785,7 @@ func (p *parser) statement() (value, bool, error) {
 func (p *parser) block() (value, bool, error) {
 	end := p.close(p.i)
 	if !p.is("{") || end < 0 {
-		return undef, false, throwf("SyntaxError: Unexpected end of input")
+		return undef, false, syntaxErr("SyntaxError: Unexpected end of input")
 	}
 	q := &parser{ts: p.ts[:end], i: p.i + 1, ev: p.ev, match: p.match}
 	v, ret, err := q.body()
@@ -1741,14 +1796,14 @@ func (p *parser) block() (value, bool, error) {
 // ifStatement runs if (c) a else b, after if: the branch that does not run is passed as tokens.
 func (p *parser) ifStatement() (value, bool, error) {
 	if !p.eat("(") {
-		return undef, false, throwf("SyntaxError: Unexpected token")
+		return undef, false, syntaxErr("SyntaxError: Unexpected token")
 	}
 	c, err := p.sequence()
 	if err != nil {
 		return undef, false, err
 	}
 	if !p.eat(")") {
-		return undef, false, throwf("SyntaxError: Unexpected token")
+		return undef, false, syntaxErr("SyntaxError: Unexpected token")
 	}
 	if c.truthy() {
 		v, ret, err := p.statement()
@@ -1773,7 +1828,7 @@ func (p *parser) ifStatement() (value, bool, error) {
 // in JavaScript, not a construct the reader does not follow: then the evaluation stops there.
 func (p *parser) tryStatement() (value, bool, error) {
 	if !p.is("{") {
-		return undef, false, throwf("SyntaxError: Unexpected token")
+		return undef, false, syntaxErr("SyntaxError: Unexpected token")
 	}
 	v, ret, err := p.block()
 	je, thrown := caught(err)
@@ -1791,7 +1846,7 @@ func (p *parser) tryStatement() (value, bool, error) {
 			name, p.i = p.ts[p.i+1].text, end+1
 		}
 		if !p.is("{") {
-			return undef, false, throwf("SyntaxError: Unexpected token")
+			return undef, false, syntaxErr("SyntaxError: Unexpected token")
 		}
 		if !thrown {
 			if err := p.skipGroup(); err != nil {
@@ -1821,7 +1876,7 @@ func (p *parser) tryStatement() (value, bool, error) {
 			return fv, fret, ferr
 		}
 	} else if !hasCatch {
-		return undef, false, throwf("SyntaxError: Missing catch or finally after try")
+		return undef, false, syntaxErr("SyntaxError: Missing catch or finally after try")
 	}
 	return v, ret, err
 }
@@ -1837,7 +1892,7 @@ func (p *parser) skipStatement() error {
 		return p.skipGroup()
 	case p.eat("if"):
 		if !p.is("(") {
-			return throwf("SyntaxError: Unexpected token")
+			return syntaxErr("SyntaxError: Unexpected token")
 		}
 		if err := p.skipGroup(); err != nil {
 			return err
@@ -1885,7 +1940,7 @@ func (p *parser) skipStatement() error {
 			return nil
 		case t.kind == tEOF, t.kind == tPunct && (t.text == ")" || t.text == "]" || t.text == "}"), p.i > start && t.nl && !continues(t):
 			if p.i == start {
-				return throwf("SyntaxError: Unexpected token")
+				return syntaxErr("SyntaxError: Unexpected token")
 			}
 			return nil
 		case t.kind == tPunct && (t.text == "(" || t.text == "[" || t.text == "{"):
@@ -1903,7 +1958,7 @@ func (p *parser) skipGroup() error {
 	t := p.peek()
 	end := p.close(p.i)
 	if t.kind != tPunct || t.text != "(" && t.text != "[" && t.text != "{" || end < 0 {
-		return throwf("SyntaxError: Unexpected token")
+		return syntaxErr("SyntaxError: Unexpected token")
 	}
 	p.i = end + 1
 	return nil
@@ -1921,7 +1976,7 @@ func (p *parser) declare() error {
 			return unsupported("destructuring")
 		}
 		if reserved[n.text] {
-			return throwf("SyntaxError: Unexpected token '" + n.text + "'")
+			return syntaxErr("SyntaxError: Unexpected token '" + n.text + "'")
 		}
 		p.i++
 		v := undef
@@ -1997,7 +2052,7 @@ func (p *parser) assign(at int) (value, error) {
 		if base == "this" && at > p.i+1 {
 			return undef, unsupported("this") // the receiver: the global object, or another object
 		}
-		return undef, throwf("SyntaxError: Invalid left-hand side in assignment")
+		return undef, syntaxErr("SyntaxError: Invalid left-hand side in assignment")
 	}
 	p.i++
 	var keys []string
@@ -2013,7 +2068,7 @@ func (p *parser) assign(at int) (value, error) {
 			return undef, err
 		}
 		if !p.eat("]") {
-			return undef, throwf("SyntaxError")
+			return undef, syntaxErr("SyntaxError")
 		}
 		s, err := ev.toString(k) // ToPropertyKey
 		if err != nil {
@@ -2022,7 +2077,7 @@ func (p *parser) assign(at int) (value, error) {
 		keys = append(keys, s)
 	}
 	if p.i != at {
-		return undef, throwf("SyntaxError")
+		return undef, syntaxErr("SyntaxError")
 	}
 	op := p.ts[at].text
 	p.i++
@@ -2085,11 +2140,11 @@ func (p *parser) skipValue() error {
 		closer := t.kind == tPunct && (t.text == ")" || t.text == "]" || t.text == "}")
 		switch {
 		case t.kind == tEOF && depth > 0:
-			return throwf("SyntaxError: Unexpected end of input")
+			return syntaxErr("SyntaxError: Unexpected end of input")
 		case depth == 0 && (t.kind == tEOF || closer || t.kind == tPunct && (t.text == "," || t.text == ";") ||
 			p.i > start && t.nl && !continues(t)):
 			if p.i == start {
-				return throwf("SyntaxError: Unexpected token")
+				return syntaxErr("SyntaxError: Unexpected token")
 			}
 			return nil
 		case open:
@@ -2863,7 +2918,7 @@ func (ev *evaluator) bufferFrom(args []value) (value, error) {
 
 // process is the dev server's process object, as far as payloads read it.
 func (ev *evaluator) process() value {
-	o := newObj()
+	o := hostObj(nodeProcess)
 	o.tag = "[object process]"
 	o.set("version", str(ev.h.NodeVersion()))
 	o.set("platform", str("linux"))
@@ -2925,8 +2980,50 @@ func (ev *evaluator) module(name string) value {
 	case "zlib":
 		return ev.zlib()
 	}
-	return objv(newObj()) // a builtin with nothing the reader follows: its functions are undefined
+	return objv(hostObj(nil)) // a builtin with nothing the reader follows: a call of any of its functions is unsupported
 }
+
+// nameSet makes a set of names.
+func nameSet(names ...string) map[string]bool {
+	m := make(map[string]bool, len(names))
+	for _, n := range names {
+		m[n] = true
+	}
+	return m
+}
+
+// The functions Node 22's process and modules have (their own, not Object's or EventEmitter's
+// prototype): a call of one the reader does not have is unsupported, of another name a TypeError.
+var (
+	nodeProcess = nameSet("abort", "addListener", "availableMemory", "binding", "chdir", "constrainedMemory", "cpuUsage", "cwd",
+		"disconnect", "dlopen", "emit", "emitWarning", "eventNames", "exit", "getActiveResourcesInfo", "getBuiltinModule",
+		"getMaxListeners", "getegid", "geteuid", "getgid", "getgroups", "getuid", "hasUncaughtExceptionCaptureCallback",
+		"hrtime", "kill", "listenerCount", "listeners", "loadEnvFile", "memoryUsage", "nextTick", "off", "on", "once",
+		"prependListener", "prependOnceListener", "rawListeners", "reallyExit", "removeAllListeners", "removeListener",
+		"resourceUsage", "send", "setMaxListeners", "setSourceMapsEnabled", "setUncaughtExceptionCaptureCallback",
+		"setegid", "seteuid", "setgid", "setgroups", "setuid", "umask", "uptime")
+	nodeChildProcess = nameSet("ChildProcess", "_forkChild", "exec", "execFile", "execFileSync", "execSync", "fork", "spawn", "spawnSync")
+	nodeOS           = nameSet("arch", "availableParallelism", "cpus", "endianness", "freemem", "getPriority", "homedir",
+		"hostname", "loadavg", "machine", "networkInterfaces", "platform", "release", "setPriority", "tmpdir", "totalmem",
+		"type", "uptime", "userInfo", "version")
+	nodeZlib = nameSet("brotliCompress", "brotliCompressSync", "brotliDecompress", "brotliDecompressSync", "crc32",
+		"createBrotliCompress", "createBrotliDecompress", "createDeflate", "createDeflateRaw", "createGunzip", "createGzip",
+		"createInflate", "createInflateRaw", "createUnzip", "deflate", "deflateRaw", "deflateRawSync", "deflateSync",
+		"gunzip", "gunzipSync", "gzip", "gzipSync", "inflate", "inflateRaw", "inflateRawSync", "inflateSync", "unzip",
+		"unzipSync", "BrotliCompress", "BrotliDecompress", "Deflate", "DeflateRaw", "Gunzip", "Gzip", "Inflate",
+		"InflateRaw", "Unzip")
+	nodeFS = nameSet("access", "accessSync", "appendFile", "appendFileSync", "chmod", "chmodSync", "chown", "chownSync",
+		"close", "closeSync", "copyFile", "copyFileSync", "cp", "cpSync", "createReadStream", "createWriteStream", "exists",
+		"existsSync", "fchmod", "fchmodSync", "fchown", "fchownSync", "fdatasync", "fdatasyncSync", "fstat", "fstatSync",
+		"fsync", "fsyncSync", "ftruncate", "ftruncateSync", "futimes", "futimesSync", "glob", "globSync", "lchmod",
+		"lchmodSync", "lchown", "lchownSync", "link", "linkSync", "lstat", "lstatSync", "lutimes", "lutimesSync", "mkdir",
+		"mkdirSync", "mkdtemp", "mkdtempSync", "open", "openAsBlob", "openSync", "opendir", "opendirSync", "read", "readSync",
+		"readdir", "readdirSync", "readFile", "readFileSync", "readlink", "readlinkSync", "readv", "readvSync", "realpath",
+		"realpathSync", "rename", "renameSync", "rm", "rmSync", "rmdir", "rmdirSync", "stat", "statSync", "statfs",
+		"statfsSync", "symlink", "symlinkSync", "truncate", "truncateSync", "unlink", "unlinkSync", "unwatchFile", "utimes",
+		"utimesSync", "watch", "watchFile", "write", "writeSync", "writeFile", "writeFileSync", "writev", "writevSync",
+		"Dir", "Dirent", "ReadStream", "Stats", "WriteStream")
+)
 
 // maxArg bounds a call's argument: whole decoded payloads, for their IOCs. A Function body keeps
 // up to MaxGlobalBytes, as much as a session can upload in chunks; the Function bodies of one
@@ -3047,7 +3144,7 @@ func optsArg(args []value) value {
 }
 
 func (ev *evaluator) childProcess() value {
-	o := newObj()
+	o := hostObj(nodeChildProcess)
 	run := func(api, line string) (Exec, error) {
 		x := ev.h.Exec(line)
 		if err := ev.record("child_process."+api, line, x.Exit); err != nil {
@@ -3158,7 +3255,7 @@ func childProcessObject() *object {
 }
 
 func (ev *evaluator) fs() value {
-	o := newObj()
+	o := hostObj(nodeFS)
 	abs := func(p string) string {
 		if strings.HasPrefix(p, "/") {
 			return cleanPath(p)
@@ -3239,7 +3336,7 @@ func errExit(err error) int {
 }
 
 func (ev *evaluator) os() value {
-	o := newObj()
+	o := hostObj(nodeOS)
 	k := func(name string, v value) {
 		o.set(name, native(name, func(value, []value) (value, error) { return v, nil }))
 	}

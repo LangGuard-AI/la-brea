@@ -570,7 +570,7 @@ func (s *Server) ConnState(c net.Conn, st http.ConnState) {
 			if hc := helloOf(c); hc != nil {
 				hc.active.Store(true) // refused, not a certificate grab
 			}
-			closeNow(c) // in the accept loop: at once
+			refuseFull(c) // in the accept loop: closed by a timer once the floor has passed
 		}
 	case http.StateActive: // a request's first bytes came in (HTTP/1.x), or a stream opened (HTTP/2)
 		if hc := helloOf(c); hc != nil {

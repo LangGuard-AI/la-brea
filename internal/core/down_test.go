@@ -1,9 +1,12 @@
 package core
 
 import (
+	"bufio"
 	"encoding/json"
 	"errors"
+	"io"
 	"net"
+	"net/http"
 	"strings"
 	"syscall"
 	"testing"
@@ -70,5 +73,57 @@ func TestDownWindowHeld(t *testing.T) {
 	}
 	if downs["vite"] != 1 || downs["rules"] != 1 {
 		t.Errorf("down events by service: %v, want one each", downs)
+	}
+}
+
+// A keep-alive connection that opened before the process went down is reset at its next request,
+// as Node's every socket is when the process dies.
+func TestDownKeepAlive(t *testing.T) {
+	p, err := LoadPersona("../../personas/brindlewood/persona.yaml", "../../plugins")
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := NewServer(p, NewTelemetry(&intelLog{}))
+	s.Pool, s.NoDelay = pool, true
+	for name, path := range map[string]string{"vite": "/", "rules": "/health"} {
+		sv := s.service(name)
+		ln, err := net.Listen("tcp", "127.0.0.1:0")
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer ln.Close()
+		go s.ServePlugin(name, ln)
+		c, err := net.Dial("tcp", ln.Addr().String())
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer c.Close()
+		c.SetDeadline(time.Now().Add(20 * time.Second))
+		req := "GET " + path + " HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n"
+		br := bufio.NewReader(c)
+		c.Write([]byte(req))
+		res, err := http.ReadResponse(br, nil)
+		if err != nil {
+			t.Fatalf("%s: first request: %v", name, err)
+		}
+		io.Copy(io.Discard, res.Body)
+		res.Body.Close()
+		a, _ := s.T.Resolve(nil, sv.plugin.Name+"|127.0.0.1")
+		a = s.T.Root(a)
+		if v := sv.module("vite"); v != nil {
+			vs := v.Respond.Vite.state(a)
+			vs.Lock()
+			vs.down = time.Now().Add(time.Hour)
+			vs.Unlock()
+		} else {
+			st := sv.module("node").Respond.Node.state(a)
+			st.Lock()
+			st.down = time.Now().Add(time.Hour)
+			st.Unlock()
+		}
+		c.Write([]byte(req))
+		if _, err := br.ReadByte(); !errors.Is(err, syscall.ECONNRESET) {
+			t.Errorf("%s: the second request on the connection: %v, want a reset", name, err)
+		}
 	}
 }
