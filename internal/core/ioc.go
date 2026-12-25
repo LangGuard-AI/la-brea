@@ -55,6 +55,12 @@ type IOCs struct {
 	ownNames []string
 
 	clusterJoins map[string]string // track lane: cluster -> the cluster it joined (joinCluster), until the next flatten
+
+	// ioc lane (iocintel.go): new observables a full share dropped, per kind\x00source; target lists
+	// already logged, per adversary\x00SHA-256; the load-time cleanups this store has had.
+	drops   map[string]int
+	targets map[string]bool
+	cleaned []string
 }
 
 // Observable is one value attackers showed, with when, where and by whom.
@@ -125,6 +131,8 @@ type iocFile struct {
 	Allow       []netip.Prefix     `json:"allow,omitempty"`
 	// ClusterJoins: cluster -> the cluster it joined, since the last flatten (clusterJoinsMax).
 	ClusterJoins map[string]string `json:"cluster_joins,omitempty"`
+	// Cleaned names the load-time cleanups this store has had (iocintel.go). ioc lane.
+	Cleaned []string `json:"cleaned,omitempty"`
 }
 
 // AddOwn adds a name of a world inside the maze to the world's own, which are never reported.
@@ -151,6 +159,7 @@ func LoadIOCs(path string, p *Persona) (*IOCs, error) {
 	if p != nil && p.world != nil {
 		c.ownNets, c.ownNames = p.world.Own()
 	}
+	c.cleaned = allCleaned() // a new store has nothing to clean up
 	if path == "" {
 		return c, nil
 	}
@@ -189,6 +198,7 @@ func LoadIOCs(path string, p *Persona) (*IOCs, error) {
 		c.clusterJoins = f.ClusterJoins
 		c.flattenClusters()
 	}
+	c.cleanAtLoad(f.Cleaned)
 	ids := slices.Collect(maps.Keys(f.Published)) // past pubMax, the live records first, then the newest revoked
 	sort.Slice(ids, func(i, j int) bool {
 		a, b := f.Published[ids[i]], f.Published[ids[j]]
@@ -237,6 +247,13 @@ func srcNet(a netip.Addr) string {
 // for the feed (see Observable). ev is the "ioc" event's fields the first time value is recorded for
 // adv, else nil: the caller logs it (Tracker.See), with its world's tag.
 func (c *IOCs) See(kind, value, service, adv, from, why, note string) (ev map[string]any) {
+	ev, _ = c.see(kind, value, service, adv, from, why, note)
+	return ev
+}
+
+// see is See, and drop the "ioc_dropped" event's fields when a full share dropped a new value
+// (dropped): the caller logs it.
+func (c *IOCs) see(kind, value, service, adv, from, why, note string) (ev, drop map[string]any) {
 	lim, ok := iocCaps[kind]
 	if c == nil || !ok {
 		return
@@ -258,13 +275,15 @@ func (c *IOCs) See(kind, value, service, adv, from, why, note string) (ev map[st
 		src := adv
 		if a, err := netip.ParseAddr(from); err == nil {
 			src = srcNet(a)
+		} else if kind == "addr" && strings.Contains(value, ":") {
+			src = adv + " dial" // an address with the port it dials (a URL's, ip:port): a share of its own, which bare ones cannot fill
 		}
 		if c.n[kind+"\x00"+src] >= lim[1] { // this source's share is full: what it did still counts
 			if why != "" {
 				c.flagLocked(adv, why)
 				c.dirty()
 			}
-			return
+			return nil, c.dropCount(kind, src, adv, service)
 		}
 		if c.n[kind] >= lim[0] {
 			c.trim(kind)
@@ -297,7 +316,7 @@ func (c *IOCs) See(kind, value, service, adv, from, why, note string) (ev map[st
 		ev["feed"] = c.wouldReport(o, from)
 	}
 	c.dirty()
-	return ev
+	return ev, nil
 }
 
 // wouldReport says whether the feed reports o once an adversary that used it is past recon, for
@@ -607,7 +626,7 @@ func (c *IOCs) Save() error {
 func (c *IOCs) snapshot() iocFile {
 	f := iocFile{Created: c.created, Observables: make([]*Observable, 0, len(c.obs)), Adversaries: make(map[string]*advIOC, len(c.adv)),
 		Published: make(map[string]*pubRec, len(c.pub)), Settings: c.settings, Epoch: c.epoch, Pushed: maps.Clone(c.pushed), PushTo: c.pushTo, Allow: slices.Clone(c.allow),
-		ClusterJoins: maps.Clone(c.clusterJoins)}
+		ClusterJoins: maps.Clone(c.clusterJoins), Cleaned: slices.Clone(c.cleaned)}
 	for _, o := range c.obs {
 		x := *o
 		x.Services, x.Advs = slices.Clone(o.Services), slices.Clone(o.Advs)

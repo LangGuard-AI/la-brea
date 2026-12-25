@@ -347,8 +347,12 @@ func (t *Tracker) See(kind, value, service, adv, from, why, note string) {
 	if t.IOC == nil || t.isOpAddr(from) || t.isOpID(adv) {
 		return
 	}
-	if ev := t.IOC.See(kind, value, service, adv, from, why, note); ev != nil {
+	ev, drop := t.IOC.see(kind, value, service, adv, from, why, note)
+	if ev != nil {
 		t.tel.Log("ioc", ev)
+	}
+	if drop != nil {
+		t.tel.Log("ioc_dropped", drop)
 	}
 	t.IOC.setCluster(adv, t.clusterID(adv))
 }
