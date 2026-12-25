@@ -337,7 +337,7 @@ func (s *Server) sshFailed(a *Adversary, ip string, st sshPeekState, noneSeen bo
 		put("err", clean(err.Error(), 256))
 	}
 	put("client", st.Client)
-	put("hassh", st.HASSH)
+	sshClientFields(ev, st)
 	put("hassh_algorithms", clean(st.Algs, sshAlgsMax))
 	if tries > 0 {
 		ev["tries"] = tries

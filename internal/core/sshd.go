@@ -91,9 +91,7 @@ func (s *Server) sshConn(c net.Conn, host string, keys []ssh.Signer) {
 			ev["guessed"] = true
 		}
 		ev["client"] = clean(string(m.ClientVersion()), sshIdentMax)
-		if h := rec.State().HASSH; h != "" {
-			ev["hassh"] = h
-		}
+		sshClientFields(ev, rec.State())
 		hpCheck := s.honeypotCheck(ip, user, pw, ok)
 		if hpCheck {
 			ev["honeypot_check"] = true
@@ -114,8 +112,12 @@ func (s *Server) sshConn(c net.Conn, host string, keys []ssh.Signer) {
 		id := s.T.Root(a).ID
 		s.T.See("ip", ip, "ssh", id, ip, "login", "")
 		s.T.See("ssh", string(m.ClientVersion()), "ssh", id, ip, "login", "")
+		st := rec.State()
+		if hasshRare(st.Client, st.HASSH, versionMismatch(st.Client, st.Algs)) { // a tool's own HASSH, not a library's
+			s.T.See("hassh", st.HASSH, "ssh", id, ip, "login", "")
+		}
 		if !hop { // the ssh cluster rule: the client's HASSH (its KEXINIT came before any auth), else its version
-			s.sshSignal(a, ip, string(m.ClientVersion()), rec.State().HASSH)
+			s.sshSignal(a, ip, string(m.ClientVersion()), st.HASSH)
 		}
 	}
 	cfg := &ssh.ServerConfig{
@@ -151,9 +153,7 @@ func (s *Server) sshConn(c net.Conn, host string, keys []ssh.Signer) {
 			attempt(m)
 			ev := map[string]any{"adversary": s.T.Root(a).ID, "service": "ssh", "ip": ip, "user": m.User(), "key": ssh.FingerprintSHA256(k), "result": "publickey",
 				"client": clean(string(m.ClientVersion()), sshIdentMax)}
-			if h := rec.State().HASSH; h != "" {
-				ev["hassh"] = h
-			}
+			sshClientFields(ev, rec.State())
 			s.Tel.Log("listener", ev)
 			return nil, errors.New("denied")
 		},
@@ -182,9 +182,7 @@ func (s *Server) sshConn(c net.Conn, host string, keys []ssh.Signer) {
 	a = s.T.Root(a)
 	user := conn.User()
 	logon := map[string]any{"adversary": a.ID, "service": "ssh", "ip": ip, "user": user, "host": hostKey, "client": string(conn.ClientVersion()), "result": "ok"}
-	if h := rec.State().HASSH; h != "" {
-		logon["hassh"] = h
-	}
+	sshClientFields(logon, rec.State())
 	s.Tel.Log("listener", logon)
 	if s.P.world.MazeLinux(host) != nil { // a jump to a generated host: it is reached
 		s.linuxResults(a, "", nil, []string{hostKey}) // the listener event placed it
