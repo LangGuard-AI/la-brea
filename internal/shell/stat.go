@@ -150,10 +150,39 @@ func statStamp(t time.Time) string { return t.UTC().Format("2006-01-02 15:04:05.
 const statDefault = "  File: %N\n  Size: %-10s\tBlocks: %-10b IO Block: %-6o %F\nDevice: %Dh/%dd\tInode: %-10i  Links: %h\n" +
 	"Access: (%04a/%10.10A)  Uid: (%5u/%8U)   Gid: (%5g/%8G)\nAccess: %x\nModify: %y\nChange: %z\n Birth: %w\n"
 
+// fmtWidthMax caps the field width and precision of a stat or printf directive: the attacker picks
+// them, and coreutils pads to any size. shortcut: a wider field is cut to this width.
+const fmtWidthMax = 4096
+
+// capSpec is a directive's flags, width and precision with each number cut to fmtWidthMax. Leading
+// zeros stay (the 0 flag).
+func capSpec(spec string) string {
+	var b strings.Builder
+	for i := 0; i < len(spec); {
+		if spec[i] < '1' || spec[i] > '9' {
+			b.WriteByte(spec[i])
+			i++
+			continue
+		}
+		j := i
+		for j < len(spec) && spec[j] >= '0' && spec[j] <= '9' {
+			j++
+		}
+		if n, err := strconv.Atoi(spec[i:j]); err != nil || n > fmtWidthMax {
+			b.WriteString(strconv.Itoa(fmtWidthMax))
+		} else {
+			b.WriteString(spec[i:j])
+		}
+		i = j
+	}
+	return b.String()
+}
+
 // expand fills format's directives from st, as stat -c does. A directive it does not know is "?".
+// It stops once the text is longer than maxOut.
 func (st statInfo) expand(h *Host, format string) string {
 	var b strings.Builder
-	for i := 0; i < len(format); i++ {
+	for i := 0; i < len(format) && b.Len() <= maxOut; i++ {
 		if format[i] != '%' || i+1 >= len(format) {
 			b.WriteByte(format[i])
 			continue
@@ -175,7 +204,7 @@ func (st statInfo) expand(h *Host, format string) string {
 			b.WriteString(format[i:])
 			break
 		}
-		spec, verb := strings.ReplaceAll(format[i+1:j], "'", ""), format[j]
+		spec, verb := capSpec(strings.ReplaceAll(format[i+1:j], "'", "")), format[j]
 		i = j
 		if verb == '%' {
 			b.WriteByte('%')
@@ -346,6 +375,9 @@ func cmdStat(c *call) int {
 	}
 	code := 0
 	for _, f := range files {
+		if c.out.Len() > maxOut || c.err.Len() > maxOut || c.s.spent() {
+			break
+		}
 		p := c.path(f)
 		r := c.h.resolve(p, follow)
 		k := c.h.kindOf(r)

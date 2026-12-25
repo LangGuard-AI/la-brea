@@ -236,10 +236,10 @@ func cmdPrintf(c *call) int {
 		return 2
 	}
 	format, args := c.args[1], c.args[2:]
-	for first := true; first || len(args) > 0; first = false {
+	for first := true; (first || len(args) > 0) && c.out.Len() <= maxOut; first = false {
 		var b strings.Builder
 		used := false
-		for i := 0; i < len(format); i++ {
+		for i := 0; i < len(format) && b.Len() <= maxOut; i++ {
 			ch := format[i]
 			if ch == '\\' && i+1 < len(format) && format[i+1] >= '0' && format[i+1] <= '7' { // \NNN: one byte in octal
 				j, v := i+1, 0
@@ -266,7 +266,7 @@ func cmdPrintf(c *call) int {
 			if j >= len(format) {
 				return uncov
 			}
-			spec, verb := format[i+1:j], format[j]
+			spec, verb := capSpec(format[i+1:j]), format[j]
 			i = j
 			if verb == '%' {
 				b.WriteByte('%')
@@ -1230,6 +1230,9 @@ func cmdFind(c *call) int {
 		}
 		base := strings.Count(strings.TrimSuffix(root, "/"), "/")
 		c.walk(root, func(p string, k kind) bool {
+			if fp.over() {
+				return false
+			}
 			depth := strings.Count(p, "/") - base
 			if p == root {
 				depth = 0
@@ -1246,12 +1249,12 @@ func cmdFind(c *call) int {
 			fmt.Fprintf(&c.err, "find: ‘%s’: Permission denied\n", p)
 			code = 1
 		})
-		if c.out.Len() > maxOut {
+		if fp.over() {
 			break
 		}
 	}
 	for _, b := range fp.batches {
-		for len(b.paths) > 0 {
+		for len(b.paths) > 0 && !fp.over() {
 			n := min(len(b.paths), findBatchArgs)
 			if fp.run(append(slices.Clone(b.words), b.paths[:n]...)) != 0 {
 				code = 1
@@ -1539,13 +1542,20 @@ const (
 	findBatchArgs = 4096
 )
 
+// over reports whether find must stop walking and running -exec commands: a stream is full, or the
+// run is out of steps or time. It costs no step, so a plain walk keeps its own budget.
+func (fp *findParser) over() bool {
+	c := fp.c
+	return c.out.Len() >= maxOut || c.err.Len() >= maxOut || c.s.steps >= spentAll || c.s.late()
+}
+
 // run runs an -exec command through the shell's own emulation (nothing is executed): its exit status.
+// Each command costs a step; none runs once find is over.
 func (fp *findParser) run(argv []string) int {
 	c := fp.c
-	if fp.execs++; fp.execs > findExecMax {
+	if fp.execs++; fp.execs > findExecMax || fp.over() || c.s.spent() {
 		return 1
 	}
-	c.s.steps++
 	if code, msg := c.s.execCheck(argv[0]); code != 0 {
 		c.err.WriteString(wrapFail("find", argv[0], msg))
 		return code
