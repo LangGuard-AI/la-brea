@@ -2,6 +2,8 @@ package winshell
 
 import (
 	"encoding/base64"
+	"fmt"
+	"runtime"
 	"strings"
 	"testing"
 )
@@ -130,5 +132,100 @@ func TestPSWriteErrors(t *testing.T) {
 	}
 	if o := Run(testHost(t), psEnc(`'x' | Out-File C:\Windows\x.txt -ErrorAction SilentlyContinue`), nil); o.Stderr != "" || o.Exit != 1 {
 		t.Errorf("-ErrorAction SilentlyContinue: exit %d %q", o.Exit, o.Stderr)
+	}
+}
+
+// > $null and the NUL device discard the output silently; a $null path is a binding error.
+func TestPSNull(t *testing.T) {
+	for _, script := range []string{
+		`whoami > $null`,
+		`hostname >> $NULL`,
+		`whoami > nul`,
+		`'x' >> C:\ProgramData\NUL.txt`,
+		`'x' | Out-File nul`,
+		`Out-File -FilePath C:/ProgramData/nul -InputObject x`,
+	} {
+		h := testHost(t)
+		o := Run(h, psEnc(script+"; whoami"), nil)
+		if o.Stdout != "iis apppool\\bwpay\r\n" || o.Stderr != "" || o.Exit != 0 || len(h.Changes) != 0 {
+			t.Errorf("%s: exit %d %q %q, changes %v", script, o.Exit, o.Stdout, o.Stderr, h.Changes)
+		}
+	}
+	for script, want := range map[string]string{
+		`'x' | Out-File $null`:                 "Out-File : Cannot bind argument to parameter 'FilePath' because it is null.",
+		`Set-Content -Path $null -Value x`:     "Set-Content : Cannot bind argument to parameter 'Path' because it is null.",
+		`Add-Content -LiteralPath $null -V x`:  "Add-Content : Cannot bind argument to parameter 'LiteralPath' because it is null.",
+		`'x' | Out-File $null -ErrorAction 0`:  "ParameterArgumentValidationErrorNullNotAllowed,Microsoft.PowerShell.Commands.OutFileCommand",
+		`Set-Content $null x -ea SilentlyCont`: "InvalidData: (:) [Set-Content], ParameterBindingValidationException",
+	} {
+		h := testHost(t)
+		o := Run(h, psEnc(script+"; whoami"), nil)
+		if !strings.Contains(o.Stderr, want) || o.Stdout != "iis apppool\\bwpay\r\n" || len(h.Changes) != 0 {
+			t.Errorf("%s: %q %q, changes %v", script, o.Stdout, o.Stderr, h.Changes)
+		}
+	}
+}
+
+// allocMiB is what f allocates, in MiB.
+func allocMiB(f func()) uint64 {
+	var a, b runtime.MemStats
+	runtime.ReadMemStats(&a)
+	f()
+	runtime.ReadMemStats(&b)
+	return (b.TotalAlloc - a.TotalAlloc) >> 20
+}
+
+// Values a script builds are capped (psTextMax each, psBuildMax a run, psNestMax deep, psStageMax
+// stages): a script past a cap goes to the model whole, and holds little memory on the way.
+func TestPSValueCaps(t *testing.T) {
+	seed := `$a = '` + strings.Repeat("A", 1024) + `'`
+	double := func(step string, n int) string { return seed + strings.Repeat("\n"+step, n) }
+	nested := func(n int) string {
+		s := "'a'"
+		for range n {
+			s = "[Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes(" + s + "))"
+		}
+		return s
+	}
+	budget := func(n int) string { // 512 KiB of $a, then n values of 1 MiB
+		s := double(`$a = "$a$a"`, 9)
+		for i := range n {
+			s += fmt.Sprintf("\n$b%d = $a + $a", i)
+		}
+		return s
+	}
+	for _, script := range []string{
+		double(`$a = "$a$a"`, 12),
+		double(`$a = Join-Path $a $a`, 12),
+		double(`$a = [IO.Path]::Combine($a, $a)`, 12),
+		double(`$a = $a + $a`, 12),
+		double(`$a = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($a))`, 8),
+		nested(40),
+		budget(8),
+		`'x'` + strings.Repeat(` | sc C:\ProgramData\p.txt`, psStageMax),
+	} {
+		h := testHost(t)
+		o := Run(h, psEnc(script+"; whoami"), nil)
+		if len(o.Uncovered) != 1 || !strings.Contains(o.Stderr, "malicious content") || len(h.Changes) != 0 {
+			t.Errorf("%.80s: uncovered %d, changes %d\n%.200s", script, len(o.Uncovered), len(h.Changes), o.Stderr)
+		}
+	}
+	// under the caps the same scripts run
+	want := "a"
+	for range 8 {
+		want = base64.StdEncoding.EncodeToString([]byte(want))
+	}
+	h := testHost(t)
+	o := Run(h, psEnc(strings.Join([]string{nested(8), budget(6), `$a | Set-Content C:\ProgramData\a.txt`, `'x' | sc C:\ProgramData\p.txt | sc C:\ProgramData\q.txt`}, "\n")), nil)
+	if _, q := h.Changes[`C:\ProgramData\q.txt`]; o.Stdout != want+"\r\n" || o.Stderr != "" || h.Changes[`C:\ProgramData\a.txt`].Size != 512<<10+2 || !q {
+		t.Errorf("under the caps: %.80q %q, changes %d", o.Stdout, o.Stderr, len(h.Changes))
+	}
+	// 17 doublings were 128 MiB and about 1 GiB of allocations; printing 512 KiB 100 times stops at psOutMax
+	if n := allocMiB(func() { Run(testHost(t), psEnc(double(`$a = "$a$a"`, 17)), nil) }); n > 64 {
+		t.Errorf("17 doublings allocated %d MiB", n)
+	}
+	var printed Out
+	if n := allocMiB(func() { printed = Run(testHost(t), psEnc(double(`$a = "$a$a"`, 9)+strings.Repeat("\n$a", 100)), nil) }); n > 64 || len(printed.Uncovered) != 0 || !strings.HasPrefix(printed.Stdout, "AAAA") {
+		t.Errorf("100 prints of 512 KiB allocated %d MiB, uncovered %d", n, len(printed.Uncovered))
 	}
 }

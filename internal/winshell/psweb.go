@@ -89,6 +89,11 @@ func psPlus(e string) []string {
 }
 
 func (r *run) psValue(c *call, e string) (any, bool) {
+	if r.psNest >= psNestMax || r.psBuilt > psBuildMax || r.late() {
+		return nil, false
+	}
+	r.psNest++
+	defer func() { r.psNest-- }()
 	if terms := psPlus(e); len(terms) > 1 { // the left operand's type decides: numbers add, strings join
 		var acc any
 		for i, t := range terms {
@@ -106,7 +111,11 @@ func (r *run) psValue(c *call, e string) (any, bool) {
 			case num: // PowerShell converts the right side to a number or fails
 				return nil, false
 			default:
-				acc = psText(acc) + psText(v)
+				x, y := psText(acc), psText(v)
+				if !r.psGrow(len(x) + len(y)) {
+					return nil, false
+				}
+				acc = x + y
 			}
 		}
 		return acc, true
@@ -119,7 +128,8 @@ func (r *run) psValue(c *call, e string) (any, bool) {
 		return r.psValue(c, strings.TrimSpace(e[1:len(e)-1]))
 	}
 	if len(e) >= 2 && (e[0] == '"' || e[0] == '\'') && e[len(e)-1] == e[0] {
-		return r.psString(e), true
+		s := r.psString(e)
+		return s, r.psBuilt <= psBuildMax // an expansion over psTextMax uses up the budget
 	}
 	if m := psRef.FindStringSubmatch(e); m != nil {
 		v, found := r.vars[strings.ToLower(m[1])]

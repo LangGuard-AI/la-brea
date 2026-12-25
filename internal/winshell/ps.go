@@ -51,8 +51,11 @@ func (r *run) powershell(c *call) int {
 	}
 	ok := true
 	for _, st := range statements(script) {
-		if !r.psStatement(c, st) {
+		if r.spent() || !r.psStatement(c, st) || r.psBuilt > psBuildMax {
 			ok = false
+			break
+		}
+		if psPrinted(c) {
 			break
 		}
 	}
