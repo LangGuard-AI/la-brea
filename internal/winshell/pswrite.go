@@ -25,6 +25,7 @@ const (
 	psNestMax  = 32      // values inside values (calls, parentheses, + terms): stagers nest a few deep
 	psStageMax = 16      // pipeline stages in front of a writer or iex: scripts use two or three
 	psOutMax   = 4 << 20 // text a script prints: the reply keeps 4 MiB of a stream (shell.Clip)
+	psListMax  = 1 << 16 // values in one comma list: a byte array spelled out as numbers is the longest a stager sends
 )
 
 // psGrow charges n bytes of a value the script builds to the run. It is false when the value is
@@ -93,14 +94,11 @@ func (r *run) psFile(c *call, st string) (done, ok bool) {
 		if psNul(psText(v)) {
 			return true, true
 		}
-		var b strings.Builder
-		for _, l := range in.lines(true) {
-			if b.Len()+len(l) > psTextMax {
-				return true, false
-			}
-			b.WriteString(l + "\r\n")
+		lines, ok := r.psInLines(&in, true)
+		if !ok {
+			return true, false
 		}
-		if p, e := r.psPut(psText(v), b.String(), "unicode", appendTo); e != "" {
+		if p, e := r.psPut(psText(v), psJoinLines(lines, "\r\n"), "unicode", appendTo); e != "" {
 			r.last = 1
 			psWriteErr(c, "Out-File", st, p, e)
 		}
@@ -123,7 +121,8 @@ func (r *run) psFile(c *call, st string) (done, ok bool) {
 		case !ok:
 			return true, false
 		case iex:
-			return true, r.psScript(c, strings.Join(in.lines(false), "\n"))
+			lines, ok := r.psInLines(&in, false)
+			return true, ok && r.psScript(c, strings.Join(lines, "\n"))
 		}
 		return true, r.psWriteCmd(c, cmdlet, last, st, &in)
 	}
@@ -210,38 +209,90 @@ func (r *run) psInput(c *call, left string) (psIn, bool) {
 	return psIn{out: sub.out.String(), isText: true}, true
 }
 
-// lines are the input's objects as text lines: an object as a table when formatted is set (Out-File).
-func (in *psIn) lines(formatted bool) []string {
-	if in.isText {
-		if in.out == "" {
-			return nil
-		}
-		return strings.Split(strings.TrimSuffix(strings.ReplaceAll(in.out, "\r\n", "\n"), "\n"), "\n")
+// psInLines are the input's objects as text lines (see psLines).
+func (r *run) psInLines(in *psIn, formatted bool) ([]string, bool) {
+	if !in.isText {
+		return r.psLines(in.v, formatted)
 	}
-	return psLines(in.v, formatted)
+	if in.out == "" {
+		return nil, true
+	}
+	if len(in.out) > 2*psTextMax { // CR LF to LF at most halves it
+		return nil, false
+	}
+	t := strings.TrimSuffix(strings.ReplaceAll(in.out, "\r\n", "\n"), "\n")
+	if len(t)+strings.Count(t, "\n")+2 > psTextMax { // the lines and a CR LF each
+		return nil, false
+	}
+	return strings.Split(t, "\n"), true
 }
 
-func psLines(v any, formatted bool) []string {
-	switch x := v.(type) {
-	case nil:
-		return nil
-	case []any:
-		var out []string
-		for _, e := range x {
-			out = append(out, psLines(e, formatted)...)
-		}
-		return out
-	case psBytes:
-		if len(x) == 0 {
-			return nil
-		}
-		return strings.Split(psByteList(x, "\n"), "\n")
-	case map[string]any:
-		if formatted {
-			return strings.Split(strings.TrimSuffix(psFormatValue(x), "\n"), "\n")
-		}
+// psByteText is each byte's number as text.
+var psByteText = func() (t [256]string) {
+	for i := range t {
+		t[i] = strconv.Itoa(i)
 	}
-	return []string{psText(v)}
+	return t
+}()
+
+// psLines are v's objects as text lines: a byte array a number a line, an object as a table when
+// formatted is set (Out-File). ok is false when the lines with a CR LF each pass psTextMax (a value
+// given many times in a list must not build more), or the run is past its time.
+func (r *run) psLines(v any, formatted bool) ([]string, bool) {
+	var out []string
+	n := 0
+	add := func(l string) bool {
+		if n += len(l) + 2; n > psTextMax {
+			return false
+		}
+		out = append(out, l)
+		return true
+	}
+	var walk func(v any) bool
+	walk = func(v any) bool {
+		switch x := v.(type) {
+		case nil:
+			return true
+		case []any:
+			for _, e := range x {
+				if r.late() || !walk(e) {
+					return false
+				}
+			}
+			return true
+		case psBytes:
+			for i := 0; i < len(x); i++ {
+				if !add(psByteText[x[i]]) {
+					return false
+				}
+			}
+			return true
+		case map[string]any:
+			if formatted {
+				for _, l := range strings.Split(strings.TrimSuffix(psFormatValue(x), "\n"), "\n") {
+					if !add(l) {
+						return false
+					}
+				}
+				return true
+			}
+		}
+		return add(psText(v))
+	}
+	if !walk(v) {
+		return nil, false
+	}
+	return out, true
+}
+
+// psJoinLines is lines, each ended by nl.
+func psJoinLines(lines []string, nl string) string {
+	var b strings.Builder
+	for _, l := range lines {
+		b.WriteString(l)
+		b.WriteString(nl)
+	}
+	return b.String()
 }
 
 // psWriteCmd runs Out-File, Set-Content or Add-Content: stage is its words, in the pipeline's input
@@ -342,28 +393,27 @@ func (r *run) psWriteCmd(c *call, cmdlet, stage, st string, in *psIn) bool {
 	}
 	var text string
 	if enc == "byte" { // -Encoding Byte writes a byte array's bytes as they are
-		b, ok := psRaw(vals, in)
+		b, ok := r.psRaw(vals, in)
 		if !ok {
 			return false
 		}
 		text = b
 	} else {
-		lines := psLines(vals, cmdlet == "Out-File")
+		var lines []string
+		var ok bool
 		if !hasVal && in != nil {
-			lines = in.lines(cmdlet == "Out-File")
+			lines, ok = r.psInLines(in, cmdlet == "Out-File")
+		} else {
+			lines, ok = r.psLines(vals, cmdlet == "Out-File")
+		}
+		if !ok {
+			return false
 		}
 		nl := "\r\n"
 		if noNL {
 			nl = ""
 		}
-		var b strings.Builder
-		for _, l := range lines {
-			if b.Len()+len(l) > psTextMax {
-				return false
-			}
-			b.WriteString(l + nl)
-		}
-		text = b.String()
+		text = psJoinLines(lines, nl)
 	}
 	if p, e := r.psPut(path, text, enc, appendTo); e != "" {
 		r.last = 1
@@ -387,18 +437,25 @@ func psByteList(b psBytes, sep string) string {
 	return out.String()
 }
 
-// psRaw is the bytes a byte array input holds: the values given, or the pipeline's.
-func psRaw(vals []any, in *psIn) (string, bool) {
+// psRaw is the bytes a byte array input holds: the values given, or the pipeline's. ok is false
+// past psTextMax bytes or the run's time.
+func (r *run) psRaw(vals []any, in *psIn) (string, bool) {
 	if vals == nil && in != nil && !in.isText {
 		vals = []any{in.v}
 	}
 	var b strings.Builder
 	for _, v := range vals {
+		if r.late() {
+			return "", false
+		}
 		switch x := v.(type) {
 		case psBytes:
+			if b.Len()+len(x) > psTextMax {
+				return "", false
+			}
 			b.WriteString(string(x))
 		case float64:
-			if x < 0 || x > 255 || x != float64(int(x)) {
+			if x < 0 || x > 255 || x != float64(int(x)) || b.Len() >= psTextMax {
 				return "", false
 			}
 			b.WriteByte(byte(x))
@@ -454,10 +511,17 @@ func (r *run) psArg(c *call, w string) (any, bool) {
 	return w, true
 }
 
-// psList is an argument that may be an array: values separated by commas.
+// psList is an argument that may be an array: values separated by commas, at most psListMax.
 func (r *run) psList(c *call, w string) ([]any, bool) {
+	args := psArgs(w)
+	if len(args) > psListMax {
+		return nil, false
+	}
 	var out []any
-	for _, a := range psArgs(w) {
+	for _, a := range args {
+		if r.late() {
+			return nil, false
+		}
 		v, ok := r.psArg(c, a)
 		if !ok {
 			return nil, false
