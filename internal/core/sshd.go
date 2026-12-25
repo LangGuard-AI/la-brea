@@ -845,8 +845,12 @@ func (s *Server) sshRun(a *Adversary, host, user string, sess *shell.Session, li
 	s.linuxResults(a, host, res.Remote, res.Reached)
 	s.T.Reveal(a, []byte(res.Stdout), []byte(res.Stderr))
 	out := len(res.Stdout) + len(res.Stderr)
-	s.Tel.Log("ssh_cmd", map[string]any{"adversary": a.ID, "host": strings.ToLower(host), "user": user, "cmd": truncate(line, 4096),
-		"exit": res.Exit, "uncovered": res.Uncovered, "targets": res.Targets, "out_bytes": out})
+	ev := map[string]any{"adversary": a.ID, "host": strings.ToLower(host), "user": user, "cmd": truncate(line, 4096),
+		"exit": res.Exit, "uncovered": res.Uncovered, "targets": res.Targets, "out_bytes": out}
+	if len(res.Missing) > 0 { // what a checker looked for under /proc, /sys and /etc that the host lacks
+		ev["missing"] = res.Missing
+	}
+	s.Tel.Log("ssh_cmd", ev)
 	s.payloads(a, host, "linux", res.Files, res.Runs)
 	return res, s.pauseExtra(a, s.adPlugin().Delay, res.Sleep, out)
 }

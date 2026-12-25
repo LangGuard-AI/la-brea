@@ -18,6 +18,9 @@ import (
 // mtime is a path's modification time: when the session (or the world) wrote it, else when what made
 // it says, else a stable time before its directory's; a directory is no older than what was made in it.
 func (h *Host) mtime(p string) time.Time {
+	if isProcPath(p) {
+		return h.procMtime(p)
+	}
 	if t, ok := h.Mtimes[p]; ok {
 		return time.Unix(t, 0).UTC()
 	}
@@ -353,6 +356,8 @@ func cmdLs(c *call) int {
 			msg := "No such file or directory"
 			if k != none {
 				msg = "Permission denied"
+			} else {
+				c.h.miss(p)
 			}
 			fmt.Fprintf(&c.err, "ls: cannot access '%s': %s\n", a, msg)
 			code = 2
@@ -464,7 +469,8 @@ func (c *call) listEntries(es []entry, set map[byte]bool, total bool) {
 		}
 		name := e.name + suffix(e)
 		if e.k == link {
-			name += " -> " + c.h.Links[e.abs]
+			t, _ := c.h.linkOf(e.abs)
+			name += " -> " + t
 		}
 		rows = append(rows, row{modeString(m, e.k), strconv.Itoa(nl), o, g, size, date, name})
 	}

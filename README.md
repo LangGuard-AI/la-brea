@@ -331,7 +331,14 @@ still capped at Dmax. Each adversary gets at most 2 requests served at once. Pas
   names the admin and backup folders. A folder the site has gets IIS's replies: a 301 to the path
   with its slash, a directory listing for the backup folder, and a 403 page for the rest.
 - **Linux shell.** A `sh -c` parser over an Ubuntu 22.04 base and over 100 commands, answered from
-  the host's records. File writes, permissions and umask are kept per session.
+  the host's records. File writes, permissions and umask are kept per session. `/proc` has a
+  directory for each process `ps` shows (`cmdline`, `comm`, `cwd`, `environ`, `exe`, `root`,
+  `stat`, `status`), and `/proc/self` is the command that reads it. `environ` is readable only by
+  the process's user and root. `/proc/uptime`, `/proc/sys/kernel/{osrelease,hostname,random/boot_id}`
+  and `/etc/debian_version` agree with `uptime`, `uname -r` and `hostname`. `stat` (`-L`, `-c`,
+  `--printf`), `readlink` and `realpath` give the sizes, modes and owners `ls -l` gives. `find` has
+  `-size` and `-exec ... {} \;` or `{} +`, which run the emulated commands. An installed coreutils
+  program the shell does not emulate gives coreutils' usage error, never `Permission denied`.
 - **Windows web shell.** A `cmd.exe` parser with about 40 programs and basic PowerShell. It reads an
   uploaded handler to find what it does (run a command, put, read or fetch a file). A domain engine
   answers `net use`, `winrs`, `nltest`, `ntdsutil`, mimikatz, Rubeus and Certify.
@@ -607,6 +614,10 @@ fuzz targets (`go test -fuzz`).
   MAC and compression lists of its KEXINIT, client to server. `hassh_algorithms` is that string. For
   SSH, `cred_tried` also has `client` and `hassh`, the `publickey` result has `client` and `hassh`,
   and the `ok` result has `hassh`.
+- **SSH commands.** `ssh_cmd` has `adversary`, `host`, `user`, `cmd` (cut at 4 KiB), `exit`,
+  `uncovered`, `targets` and `out_bytes`. `missing` lists the reads under `/proc`, `/sys` and `/etc`
+  that found no file: what a checker looked for that the host does not have. It holds at most 32
+  paths, each cut at 256 bytes.
 - **Clusters, operator and saved state.** Every event with `adversary` carries `cluster_id`, the
   cluster the adversary is in (its own ID when it is in no other). Every event of an operator
   adversary, and every event of no adversary whose `ip` is an operator address, carries
