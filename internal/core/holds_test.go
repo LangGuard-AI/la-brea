@@ -100,6 +100,9 @@ func TestHoldsIndexFollowsCred(t *testing.T) {
 	checkCredIx(t, tr, "evicted")
 	holds(tr, x, "the other key's copy", u+"winter2026!", true)
 
+	// room for y after the load: at advCap 8 with 8 saved, y would evict a or x (both last seen at
+	// the same time) at random, and evicting a rightly forgets pw
+	advCap = 16
 	tr2, _, _ := trackReload(t, tr, trackPath(t), clk)
 	checkCredIx(t, tr2, "loaded")
 	y, _ := tr2.Resolve(nil, "ua:java|203.0.113.77")
