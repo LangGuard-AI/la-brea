@@ -22,6 +22,19 @@ type Exe struct {
 	IPs    []string `json:"ips,omitempty"`
 	Hosts  []string `json:"hosts,omitempty"`
 	URLs   []string `json:"urls,omitempty"`
+	// Wallets are cryptocurrency wallet addresses (wallet.go); Mining says one of them is next to a
+	// mining pool or stratum key.
+	Wallets []string `json:"wallets,omitempty"`
+	Mining  bool     `json:"mining,omitempty"`
+	// For ScanText and #! scripts only, and not logged (a text's IPs holds only addresses with a port;
+	// a script's also the ones Dial and BareSplit give): Bare is the text's distinct bare IPv4
+	// addresses (no port, not a URL's host), in the order written, at most bareMax (BareMore: more
+	// were left out); Dial is the bare addresses that are a URL's host or that a dial word comes
+	// before (dialBefore). A text with many bare addresses holds a list of targets, not the
+	// addresses it connects to (BareSplit).
+	Bare     []string `json:"-"`
+	BareMore bool     `json:"-"`
+	Dial     []string `json:"-"`
 }
 
 // Limits on what one inspection reads and keeps.
@@ -30,6 +43,8 @@ const (
 	headScan = 768 << 10
 	tailScan = 256 << 10 // bytes scanned for strings: the head and the tail
 	keepMax  = 16        // indicators kept of each kind
+	bareMax  = 4096      // distinct bare addresses a text's Bare keeps: enough to tell a list, and to hash it
+	dialMax  = 4096      // dialBefore checks an inspection makes, each reading at most 256 bytes (only in runs dialHint passes)
 	phdrMax  = 64        // program headers read
 	dynMax   = 512       // dynamic entries read
 	neededOK = 32
@@ -209,6 +224,45 @@ func ScanText(data []byte) *Exe {
 	return e
 }
 
+// TargetListMin is the most bare addresses a text may hold and still have them all recorded.
+const TargetListMin = 3
+
+// notPublic are the IPv4 blocks IsGlobalUnicast and IsPrivate leave in that no one dials across
+// the internet: "this network", shared (CGNAT) space, and 240/4, where netmasks fall.
+var notPublic = []netip.Prefix{netip.MustParsePrefix("0.0.0.0/8"), netip.MustParsePrefix("100.64.0.0/10"), netip.MustParsePrefix("240.0.0.0/4")}
+
+// PublicIPv4 says whether ip is an IPv4 address a program could dial across the internet: not
+// private, shared, link-local, reserved or a netmask. Documentation blocks count, as test data.
+func PublicIPv4(ip string) bool {
+	a, err := netip.ParseAddr(ip)
+	return err == nil && a.Is4() && a.IsGlobalUnicast() && !a.IsPrivate() && !slices.ContainsFunc(notPublic, func(p netip.Prefix) bool { return p.Contains(a) })
+}
+
+// BareSplit reads a text's bare addresses (Bare, BareMore). At most TargetListMin are all kept
+// (rec). Past it, more than TargetListMin public ones, or none, are a list of targets (list): none
+// is kept. Else (a config's few public addresses among local ones and netmasks) the public ones are
+// kept and the others are not.
+func BareSplit(bare []string, more bool) (rec []string, list bool) {
+	if !more && len(bare) <= TargetListMin {
+		return bare, false
+	}
+	pub := 0
+	for _, b := range bare {
+		if PublicIPv4(b) {
+			pub++
+		}
+	}
+	if more || pub > TargetListMin || pub == 0 {
+		return nil, true
+	}
+	for _, b := range bare {
+		if PublicIPv4(b) {
+			rec = append(rec, b)
+		}
+	}
+	return rec, false
+}
+
 var tlds = map[string]bool{}
 
 func init() {
@@ -233,8 +287,67 @@ func (e *Exe) indicators(d []byte) {
 			*list = append(*list, v)
 		}
 	}
-	full := func() bool { return len(e.URLs) >= keepMax && len(e.IPs) >= keepMax && len(e.Hosts) >= keepMax }
-	scan := func(s string) {
+	// a text or a #! script is read to its end, so that Bare counts all of its addresses
+	lines := e.Kind == "text" || e.Kind == "script"
+	full := func() bool {
+		return !lines && len(e.URLs) >= keepMax && len(e.IPs) >= keepMax && len(e.Hosts) >= keepMax
+	}
+	bare, dials := map[string]bool{}, 0
+	// ip, with no port, is at s[i] in a text; hint says s may hold a dial word (dialHint)
+	bareIP := func(ip, s string, i int, hint bool) {
+		w := wordStart(s, i)
+		url := strings.Contains(s[w:i], "://") // a URL's host: the URL gives its port
+		if !url && !bare[ip] {
+			if len(bare) >= bareMax {
+				e.BareMore = true
+			} else {
+				bare[ip] = true
+				e.Bare = append(e.Bare, ip)
+			}
+		}
+		if len(e.Dial) >= keepMax || slices.Contains(e.Dial, ip) {
+			return
+		}
+		if url {
+			e.Dial = append(e.Dial, ip)
+		} else if hint && dials < dialMax {
+			dials++
+			if dialBefore(s, w, i) {
+				e.Dial = append(e.Dial, ip)
+			}
+		}
+	}
+	nears := 0
+	// wallets checks a token's parts (a miner's user is often wallet.worker): s[0] is d[at], and
+	// each character of s is stride bytes of d (2 for a wide string).
+	wallets := func(s string, start, end, at, stride int) {
+		for p := start; p < end; {
+			q := p
+			for q < end && s[q] != '.' && s[q] != ':' && s[q] != '-' {
+				q++
+			}
+			if tok := s[p:q]; len(e.Wallets) < keepMax && !seen[tok] {
+				if w := wallet(tok); w != "" {
+					near := false
+					if nears < walletNearMax { // past it, a coin wallet is still kept; an Ethereum one is not
+						nears++
+						near = nearPool(d, at+p*stride, stride, q-p)
+					}
+					if w == "coin" || near {
+						add(&e.Wallets, tok)
+						e.Mining = e.Mining || near
+					} else {
+						// shortcut: a token turned down is not checked again, also where a later copy
+						// of it is next to a pool setting
+						seen[tok] = true
+					}
+				}
+			}
+			p = q + 1
+		}
+	}
+	scan := func(s string, at, stride int) {
+		hint, hinted := false, false
 		for i := 0; ; {
 			j := strings.Index(s[i:], "://")
 			if j < 0 {
@@ -246,46 +359,73 @@ func (e *Exe) indicators(d []byte) {
 			}
 			i = j + 3
 		}
-		for _, tok := range strings.FieldsFunc(s, func(r rune) bool { return !hostChar(byte(r)) }) {
-			tok = strings.Trim(tok, ".-:")
+		for i := 0; i < len(s); { // tokens of hostChar, with where they lie in s
+			if !hostChar(s[i]) {
+				i++
+				continue
+			}
+			start := i
+			for i < len(s) && hostChar(s[i]) {
+				i++
+			}
+			if i-start >= 26 {
+				wallets(s, start, i, at, stride)
+			}
+			tok := strings.Trim(s[start:i], ".-:")
 			if len(tok) < 4 || len(tok) > 259 || !strings.Contains(tok, ".") {
 				continue
 			}
 			if ip, ok := ipToken(tok); ok {
-				add(&e.IPs, ip)
-			} else if hostToken(tok) {
+				if lines && !strings.Contains(ip, ":") {
+					if !hinted {
+						hint, hinted = dialHint(s), true
+					}
+					bareIP(ip, s, start, hint)
+				} else { // shortcut: a binary's bare addresses are all kept (up to keepMax): dial words are read in texts only
+					add(&e.IPs, ip)
+				}
+			} else if hostToken(tok) && !dotNetName(tok) && !inPath(s, start, i) {
 				add(&e.Hosts, strings.ToLower(tok))
 			}
 		}
 	}
 	var run []byte
-	flush := func() {
+	flush := func(end, stride int) { // the run ends at d[end], each character stride bytes
 		if len(run) >= 6 {
-			scan(string(run))
+			scan(string(run), end-len(run)*stride, stride)
 		}
 		run = run[:0]
 	}
-	for i := 0; i < len(d) && !full(); i++ {
+	i := 0
+	for ; i < len(d) && !full(); i++ {
 		if b := d[i]; b >= 0x20 && b < 0x7f && len(run) < 4096 {
 			run = append(run, b)
 			continue
 		}
-		flush()
+		flush(i, 1)
 	}
-	flush()
+	flush(i, 1)
 	if e.Kind == "pe" { // wide strings
-		for i := 0; i+1 < len(d) && !full(); i += 2 {
+		i = 0
+		for ; i+1 < len(d) && !full(); i += 2 {
 			if b := d[i]; d[i+1] == 0 && b >= 0x20 && b < 0x7f && len(run) < 4096 {
 				run = append(run, b)
 				continue
 			}
-			flush()
+			flush(i, 2)
 		}
-		flush()
+		flush(i, 2)
+	}
+	if e.Kind == "script" { // its IPs: with a port, a URL's host or dialled, and the bare ones BareSplit keeps
+		rec, _ := BareSplit(e.Bare, e.BareMore)
+		for _, ip := range slices.Concat(e.Dial, rec) {
+			add(&e.IPs, ip)
+		}
 	}
 	slices.Sort(e.IPs)
 	slices.Sort(e.Hosts)
 	slices.Sort(e.URLs)
+	slices.Sort(e.Wallets)
 }
 
 func hostChar(b byte) bool {
@@ -352,6 +492,90 @@ func hostToken(tok string) bool {
 		}
 	}
 	return tlds[labels[len(labels)-1]]
+}
+
+// dotNetRoots are the namespaces .NET names its types under. System.Net, System.IO, Microsoft.NET
+// and ASP.NET in a program or a script are names of code, not hosts under .net or .io.
+var dotNetRoots = []string{"System.", "Microsoft.", "ASP.", "Windows."}
+
+// dotNetName says whether tok, as written (case kept), starts with a .NET namespace root.
+func dotNetName(tok string) bool {
+	return slices.ContainsFunc(dotNetRoots, func(r string) bool { return strings.HasPrefix(tok, r) })
+}
+
+// inPath says whether the token at s[i:j] has a backslash next to it: a part of a Windows path
+// (C:\Windows\Microsoft.NET\Framework), not a host. A UNC host (\\host\share), whose two or more
+// backslashes start a word, is a host.
+func inPath(s string, i, j int) bool {
+	if i > 0 && s[i-1] == '\\' {
+		k := i
+		for k > 0 && s[k-1] == '\\' {
+			k--
+		}
+		unc := i-k >= 2 && (k == 0 || !hostChar(s[k-1]) && s[k-1] != '_')
+		return !unc
+	}
+	return j < len(s) && s[j] == '\\'
+}
+
+// wordStart is where the shell word holding s[i] starts: after a space, a quote, a bracket or a
+// command separator, at most 256 bytes back.
+func wordStart(s string, i int) int {
+	k := i
+	for k > 0 && i-k < 256 && !strings.ContainsRune(" \t\"'()<>;|&`,=", rune(s[k-1])) {
+		k--
+	}
+	return k
+}
+
+// dialWords are programs and PowerShell cmdlets whose arguments name a host they connect to.
+var dialWords = map[string]bool{"curl": true, "wget": true, "nc": true, "ncat": true, "netcat": true, "ssh": true, "telnet": true,
+	"invoke-webrequest": true, "iwr": true, "invoke-restmethod": true, "irm": true}
+
+// dialBefore says whether the address at s[i], in the word that starts at s[w], is one its command
+// connects to: a dial word or WebClient comes before it in its command (since the last ; | & or `,
+// at most 256 bytes back), or the word before it is -h, --host or -host (or -h= and the like).
+func dialBefore(s string, w, i int) bool {
+	seg := s[max(0, w-256):w]
+	if j := strings.LastIndexAny(seg, ";|&`"); j >= 0 {
+		seg = seg[j+1:]
+	}
+	words := strings.Fields(seg)
+	host := func(x string) bool {
+		x = strings.TrimRight(strings.ToLower(x), "=")
+		return x == "-h" || x == "--host" || x == "-host"
+	}
+	if len(words) > 0 && host(words[len(words)-1]) {
+		return true
+	}
+	for _, x := range words {
+		x = strings.ToLower(strings.Trim(x, `"'()[]{}$=`))
+		if strings.Contains(x, "webclient") {
+			return true
+		}
+		x = strings.TrimSuffix(x[strings.LastIndexAny(x, `/\`)+1:], ".exe")
+		if dialWords[x] {
+			return true
+		}
+	}
+	return false
+}
+
+// dialHints are the strings dialBefore needs before an address: the dial words, WebClient, and -h
+// (also in --host and -host).
+var dialHints = func() []string {
+	h := []string{"webclient", "-h"}
+	for w := range dialWords {
+		h = append(h, w)
+	}
+	return h
+}()
+
+// dialHint says whether a run of text holds one of dialHints, case aside: only then can one of its
+// bare addresses be dialled, so a list of addresses with no command in it uses no dialBefore checks.
+func dialHint(s string) bool {
+	l := strings.ToLower(s)
+	return slices.ContainsFunc(dialHints, func(h string) bool { return strings.Contains(l, h) })
 }
 
 // Endpoints are the address:port pairs the program would dial straight away: literal IPv4

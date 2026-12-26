@@ -69,6 +69,7 @@ type nemBody struct {
 	exe      *shell.Exe // the sandbox's inspection, for a program
 	tool     string     // the tool profile the bytes match
 	text     string     // the first nemesiisText bytes, for text
+	pes      []nemProg  // the programs its base64 holds (nemdecode.go)
 }
 
 // nemesiisBody inspects a body read: hashed here, its type read in the sandbox, as a drop is. Nil
@@ -82,6 +83,7 @@ func (s *Server) nemesiisBody(a *Adversary, body []byte, declared int64, cut boo
 	if len(body) > 0 {
 		info := s.fileInfo(a, "body", body)
 		nb.exe, nb.tool = info.Exe, info.Tool
+		nb.pes = s.nemesiisPEs(a, body, cut)
 	}
 	return nb
 }
@@ -115,8 +117,9 @@ func bodyKind(exe *shell.Exe) string {
 }
 
 // fields adds the body to a nemesiis event: body_len (declared, -1 when unsized, and read),
-// body_sha256 of the bytes read, body_truncated, body_kind for a program, and body for text,
-// cleaned and cut at 2 KiB.
+// body_sha256 of the bytes read, body_truncated, body_kind for a program, decoded for the programs
+// its base64 holds, and body for text, cleaned and cut at 16 KiB, with logged_truncated (a
+// program's base64 shows as its hash, and a body that is one program's base64 is not shown).
 func (nb *nemBody) fields(ev map[string]any) {
 	if nb == nil {
 		return
@@ -127,28 +130,85 @@ func (nb *nemBody) fields(ev map[string]any) {
 	if nb.exe != nil {
 		ev["body_kind"] = map[string]any{"kind": nb.exe.Kind, "arch": nb.exe.Arch, "dotnet": nb.exe.DotNet}
 	}
-	if nb.text != "" {
-		ev["body"] = clean(nb.text, unmatchedLog)
+	if d := nb.decoded(); d != nil {
+		ev["decoded"] = d
+	}
+	if nb.text != "" && !nb.wholePE() {
+		ev["body"], ev["logged_truncated"] = loggedText(nb.shownText())
 	}
 }
 
 // loads is the nemesiis event's record of the code's Assembly.Load calls: where the bytes came
-// from, their size, SHA-256 and kind, and whether the load succeeded.
+// from, their size, SHA-256 and kind, whether the load succeeded, and the HttpRuntime.Cache key
+// that held them (cache), for bytes an earlier request stored.
 func (nb *nemBody) loads(ls []winshell.Load) []map[string]any {
 	var out []map[string]any
 	for _, l := range ls[:min(len(ls), winshell.LoadsMax)] {
 		ev := map[string]any{"source": l.Source, "size": l.Size, "ok": l.OK}
 		switch {
-		case l.Source == "body" && nb != nil:
+		case l.Source == "body" && l.Cache == "" && nb != nil: // this request's body
 			ev["sha256"] = nb.sum
 			if nb.exe != nil {
 				ev["kind"], ev["dotnet"] = nb.exe.Kind, nb.exe.DotNet
 			}
-		case l.Source == "code" && sha256Hex.MatchString(l.SHA256):
+		case sha256Hex.MatchString(l.SHA256):
 			ev["sha256"] = l.SHA256
 			if l.Exe != nil {
 				ev["kind"], ev["dotnet"] = l.Exe.Kind, l.Exe.DotNet
 			}
+		}
+		if l.Cache != "" {
+			ev["cache"] = clean(l.Cache, nemesiisNameMax)
+		}
+		out = append(out, ev)
+	}
+	return out
+}
+
+// nemesiisNameMax bounds a cache key or input name in an event: the engine keeps keys up to 1 KiB.
+const nemesiisNameMax = 256
+
+// nemesiisInputMax bounds an input's value in an event: enough to show a command or a key.
+const nemesiisInputMax = 512
+
+// inputs is the nemesiis event's record of the request values the code read: "source:name" (a
+// header, query or form field, cookie, or param when Request("x") found it nowhere) -> the value,
+// cleaned and cut at nemesiisInputMax. A value logged here may be a password: it is not masked.
+func inputs(req *winshell.InjectRequest, in []winshell.Input) map[string]string {
+	if len(in) == 0 {
+		return nil
+	}
+	out := map[string]string{}
+	for _, i := range in[:min(len(in), winshell.InputsMax)] {
+		src := map[string]map[string]string{"header": req.Headers, "query": req.Query, "form": req.Form, "cookie": req.Cookies}[i.Source]
+		name := strings.ToLower(i.Name)
+		out[clean(i.Source+":"+name, nemesiisNameMax)] = clean(src[name], nemesiisInputMax)
+	}
+	return out
+}
+
+// inputIntel gives the header and cookie values the code read to text intel, as one text: the
+// query and form are read whole already (nemesiisIntel).
+func (s *Server) inputIntel(a *Adversary, service string, req *winshell.InjectRequest, in []winshell.Input) {
+	var vals []string
+	for _, i := range in[:min(len(in), winshell.InputsMax)] {
+		src := map[string]map[string]string{"header": req.Headers, "cookie": req.Cookies}[i.Source]
+		if v := src[strings.ToLower(i.Name)]; v != "" {
+			vals = append(vals, v)
+		}
+	}
+	if len(vals) > 0 {
+		s.textIntel(a, service, "input", strings.Join(vals, "\n"), false)
+	}
+}
+
+// invokes is the nemesiis event's record of the calls the code made on loaded assemblies (none ran).
+func invokes(in []winshell.Invoke) []map[string]any {
+	var out []map[string]any
+	for _, v := range in[:min(len(in), winshell.InvokesMax)] {
+		ev := map[string]any{"call": clean(v.Call, nemesiisNameMax)}
+		if sha256Hex.MatchString(v.SHA256) {
+			ev["sha256"] = v.SHA256
 		}
 		out = append(out, ev)
 	}
@@ -185,8 +245,20 @@ func (s *Server) nemesiisBodyIntel(a *Adversary, service string, nb *nemBody, cm
 	if nb == nil {
 		return nil
 	}
-	if nb.exe != nil {
-		s.payloadIOCs(a, "nemesiis body", nb.sum, nb.tool, nb.exe, nil)
+	// the hash of a part of a program (a body cut short) matches no sample: not a file IOC, but the
+	// addresses in the part's strings are
+	if sum := nb.sum; nb.exe != nil {
+		if nb.cut {
+			sum = ""
+		}
+		s.payloadIOCs(a, "nemesiis body", sum, nb.tool, nb.exe, nil)
+	}
+	for _, p := range nb.pes { // a program sent as base64: the decoded bytes' hash, as a load's
+		sum := p.sum
+		if p.cut {
+			sum = ""
+		}
+		s.payloadIOCs(a, "nemesiis decoded", sum, p.tool, p.exe, nil)
 	}
 	if nb.text == "" {
 		return nil
@@ -213,7 +285,7 @@ func (s *Server) vbinject(m *Module, a *Adversary, r *http.Request, out outFn) *
 	}
 	nb := s.nemesiisBody(a, body, declared, cut)
 	if nb != nil {
-		req.Body = &winshell.InjectBody{Length: max(declared, 0), Read: nb.read, Kind: bodyKind(nb.exe), Text: nb.text}
+		req.Body = &winshell.InjectBody{Length: max(declared, 0), Read: nb.read, Kind: bodyKind(nb.exe), Text: nb.text, SHA256: nb.sum, Exe: nb.exe}
 	}
 	// The bytes are not kept: their room comes back before the engine runs and the reply is held.
 	bodyDone(r)
@@ -234,6 +306,9 @@ func (s *Server) vbinject(m *Module, a *Adversary, r *http.Request, out outFn) *
 		req.Root = s.P.Identity.WebRoot
 	}
 	req.Vars = s.iisVars(r, req.Root)
+	appKey, now := s.appKey(a, strings.ToLower(w.Web.Host)), time.Now()
+	var recycled bool
+	req.App, recycled = s.appView(appKey, now, rs.idle)
 	run := func() (winshell.InjectResponse, bool) {
 		var res winshell.InjectResponse
 		if s.Pool == nil {
@@ -271,8 +346,11 @@ func (s *Server) vbinject(m *Module, a *Adversary, r *http.Request, out outFn) *
 		return resp
 	}
 	s.ov(a).PutFiles(w.Web.Host, res.Changes)
+	if res.App != nil {
+		s.appApply(appKey, now, rs.idle, res.App)
+	}
 	s.payloads(a, w.Web.Host, "windows", res.Changes, res.Runs)
-	s.winResults(a, w.Web.Host, &res.Out)
+	s.winResultsHTTP(r, a, w.Web.Host, &res.Out)
 	outcome := "inject"
 	for _, e := range res.Events {
 		if e.Kind == "process" && strings.HasSuffix(e.Image, `\cmd.exe`) {
@@ -283,12 +361,22 @@ func (s *Server) vbinject(m *Module, a *Adversary, r *http.Request, out outFn) *
 		outcome = res.Class
 	}
 	tech := s.nemesiisIntel(a, m.plugin, m.trigger(outcome), service, &req, &res, nb)
+	s.inputIntel(a, service, &req, res.Inputs)
 	ev := map[string]any{"adversary": a.ID, "signs": res.Signs, "injected": true, "code": truncate(res.Code, 4096),
 		"unparsed": res.Unparsed, "targets": res.Targets, "uncovered": res.Uncovered, "class": res.Class, "sleep": res.Sleep,
 		"cached": res.Cached, "error": res.Error, "attack": tech}
 	nb.fields(ev)
 	if loads := nb.loads(res.Loads); len(loads) > 0 {
 		ev["loads"] = loads
+	}
+	if in := inputs(&req, res.Inputs); len(in) > 0 {
+		ev["inputs"] = in
+	}
+	if inv := invokes(res.Invokes); len(inv) > 0 {
+		ev["invokes"] = inv
+	}
+	if recycled { // the app pool had recycled: the cache was empty and Shared Sub New ran again
+		ev["recycled"] = true
 	}
 	s.Tel.Log("nemesiis", ev)
 	for _, e := range res.Events {
@@ -376,7 +464,6 @@ func (s *Server) nemesiisIntel(a *Adversary, pl *Plugin, trigger, service string
 			ids = mergeIDs(ids, s.textIntel(a, service, "process", line, true))
 		}
 	}
-	ids = mergeIDs(ids, s.nemesiisBodyIntel(a, service, nb, true))
 	if len(res.Loads) > 0 {
 		ids = mergeIDs(ids, []string{"T1620"})
 	}
@@ -385,6 +472,8 @@ func (s *Server) nemesiisIntel(a *Adversary, pl *Plugin, trigger, service string
 			s.payloadIOCs(a, "nemesiis load", l.SHA256, "", l.Exe, nil)
 		}
 	}
+	// after the loads: a program the code loaded from a form field is first a load, then a decoded body part
+	ids = mergeIDs(ids, s.nemesiisBodyIntel(a, service, nb, true))
 	s.recordAttack(a, pl, trigger, service, ids)
 	return ids
 }

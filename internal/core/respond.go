@@ -37,11 +37,14 @@ func (s *Server) respond(m *Module, a *Adversary, r *http.Request) *Response {
 	case "static":
 		resp := out(max(rs.Status, 200), "", rs.body, ctype("text/html"))
 		resp.unmatched = len(m.Match.Methods) == 0 && notGet(r) // a page for any method handles no body
+		resp.api = len(m.Match.Methods) > 0 && notGet(r)        // an API call it answers as recorded
 		return resp
 	case "dump":
 		return out(200, "", s.dump(a, rs.Tables), ctype("application/octet-stream"))
 	case "env":
-		return s.envFile(m, a, out)
+		return s.envFile(m, a, r, out)
+	case "redirect":
+		return redirect(m, r, out)
 	case "login":
 		return s.login(m, a, r, out)
 	case "page":
@@ -225,7 +228,7 @@ func (s *Server) sql(m *Module, a *Adversary, r *http.Request, out outFn) *Respo
 	if len(res.Uncovered) > 0 && s.fallback(r.Context(), a, s.P.world.DB.Host, res.Uncovered, s.linuxModel(a, s.P.world.DB.Host)) {
 		res = run()
 	}
-	s.applySQL(a, &res)
+	s.applySQLHTTP(r, a, &res)
 	outcome := "view"
 	if res.Injected {
 		outcome = "inject"
@@ -493,6 +496,7 @@ func (s *Server) baseView(a *Adversary, name string) *shell.Host {
 	if d := s.gate(name); d != nil {
 		s.gateView(a, h, d)
 	}
+	h.Ports = w.PeerPorts(h.Peers) // nc, curl and /dev/tcp to a peer answer from its chosen set
 	for p, d := range h.Files {
 		h.Files[p] = s.issueIn(a, d)
 	}

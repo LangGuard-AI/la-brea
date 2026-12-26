@@ -57,11 +57,16 @@ type Server struct {
 	tgtK     []byte   // this process's krbtgt key: TGTs from before a restart fail, as after a key roll
 	sshTries sync.Map // host -> *authTries: the failed ssh logins its listener really received
 
+	// shell lane
+	sshOK sshOKs // the last ok ssh logon per address (honeypot_check, sshclass.go)
+
 	// dns lane
 	dnsLim *dnsLimit // tests: the UDP DNS limit; nil is newDNSLimit()
 	// net lane: the TLS front (tlsfront.go) and the bad-request events (httpsys.go)
 	fpsN   atomic.Int64 // entries in fps (storeFP, dropFP)
 	tlsLim eventLimit   // one tls_failed, tls_only or bad_request event per address, service and reason a window
+	// vb lane: the NemesIIS site's app domain per session (appdomain.go)
+	apps appDomains
 
 	// A world inside the maze is served by a server of its own (worlds.go): top is the root
 	// company's, which keeps the state that outlives the world's eviction; nil at the root.
@@ -160,6 +165,9 @@ type Response struct {
 	// unmatched: no module handled the request (a 404, a POST to a page), so handle reads its body
 	// for telemetry and IOCs (unmatched.go)
 	unmatched bool
+	// api: a static module answered a call it names the method of without reading the body, so
+	// handle logs its first apiBodyRead bytes as it does an unmatched body's
+	api bool
 }
 
 type listenerKey struct{}
@@ -190,6 +198,8 @@ func (s *Server) handle(w http.ResponseWriter, r *http.Request) *Adversary {
 		tokens = append(tokens, c.Value)
 	}
 	a, isNew := s.T.Resolve(tokens, fp+"|"+ip)
+	r, sink := withCloudSink(r)
+	defer sink.flush() // the shell runs' cloud events, once the reply's hold is over
 
 	var resp *Response
 	lis := listenerOf(r)
@@ -223,8 +233,12 @@ func (s *Server) handle(w http.ResponseWriter, r *http.Request) *Adversary {
 	var body []byte
 	var cut bool
 	done := r.Context().Done()
-	if resp.unmatched {
-		body, cut = readUnmatched(r) // no responder read it: at most 8 KiB, within the body's deadline
+	if resp.unmatched || resp.api {
+		limit := int64(unmatchedRead)
+		if !resp.unmatched {
+			limit = apiBodyRead
+		}
+		body, cut = readBody(r, limit) // no responder read it: at most 8 KiB, within the body's deadline
 		if r.Context().Err() != nil {
 			// The read's own error (the body's deadline, a closed half) cancelled the request's
 			// context. The reply still goes out, as it did when the body was not read; net/http's
@@ -251,7 +265,11 @@ func (s *Server) handle(w http.ResponseWriter, r *http.Request) *Adversary {
 		cost = max(m.Cost, 1) + (float64(len(resp.Body))/(1<<20)+resp.inMB)*m.CostPerMB
 	}
 	cur, n := s.T.Advance(a, stage)
-	tpl := s.tplSignal(a, ip, r.Method, r.RequestURI, body, stage) // body: the unmatched body only, nil for a matched module
+	tplBody := body
+	if !resp.unmatched {
+		tplBody = nil
+	}
+	tpl := s.tplSignal(a, ip, r.Method, r.RequestURI, tplBody, stage) // the unmatched body only, nil for a matched module
 	// ASP.NET issues its session cookie from pages, never from IIS's static files or error pages.
 	// shortcut: a first contact that is static or a 404 is not cookie-bound; bind on the next page once the tracker can say whether it has a token.
 	if isNew && lis == "" && !resp.own {
@@ -267,6 +285,7 @@ func (s *Server) handle(w http.ResponseWriter, r *http.Request) *Adversary {
 		dd = Delay(dp, cur, n, cost, Load(s.root().inflight.Load()), rand.Float64(), s.Lim)
 		d = min(dd+resp.sleep, time.Duration(s.Lim.DMax*float64(time.Second)))
 	}
+	sink.hold(d)
 	ev := map[string]any{
 		"adversary": a.ID, "ip": ip, "fp": fp, "ua": truncate(r.UserAgent(), 512), "method": r.Method, "uri": truncate(r.RequestURI, 32<<10),
 		"status": resp.Status, "trigger": resp.trigger, "listener": lis, "stage": cur, "step": n, "delay_ms": d.Milliseconds(),
@@ -274,13 +293,16 @@ func (s *Server) handle(w http.ResponseWriter, r *http.Request) *Adversary {
 	if vh != "" {
 		ev["vhost"] = truncate(vh, 256)
 	}
+	if m := resp.mod; m != nil {
+		ev["module"] = m.plugin.Name + "/" + m.Name // modules share triggers (vcenter.page)
+	}
 	if len(tech) > 0 {
 		ev["attack"] = tech
 	}
 	if tpl != "" {
 		ev["tpl"] = tpl
 	}
-	if resp.unmatched {
+	if resp.unmatched || resp.api {
 		s.unmatched(a, svc, r.URL.RawQuery, body, r.ContentLength, cut, ev)
 	}
 	s.Tel.Log("request", ev)
@@ -354,10 +376,7 @@ func (s *Server) write(w http.ResponseWriter, done <-chan struct{}, h *held, res
 	if !resp.chunked {
 		hd.Set("Content-Length", strconv.Itoa(len(resp.Body)))
 	}
-	first := d * 6 / 10
-	if first < time.Duration(s.Lim.DMin*float64(time.Second)) { // a short delay is held whole: no reply comes sooner than the floor
-		first = d
-	}
+	first := s.firstWait(d)
 	if !wait(first) {
 		return
 	}
@@ -382,10 +401,22 @@ func (s *Server) write(w http.ResponseWriter, done <-chan struct{}, h *held, res
 	}
 }
 
+// firstWait is the part of the delay d that write holds before the first byte: 60% of it, or all
+// of it when 60% is under the configured floor (d under floor/0.6), so no reply starts sooner.
+func (s *Server) firstWait(d time.Duration) time.Duration {
+	if first := d * 6 / 10; first >= s.Lim.Floor() {
+		return first
+	}
+	return d
+}
+
 func (s *Server) route(a *Adversary, r *http.Request) *Response {
 	path, lis := r.URL.Path, listenerOf(r)
 	if s.P.Server.CaseInsensitive && lis == "" {
 		path = strings.ToLower(path)
+	}
+	if lis == "" { // vb lane: any request to the site keeps the session's app pool alive (appdomain.go)
+		defer s.appTouch(a, time.Now())
 	}
 	for _, pl := range s.enabled {
 		for _, m := range pl.Modules {
@@ -415,6 +446,9 @@ func (s *Server) route(a *Adversary, r *http.Request) *Response {
 		return &Response{Status: 200, Header: http.Header{"Content-Type": {"text/html; charset=utf-8"}}, Body: b, unmatched: post}
 	}
 	if resp := s.folder(a, r, path); resp != nil { // a folder the site has (iissite.go)
+		return resp
+	}
+	if resp := s.favicon(r, path); resp != nil {
 		return resp
 	}
 	return &Response{Status: 404, Header: s.iisNative(html()), Body: s.P.notFound, own: true, unmatched: true}
@@ -536,7 +570,7 @@ func (s *Server) ConnState(c net.Conn, st http.ConnState) {
 			if hc := helloOf(c); hc != nil {
 				hc.active.Store(true) // refused, not a certificate grab
 			}
-			closeNow(c) // in the accept loop: at once
+			refuseFull(c) // in the accept loop: closed by a timer once the floor has passed
 		}
 	case http.StateActive: // a request's first bytes came in (HTTP/1.x), or a stream opened (HTTP/2)
 		if hc := helloOf(c); hc != nil {

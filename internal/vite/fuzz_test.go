@@ -55,7 +55,7 @@ func FuzzEvalOptions(f *testing.F) {
 		}
 		ev := &evaluator{h: h, sink: "glob"}
 		ev.evalOptions(s)
-		if len(ev.calls) > maxCalls {
+		if len(ev.calls) > maxCalls+maxFuncs {
 			t.Fatalf("%d calls", len(ev.calls))
 		}
 	})

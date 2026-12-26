@@ -1,0 +1,114 @@
+/* vSphere welcome page */
+html, body {
+  margin: 0;
+  padding: 0;
+  height: 100%;
+}
+
+body {
+  background-color: #fafafa;
+  color: #565656;
+  font-family: Metropolis, "Avenir Next", "Helvetica Neue", Arial, sans-serif;
+  font-size: 14px;
+  line-height: 24px;
+}
+
+a {
+  color: #0072a3;
+  text-decoration: none;
+}
+
+a:hover {
+  text-decoration: underline;
+}
+
+.main-container {
+  display: flex;
+  flex-direction: column;
+  min-height: 100%;
+}
+
+.header {
+  display: flex;
+  align-items: center;
+  height: 60px;
+  background-color: #313131;
+  color: #fafafa;
+}
+
+.header .branding {
+  display: flex;
+  align-items: center;
+  height: 60px;
+  padding: 0 24px;
+}
+
+.header .branding .title {
+  color: #fafafa;
+  font-size: 18px;
+  font-weight: 400;
+  letter-spacing: 0.01em;
+  white-space: nowrap;
+}
+
+.content {
+  flex: 1 1 auto;
+  padding: 48px 48px 24px 48px;
+}
+
+.getting-started {
+  margin-bottom: 48px;
+}
+
+.getting-started h2 {
+  margin: 0 0 24px 0;
+  color: #000;
+  font-size: 32px;
+  font-weight: 200;
+  line-height: 48px;
+}
+
+.btn {
+  display: inline-block;
+  min-width: 72px;
+  height: 36px;
+  padding: 0 12px;
+  border: 1px solid #0072a3;
+  border-radius: 3px;
+  font-size: 12px;
+  font-weight: 500;
+  letter-spacing: 0.12em;
+  line-height: 34px;
+  text-align: center;
+  text-transform: uppercase;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.btn-primary {
+  background-color: #0072a3;
+  color: #fff;
+}
+
+.btn-primary:hover {
+  background-color: #004d8a;
+  text-decoration: none;
+}
+
+.links h3 {
+  margin: 0 0 12px 0;
+  color: #000;
+  font-size: 22px;
+  font-weight: 200;
+  line-height: 24px;
+}
+
+.links ul {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.links li {
+  margin-bottom: 6px;
+}

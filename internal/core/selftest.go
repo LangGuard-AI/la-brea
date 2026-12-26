@@ -314,7 +314,7 @@ func (s *Server) replayLogon(l TestLogon, pw string) (bool, *Adversary) {
 		go func() {
 			defer c2.Close()
 			defer func() { recover() }()
-			s.rdpConn(addrConn{c2, from}, &tls.Config{Certificates: []tls.Certificate{cert}, MaxVersion: tls.VersionTLS12})
+			s.rdpConn(addrConn{c2, from}, rdpTLS(cert))
 		}()
 		a, _ := s.T.Resolve(nil, "rdp|"+from)
 		c1.SetDeadline(time.Now().Add(10 * time.Second))

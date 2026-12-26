@@ -324,8 +324,8 @@ func TestSSHPinnedInside(t *testing.T) {
 	}
 }
 
-// TestRDPConnectStage: an RDP connection's X.224 request alone is any scanner's: class connect,
-// stage 0, no technique.
+// TestRDPConnectStage: an RDP connection's X.224 request alone is any scanner's: stage 0, no
+// technique, and only its listener event (no cloud record).
 func TestRDPConnectStage(t *testing.T) {
 	p, err := LoadPersona("../../personas/brindlewood/persona.yaml", "../../plugins")
 	if err != nil {
@@ -363,7 +363,16 @@ func TestRDPConnectStage(t *testing.T) {
 			classes = append(classes, fmt.Sprint(e["class"], e["attack"]))
 		}
 	}
-	if len(classes) != 1 || classes[0] != "connect<nil>" {
-		t.Fatalf("cloud classes: %q", classes)
+	if len(classes) != 0 || len(eventsNamed(log, "attack")) != 0 || s.T.Root(a).Steps == 0 {
+		t.Fatalf("cloud classes: %q, attack events %d, steps %d", classes, len(eventsNamed(log, "attack")), s.T.Root(a).Steps)
+	}
+	var connect int
+	for _, e := range eventsNamed(log, "listener") {
+		if e["service"] == "rdp" && e["phase"] == "connect" {
+			connect++
+		}
+	}
+	if connect != 1 {
+		t.Fatalf("%d rdp connect events", connect)
 	}
 }

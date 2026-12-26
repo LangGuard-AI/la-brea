@@ -533,6 +533,8 @@ func TestVCenterNotFound(t *testing.T) {
 		{"vcenter", "GET", "/sdk"}, {"vcenter", "GET", "/favicon.ico"}, {"vcenter", "GET", "/no-such-page"},
 		{"vcenter", "POST", "/no-such-page"}, {"vcenter", "HEAD", "/no-such-page"}, {"vcenter", "OPTIONS", "/no-such-page"},
 		{"vcenter", "GET", "/api"}, {"vcenter", "GET", "/UI/"}, {"vcenter-vami", "GET", "/no-such-page"}, {"vcenter-vami", "GET", "/mob"},
+		{"vcenter", "GET", "/api/v1/config"}, {"vcenter", "GET", "/rest/settings"}, {"vcenter", "GET", "/api/appliance/system/version"},
+		{"vcenter", "GET", "/rest/com/vmware/cis/tagging/tag"},
 	} {
 		rec := do(c[0], c[1], c[2])
 		if rec.Code != 404 || rec.Body.Len() != 0 || rec.Header().Get("Content-Type") != "text/plain" {
@@ -591,8 +593,9 @@ func TestVCenterNotFound(t *testing.T) {
 	}
 	for k, want := range map[string]string{
 		"vcenter GET /favicon.ico": "", "vcenter GET /no-such-page": "", "vcenter-vami GET /no-such-page": "",
-		"vcenter GET /sdk": "vcenter.probe", "vcenter GET /mob": "vcenter.probe", "vcenter GET /api": "vcenter.probe",
-		"vcenter GET /folder/x": "vcenter.probe",
+		"vcenter GET /sdk": "vcenter.probe", "vcenter GET /mob": "vcenter.probe", "vcenter GET /api": "",
+		"vcenter GET /folder/x": "vcenter.probe", "vcenter GET /api/v1/config": "", "vcenter GET /rest/settings": "",
+		"vcenter GET /api/appliance/system/version": "vcenter.probe", "vcenter GET /rest/com/vmware/cis/tagging/tag": "vcenter.probe",
 	} {
 		if got, ok := trig[k]; !ok || got != want {
 			t.Fatalf("%s: trigger %q (logged %v), want %q", k, got, ok, want)

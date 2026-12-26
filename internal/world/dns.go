@@ -438,7 +438,12 @@ func (w *World) hostAddr(name string) string {
 
 // PublicRecords are the records the operator publishes for the company's domain: its public
 // names at pub, and the AD zone's delegation to the DCs, with their glue at pub.
-func (w *World) PublicRecords(pub string) []dnsz.RR {
+func (w *World) PublicRecords(pub string) []dnsz.RR { return w.PublicRecordsWith(pub, true) }
+
+// PublicRecordsWith is PublicRecords, with the AD zone's delegation only when delegate says La
+// Brea's DNS listener serves at pub: a delegation to an address that does not answer DNS reads
+// as a broken setup.
+func (w *World) PublicRecordsWith(pub string, delegate bool) []dnsz.RR {
 	dom := strings.ToLower(w.Domain)
 	var out []dnsz.RR
 	for _, p := range w.DNSConf.Public {
@@ -457,7 +462,7 @@ func (w *World) PublicRecords(pub string) []dnsz.RR {
 	if w.DNSConf.DMARC != "" {
 		out = append(out, dnsz.RR{Name: "_dmarc." + dom, Type: dnsz.TXT, TTL: 3600, Data: w.DNSConf.DMARC})
 	}
-	if w.AD != nil {
+	if w.AD != nil && delegate {
 		ad := strings.ToLower(w.AD.DNS)
 		for _, n := range w.AD.DCs {
 			out = append(out, dnsz.RR{Name: ad, Type: dnsz.NS, TTL: 3600, Data: strings.ToLower(n) + "." + ad})
@@ -474,9 +479,13 @@ const MXPlaceholder = "FILL-IN-YOUR-MAIL-HOST.invalid"
 
 // PublicZone is what the operator publishes for the company's domain at their DNS provider, in
 // zone-file syntax: PublicRecords, an MX record to fill in, and comments saying what each part is.
-func (w *World) PublicZone(pub string) string {
+func (w *World) PublicZone(pub string) string { return w.PublicZoneWith(pub, true) }
+
+// PublicZoneWith is PublicZone from PublicRecordsWith(pub, delegate), with notes as comment lines
+// after the heading.
+func (w *World) PublicZoneWith(pub string, delegate bool, notes ...string) string {
 	dom := strings.ToLower(w.Domain)
-	rrs := w.PublicRecords(pub)
+	rrs := w.PublicRecordsWith(pub, delegate)
 	note := map[int]string{}
 	var out []dnsz.RR
 	for _, r := range rrs {
@@ -492,6 +501,10 @@ func (w *World) PublicZone(pub string) string {
 		}
 		out = append(out, r)
 	}
-	return "; Records for " + dom + " at your DNS provider (labrea -dns-records). Your provider's own SOA and\n" +
-		"; NS records for the domain stay as they are; add these beside them.\n" + dnsz.ZoneFile(dom, out, note)
+	head := "; Records for " + dom + " at your DNS provider (labrea -dns-records). Your provider's own SOA and\n" +
+		"; NS records for the domain stay as they are; add these beside them.\n"
+	for _, n := range notes {
+		head += "; " + n + "\n"
+	}
+	return head + dnsz.ZoneFile(dom, out, note)
 }

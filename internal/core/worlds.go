@@ -186,8 +186,13 @@ func (w *Worlds) desc(pd *worldDesc, g *world.Gateway) (*worldDesc, error) {
 	if err != nil {
 		return nil, err
 	}
-	for _, n := range []string{d.Tenant, d.Domain, d.AD} { // the child's names: never the attackers'
+	// the child's names, which its crumbs show before it loads: never the attackers' (its load adds
+	// the rest, serve)
+	for _, n := range []string{d.Tenant, d.Domain, d.AD, d.DC, d.FS, d.DB, d.Web, d.Relay} {
 		w.root.T.IOC.AddOwn(n)
+	}
+	for _, u := range []string{d.NetBIOS, d.Login, d.Account} {
+		w.root.T.IOC.AddOwnUser(u)
 	}
 	w.mu.Lock()
 	defer w.mu.Unlock()
@@ -315,6 +320,8 @@ func describe(root *Persona, pd *worldDesc, g *world.Gateway, id string, avoid w
 			}
 		}
 	}
+	// the hosts the gateway's crumbs and story name stay in the far side, whatever its seed rolls
+	d.Opts.Keep = slices.DeleteFunc([]string{d.DC, d.Web, d.FS, d.DB}, func(n string) bool { return n == "" })
 	kind, acct, _ := strings.Cut(g.Account, ":")
 	d.Account = strings.ReplaceAll(acct, "{parent}", strings.ToLower(pd.Initials))
 	d.ADAccount = kind == "ad"
@@ -420,6 +427,7 @@ func (w *Worlds) evict() bool {
 		if old == "" {
 			return false
 		}
+		go w.loaded[old].srv.releaseVite() // its dev servers' global data leaves the budget; not under w.mu
 		delete(w.loaded, old)
 		w.root.Tel.Log("world_evict", map[string]any{"world": old})
 	}
@@ -446,6 +454,7 @@ func (w *Worlds) serve(p *Persona, d *worldDesc) *Server {
 	root := w.root
 	s := &Server{P: p, Tel: root.Tel.With("world", d.ID), Lim: root.Lim, NoDelay: root.NoDelay, Pool: root.Pool, Model: root.Model, top: root, worlds: w, desc: d}
 	s.T = root.T.For(d.ID, p.world.Cluster, s.Tel)
+	root.T.IOC.AddOwnWorld(p.world) // its hosts' and accounts' names: never the attackers'
 	on := root.Enabled()
 	for _, pl := range p.plugins { // the plug-ins the root company serves, by name
 		if slices.Contains(on, pl.Name) {

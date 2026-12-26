@@ -316,10 +316,11 @@ func (c *iisConn) tooLarge() {
 	_, err := c.Conn.Write(page)
 	c.wmu.Unlock()
 	if err == nil {
-		// net/http closes next: what the client still sends is read for a moment, so the close is not a
-		// reset that can take the page with it (net/http waits the same way after its own 431). A
-		// tunnel's connection has no read deadline: the close ends that read.
-		const wait = 500 * time.Millisecond
+		// net/http closes next: what the client still sends is read for the configured floor, so the
+		// close is not a reset that can take the page with it (net/http waits the same way after its own
+		// 431) and comes no sooner than the floor after the page. A tunnel's connection has no read
+		// deadline: the close ends that read.
+		wait := c.s.Lim.Floor()
 		c.Conn.SetReadDeadline(time.Now().Add(wait))
 		done := make(chan struct{})
 		go func() {

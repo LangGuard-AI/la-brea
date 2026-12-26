@@ -14,6 +14,9 @@ Group=labrea
 WorkingDirectory=/opt/labrea
 EnvironmentFile=/etc/labrea/labrea.conf
 EnvironmentFile=-/etc/labrea/secrets.env
+# as root, before each start: drop the public pool's ports labrea.conf does not serve (public-start.sh),
+# so an edit of labrea.conf and a restart keep the firewall in step
+ExecStartPre=+/bin/sh /opt/labrea/public-start.sh
 ExecStart=/opt/labrea/bin/labrea $LABREA_FLAGS
 Restart=always
 RestartSec=5

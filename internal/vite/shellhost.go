@@ -29,6 +29,9 @@ type ShellResult struct {
 // ServeShell answers r on the emulated Linux host; commands run in the shell emulator.
 func ServeShell(r ShellRequest) ShellResult {
 	sh := &shellHost{h: r.Host, node: r.Node, pid: r.PID}
+	if r.PID > 0 { // /proc/self is node, with the environment npm gave it
+		r.Host.Self, r.Host.Environ = r.PID, map[int]map[string]string{r.PID: sh.Env()}
+	}
 	res := Serve(sh, r.Req)
 	return ShellResult{Res: res, Outs: sh.outs, Files: r.Host.Changes}
 }

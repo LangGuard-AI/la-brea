@@ -219,16 +219,16 @@ func TestFeedFromHostileTraffic(t *testing.T) {
 		"[ipv4-addr:value = '11.22.44.51']", // a Kerberos logon
 		"[ipv6-addr:value = '2a0b:4340:a1::7']",
 		`[network-traffic:extensions.'http-request-ext'.request_header.'User-Agent' = 'sqlmap/1.8.2#stable (https://sqlmap.org)\' OR \'1\'=\'1 \\\'; --\\']`,
-		"[network-traffic:extensions.'http-request-ext'.request_header.'User-Agent' = '']",
 		"[network-traffic:extensions.'http-request-ext'.request_header.'User-Agent' = 'bot\uFFFD\uFFFD/1.0']",
-		"[network-traffic:extensions.'http-request-ext'.request_header.'User-Agent' = 'python-requests/2.31.0']",
 		"[network-traffic:extensions.'http-request-ext'.request_header.'User-Agent' = 'Ünïcødé-bot/1.0 ✓ \\\\\\\\ \\'\\' \t end']",
 		"[network-traffic:extensions.'http-request-ext'.request_header.'User-Agent' = 'Microsoft WinRM Client']", // only hostile clients sent it
 		"[software:name = 'SSH-2.0-libssh_0.9.6']",
 		"[ipv4-addr:value = '11.22.66.1']", // SSH guesses
 		"[file:hashes.'SHA-256' = '" + webShell(t) + "']",
-		"[url:value = 'http://c2.labrea-test-relay.net/']", // URLs as origins only: user info, path and query are free text
+		"[url:value = 'http://c2.labrea-test-relay.net/']", // URLs as origins, and paths without user info, query and fragment (free text)
 		"[url:value = 'https://c2.labrea-test-relay.net:8443/']",
+		"[url:value = 'http://c2.labrea-test-relay.net/stage2.bin']", // the program's
+		"[url:value = 'http://c2.labrea-test-relay.net/x']",          // the script's, without bwpadmin's password and the query
 		"[domain-name:value = 'c2.labrea-test-relay.net']",
 		"[network-traffic:dst_ref.type = 'ipv4-addr' AND network-traffic:dst_ref.value = '11.66.7.9' AND network-traffic:dst_port = 4444]",
 		"[network-traffic:dst_ref.type = 'ipv4-addr' AND network-traffic:dst_ref.value = '11.66.7.10' AND network-traffic:dst_port = 8080]",
@@ -236,6 +236,26 @@ func TestFeedFromHostileTraffic(t *testing.T) {
 		if !patterns[want] {
 			t.Errorf("no indicator %s", want)
 		}
+	}
+	// P3-17: an empty User-Agent is no indicator, nor is a client library's, which is context: a
+	// software object in its adversary's grouping
+	for _, v := range []string{"", "python-requests/2.31.0"} {
+		if p := "[network-traffic:extensions.'http-request-ext'.request_header.'User-Agent' = '" + v + "']"; patterns[p] {
+			t.Errorf("indicator %s", p)
+		}
+	}
+	sw := scoID("software", `{"name":"python-requests/2.31.0"}`)
+	inGroup := false
+	for _, o := range objs {
+		if refs, _ := o["object_refs"].([]any); o["type"] == "grouping" && slices.Contains(refs, any(sw)) {
+			inGroup = true
+		}
+		if o["id"] == sw && o["name"] != "python-requests/2.31.0" {
+			t.Errorf("software %v", o)
+		}
+	}
+	if !inGroup {
+		t.Error("no grouping holds the client library's software object")
 	}
 	files := 0
 	for p := range patterns {
@@ -401,7 +421,7 @@ func FuzzFeedPattern(f *testing.F) {
 		if !utf8.ValidString(v) || len(v) > iocTextMax {
 			t.Fatalf("clean(%q) = %q", s, v)
 		}
-		for _, kind := range []string{"ua", "ssh"} {
+		for _, kind := range []string{"ua", "ssh", "rdp_cookie"} {
 			ind, ok := c.reportable(&Observable{Kind: kind, Value: v, Services: []string{"http"}}, 1, nil, true)
 			if !ok {
 				continue
@@ -1043,7 +1063,7 @@ func TestFeedAttack(t *testing.T) {
 	tr.IOC = c
 	a, _ := tr.Resolve(nil, "fp|11.5.5.5")
 	c.See("ip", "11.5.5.5", "vite", a.ID, "11.5.5.5", "", "")
-	c.See("ua", "python-requests/2.31.0", "vite", a.ID, "11.5.5.5", "", "")
+	c.See("ua", "sqlmap/1.7", "vite", a.ID, "11.5.5.5", "", "") // an attack tool's: a client library's is no indicator (P3-17)
 	tr.Advance(a, 1)
 	clock = clock.Add(time.Minute)
 	shown := clock
@@ -1320,7 +1340,7 @@ func TestFeedAttackLate(t *testing.T) {
 	clock = clock.Add(time.Hour)
 	c.merge("b", "a")
 	c.merge("d", "a")
-	c.See("ua", "python-requests/2.31.0", "vite", "a", "11.5.5.5", "", "") // newer than the attack-patterns' first build
+	c.See("ua", "sqlmap/1.7", "vite", "a", "11.5.5.5", "", "") // newer than the attack-patterns' first build; an attack tool's, an indicator (P3-17)
 	got, rels := map[string]bool{}, 0
 	for _, f := range c.Feed() {
 		if f.added.After(last) {

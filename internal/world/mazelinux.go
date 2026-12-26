@@ -92,6 +92,14 @@ func (w *World) MazeDB(host string) *shell.PGServer {
 
 // MazeLinux is the generated Linux host of that name, nil if the name is not one; the copy is the caller's.
 func (w *World) MazeLinux(name string) *shell.Host {
+	if h := w.mazeLinuxShared(name); h != nil {
+		return h.Clone()
+	}
+	return nil
+}
+
+// mazeLinuxShared is MazeLinux's cached host itself, for reading only.
+func (w *World) mazeLinuxShared(name string) *shell.Host {
 	k, name, ok := w.linParse(name)
 	if !ok {
 		return nil
@@ -112,7 +120,7 @@ func (w *World) MazeLinux(name string) *shell.Host {
 		m.linCache[key] = h
 		m.mu.Unlock()
 	}
-	return h.Clone()
+	return h
 }
 
 // mazeLinuxBuild copies the template to a host of its own: its own name, address, process IDs,
@@ -122,6 +130,9 @@ func (w *World) mazeLinuxBuild(k *mazeKind, name string) *shell.Host {
 	t, h := k.lin, &shell.Host{World: w.ID}
 	if yaml.Unmarshal(k.raw, h) != nil {
 		return nil
+	}
+	if s := w.salt(); s.Active() && len(k.marks) > 0 { // the role's optional services, rolled for this copy
+		dropLinux(h, k.marks, s, "maze\x00"+strings.ToLower(name), nil, nil)
 	}
 	old := t.host.Hostname
 	h.Hostname, h.Addr = name, w.mazeAddrOf(name)
@@ -212,6 +223,7 @@ func (w *World) mazeLinuxBuild(k *mazeKind, name string) *shell.Host {
 		w.mazeBackends(h, name, pg)
 	}
 	w.mazeOwn(h, k, name, pg)
+	w.linExtras(h, "maze\x00"+strings.ToLower(name), 0) // before its PIDs move, so they move with the rest
 	w.mazePids(h, name)
 	h.UptimeD = 1 + int(w.mazeHash(name, "up")%90)
 	h.Peers, h.SSHPeers, h.Domains, h.Web = map[string]string{}, t.host.SSHPeers, t.host.Domains, t.host.Web

@@ -247,7 +247,7 @@ func (s *Server) webshell(m *Module, a *Adversary, r *http.Request, out outFn) *
 	}
 	s.ov(a).PutFiles(w.Web.Host, res.Changes)
 	s.payloads(a, w.Web.Host, "windows", res.Changes, res.Runs)
-	s.winResults(a, w.Web.Host, &res.Out)
+	s.winResultsHTTP(r, a, w.Web.Host, &res.Out)
 	s.Tel.Log("webshell", map[string]any{"adversary": a.ID, "host": strings.ToLower(w.Web.Host), "path": canon, "role": res.Handler.Role, "params": res.Handler.Params,
 		"arg": truncate(res.Arg, 4096), "status": res.Status, "error": res.Error, "targets": res.Targets, "uncovered": res.Uncovered,
 		"class": res.Class, "files_written": slices.Sorted(maps.Keys(res.Changes)), "sleep": res.Sleep})
@@ -346,7 +346,9 @@ func (s *Server) winHostView(a *Adversary, name string) *winshell.Host {
 	crumbs, logons := w.MazeCrumbs(s.T.Root(a).ID, h)
 	maps.Copy(h.Files, crumbs)
 	h.Logons = append(slices.Clone(h.Logons), logons...)
+	h.Peers = maps.Clone(h.Peers) // Clone shares the map with the world's host: this session's maze peers are its own
 	maps.Copy(h.Peers, w.MazePeers(s.T.Root(a).ID, h.Hostname))
+	h.Ports = w.PeerPorts(h.Peers) // curl.exe, Test-NetConnection and the rest answer from a peer's chosen set
 	for p, d := range h.Files {
 		h.Files[p] = s.issueIn(a, d)
 	}
@@ -511,8 +513,9 @@ func archive(name string, c shell.Change) bool {
 }
 
 // payloadIOCs feeds a dropped or run program to the feed's store: its hash, and the network
-// indicators read from its bytes or its command line, which the attacker controls: URLs cut to their
-// origin, host names without their port, and none holding a secret the session was given.
+// indicators read from its bytes or its command line, which the attacker controls: URLs as their
+// origin and as their path without user info, query and fragment, host names without their port,
+// wallets, and none holding a secret the session was given.
 func (s *Server) payloadIOCs(a *Adversary, how, sum, tool string, exe *shell.Exe, dial []string) {
 	adv := s.T.Root(a).ID
 	note := "archive"
@@ -522,21 +525,25 @@ func (s *Server) payloadIOCs(a *Adversary, how, sum, tool string, exe *shell.Exe
 	if tool != "" {
 		note += ", La Brea's " + tool + " profile"
 	}
-	s.T.See("file", sum, how, adv, "", "payload", note)
+	if sum != "" { // "": a part of a program, whose hash matches no sample
+		s.T.See("file", sum, how, adv, "", "payload", note)
+	}
 	see := func(kind, v string) {
-		if v != "" && !s.T.Holds(a, v) {
+		if v != "" && !holdsIssued(s.T, a, v) {
 			s.T.See(kind, v, "payload", adv, "", "", sum)
 		}
 	}
 	if exe != nil {
 		for _, u := range exe.URLs {
 			see("url", urlOrigin(u))
+			see("url", urlPath(u))
 		}
 		for _, h := range exe.Hosts {
 			h, _, _ = strings.Cut(h, ":")
 			see("domain", h)
 		}
 		dial = append(dial, exe.IPs...)
+		seeWallets(s.T, a, exe, "payload", adv, sum)
 	}
 	for _, d := range dial {
 		see("addr", d)

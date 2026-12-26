@@ -9,11 +9,13 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
 	"labrea/internal/proto"
+	"labrea/internal/shell"
 
 	"golang.org/x/crypto/ssh"
 )
@@ -138,6 +140,25 @@ func TestSSHForward(t *testing.T) {
 	}
 	if _, err := cl.Dial("tcp", "bwp-web01:4444"); err == nil {
 		t.Fatal("a closed port opened")
+	}
+	// a socket bound to loopback (systemd-resolved's 127.0.0.53:53): only a forward to a loopback
+	// name of the host the session is on reaches it, as a shell's connect
+	if c, err := cl.Dial("tcp", "localhost:53"); err != nil {
+		t.Fatalf("localhost:53 on the session's host: %v", err)
+	} else {
+		c.Close()
+	}
+	for _, h := range s.P.world.Hosts {
+		var socks [][2]string
+		for _, l := range h.Listen {
+			socks = append(socks, [2]string{l.Proto, l.Local})
+		}
+		if s.isPodHost(h.Hostname) || slices.Contains(shell.ListenPorts(socks, false), 53) {
+			continue
+		}
+		if _, err := cl.Dial("tcp", h.Hostname+":53"); err == nil || !strings.Contains(err.Error(), "Connection refused") {
+			t.Fatalf("%s:53, bound to loopback only, through a forward: %v", h.Hostname, err)
+		}
 	}
 
 	// ssh -L to the web host's SMB: negotiate answers as the web host.

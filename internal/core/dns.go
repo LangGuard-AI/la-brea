@@ -94,15 +94,17 @@ func (s *Server) ServeDNS(ln net.Listener, pc net.PacketConn, dcAddr string) err
 					if len(out) > 512 {
 						return
 					}
-					// like any reply, slips too: resolvers that time out sooner ask again
-					if !s.sendLater(pc, out, addr, ip, t0) {
+					// like any reply, slips too: resolvers that time out sooner ask again. A reply sent in
+					// full is logged once it has left, with the hold it got.
+					send := net.PacketConn(pc)
+					if mode == dnsFull {
+						send = afterWrite{pc, func() { s.dnsLog(ip, d, msg, out, "udp", time.Since(t0)) }}
+					}
+					if !s.sendLater(send, out, addr, ip, t0) {
 						dl.drop(ip, "queue")
 						return
 					}
 					dl.done(ip, mode, len(out))
-					if mode == dnsFull {
-						s.dnsLog(ip, d, msg, out, "udp")
-					}
 				}()
 			}
 		}()
@@ -119,37 +121,41 @@ func (s *Server) ServeDNS(ln net.Listener, pc net.PacketConn, dcAddr string) err
 			if _, err := io.ReadFull(c, msg); err != nil {
 				return
 			}
-			out := s.dnsAnswer(ip, msg, local(c.LocalAddr()), false)
-			if out == nil {
+			t0 := time.Now()
+			d := s.dnsBuild(msg, local(c.LocalAddr()), false)
+			if d == nil {
 				return
 			}
-			if _, err := c.Write(append(binary.BigEndian.AppendUint16(nil, uint16(len(out))), out...)); err != nil {
+			out := dnsz.Encode(d.dq, d.r)
+			_, err := c.Write(append(binary.BigEndian.AppendUint16(nil, uint16(len(out))), out...))
+			s.dnsLog(ip, d, msg, out, "tcp", time.Since(t0)) // after the write, which the floor holds
+			if err != nil {
 				return
 			}
 		}
 	})
 }
 
+// afterWrite is a UDP socket that runs then once a reply is written: sendLater writes after the
+// reply's hold, so the event then logs comes after it too.
+type afterWrite struct {
+	net.PacketConn
+	then func()
+}
+
+func (p afterWrite) WriteTo(b []byte, addr net.Addr) (int, error) {
+	n, err := p.PacketConn.WriteTo(b, addr)
+	func() {
+		defer func() { recover() }() // sendLater's timer goroutine recovers nothing
+		p.then()
+	}()
+	return n, err
+}
+
 // dnsQueryShape is the header check the parser starts with: room for a question, a query (QR 0)
 // and one question. A datagram that fails it is dropped before any limit is spent on it.
 func dnsQueryShape(b []byte) bool {
 	return len(b) >= 17 && b[2]&0x80 == 0 && binary.BigEndian.Uint16(b[4:]) == 1
-}
-
-// dnsAnswer answers one query and logs it; nil drops it. udp bounds the reply to 512 bytes (TC
-// past it).
-func (s *Server) dnsAnswer(ip string, msg []byte, dc netip.Addr, udp bool) []byte {
-	d := s.dnsBuild(msg, dc, udp)
-	if d == nil {
-		return nil
-	}
-	out := dnsz.Encode(d.dq, d.r)
-	transport := "tcp"
-	if udp {
-		transport = "udp"
-	}
-	s.dnsLog(ip, d, msg, out, transport)
-	return out
 }
 
 // dnsReq is one parsed query and the reply built for it.
@@ -204,14 +210,23 @@ func (s *Server) dnsBuild(msg []byte, dc netip.Addr, udp bool) *dnsReq {
 	return &dnsReq{q: q, dq: dq, r: r}
 }
 
-// dnsLog logs a reply that was sent or queued: the query's fields as the sandbox read them, and the
-// reply's from its own bytes. The sandbox's output is not trusted, so its lists are capped again.
-func (s *Server) dnsLog(ip string, d *dnsReq, msg, out []byte, transport string) {
+// dnsLog logs a reply that was sent: the query's fields as the sandbox read them, and the reply's
+// from its own bytes. The sandbox's output is not trusted, so its lists are capped again. held is
+// the time from the query to the reply's send (delay_ms), negative when not known. A refused UDP
+// query makes and names no adversary: its source can be spoofed, and open-resolver scans are most
+// of them.
+func (s *Server) dnsLog(ip string, d *dnsReq, msg, out []byte, transport string, held time.Duration) {
 	q := d.q
-	a, _ := s.T.Resolve(nil, "dns|"+ip)
-	f := map[string]any{"adversary": s.T.Root(a).ID, "ip": ip, "name": truncate(q.Name, 256), "type": q.Type,
+	f := map[string]any{"ip": ip, "name": truncate(q.Name, 256), "type": q.Type,
 		"id": int(q.ID), "class": int(q.Class), "opcode": int(q.Flags >> 11 & 0xf), "rd": q.Flags&0x0100 != 0, "cd": q.Flags&0x0010 != 0,
 		"ad": q.Flags&0x0020 != 0, "edns": q.EDNS, "transport": transport, "qsize": len(msg)}
+	if transport != "udp" || d.r.BadVers || d.r.Rcode != dnsz.Refused {
+		a, _ := s.T.Resolve(nil, "dns|"+ip)
+		f["adversary"] = s.T.Root(a).ID
+	}
+	if held >= 0 {
+		f["delay_ms"] = held.Milliseconds()
+	}
 	if q.EDNS {
 		f["edns_ver"], f["udp_size"], f["do"] = int(q.EDNSVer), int(q.UDPSize), q.DO
 	}

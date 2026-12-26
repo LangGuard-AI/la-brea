@@ -29,6 +29,7 @@ type Out struct {
 	Remote    map[string]map[string]Change `json:"remote,omitempty"`    // writes over ssh: lower-case host -> path
 	Reached   []string                     `json:"reached,omitempty"`   // hosts ssh logged on to, lower-case
 	Runs      []ProgRun                    `json:"runs,omitempty"`      // dropped programs run, for telemetry
+	Missing   []string                     `json:"missing,omitempty"`   // reads under /proc, /sys and /etc that found nothing (missMax)
 }
 
 // Cloud is one call to an emulated cloud service.
@@ -59,13 +60,13 @@ const (
 func Run(h *Host, cmd, stdin string) Out {
 	s := newSh(h)
 	o, e, code := s.script(cmd, stdin)
-	s.out.Stdout, s.out.Stderr, s.out.Exit = o, e, code
+	s.out.Stdout, s.out.Stderr, s.out.Exit, s.out.Missing = o, e, code, h.missing
 	return *s.out
 }
 
 func newSh(h *Host) *sh {
 	s := &sh{h: h, cwd: h.Cwd, name: "sh", env: map[string]string{}, out: &Out{}, start: time.Now()}
-	h.readB, h.credit = 0, 0
+	h.readB, h.credit, h.missing = 0, 0, nil
 	for k, v := range h.Env {
 		s.env[k] = v
 	}
@@ -458,6 +459,12 @@ func (s *sh) uncovered(unit, stdin string) (string, string, int) {
 			return "", "sed: -e expression #1, char 0: no previous regular expression\n", 1
 		}
 		return "", s.prefix() + "Syntax error: Bad substitution\n", 2
+	}
+	if p, ok := s.lookPath(name); ok && coreutils[path.Base(name)] && strings.HasPrefix(s.h.resolve(p, true), "/usr/bin/") {
+		// coreutils is installed for every user (0755): a program of it is never refused
+		s.last = 1
+		line, _, _ := strings.Cut(unit, StdinSep)
+		return "", coreutilsUsage(path.Base(name), strings.Fields(line)[1:]), 1
 	}
 	if _, ok := s.lookPath(name); ok { // installed: `which` finds it, so it may not be "not found"
 		s.last = 126
@@ -1924,6 +1931,23 @@ func (s *sh) pid() int {
 	return s.h.pidAt(time.Now())
 }
 
+// reader is the command args as /proc shows it while it runs: the pid ps would get in its place
+// (cmdPs), under the shell.
+func (s *sh) reader(args []string) procReader {
+	now, self := time.Now(), s.pid()
+	shell, pid := Proc{self, 1, s.h.User, "sh -c -"}, self+1
+	if live := s.h.sessProcs(); live != nil {
+		shell = live[len(live)-1]
+		pid = max(pid, s.h.pidAt(now)+s.forks-1)
+	}
+	for _, p := range s.h.Started {
+		if p.alive(now) {
+			pid = max(pid, p.PID+1)
+		}
+	}
+	return procReader{self: Proc{pid, shell.PID, s.h.User, strings.Join(args, " ")}, shell: shell, env: s.env, cwd: s.cwd}
+}
+
 // subst runs a command substitution: its output, trailing newlines removed.
 func (s *sh) subst(cmd string) string {
 	sub := *s
@@ -2100,10 +2124,13 @@ func (s *sh) simple(c simple, stdin string) (stdout, stderr string) {
 				continue
 			}
 			if strings.HasPrefix(target, "/dev/tcp/") || strings.HasPrefix(target, "/dev/udp/") {
-				if e, ok := s.devTCP(target); !ok {
+				e, ok := s.devTCP(target)
+				if !ok {
 					s.last = 1
 					return "", e
 				}
+				stdin = "" // shortcut: the service sends nothing (no banner)
+				continue
 			}
 			data, err := s.h.read(s.h.abs(s.cwd, target))
 			if err != nil {
@@ -2120,10 +2147,13 @@ func (s *sh) simple(c simple, stdin string) (stdout, stderr string) {
 			continue
 		}
 		if strings.HasPrefix(sk.path, "/dev/tcp/") || strings.HasPrefix(sk.path, "/dev/udp/") {
-			if e, ok := s.devTCP(sk.path); !ok {
+			e, ok := s.devTCP(sk.path)
+			if !ok {
 				s.last = 1
 				return "", e
 			}
+			fds[fd] = sink{kind: "null", path: sk.path} // what is written goes to the service, which says nothing
+			continue
 		}
 		switch sk.path {
 		case "/dev/null":
@@ -2187,7 +2217,9 @@ func shortErr(err error) string {
 	return err.Error()
 }
 
-// devTCP fails a bash /dev/tcp connection the way the persona's egress firewall would, and logs it.
+// devTCP opens a bash /dev/tcp connection, and logs it. To a world host (or this one) it opens on a
+// port the host listens on and is refused on any other (connect.go); else it fails the way the
+// persona's egress firewall would.
 func (s *sh) devTCP(p string) (string, bool) {
 	parts := strings.Split(strings.TrimPrefix(strings.TrimPrefix(p, "/dev/tcp/"), "/dev/udp/"), "/")
 	if s.name != "bash" {
@@ -2195,6 +2227,15 @@ func (s *sh) devTCP(p string) (string, bool) {
 	}
 	if len(parts) == 2 {
 		s.out.Targets = append(s.out.Targets, parts[0]+":"+parts[1])
+	}
+	if n, err := strconv.Atoi(parts[len(parts)-1]); err == nil && len(parts) == 2 && strings.HasPrefix(p, "/dev/tcp/") {
+		if addrs, _, _, res := s.h.lookup(parts[0]); res == resOK {
+			if open, known := s.h.portOpen(addrs[0], n); open {
+				return "", true
+			} else if known {
+				return "bash: connect: Connection refused\nbash: line 1: " + p + ": Connection refused\n", false
+			}
+		}
 	}
 	msg := "Connection refused"
 	switch s.h.Egress {
@@ -2363,7 +2404,9 @@ func (s *sh) lookPath(name string) (string, bool) {
 // call runs a command function and records its exit status.
 func (s *sh) call(fn cmdFn, args []string, stdin string) (string, string) {
 	c := &call{s: s, h: s.h, args: args, in: stdin}
+	restore := s.h.setReader(func() procReader { return s.reader(args) })
 	code := fn(c)
+	restore()
 	if code == uncov {
 		o, e, _ := s.uncovered(strings.Join(args, " "), stdin)
 		return o, e

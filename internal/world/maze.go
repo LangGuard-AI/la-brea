@@ -68,6 +68,7 @@ type mazeKind struct {
 	domains []string
 	near    []string // the persona's own hosts it stands beside
 	gate    *Gateway // a gateway kind's far side
+	marks   map[int]procMark
 }
 
 // MazeVocab is the company's own words on generated hosts: its teams, chat channels, on-call
@@ -98,6 +99,7 @@ type MazeRole struct {
 	Near     []string  `yaml:"near"`      // the persona's own hosts whose files lead to its first name first (their standby, their git server); none: any named the company's way
 	Gateway  *Gateway  `yaml:"gateway"`   // its hosts lead into another company: a world inside the maze
 	From     string    `yaml:"-"`         // the plug-in file that adds it, for errors
+	marks    map[int]procMark
 }
 
 // Gateway makes a Linux role's hosts the way into another company, the same persona loaded again
@@ -173,7 +175,7 @@ func (w *World) initMaze(raw, linRaw map[string][]byte, extra []MazeRole) error 
 		}
 	}
 	add := func(r MazeRole, prefix string) error {
-		k := &mazeKind{role: r.Role, tier: max(r.Tier, 1), db: r.Postgres, data: r.Data, repos: r.Repos, dbs: r.DBs, dc: r.DC, domains: r.Domains, near: r.Near, gate: r.Gateway}
+		k := &mazeKind{role: r.Role, tier: max(r.Tier, 1), db: r.Postgres, data: r.Data, repos: r.Repos, dbs: r.DBs, dc: r.DC, domains: r.Domains, near: r.Near, gate: r.Gateway, marks: r.marks}
 		for _, d := range r.Data {
 			if d != "customers" && d != "cards" && d != "source" {
 				return fmt.Errorf("maze role %s: unknown data %q", r.Role, d)
@@ -266,6 +268,21 @@ func (w *World) initMaze(raw, linRaw map[string][]byte, extra []MazeRole) error 
 	}
 	own := len(roles)
 	roles = append(roles, extra...)
+	budget := maxMarks
+	for j := range roles { // once per role, before its names make kinds of it
+		if roles[j].Host.Kind == 0 || roles[j].marks != nil {
+			continue
+		}
+		m, err := takeHostMarks(&roles[j].Host, false, &budget)
+		if err != nil {
+			err = fmt.Errorf("maze role %s: host: %w", roles[j].Role, err)
+			if roles[j].From != "" {
+				err = fmt.Errorf("%s: %w", roles[j].From, err)
+			}
+			return err
+		}
+		roles[j].marks = m.procs
+	}
 	for j, r := range roles {
 		strict := len(w.Maze) > 0 || j >= own // a default kind the persona never asked for may fail quietly
 		var err error
@@ -464,6 +481,14 @@ func mazeRole(prefix string) string {
 
 // MazeHost is the generated Windows host of that name, nil if the name is not one; the copy is the caller's.
 func (w *World) MazeHost(name string) *winshell.Host {
+	if h := w.mazeHostShared(name); h != nil {
+		return h.Clone()
+	}
+	return nil
+}
+
+// mazeHostShared is MazeHost's cached host itself, for reading only.
+func (w *World) mazeHostShared(name string) *winshell.Host {
 	k, n, ok := w.mazeParse(name)
 	if !ok {
 		return nil
@@ -485,13 +510,16 @@ func (w *World) MazeHost(name string) *winshell.Host {
 		m.cache[name] = h
 		m.mu.Unlock()
 	}
-	return h.Clone()
+	return h
 }
 
 func (w *World) mazeBuild(k *mazeKind, name string) *winshell.Host {
 	t, h := k.win, &winshell.Host{World: w.ID}
 	if yaml.Unmarshal(k.raw, h) != nil {
 		return nil
+	}
+	if s := w.salt(); s.Active() && len(k.marks) > 0 { // the role's optional services, rolled for this copy
+		dropWin(h, k.marks, s, "maze\x00"+strings.ToLower(name), nil, nil)
 	}
 	old := t.Hostname
 	h.Hostname, h.Addr = name, w.mazeAddrOf(name)
@@ -529,6 +557,7 @@ func (w *World) mazeBuild(k *mazeKind, name string) *winshell.Host {
 	}
 	h.Peers[strings.ToLower(old)] = t.Addr
 	h.Web = t.Web
+	w.winExtras(h, "maze\x00"+strings.ToLower(name), k.dc, 4*w.salt().Offset(name, 256))
 	if h.Fill() != nil {
 		return nil
 	}

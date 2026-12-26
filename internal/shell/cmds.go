@@ -175,6 +175,7 @@ func init() {
 		"stdbuf": cmdWrap, "pkill": cmdPkill, "killall": cmdPkill, "expr": cmdExpr, "mktemp": cmdMktemp, "tac": cmdTac, "yes": cmdYes,
 		"who": cmdWho, "users": cmdWho, "mount": cmdMount, "findmnt": cmdFindmnt,
 		"ld-linux-x86-64.so.2": cmdLdso, "pgrep": cmdPgrep, "node": cmdNode, "nodejs": cmdNode,
+		"stat": cmdStat, "readlink": cmdReadlink, "realpath": cmdRealpath,
 	}
 }
 
@@ -235,10 +236,10 @@ func cmdPrintf(c *call) int {
 		return 2
 	}
 	format, args := c.args[1], c.args[2:]
-	for first := true; first || len(args) > 0; first = false {
+	for first := true; (first || len(args) > 0) && c.out.Len() <= maxOut; first = false {
 		var b strings.Builder
 		used := false
-		for i := 0; i < len(format); i++ {
+		for i := 0; i < len(format) && b.Len() <= maxOut; i++ {
 			ch := format[i]
 			if ch == '\\' && i+1 < len(format) && format[i+1] >= '0' && format[i+1] <= '7' { // \NNN: one byte in octal
 				j, v := i+1, 0
@@ -265,7 +266,7 @@ func cmdPrintf(c *call) int {
 			if j >= len(format) {
 				return uncov
 			}
-			spec, verb := format[i+1:j], format[j]
+			spec, verb := capSpec(format[i+1:j]), format[j]
 			i = j
 			if verb == '%' {
 				b.WriteByte('%')
@@ -457,6 +458,16 @@ func (c *call) testExpr(a []string) (bool, bool) {
 		p := c.path(a[1])
 		r, k := c.h.stat(p)
 		vis := k != none && c.h.reachable(r)
+		switch a[0] { // a file test that finds nothing is a checker's probe: the missing list
+		case "-e", "-f", "-d", "-s", "-r", "-w", "-x":
+			if k == none {
+				c.h.miss(p)
+			}
+		case "-L", "-h":
+			if c.h.kindOf(c.h.resolve(p, false)) == none {
+				c.h.miss(p)
+			}
+		}
 		switch a[0] {
 		case "-n":
 			return a[1] != "", true
@@ -1223,12 +1234,16 @@ func cmdFind(c *call) int {
 	code := 0
 	for _, root := range roots {
 		if _, k := c.h.stat(c.path(root)); k == none {
+			c.h.miss(c.path(root))
 			fmt.Fprintf(&c.err, "find: ‘%s’: No such file or directory\n", root)
 			code = 1
 			continue
 		}
 		base := strings.Count(strings.TrimSuffix(root, "/"), "/")
 		c.walk(root, func(p string, k kind) bool {
+			if fp.over() {
+				return false
+			}
 			depth := strings.Count(p, "/") - base
 			if p == root {
 				depth = 0
@@ -1245,8 +1260,17 @@ func cmdFind(c *call) int {
 			fmt.Fprintf(&c.err, "find: ‘%s’: Permission denied\n", p)
 			code = 1
 		})
-		if c.out.Len() > maxOut {
+		if fp.over() {
 			break
+		}
+	}
+	for _, b := range fp.batches {
+		for len(b.paths) > 0 && !fp.over() {
+			n := min(len(b.paths), findBatchArgs)
+			if fp.run(append(slices.Clone(b.words), b.paths[:n]...)) != 0 {
+				code = 1
+			}
+			b.paths = b.paths[n:]
 		}
 	}
 	return code
@@ -1286,6 +1310,8 @@ type findParser struct {
 	a                  []string
 	acts               bool // an action other than -prune: no -print implied
 	maxDepth, minDepth int
+	batches            []*findBatch // -exec ... {} + actions
+	execs              int          // -exec commands run
 }
 
 func (fp *findParser) or() *findExpr {
@@ -1451,8 +1477,104 @@ func (fp *findParser) primary() *findExpr {
 	case "-true", "-false":
 		v := op == "-true"
 		return t(func(*findEntry) bool { return v })
+	case "-size":
+		v, ok := arg()
+		if !ok || v == "" {
+			return nil
+		}
+		var rel byte
+		if v[0] == '+' || v[0] == '-' {
+			rel, v = v[0], v[1:]
+		}
+		unit := int64(512)
+		if n := len(v); n > 0 {
+			if u, ok := map[byte]int64{'c': 1, 'w': 2, 'b': 512, 'k': 1 << 10, 'M': 1 << 20, 'G': 1 << 30}[v[n-1]]; ok {
+				unit, v = u, v[:n-1]
+			}
+		}
+		n, err := strconv.ParseInt(v, 10, 64)
+		if err != nil || n < 0 {
+			return nil
+		}
+		return t(func(e *findEntry) bool {
+			units := (c.h.size(e.abs, e.k) + unit - 1) / unit // rounded up, as find counts
+			switch rel {
+			case '+':
+				return units > n
+			case '-':
+				return units < n
+			}
+			return units == n
+		})
+	case "-exec":
+		var words []string
+		end := ""
+		for len(fp.a) > 0 {
+			w := fp.a[0]
+			fp.a = fp.a[1:]
+			if w == ";" || w == "+" && len(words) > 0 && words[len(words)-1] == "{}" {
+				end = w
+				break
+			}
+			words = append(words, w)
+		}
+		if end == "" || len(words) == 0 {
+			return nil
+		}
+		fp.acts = true
+		if end == ";" {
+			return t(func(e *findEntry) bool {
+				argv := make([]string, len(words))
+				for i, w := range words {
+					argv[i] = strings.ReplaceAll(w, "{}", e.p)
+				}
+				return fp.run(argv) == 0
+			})
+		}
+		b := &findBatch{words: words[:len(words)-1]}
+		fp.batches = append(fp.batches, b)
+		return t(func(e *findEntry) bool {
+			b.paths = append(b.paths, e.p)
+			return true
+		})
 	}
-	return nil // -exec, -newer, -size, -delete...: the model's
+	return nil // -newer, -delete, -execdir...: the model's
+}
+
+// findBatch is an -exec ... {} + action: the paths it gathered, run in groups after the walk.
+type findBatch struct {
+	words, paths []string
+}
+
+// findExecMax bounds the commands one find runs for -exec; findBatchArgs is how many paths an
+// -exec ... + command gets at once (the kernel's ARG_MAX allows about that many short ones).
+const (
+	findExecMax   = 4096
+	findBatchArgs = 4096
+)
+
+// over reports whether find must stop walking and running -exec commands: a stream is full, or the
+// run is out of steps or time. It costs no step, so a plain walk keeps its own budget.
+func (fp *findParser) over() bool {
+	c := fp.c
+	return c.out.Len() >= maxOut || c.err.Len() >= maxOut || c.s.steps >= spentAll || c.s.late()
+}
+
+// run runs an -exec command through the shell's own emulation (nothing is executed): its exit status.
+// Each command costs a step; none runs once find is over.
+func (fp *findParser) run(argv []string) int {
+	c := fp.c
+	if fp.execs++; fp.execs > findExecMax || fp.over() || c.s.spent() {
+		return 1
+	}
+	if code, msg := c.s.execCheck(argv[0]); code != 0 {
+		c.err.WriteString(wrapFail("find", argv[0], msg))
+		return code
+	}
+	o, e := c.s.exec(argv, "")
+	c.out.WriteString(o)
+	c.err.WriteString(e)
+	return c.s.last
 }
 
 // findMatch is fnmatch without FNM_PATHNAME, as find's tests use it: * and ? match a / too.
@@ -1734,7 +1856,7 @@ func trSet(s string) (string, bool) {
 	if strings.Contains(s, "[:") {
 		return "", false
 	}
-	s = echoEscapes.Replace(s)
+	s = trEscapes(s)
 	var b strings.Builder
 	for i := 0; i < len(s); i++ {
 		if i+2 < len(s) && s[i+1] == '-' && s[i] <= s[i+2] {
@@ -1747,6 +1869,34 @@ func trSet(s string) (string, bool) {
 		b.WriteByte(s[i])
 	}
 	return b.String(), true
+}
+
+// trEscapes decodes tr's backslash escapes: \n \t \r \v \f \a \b \\, \NNN (one to three octal
+// digits, so "\0" is NUL, as in tr "\0" "\n" < /proc/<pid>/environ), and \c for any other c.
+func trEscapes(s string) string {
+	var b strings.Builder
+	for i := 0; i < len(s); i++ {
+		if s[i] != '\\' || i+1 == len(s) {
+			b.WriteByte(s[i])
+			continue
+		}
+		i++
+		if j := i; s[j] >= '0' && s[j] <= '7' {
+			n := 0
+			for ; j < len(s) && j < i+3 && s[j] >= '0' && s[j] <= '7'; j++ {
+				n = n*8 + int(s[j]-'0')
+			}
+			b.WriteByte(byte(n))
+			i = j - 1
+			continue
+		}
+		if e, ok := map[byte]byte{'n': '\n', 't': '\t', 'r': '\r', 'v': '\v', 'f': '\f', 'a': '\a', 'b': '\b'}[s[i]]; ok {
+			b.WriteByte(e)
+		} else {
+			b.WriteByte(s[i])
+		}
+	}
+	return b.String()
 }
 
 func cmdTr(c *call) int {

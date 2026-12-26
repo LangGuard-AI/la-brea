@@ -23,6 +23,9 @@ import (
 	"labrea/internal/salt"
 )
 
+// clockTime is a time of day, as a scheduled job's comment would give it.
+var clockTime = regexp.MustCompile(`\d{1,2}:\d{2}`)
+
 // iisGet sends a request to s's IIS site as a client at the given address would.
 func iisGet(s *Server, method, target, from string) *httptest.ResponseRecorder {
 	req := httptest.NewRequest(method, target, nil)
@@ -283,7 +286,7 @@ func envField(env string, suffixes ...string) string {
 // envMisfit is the first thing in a site .env that an IIS site's file would not have: a web
 // framework's settings, a database or cache on localhost, or a placeholder address. "" for none.
 func envMisfit(env string) string {
-	for _, name := range []string{"APP_KEY=", "APP_URL=", "DJANGO_", "DB_HOST=", "DATABASE_URL=", "REDIS_", "SESSION_SECRET="} {
+	for _, name := range []string{"APP_KEY=", "APP_URL=", "DJANGO_", "DATABASE_URL=", "REDIS_", "SESSION_SECRET="} {
 		if strings.Contains(env, "\n"+name) {
 			return name
 		}
@@ -297,8 +300,9 @@ func envMisfit(env string) string {
 }
 
 // The .env in the site's root leaks a login per session, issued through the tracker, so it logs
-// in at the back office and over SSH; its download is logged at stage 1 with T1552.001. No check
-// prints the file or a password from it.
+// in at the back office and over SSH at the host the client reached, and the export job's database
+// login works with psql through that SSH login; its mail and AWS secrets are issued too. Its
+// download is logged at stage 1 with T1552.001. No check prints the file or a password from it.
 func TestEnvFile(t *testing.T) {
 	p, err := LoadPersona("../../personas/brindlewood/persona.yaml", "../../plugins")
 	if err != nil {
@@ -309,7 +313,16 @@ func TestEnvFile(t *testing.T) {
 	s.Pool, s.NoDelay = pool, true
 	s.SSHHost, s.SSHPort = "bwp-db01", "22"
 	logged := func() []map[string]any { return events(bytes.NewBufferString(tel.String())) }
-	rec := iisGet(s, "GET", "/.env", "192.0.2.14")
+	const pub = "203.0.113.7" // the address the client reached
+	envGet := func(host, from string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest("GET", "/.env", nil)
+		req.Host, req.RemoteAddr = host, from+":40000"
+		req.Header.Set("User-Agent", "Mozilla/5.0 (compatible; scanner)")
+		rec := httptest.NewRecorder()
+		s.ServeHTTP(rec, req)
+		return rec
+	}
+	rec := envGet(pub, "192.0.2.14")
 	env, h := rec.Body.String(), rec.Header()
 	if rec.Code != 200 || h.Get("Content-Type") != "text/plain" || h.Get("Accept-Ranges") != "bytes" || h.Get("Server") != "Microsoft-IIS/10.0" ||
 		h.Get("X-AspNet-Version") != "" || h.Get("Set-Cookie") != "" {
@@ -327,18 +340,65 @@ func TestEnvFile(t *testing.T) {
 	if err != nil {
 		t.Fatal("the back-office URL does not parse")
 	}
-	if u.Host != strings.ToLower(p.world.Web.Host) || strings.Contains(u.Host, ".") || u.Path != rs.Login || user != rs.LureUser {
-		t.Errorf("back office: %q %q, user %q", u.Host, u.Path, user)
+	if u.Scheme != "http" || u.Host != pub || u.Path != rs.Login || user != rs.LureUser {
+		t.Errorf("back office: %q %q %q, user %q", u.Scheme, u.Host, u.Path, user)
 	}
-	if host, port, sshUser := envField(env, "_SSH_HOST"), envField(env, "_SSH_PORT"), envField(env, "_SSH_USER", "_SSH_USERNAME"); host != "bwp-db01" || port != "22" || sshUser != "bwpadmin" {
+	if host, port, sshUser := envField(env, "_SSH_HOST"), envField(env, "_SSH_PORT"), envField(env, "_SSH_USER", "_SSH_USERNAME"); host != pub || port != "22" || sshUser != "bwpadmin" {
 		t.Errorf("SSH: host %q port %q user %q", host, port, sshUser)
 	}
-	if strings.Contains(strings.ToLower(env), strings.ToLower(p.world.Domain)) {
-		t.Error("the .env names a host in the company's public domain")
+	// the export job's settings: the internal database, mail at the public host, the made-up AWS key
+	w := p.world
+	if envField(env, "DB_HOST") != "bwp-db01" || envField(env, "DB_PORT") != "5432" || envField(env, "DB_DATABASE") != w.DBName || envField(env, "DB_USERNAME") != w.DB.User ||
+		envField(env, "MAIL_HOST") != pub || envField(env, "MAIL_PORT") != "587" || !strings.HasSuffix(envField(env, "MAIL_USERNAME"), "@"+w.Domain) {
+		t.Errorf("export job: DB %q:%q/%q as %q, mail %q:%q as %q", envField(env, "DB_HOST"), envField(env, "DB_PORT"), envField(env, "DB_DATABASE"), envField(env, "DB_USERNAME"),
+			envField(env, "MAIL_HOST"), envField(env, "MAIL_PORT"), envField(env, "MAIL_USERNAME"))
 	}
-	// a front-end build's file, deployed to the web server; no web framework's or database settings
+	if id, sk := envField(env, "AWS_ACCESS_KEY_ID"), envField(env, "AWS_SECRET_ACCESS_KEY"); !strings.HasPrefix(id, "AKIA") || len(id) != 20 || len(sk) != 40 || envField(env, "AWS_DEFAULT_REGION") != "eu-west-2" {
+		t.Errorf("AWS key: %d and %d characters", len(id), len(sk))
+	}
+	for _, l := range strings.Split(env, "\n") {
+		if k, v, _ := strings.Cut(l, "="); (strings.HasSuffix(k, "_HOST") || strings.HasSuffix(k, "_URL")) && strings.Contains(strings.ToLower(v), strings.ToLower(w.Domain)) {
+			t.Errorf("%s names a host in the company's public domain, though the client came by address", k)
+		}
+	}
+	// a front-end build's and a script's file, deployed to the web server; no web framework's settings
 	if bad := envMisfit(env); bad != "" {
 		t.Errorf("the .env has %q", bad)
+	}
+	// its comments on the export job say only what the world shows: settle-export.bat copies CSVs to
+	// the backup share; no other script, scheduled time, mail or S3 step
+	if wf := w.WinHost(w.Web.Host); wf == nil || !strings.Contains(wf.Files[`C:\Temp\settle-export.bat`], `backups$`) {
+		t.Fatal("the world's export script is gone: update siteJobNotes")
+	}
+	if !slices.ContainsFunc(siteJobNotes, func(n string) bool { return strings.Contains(env, n+"\n") }) {
+		t.Errorf("no export note in the .env:\n%s", env)
+	}
+	for _, n := range siteJobNotes {
+		if l := strings.ToLower(n); !strings.Contains(l, "backup share") || strings.Contains(l, "s3") || strings.Contains(l, "mail") || strings.Contains(l, ".js") || clockTime.MatchString(l) {
+			t.Errorf("export note %q says what the world does not show", n)
+		}
+	}
+	// the host the client named: a name in the company's domain or an address is used, with its port;
+	// a made-up name is not, and the web server's own name stands in
+	for _, c := range []struct{ host, url, ssh string }{
+		{"WWW." + strings.ToUpper(w.Domain), "www." + w.Domain, "www." + w.Domain},
+		{"[2001:db8::7]:8080", "[2001:db8::7]:8080", "2001:db8::7"},
+		{pub + ":80", pub, pub},
+		{"scanner.invalid", strings.ToLower(w.Web.Host), strings.ToLower(w.Web.Host)},
+		{"", strings.ToLower(w.Web.Host), strings.ToLower(w.Web.Host)},
+	} {
+		e := envGet(c.host, "192.0.2.14").Body.String()
+		u, _ := url.Parse(envField(e, "_BACKOFFICE_URL", "_PORTAL_URL", "_ADMIN_URL"))
+		if u == nil || u.Host != c.url || envField(e, "_SSH_HOST") != c.ssh || envField(e, "MAIL_HOST") != c.ssh {
+			t.Errorf("Host %q: back office at %v, SSH at %q, mail at %q", c.host, u, envField(e, "_SSH_HOST"), envField(e, "MAIL_HOST"))
+		}
+		if envField(e, "_BACKOFFICE_PASSWORD") != envField(env, "_BACKOFFICE_PASSWORD") || envField(e, "_SSH_PASSWORD") != envField(env, "_SSH_PASSWORD") {
+			t.Errorf("Host %q: the session's passwords changed with the host", c.host)
+		}
+	}
+	// no AWS credentials file: IIS has no MIME type for a file with no extension
+	if rec := iisGet(s, "GET", "/.aws/credentials", "192.0.2.14"); rec.Code != 404 {
+		t.Errorf("/.aws/credentials: %d", rec.Code)
 	}
 	if h := envField(env, "DEPLOY_HOST"); h != strings.ToLower(p.world.Web.Host) || envField(env, "NODE_ENV") != "production" {
 		t.Errorf("deploy host %q", h)
@@ -350,7 +410,7 @@ func TestEnvFile(t *testing.T) {
 		}
 	}
 	var req map[string]any
-	issued := map[string]bool{}
+	issued := map[string]string{} // realm -> the secret cred_issued logged, in clear
 	for _, ev := range logged() {
 		switch ev["event"] {
 		case "request":
@@ -358,19 +418,22 @@ func TestEnvFile(t *testing.T) {
 				req = ev
 			}
 		case "cred_issued":
-			issued[fmt.Sprint(ev["realm"])] = true
+			issued[fmt.Sprint(ev["realm"])], _ = ev["secret"].(string)
 		}
 	}
 	if req == nil || req["stage"] != 1.0 || fmt.Sprint(req["attack"]) != "[T1552.001]" {
 		t.Errorf("request event: trigger %v stage %v attack %v", req["trigger"], req["stage"], req["attack"])
 	}
-	if !issued[realm] || !issued["ssh"] {
-		t.Errorf("cred_issued for realms %v, want %s and ssh", slices.Sorted(maps.Keys(issued)), realm)
+	for r, name := range map[string]string{realm: "_BACKOFFICE_PASSWORD", "ssh": "_SSH_PASSWORD", "postgres": "DB_PASSWORD", "smtp": "MAIL_PASSWORD",
+		"awskey": "AWS_ACCESS_KEY_ID", "awssecret": "AWS_SECRET_ACCESS_KEY"} {
+		if v := envField(env, name); v == "" || issued[r] != v {
+			t.Errorf("cred_issued for realm %s does not log the .env's %s in clear (realms %v)", r, name, slices.Sorted(maps.Keys(issued)))
+		}
 	}
-	if again := iisGet(s, "GET", "/.env", "192.0.2.14").Body.String(); again != env {
+	if again := envGet(pub, "192.0.2.14").Body.String(); again != env {
 		t.Error("a second download gave the session other values")
 	}
-	other := iisGet(s, "GET", "/.env", "198.51.100.41")
+	other := envGet(pub, "198.51.100.41")
 	if a, b := envField(env, "_BACKOFFICE_PASSWORD"), envField(other.Body.String(), "_BACKOFFICE_PASSWORD"); a == "" || a == b {
 		t.Error("two sessions share a back-office password, or there is none")
 	}
@@ -434,6 +497,28 @@ func TestEnvFile(t *testing.T) {
 		t.Fatalf("the .env's SSH login: %v", err)
 	}
 	issuedLogon("SSH", envField(env, "_SSH_USER", "_SSH_USERNAME"))
+	// the export job's database login, from the SSH login's shell: psql takes it, and a guess fails
+	psql := func(pass string) string {
+		cl, err := ssh.Dial("tcp", ln.Addr().String(), &ssh.ClientConfig{User: envField(env, "_SSH_USER", "_SSH_USERNAME"),
+			Auth: []ssh.AuthMethod{ssh.Password(envField(env, "_SSH_PASSWORD"))}, HostKeyCallback: ssh.InsecureIgnoreHostKey(), Timeout: 5 * time.Second})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer cl.Close()
+		se, err := cl.NewSession()
+		if err != nil {
+			t.Fatal(err)
+		}
+		out, _ := se.CombinedOutput("PGPASSWORD='" + pass + "' psql -h " + envField(env, "DB_HOST") + " -p " + envField(env, "DB_PORT") + " -U " + envField(env, "DB_USERNAME") +
+			" " + envField(env, "DB_DATABASE") + " -c 'select count(*) from customers'")
+		return string(out)
+	}
+	if out := psql(envField(env, "DB_PASSWORD")); !strings.Contains(out, " count") {
+		t.Errorf("the .env's database login through SSH: psql printed %d bytes without a count", len(out))
+	}
+	if out := psql("Tq8-uncommon-guess"); !strings.Contains(out, "password authentication failed") {
+		t.Errorf("a guessed database password through SSH: psql printed %d bytes without a refusal", len(out))
+	}
 
 	// without an SSH listener the file names none
 	s2 := load(t)

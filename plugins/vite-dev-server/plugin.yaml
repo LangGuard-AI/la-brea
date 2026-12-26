@@ -9,15 +9,19 @@
 # takes child_process and fs calls with literal arguments, and runs commands in the shell emulator on
 # this host (the parser sandbox). An import of /@fs/<path> resolves with no existence check and
 # widens the allow list, as an import of an absolute path does. Decoders with static arguments
-# (Buffer.from, atob, String.fromCharCode) decode as in Node, since a real dev server runs them; eval,
-# loops and computed names get the "not static" error. The Worker sink is blind, and a reverse shell
+# (Buffer.from, atob, String.fromCharCode) decode as in Node, since a real dev server runs them.
+# Global properties a payload sets (globalThis.x = ..., x.push(...)) persist for the session, within
+# bounds, so a payload uploaded in chunks is whole at its last request. eval, loops and computed
+# names on host objects get the "not static" error. The Worker sink is blind, and a reverse shell
 # fails as the persona's egress says.
 # Older Vite CVEs (2025-30208, -31125, -31486, -32395, -46565, -58751, -62522) are answered as 7.3.7
 # answers them.
 #
 # Where the attacker meets it: the dev host's port 5173 through an ssh tunnel (bwpadmin on
 # bwp-db01, whose pg_hba.conf names this host), or on the tarpit's own address with -plugin-listen
-# vite=ADDR (a NAT port-forward). recordings/ are the lab's exchanges (NNN.req as sent, NNN.resp as Vite 7.3.7
+# vite=ADDR (a NAT port-forward from the router's 5173 or 3000, as the deployment's public plan
+# chooses, to the host's 5173; on another port than 5173 the client code names it as its HMR port,
+# as server.hmr.clientPort does). recordings/ are the lab's exchanges (NNN.req as sent, NNN.resp as Vite 7.3.7
 # answered; recordings/lab/ the lab host's own files), which internal/vite's replay test replays;
 # the core answers the app's own files (site below) from them and the rest from the emulation.
 #
