@@ -91,10 +91,15 @@ func (s *Server) sshConn(c net.Conn, host string, keys []ssh.Signer) {
 			ev["guessed"] = true
 		}
 		ev["client"] = clean(string(m.ClientVersion()), sshIdentMax)
-		if h := rec.State().HASSH; h != "" {
-			ev["hassh"] = h
+		sshClientFields(ev, rec.State())
+		hpCheck := s.honeypotCheck(ip, user, pw, ok)
+		if hpCheck {
+			ev["honeypot_check"] = true
 		}
 		s.Tel.Log("cred_tried", ev)
+		if hpCheck { // the check itself is a sandbox check; its failed-login delay follows
+			s.T.Advance(a, s.sshTrigger(a, "ssh.sandbox"))
+		}
 		switch {
 		case guessed:
 			s.T.Advance(a, s.sshTrigger(a, "ssh.guessed"))
@@ -107,8 +112,12 @@ func (s *Server) sshConn(c net.Conn, host string, keys []ssh.Signer) {
 		id := s.T.Root(a).ID
 		s.T.See("ip", ip, "ssh", id, ip, "login", "")
 		s.T.See("ssh", string(m.ClientVersion()), "ssh", id, ip, "login", "")
+		st := rec.State()
+		if hasshRare(st.Client, st.HASSH, versionMismatch(st.Client, st.Algs)) { // a tool's own HASSH, not a library's
+			s.T.See("hassh", st.HASSH, "ssh", id, ip, "login", "")
+		}
 		if !hop { // the ssh cluster rule: the client's HASSH (its KEXINIT came before any auth), else its version
-			s.sshSignal(a, ip, string(m.ClientVersion()), rec.State().HASSH)
+			s.sshSignal(a, ip, string(m.ClientVersion()), st.HASSH)
 		}
 	}
 	cfg := &ssh.ServerConfig{
@@ -144,9 +153,7 @@ func (s *Server) sshConn(c net.Conn, host string, keys []ssh.Signer) {
 			attempt(m)
 			ev := map[string]any{"adversary": s.T.Root(a).ID, "service": "ssh", "ip": ip, "user": m.User(), "key": ssh.FingerprintSHA256(k), "result": "publickey",
 				"client": clean(string(m.ClientVersion()), sshIdentMax)}
-			if h := rec.State().HASSH; h != "" {
-				ev["hassh"] = h
-			}
+			sshClientFields(ev, rec.State())
 			s.Tel.Log("listener", ev)
 			return nil, errors.New("denied")
 		},
@@ -175,9 +182,7 @@ func (s *Server) sshConn(c net.Conn, host string, keys []ssh.Signer) {
 	a = s.T.Root(a)
 	user := conn.User()
 	logon := map[string]any{"adversary": a.ID, "service": "ssh", "ip": ip, "user": user, "host": hostKey, "client": string(conn.ClientVersion()), "result": "ok"}
-	if h := rec.State().HASSH; h != "" {
-		logon["hassh"] = h
-	}
+	sshClientFields(logon, rec.State())
 	s.Tel.Log("listener", logon)
 	if s.P.world.MazeLinux(host) != nil { // a jump to a generated host: it is reached
 		s.linuxResults(a, "", nil, []string{hostKey}) // the listener event placed it
@@ -257,6 +262,7 @@ func (s *Server) sshSession(ch ssh.Channel, reqs <-chan *ssh.Request, a *Adversa
 				n := int(binary.BigEndian.Uint32(req.Payload))
 				cmd = string(req.Payload[4:min(4+n, len(req.Payload))])
 			}
+			s.execSignal(a, peer, cmd) // track lane: the command's template links clusters
 			res, ok := s.sshRun(a, host, user, nil, cmd)
 			code := 255
 			if ok {
@@ -833,22 +839,37 @@ func (s *Server) sshRun(a *Adversary, host, user string, sess *shell.Session, li
 		}
 	}
 	s.ov(a).PutFiles(view().Hostname, res.Files)
+	// The cloud events wait for the hold and get its delay_ms. SSH has no User-Agent or fingerprint
+	// for ua and fp.
+	co := cloudOut{k: &cloudSink{}}
 	for _, w := range res.PGWrites { // psql writes on a database host's own server outlive the run
 		if strings.EqualFold(w.Host, s.P.world.DB.Host) { // the persona database, as the web injection's do
 			r := s.pgRun(s.snapshot(a), w.SQL)
-			s.applySQL(a, &r)
+			s.applySQLTo(co, a, &r)
 		} else if pg := s.baseView(a, w.Host).PG; pg != nil {
 			s.pgMaze(a, w.Host, pg).run(w.SQL)
 		}
 	}
-	s.cloudResults(a, res.Cloud, res.Azure)
+	s.cloudTo(co, a, res.Cloud, res.Azure)
 	s.linuxResults(a, host, res.Remote, res.Reached)
 	s.T.Reveal(a, []byte(res.Stdout), []byte(res.Stderr))
 	out := len(res.Stdout) + len(res.Stderr)
-	s.Tel.Log("ssh_cmd", map[string]any{"adversary": a.ID, "host": strings.ToLower(host), "user": user, "cmd": truncate(line, 4096),
-		"exit": res.Exit, "uncovered": res.Uncovered, "targets": res.Targets, "out_bytes": out})
+	ev := map[string]any{"adversary": a.ID, "host": strings.ToLower(host), "user": user, "cmd": truncate(line, 4096),
+		"exit": res.Exit, "uncovered": res.Uncovered, "targets": res.Targets, "out_bytes": out}
+	if len(res.Missing) > 0 { // what a checker looked for under /proc, /sys and /etc that the host lacks
+		ev["missing"] = res.Missing
+	}
+	cls, stage := s.sshCmdIntel(a, line) // the attack events come before ssh_cmd, as a trigger's do
+	if cls != "" {
+		ev["class"] = cls
+	}
+	s.Tel.Log("ssh_cmd", ev)
 	s.payloads(a, host, "linux", res.Files, res.Runs)
-	return res, s.pauseExtra(a, s.adPlugin().Delay, res.Sleep, out)
+	// pauseExtra at the command's stage: the hold advances the adversary to it
+	t0 := time.Now()
+	held := s.hold(a, s.adPlugin().Delay, stage, time.Duration(res.Sleep*float64(time.Second)), out)
+	co.k.done(time.Since(t0))
+	return res, held
 }
 
 func sshHome(v *shell.Host, user string) string {

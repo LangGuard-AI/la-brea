@@ -47,6 +47,8 @@ type Generated struct {
 	Domain          string // the company's own domain
 	TLDChosen       bool   // its TLD came from the persona's list, not -domain-tld: the name may be someone else's
 	AD              string // the AD (internal DNS) domain
+	// World is the hosts and services the seed chose (World.Chosen), a line a host.
+	World []string
 	// Names is the rewrite without the site's path renames: for another server's own files and
 	// recordings (a CMS's /admin is Drupal's, not the IIS site's).
 	Names func([]byte) []byte `yaml:"-" json:"-"`
@@ -511,6 +513,9 @@ func (w *World) jitter() {
 			if h.Listen[i].PID > 4 {
 				h.Listen[i].PID += d
 			}
+		}
+		for i := range h.Services {
+			h.Services[i].PID += d
 		}
 		h.UptimeD += int(k[30] % 30)
 	}

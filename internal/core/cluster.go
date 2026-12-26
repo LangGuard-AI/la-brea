@@ -1,7 +1,12 @@
 package core
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
+	"fmt"
 	"maps"
+	"math"
+	"net"
 	"net/netip"
 	"regexp"
 	"slices"
@@ -12,9 +17,10 @@ import (
 )
 
 // A cluster is a group label on top of adversaries that look related: the same address within a
-// day, the same exploit payload, the same TLS client and User-Agent from one network, the same SSH
-// client from one network, or one secret (a merge). It never merges their state, budgets, secrets
-// or overlays. Its ID is the ID of its first adversary, so a singleton's cluster_id is its own ID.
+// day, the same exploit payload, the same TLS client (with or without its User-Agent) from one
+// network, the same SSH or RDP client from one network, or one secret (a merge). It never merges
+// their state, budgets, secrets or overlays. Its ID is the ID of its first adversary, so a
+// singleton's cluster_id is its own ID.
 //
 // Lock order:
 //   - Tracker.mu -> Tracker.ann.mu (a leaf lock).
@@ -30,13 +36,22 @@ const (
 	ipSharedJA4       = 6  // TLS clients one address may show before it reads as shared (CGNAT, a VPN exit, a proxy)
 	ipWindow          = 24 * time.Hour
 	fpWindow          = time.Hour
+	ja4Window         = time.Hour
 	tplWindow         = 24 * time.Hour
+	payloadWindow     = 24 * time.Hour
 	sshWindow         = time.Hour
+	rdpSigWindow      = 24 * time.Hour
 	tplMin            = 64 // normalized bytes; shorter templates (GET /.env) are too common
 	tplURIMax         = 8 << 10
 	tplBodyMax        = 2 << 10
 	annJoinMax        = 1 << 16
 	clusterHops       = 64
+
+	payloadRunMin     = 512      // characters in one encoded run: shorter runs are tokens and IDs, which unrelated clients share
+	payloadEntropyMin = 3.5      // bits a character over the run: random hex has 4, base64 about 6, one repeated character 0
+	payloadScanMax    = 64 << 10 // bytes of the target, and of the body, scanned for a run: a bound on the work per request
+	execGlobalMin     = 1 << 10  // bytes of an SSH exec command from which its template links in any network: a script, not a one-liner
+	rdpCookieMax      = 256      // bytes of an RDP cookie used, as the connect event logs it
 )
 
 // sigMax bounds the signals kept, about 10 MB at most. A variable for the tests.
@@ -44,7 +59,8 @@ var sigMax = 50000
 
 // sigWindows is how long each rule's signal links after its last sighting. A rule another lane
 // adds without an entry gets an hour.
-var sigWindows = map[string]time.Duration{"ip": ipWindow, "fp": fpWindow, "tpl": tplWindow, "ssh": sshWindow}
+var sigWindows = map[string]time.Duration{"ip": ipWindow, "fp": fpWindow, "ja4": ja4Window, "tpl": tplWindow, "payload": payloadWindow,
+	"ssh": sshWindow, "rdp": rdpSigWindow}
 
 func sigWindow(rule string) time.Duration {
 	if w, ok := sigWindows[rule]; ok {
@@ -361,6 +377,32 @@ func fpKey(fpIP, ip string) (key, ja4 string) {
 	return Hash(ja4 + "\x00" + ua)[:32] + "|" + clientNet(ip), ja4
 }
 
+// ja4Key is the ja4 rule's key: a TLS client's JA4 without what the server name changes, hashed,
+// and its /24. The SNI flag (the fourth character, d for a server name, i for none) and the
+// extension count (characters 7 and 8, which count the server name extension) are left out; the
+// third part still hashes every other extension but ALPN, which the ALPN characters show. One tool
+// that sends the server name on some connections only, or rotates its User-Agent, keeps one key.
+func ja4Key(ja4, ip string) string {
+	if len(ja4) > 10 && ja4[10] == '_' && (ja4[3] == 'd' || ja4[3] == 'i') {
+		ja4 = ja4[:3] + ja4[4:6] + ja4[8:]
+	}
+	return Hash("j\x00" + ja4)[:32] + "|" + clientNet(ip)
+}
+
+// ja4SignalLocked records the ja4 rule's signal: the same TLS client from one /24 within an hour,
+// whatever its User-Agent. An address the ip rule found shared (more than ipSharedJA4 TLS clients,
+// or more than sigLinkMax clients) shows none: its clients are many people's. addr is the client's
+// address, as the ip rule keys it. Caller holds t.mu.
+func (t *Tracker) ja4SignalLocked(a *Adversary, ja4, addr string) {
+	if ja4 == "" || addr == "" {
+		return
+	}
+	if s := t.sigs["ip\x00"+addr]; s != nil && s.shared {
+		return
+	}
+	t.signalLocked(a, "ja4", ja4Key(ja4, addr), "")
+}
+
 var (
 	tplIPv4 = regexp.MustCompile(`\b\d{1,3}(\.\d{1,3}){3}\b`)
 	tplTok  = regexp.MustCompile(`[a-z0-9+/=_-]{20,}`)
@@ -390,8 +432,10 @@ func payloadTemplate(method, target string, body []byte) string {
 
 // tplSignal makes the payload template of a request and records it as a tpl signal within the
 // address's AS or /16. A request counts when its trigger has a stage, or when it carries a body no
-// module read (unmatched). It returns the template, "" for none.
+// module read (unmatched). It returns the template, "" for none. Any request that carries an
+// encoded payload also records a payload signal (payloadSignal).
 func (s *Server) tplSignal(a *Adversary, ip, method, target string, body []byte, stage int) string {
+	s.payloadSignal(a, ip, target, body)
 	if stage < 1 && len(body) == 0 {
 		return ""
 	}
@@ -400,6 +444,93 @@ func (s *Server) tplSignal(a *Adversary, ip, method, target string, body []byte,
 		s.T.Signal(a, "tpl", key+"|"+s.T.scope(ip), ip)
 	}
 	return key
+}
+
+// payloadSum is the payload rule's value for a request: the SHA-256 of its target, a newline and
+// its body, as 64 hex characters. "" when neither the target nor the body holds an encoded run
+// (payloadRun).
+func payloadSum(target string, body []byte) string {
+	if len(target)+len(body) < payloadRunMin {
+		return ""
+	}
+	if !payloadRun(target[:min(len(target), payloadScanMax)]) && !payloadRun(string(body[:min(len(body), payloadScanMax)])) {
+		return ""
+	}
+	h := sha256.New()
+	h.Write([]byte(target))
+	h.Write([]byte{'\n'})
+	h.Write(body)
+	return hex.EncodeToString(h.Sum(nil))
+}
+
+// payloadRun reports whether s holds a run of payloadRunMin or more base64, base64url, hex or
+// percent-encoded characters whose entropy is payloadEntropyMin bits a character or more.
+func payloadRun(s string) bool {
+	start := -1
+	for i := 0; i <= len(s); i++ {
+		if i < len(s) && payloadChar(s[i]) {
+			if start < 0 {
+				start = i
+			}
+			continue
+		}
+		if start >= 0 && i-start >= payloadRunMin && payloadEntropy(s[start:i]) >= payloadEntropyMin {
+			return true
+		}
+		start = -1
+	}
+	return false
+}
+
+func payloadChar(c byte) bool {
+	return c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '+' || c == '/' || c == '=' || c == '-' || c == '_' || c == '%'
+}
+
+// payloadEntropy is the Shannon entropy of s's bytes, in bits a byte.
+func payloadEntropy(s string) float64 {
+	var n [256]int
+	for i := 0; i < len(s); i++ {
+		n[s[i]]++
+	}
+	h := 0.0
+	for _, c := range n {
+		if c > 0 {
+			p := float64(c) / float64(len(s))
+			h -= p * math.Log2(p)
+		}
+	}
+	return h
+}
+
+// payloadSignal records a request that carries an encoded payload as a payload signal anywhere,
+// for 24 hours: its exact bytes (payloadSum), which one campaign's tool sends unchanged from every
+// address, so no network scope applies. The sum is an observable too (payload_sha256).
+func (s *Server) payloadSignal(a *Adversary, ip, target string, body []byte) {
+	sum := payloadSum(target, body)
+	if sum == "" {
+		return
+	}
+	s.T.Signal(a, "payload", sum, ip)
+	s.T.See("payload_sha256", sum, "http", s.T.Root(a).ID, ip, "", fmt.Sprintf("request target and body, %d bytes", len(target)+len(body)))
+}
+
+// execSignal records an SSH exec request's command as a tpl signal: its template (payloadTemplate)
+// within the client's AS or /16, or in any network for a command of execGlobalMin bytes or more,
+// which is one tool's script run as written. peer is the client's host:port.
+func (s *Server) execSignal(a *Adversary, peer, cmd string) {
+	ip, _, err := net.SplitHostPort(peer)
+	if err != nil {
+		return
+	}
+	key := payloadTemplate("exec", "", []byte(cmd[:min(len(cmd), tplBodyMax)]))
+	if key == "" {
+		return
+	}
+	scope := s.T.scope(ip)
+	if len(cmd) >= execGlobalMin {
+		scope = "*"
+	}
+	s.T.Signal(a, "tpl", key+"|"+scope, ip)
 }
 
 // sshSignal records an SSH client as an ssh signal within its /24: its HASSH (sshpeek.go) when
@@ -412,6 +543,38 @@ func (s *Server) sshSignal(a *Adversary, ip, version, hassh string) {
 		return
 	}
 	s.T.Signal(a, "ssh", Hash(v)[:32]+"|"+clientNet(ip), ip)
+}
+
+// rdpCommon are RDP cookies (mstshash=, the user name a client logs on as; mstsc cuts it at 9
+// characters) that brute-force tools and people send alike: they show no one tool. Lower case.
+// shortcut: written from general knowledge, not measured; widen it from the cookies the sensors see.
+var rdpCommon = map[string]bool{"": true, "administrator": true, "administr": true, "admin": true, "user": true, "test": true,
+	"guest": true, "root": true}
+
+// rdpSignal records an RDP client at its TLS step, whether the handshake worked or failed, as an rdp
+// signal for 24 hours: its cookie, requested protocols and JA4. A rare cookie links within the
+// client's AS or /16, a common one (rdpCommon) only within its /24. A cookie that names the world (an
+// account or host name the world shows, as the feed checks it: namesWorld) counts as common: many
+// unrelated attackers learn those names. A rare cookie and the JA4 of its client are observables too
+// (rdp_cookie, ja4). With no JA4 (no client hello came) it records nothing. cookie is the X.224
+// cookie without its mstshash= prefix.
+func (s *Server) rdpSignal(a *Adversary, ip, cookie string, protocols uint32, ja4 string) {
+	if ja4 == "" {
+		return
+	}
+	cookie = truncate(cookie, rdpCookieMax)
+	common := rdpCommon[strings.ToLower(cookie)] || s.T.IOC.NamesWorld(cookie)
+	scope := clientNet(ip)
+	if !common {
+		scope = s.T.scope(ip)
+	}
+	client := cookie + "\x00" + strconv.FormatUint(uint64(protocols), 10) + "\x00" + ja4
+	s.T.Signal(a, "rdp", Hash(client)[:32]+"|"+scope, ip)
+	if !common {
+		id := s.T.Root(a).ID
+		s.T.See("rdp_cookie", cookie, "rdp", id, ip, "", "")
+		s.T.See("ja4", ja4, "rdp", id, ip, "", "")
+	}
 }
 
 // clusterRules is the rules that joined c, sorted.

@@ -42,6 +42,7 @@ const (
 	trackerSaveEvery = 2 * time.Minute // a crash loses at most this much
 	trackerAdvMax    = 20000           // as advMax in ioc.go
 	trackerSigBytes  = 8 << 20         // budget for the sig lines; the rest of the file is for adversaries
+	trackerPinBytes  = 2 << 20         // budget for the cluster pin lines (newest first): 20000 short pins fit, long odd guesses do not push out adversaries
 	trackerIPMMax    = 4096            // per-address model spend lines, largest spend first
 	trackerKeyMax    = 2048            // a longer key (a huge User-Agent) is not saved: the client gets a new ID after a restart
 	trackerMapMax    = 4096            // on load: cap of each of keys, auth, issued, creds, pending, crack
@@ -209,6 +210,7 @@ type trackerSnap struct {
 	ipm   []*ipmRec
 	cans  []*canRec // sorted by realm and user
 	advs  []*advRec // newest first
+	pins  []*pinRec // shell lane: cluster pins (pins.go), newest first
 }
 
 // Save writes the tracker to the file (a new file renamed over the old), unless nothing changed
@@ -345,13 +347,15 @@ func (t *Tracker) saveSnapLocked(now time.Time) *trackerSnap {
 		})
 		snap.ipm = snap.ipm[:min(len(snap.ipm), trackerIPMMax)]
 	}
+	snap.pins = t.pinRecsLocked(now) // shell lane
 	return snap
 }
 
 // write writes snap to a temporary file in the folder and renames it over the file: the header,
 // then the clusters and signals (newest first, up to trackerSigBytes or a quarter of
-// trackerFileMax), the canaries, the model spend and the adversaries (those past recon first, newest
-// first in each), then the trailer. The file never passes trackerFileMax: a line that does not fit
+// trackerFileMax), the canaries, the model spend, the cluster pins (newest first, up to
+// trackerPinBytes or a sixteenth of trackerFileMax) and the adversaries (those past recon first,
+// newest first in each), then the trailer. The file never passes trackerFileMax: a line that does not fit
 // is left out, and the next one tried. Load reads every line before it uses any, so the order is free.
 func (s *TrackerStore) write(snap *trackerSnap) (advs int, size int64, skipped int, truncated bool, err error) {
 	f, err := os.CreateTemp(filepath.Dir(s.path), ".tracker-*.tmp")
@@ -432,6 +436,17 @@ func (s *TrackerStore) write(snap *trackerSnap) (advs int, size int64, skipped i
 			n++
 		}
 	}
+	pinB, pinMaxB := 0, min(trackerPinBytes, int(trackerFileMax/16))
+	for _, r := range snap.pins { // shell lane: cluster pins, newest first, up to their budget
+		b := mustJSON(r)
+		if pinB += len(b) + 1; pinB > pinMaxB {
+			break
+		}
+		if fits(b) {
+			put(b)
+			n++
+		}
+	}
 	// those past recon first, as eviction keeps them longer: a flood of new sources must not push
 	// out the adversaries that matter; newest first in each
 	slices.SortStableFunc(snap.advs, func(x, y *advRec) int { return cmp.Compare(min(y.Stage, 1), min(x.Stage, 1)) })
@@ -475,6 +490,7 @@ type trackerRead struct {
 	ipm   []ipmRec
 	cans  []canRec
 	advs  []advRec
+	pins  []pinRec // shell lane
 	ended bool
 }
 
@@ -522,6 +538,11 @@ func readTracker(r io.Reader) (out trackerRead, skipped int, truncated, ok bool)
 			var x canRec
 			if err = json.Unmarshal(line, &x); err == nil && len(out.cans) < canaryMax {
 				out.cans = append(out.cans, x)
+			}
+		case "pin": // shell lane: cluster pins (pins.go)
+			var x pinRec
+			if err = json.Unmarshal(line, &x); err == nil && len(out.pins) < clusterPinMax {
+				out.pins = append(out.pins, x)
 			}
 		case "end":
 			out.ended = true
@@ -796,6 +817,7 @@ func (t *Tracker) loadLocked(rd *trackerRead, now time.Time, st *TrackerLoadStat
 			}
 		}
 	}
+	t.loadPinsLocked(rd.pins, now, st) // shell lane
 	t.rebuildAnnLocked()
 	return acts
 }

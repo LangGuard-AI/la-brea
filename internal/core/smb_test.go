@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"labrea/internal/proto"
+	"labrea/internal/winshell"
 )
 
 type smbClient struct {
@@ -322,6 +323,12 @@ func TestSMBExec(t *testing.T) {
 	}
 	if r := call(k, pipe, 2, 16, append(append(r[:20:20], proto.NDRString("nosuch")...), 0xff, 1, 0x0f, 0)); le.Uint32(r[20:]) != 1060 {
 		t.Fatal("unknown service opened")
+	}
+	// the host's own service (a seed's extra, as sc and Get-Service list it) opens and runs
+	wh := s.P.world.WinHost(s.P.world.Web.Host) // the tree's host
+	wh.Services = append(wh.Services, winshell.Service{Name: "Zabbix Agent", Display: "Zabbix Agent", PID: 4012})
+	if state(open("zabbix agent")) != 4 {
+		t.Fatal("the host's own service not running")
 	}
 	bin := `%COMSPEC% /Q /c echo hostname ^> \\127.0.0.1\C$\__output 2^>^&1 > %SYSTEMROOT%\x.bat & %COMSPEC% /Q /c %SYSTEMROOT%\x.bat & del %SYSTEMROOT%\x.bat`
 	cs := append(append(r[:20:20], proto.NDRString("BTOBTO")...), 0, 0, 0, 0)

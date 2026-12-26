@@ -121,15 +121,16 @@ func TestRawPauseCreditsTimeSlept(t *testing.T) {
 	if !s.pauseFor(a, DelayParams{Base: map[int]float64{0: 0.1}}) {
 		t.Fatal("pause refused")
 	}
-	ms := slowedMS(t, s, 490) // held to the 0.5 s floor
-	if ms > 1000 {
+	floor := s.Lim.Floor().Milliseconds()
+	ms := slowedMS(t, s, floor-10) // held to the floor
+	if ms > floor+500 {
 		t.Fatalf("a 0.1 s pause credited %d ms", ms)
 	}
 	// the commands' own run time (a sleep's 0.3 s) is no delay of La Brea's
 	if !s.pauseExtra(a, DelayParams{Base: map[int]float64{0: 0.1}}, 0.3, 0) {
 		t.Fatal("pause refused")
 	}
-	if d := s.T.Snapshot()[0].SlowedMS - ms; d < 490 || d >= 800 {
+	if d := s.T.Snapshot()[0].SlowedMS - ms; d < floor-10 || d >= floor+300 {
 		t.Fatalf("a floored pause with 0.3 s of work credited %d ms", d)
 	}
 	s.T.budget.Held = 1
@@ -156,5 +157,17 @@ func TestJA4(t *testing.T) {
 	}
 	if got := helloFP(h); got != "t13d1516h2_8daaf6152771_e5627efa2ab1" {
 		t.Fatal(got)
+	}
+	// the same client with no server name: another JA4, the same ja4 rule key
+	bare := *h
+	bare.Extensions = slices.DeleteFunc(slices.Clone(h.Extensions), func(e uint16) bool { return e == 0 })
+	if got := helloFP(&bare); got != "t13i1515h2_8daaf6152771_e5627efa2ab1" {
+		t.Fatal(got)
+	}
+	if ja4Key(helloFP(h), "198.51.100.7") != ja4Key(helloFP(&bare), "198.51.100.9") {
+		t.Error("the server name changed the ja4 rule key")
+	}
+	if ja4Key(helloFP(h), "198.51.100.7") == ja4Key("t13d1516h2_8daaf6152771_000000000000", "198.51.100.7") {
+		t.Error("another client got the same key")
 	}
 }

@@ -10,7 +10,6 @@ import (
 	"net/http"
 	"os"
 	"slices"
-	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -192,8 +191,9 @@ func (s *Server) sshForward(nc ssh.NewChannel, a *Adversary, from string, remote
 	}
 	a = s.T.Root(a)
 	host, win, ok := s.fwdTarget(a, from, req.Host)
+	self := false
 	if l := strings.ToLower(req.Host); l == "localhost" || l == "::1" || strings.HasPrefix(l, "127.") { // the host the session is on
-		host, win, ok = strings.ToLower(from), false, true
+		host, win, ok, self = strings.ToLower(from), false, true, true
 	}
 	ev := map[string]any{"adversary": a.ID, "from": strings.ToLower(from), "target": truncate(req.Host, 256), "port": req.Port, "depth": depth}
 	refuse := func(why string) {
@@ -231,11 +231,12 @@ func (s *Server) sshForward(nc ssh.NewChannel, a *Adversary, from string, remote
 		return
 	}
 	ev["host"] = host
-	t.serveFwd(nc, a, from, host, win, int(req.Port), ev, refuse, remote, depth, slots)
+	t.serveFwd(nc, a, from, host, win, int(req.Port), self, ev, refuse, remote, depth, slots)
 }
 
-// serveFwd serves a forward to host's port as this world's host, once the target is found.
-func (s *Server) serveFwd(nc ssh.NewChannel, a *Adversary, from, host string, win bool, port int, ev map[string]any, refuse func(string), remote net.Addr, depth int, slots *sshSlots) {
+// serveFwd serves a forward to host's port as this world's host, once the target is found. self:
+// the target was a loopback name or address of the host the session is on.
+func (s *Server) serveFwd(nc ssh.NewChannel, a *Adversary, from, host string, win bool, port int, self bool, ev map[string]any, refuse func(string), remote net.Addr, depth int, slots *sshSlots) {
 	var serve func(c *fwdConn)
 	switch {
 	case !win && port == 22:
@@ -274,7 +275,7 @@ func (s *Server) serveFwd(nc ssh.NewChannel, a *Adversary, from, host string, wi
 			return
 		}
 		serve = func(c *fwdConn) {
-			s.rdpConn(c, &tls.Config{Certificates: []tls.Certificate{cert}, MaxVersion: tls.VersionTLS12})
+			s.rdpConn(c, rdpTLS(cert))
 		}
 	case win && port == 445 && s.ADEnabled():
 		serve = func(c *fwdConn) { s.smbConn(c) }
@@ -328,7 +329,7 @@ func (s *Server) serveFwd(nc ssh.NewChannel, a *Adversary, from, host string, wi
 		}
 	}
 	if serve == nil {
-		if !s.listens(a, host, win, port) {
+		if !s.listens(a, host, win, port, self) {
 			refuse("refused")
 			return
 		}
@@ -353,27 +354,24 @@ func (s *Server) serveFwd(nc ssh.NewChannel, a *Adversary, from, host string, wi
 	serve(c)
 }
 
-// listens reports whether host has a listening socket on port.
-func (s *Server) listens(a *Adversary, host string, win bool, port int) bool {
-	suffix := ":" + strconv.Itoa(port)
+// listens reports whether host has a TCP socket on port that the forward reaches, as a shell's
+// connect does (shell.ListenPorts): self is a forward to a loopback name or address of the host the
+// session is on, which reaches its loopback and any-address sockets; any other forward reaches only
+// the sockets not bound to loopback.
+func (s *Server) listens(a *Adversary, host string, win bool, port int, self bool) bool {
+	var socks [][2]string
 	if win {
 		if h := s.winHostView(a, host); h != nil {
 			for _, l := range h.Listen {
-				if strings.HasSuffix(l.Local, suffix) {
-					return true
-				}
+				socks = append(socks, [2]string{l.Proto, l.Local})
 			}
 		}
-		return false
-	}
-	if h := s.hostView(a, host); h != nil {
+	} else if h := s.hostView(a, host); h != nil {
 		for _, l := range h.Listen {
-			if strings.HasSuffix(l.Local, suffix) {
-				return true
-			}
+			socks = append(socks, [2]string{l.Proto, l.Local})
 		}
 	}
-	return false
+	return slices.Contains(shell.ListenPorts(socks, self), port)
 }
 
 // serveOne serves HTTP on one forwarded connection, as host (the WinRM logon takes it from the

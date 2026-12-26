@@ -110,13 +110,18 @@ type Tracker struct {
 type trackerState struct {
 	mu     sync.Mutex
 	keys   map[string]*Adversary
-	cred   map[string]*Adversary      // realm\x00user\x00secret -> issuer
+	cred   map[string]*Adversary      // realm\x00user\x00secret -> issuer; change it with putCred and dropCred only
 	byUser map[string]map[string]bool // realm\x00user -> its secrets in cred, for SecretsFor
 	auth   map[string]string          // auth token -> user it logged in as
 	held   map[string]bool            // realm\x00user\x00secret: pending secrets only a crack yields (Hold)
 	budget Budget
 	heldB  int // response bytes held open by every adversary
 	now    func() time.Time
+
+	// Holds' index of the secrets in cred (indexCred): the end of each lower-case secret -> those
+	// secrets, and how many of them there are for each length of that end
+	credIx   map[string][]credRef
+	credLens [credTail + 1]int
 
 	perIP map[string][]*Adversary // address -> adversaries made from it, oldest first
 	// model spend in the current UTC day, for the whole process and per address
@@ -136,10 +141,13 @@ type trackerState struct {
 	opNets []netip.Prefix     // operator networks; set before serving, read without a lock
 	// plug-ins' canaries: root realm\x00user -> canary (canary.go)
 	canaries map[string]canary
+
+	// shell lane: guessed passwords pinned per cluster (pins.go)
+	cpins map[string]clusterPin // scope\x00realm\x00user -> the first guess accepted in that scope
 }
 
 func NewTracker(b Budget, tel *Telemetry) *Tracker {
-	return &Tracker{trackerState: &trackerState{keys: map[string]*Adversary{}, cred: map[string]*Adversary{}, byUser: map[string]map[string]bool{}, auth: map[string]string{}, budget: b, now: time.Now,
+	return &Tracker{trackerState: &trackerState{keys: map[string]*Adversary{}, cred: map[string]*Adversary{}, byUser: map[string]map[string]bool{}, credIx: map[string][]credRef{}, auth: map[string]string{}, budget: b, now: time.Now,
 		perIP: map[string][]*Adversary{}, ipCalls: map[string]int{}, ipTokens: map[string]int{},
 		sigs: map[string]*signal{}, ann: annState{join: map[string]string{}, ops: map[string]bool{}}}, tel: tel}
 }
@@ -182,7 +190,8 @@ func root(a *Adversary) *Adversary {
 // and then from client fingerprint plus IP. A URL path alone never identifies an adversary.
 // It returns isNew so the caller can set the session cookie at first contact.
 // Each call also shows the address (ip rule) and, for a TLS client, its JA4 and User-Agent (fp
-// rule) to the clusters (cluster.go); a DNS or Kerberos source, which can be forged, shows neither.
+// rule) and its JA4 alone (ja4 rule) to the clusters (cluster.go); a DNS or Kerberos source, which
+// can be forged, shows none of them.
 func (t *Tracker) Resolve(tokens []string, fpIP string) (a *Adversary, isNew bool) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
@@ -229,10 +238,13 @@ func (t *Tracker) Resolve(tokens []string, fpIP string) (a *Adversary, isNew boo
 	t.gen++
 	if !spoofable(fpIP) {
 		key, ja4 := fpKey(fpIP, ip)
+		addr := ""
 		if c, err := netip.ParseAddr(ip); err == nil {
-			t.signalLocked(a, "ip", c.Unmap().WithZone("").String(), ja4)
+			addr = c.Unmap().WithZone("").String()
+			t.signalLocked(a, "ip", addr, ja4)
 		}
 		t.signalLocked(a, "fp", key, "")
+		t.ja4SignalLocked(a, ja4, addr)
 	}
 	return a, isNew
 }
@@ -347,8 +359,12 @@ func (t *Tracker) See(kind, value, service, adv, from, why, note string) {
 	if t.IOC == nil || t.isOpAddr(from) || t.isOpID(adv) {
 		return
 	}
-	if ev := t.IOC.See(kind, value, service, adv, from, why, note); ev != nil {
+	ev, drop := t.IOC.see(kind, value, service, adv, from, why, note)
+	if ev != nil {
 		t.tel.Log("ioc", ev)
+	}
+	if drop != nil {
+		t.tel.Log("ioc_dropped", drop)
 	}
 	t.IOC.setCluster(adv, t.clusterID(adv))
 }
@@ -548,18 +564,23 @@ func (t *Tracker) IssuedIn(a *Adversary, realm string) map[string]string {
 	return out
 }
 
-// Holds reports whether s contains, case aside, a secret issued or shown to a: what an attacker writes
-// after reading it is the world's, never theirs to publish (the threat intelligence feed).
+// Holds reports whether s contains, case aside, a secret issued or shown to a, or issued to any
+// other adversary (a second, unlinked tool can use what the first one read): what an attacker
+// writes after reading it is the world's, never theirs to publish (the threat intelligence feed).
+// The other adversaries' secrets are read through an index (credIn), so the time spent under t.mu
+// follows the length of s, not the number of secrets issued.
+// shortcut: a lure kit's password counts only once a (or its root) used it: lure passwords are
+// derived per account and listed nowhere.
 func (t *Tracker) Holds(a *Adversary, s string) bool {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	s = strings.ToLower(s)
 	in := func(k string) bool { // realm\x00user\x00secret
-		p := strings.SplitN(k, "\x00", 3)
-		return len(p) == 3 && len(p[2]) >= 4 && strings.Contains(s, strings.ToLower(p[2]))
+		p := credSecret(k)
+		return len(p) >= credMin && strings.Contains(s, strings.ToLower(p))
 	}
 	a = root(a)
-	for k := range a.creds {
+	for k := range a.creds { // also those Sweep or an eviction took out of cred while a was still open
 		if in(k) {
 			return true
 		}
@@ -569,7 +590,95 @@ func (t *Tracker) Holds(a *Adversary, s string) bool {
 			return true
 		}
 	}
+	return t.credIn(s)
+}
+
+// credMin is the shortest secret Holds looks for: a shorter one is in too many unrelated values.
+// credTail is the most bytes of a secret's end that Holds' index keys on: a lookup hashes at most
+// that many bytes, and Holds reads a value once for each end length in use, so at most credTail times.
+const (
+	credMin  = 4
+	credTail = 16
+)
+
+// credRef is a secret in Holds' index: in lower case, with the number of keys of cred that hold it.
+type credRef struct {
+	s string
+	n int
+}
+
+// credSecret is the secret of a key of cred (realm\x00user\x00secret), "" if it has none.
+func credSecret(k string) string {
+	_, rest, _ := strings.Cut(k, "\x00")
+	_, s, ok := strings.Cut(rest, "\x00")
+	if !ok {
+		return ""
+	}
+	return s
+}
+
+// credIn reports whether s (in lower case) holds a secret of cred. For each end length in use, each
+// window of s of that length is looked up as a secret's end, and a secret found is compared whole.
+// Caller holds t.mu.
+func (t *Tracker) credIn(s string) bool {
+	for w := 1; w <= min(credTail, len(s)); w++ {
+		if t.credLens[w] == 0 {
+			continue
+		}
+		for j := w; j <= len(s); j++ {
+			for _, r := range t.credIx[s[j-w:j]] {
+				if len(r.s) <= j && s[j-len(r.s):j] == r.s {
+					return true
+				}
+			}
+		}
+	}
 	return false
+}
+
+// indexCred adds d (1 or -1) to the number of keys of cred that hold secret, in Holds' index. A
+// secret is indexed in lower case by its last credTail bytes (all of it when shorter). Caller holds t.mu.
+func (t *Tracker) indexCred(secret string, d int) {
+	if len(secret) < credMin {
+		return
+	}
+	ls := strings.ToLower(secret)
+	w := min(len(ls), credTail)
+	end := ls[len(ls)-w:]
+	refs := t.credIx[end]
+	i := slices.IndexFunc(refs, func(r credRef) bool { return r.s == ls })
+	switch {
+	case i < 0 && d > 0:
+		t.credIx[end] = append(refs, credRef{ls, d})
+		t.credLens[w]++
+	case i < 0: // not indexed: nothing to take out
+	case refs[i].n+d > 0:
+		refs[i].n += d
+	default:
+		t.credLens[w]--
+		if refs = slices.Delete(refs, i, i+1); len(refs) == 0 {
+			delete(t.credIx, end)
+		} else {
+			t.credIx[end] = refs
+		}
+	}
+}
+
+// putCred records key (realm\x00user\x00secret) in cred as a's; a key new to cred goes into Holds'
+// index. Caller holds t.mu.
+func (t *Tracker) putCred(key string, a *Adversary) {
+	if _, ok := t.cred[key]; !ok {
+		t.indexCred(credSecret(key), 1)
+	}
+	t.cred[key] = a
+}
+
+// dropCred takes key out of cred and out of Holds' index. Caller holds t.mu.
+func (t *Tracker) dropCred(key string) {
+	if _, ok := t.cred[key]; ok {
+		delete(t.cred, key)
+		t.indexCred(credSecret(key), -1)
+	}
 }
 
 // CheckIssued reports whether secret was issued for realm/user to any adversary.
@@ -668,7 +777,7 @@ func (t *Tracker) SecretsFor(realm, user string) []string {
 
 // setCred records secret for k (realm\x00user) as issued by a. Caller holds t.mu.
 func (t *Tracker) setCred(k, secret string, a *Adversary) {
-	t.cred[k+"\x00"+secret] = a
+	t.putCred(k+"\x00"+secret, a)
 	if a.creds == nil {
 		a.creds = map[string]bool{}
 	}
@@ -744,7 +853,7 @@ func (t *Tracker) merge(a, b *Adversary) {
 			a.creds = map[string]bool{}
 		}
 		a.creds[k] = true
-		t.cred[k] = a
+		t.putCred(k, a)
 	}
 	b.creds = nil
 	a.Overlay.MergeFrom(b.Overlay)
@@ -1083,7 +1192,7 @@ func (t *Tracker) Sweep() {
 	}
 	for k, a := range t.cred {
 		if root(a).LastSeen.Before(cut) {
-			delete(t.cred, k)
+			t.dropCred(k)
 			i := strings.LastIndexByte(k, 0)
 			delete(t.byUser[k[:i]], k[i+1:])
 			if len(t.byUser[k[:i]]) == 0 {

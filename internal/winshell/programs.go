@@ -735,10 +735,17 @@ func (r *run) sort(c *call) int {
 	return 0
 }
 
-// egress records an attempt to reach a host and says how it fails: never success.
+// egress records an attempt to reach a host and says how it goes. A world host (or this one)
+// answers from its listening sockets: "open" or "refused" (connect.go). Any other host fails as
+// the egress profile says, never with success.
 func (r *run) egress(host string, port int) string {
 	if port > 0 {
 		r.out.Targets = append(r.out.Targets, fmt.Sprintf("%s:%d", host, port))
+		if open, known := r.h.portOpen(host, port); open {
+			return "open"
+		} else if known {
+			return "refused"
+		}
 	} else {
 		r.out.Targets = append(r.out.Targets, host)
 	}
@@ -793,6 +800,8 @@ func (r *run) certutil(c *call) int {
 		host, port := target(rest[0], 80)
 		c.printf("****  Online  ****\n")
 		switch r.egress(host, port) {
+		case "open": // the service is not a web server: it closes without a reply
+			c.printf("CertUtil: -URLCache command FAILED: 0x80072f78 (WinHttp: 12152 ERROR_WINHTTP_INVALID_SERVER_RESPONSE)\nCertUtil: The server returned an invalid or unrecognized response\n")
 		case "dns":
 			c.printf("CertUtil: -URLCache command FAILED: 0x80072ee7 (WinHttp: 12007 ERROR_WINHTTP_NAME_NOT_RESOLVED)\nCertUtil: The server name or address could not be resolved\n")
 		case "refused":
@@ -962,6 +971,8 @@ func (r *run) curl(c *call) int {
 	mode := r.egress(host, port)
 	msg, code := fmt.Sprintf("curl: (7) Failed to connect to %s port %d: Timed out\n", host, port), 7
 	switch mode {
+	case "open": // a service that is not a web server: it closes without a reply
+		msg, code = "curl: (52) Empty reply from server\n", 52
 	case "dns":
 		msg, code = fmt.Sprintf("curl: (6) Could not resolve host: %s\n", host), 6
 	case "refused":

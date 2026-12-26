@@ -183,7 +183,7 @@ func (s *Server) TLSListener(ln net.Listener, cfg *tls.Config, service string, g
 			}
 			ip := remoteIP(c)
 			if !takeTLS(ip) {
-				closeNow(c) // full: a flooded server refuses
+				refuseFull(c) // full: a flooded server refuses
 				continue
 			}
 			go s.tlsFront(cl, c, ip, cfg, service, goPlain)
@@ -326,18 +326,23 @@ func tlsReason(err error, hello bool) string {
 	return "handshake"
 }
 
-// tlsFailed logs a handshake that failed, at most once per address, service and reason a window.
-// A handshake that never completes makes no adversary (scanners do not add to the counts): the
-// event names the adversary only when the listener already had one (RDP's, from its connect).
+// tlsFailed logs a handshake that failed, at most once per address, service and reason a window,
+// with the failures held back since the last one (suppressed). A handshake that never completes
+// makes no adversary (scanners do not add to the counts): the event names the adversary only when
+// the listener already had one (RDP's, from its connect).
 func (s *Server) tlsFailed(service string, hc *helloConn, err error, a *Adversary) {
 	ip := remoteIP(hc)
 	h := hc.hello.Load()
 	reason := tlsReason(err, h != nil)
-	if !s.root().tlsLim.allow(ip+"|"+service+"|"+reason, time.Now()) {
+	ok, held := s.root().tlsLim.allowN(ip+"|"+service+"|"+reason, time.Now())
+	if !ok {
 		return
 	}
 	ev := map[string]any{"service": service, "ip": ip, "result": "tls_failed", "reason": reason,
 		"err": clean(err.Error(), tlsErrMax), "dur_ms": time.Since(hc.start).Milliseconds()}
+	if held > 0 {
+		ev["suppressed"] = held
+	}
 	if a != nil {
 		ev["adversary"] = s.T.Root(a).ID
 	}
@@ -359,11 +364,15 @@ func (s *Server) tlsOnly(c net.Conn) {
 		return
 	}
 	ip := remoteIP(c)
-	if !s.root().tlsLim.allow(ip+"|"+hc.service+"|tls_only", time.Now()) {
+	ok, held := s.root().tlsLim.allowN(ip+"|"+hc.service+"|tls_only", time.Now())
+	if !ok {
 		return
 	}
 	ev := map[string]any{"service": hc.service, "ip": ip, "result": "tls_only", "tls_version": fmt.Sprintf("%04x", hc.version),
 		"dur_ms": time.Since(hc.start).Milliseconds()}
+	if held > 0 {
+		ev["suppressed"] = held
+	}
 	if h := hc.hello.Load(); h != nil {
 		h.fields(ev)
 	}
@@ -374,18 +383,35 @@ func (s *Server) tlsOnly(c net.Conn) {
 // itself is logged once. Past tlsEventKeys keys it starts over.
 type eventLimit struct {
 	mu   sync.Mutex
-	seen map[string]time.Time
+	seen map[string]limitEntry
+}
+
+// limitEntry is when a key's last event went through, and how many were held back since.
+type limitEntry struct {
+	t    time.Time
+	held int
 }
 
 func (l *eventLimit) allow(key string, now time.Time) bool {
+	ok, _ := l.allowN(key, now)
+	return ok
+}
+
+// allowN is allow, and how many events of key it held back since the last one it let through. A
+// count is reported only with the key's next event: one held back in the last window before a
+// scanner stops is never counted, nor one held back before the limiter starts over.
+func (l *eventLimit) allowN(key string, now time.Time) (bool, int) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	if t, ok := l.seen[key]; ok && now.Sub(t) < tlsEventWindow {
-		return false
+	e, ok := l.seen[key]
+	if ok && now.Sub(e.t) < tlsEventWindow {
+		e.held++
+		l.seen[key] = e
+		return false, 0
 	}
 	if l.seen == nil || len(l.seen) >= tlsEventKeys {
-		l.seen = map[string]time.Time{}
+		l.seen = map[string]limitEntry{}
 	}
-	l.seen[key] = now
-	return true
+	l.seen[key] = limitEntry{t: now}
+	return true, e.held
 }

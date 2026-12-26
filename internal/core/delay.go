@@ -2,6 +2,8 @@ package core
 
 import (
 	"crypto/tls"
+	"fmt"
+	"io"
 	"math"
 	"math/rand/v2"
 	"net"
@@ -20,8 +22,47 @@ type Limits struct {
 }
 
 // DMax stays under the 24 s at which ARTEX first closed a slow request (design: Progressive slowdown).
-// DMin is the floor: no reply comes back sooner.
-var DefaultLimits = Limits{DMin: 0.5, DMax: 23, BaseMax: 5, GrowthMax: 3, WMax: 10, Jitter: 0.25}
+// DMin is the floor: no reply comes back sooner. labrea -floor sets it (SetFloor) before a listener starts.
+var DefaultLimits = Limits{DMin: 0.75, DMax: 23, BaseMax: 5, GrowthMax: 3, WMax: 10, Jitter: 0.25}
+
+// FloorMax is the longest floor -floor takes: past it a banner or a refusal takes longer than many
+// clients wait for one.
+const FloorMax = 10 * time.Second
+
+// SetFloor makes d the floor (Dmin). It refuses a d that is 0 or less, above FloorMax, or not below Dmax.
+func (l *Limits) SetFloor(d time.Duration) error {
+	if d <= 0 || d > FloorMax || d.Seconds() >= l.DMax {
+		return fmt.Errorf("floor %v: want more than 0s, at most %v, and below Dmax (%v)", d, FloorMax, time.Duration(l.DMax*float64(time.Second)))
+	}
+	l.DMin = d.Seconds()
+	return nil
+}
+
+// Floor is the floor without jitter: the shortest wait of any reply.
+func (l Limits) Floor() time.Duration { return l.floor(0) }
+
+// FloorLine is the start log's line: the floor and the top its jitter reaches.
+func (l Limits) FloorLine() string {
+	return fmt.Sprintf("floor %v (to %v with jitter)", l.floor(0), l.floor(1))
+}
+
+// FloorFlag is labrea's -floor flag: a Go duration (750ms, 1s) that SetFloor takes.
+type FloorFlag time.Duration
+
+func (f *FloorFlag) String() string { return time.Duration(*f).String() }
+
+func (f *FloorFlag) Set(v string) error {
+	d, err := time.ParseDuration(v)
+	if err != nil {
+		return fmt.Errorf("not a duration such as 750ms or 1s")
+	}
+	l := DefaultLimits
+	if err := l.SetFloor(d); err != nil {
+		return err
+	}
+	*f = FloorFlag(d)
+	return nil
+}
 
 // Core defaults per stage, used where a plug-in gives none.
 var defaultDelay = DelayParams{
@@ -65,8 +106,9 @@ func Load(inflight int64) float64 { return 1 + 0.15*math.Log1p(float64(inflight)
 // Floor holds every reply on ln's connections to the floor: a write or a close waits until Dmin,
 // with jitter, has passed since the last read that brought data, or since the connection opened (a
 // banner). A reply the scheduler held has waited that long already; this covers the rest: protocol
-// greetings and errors, hang-ups, net/http's own 400s, and SSH's and TLS's own messages. Off with
-// NoDelay. Not held: a reset (SetLinger(0)) and a refusal when a listener is full (closeNow).
+// greetings and errors, hang-ups, resets (SetLinger(0): a process that is down or crashed), net/http's
+// own 400s, SSH's and TLS's own messages, and a full listener's refusal (refuseFull). Off with
+// NoDelay.
 func (s *Server) Floor(ln net.Listener) net.Listener {
 	if s.NoDelay || s.Lim.DMin <= 0 {
 		return ln
@@ -91,11 +133,12 @@ func (l floorListener) Accept() (net.Conn, error) {
 
 type floorConn struct {
 	net.Conn
-	s     *Server
-	ip    string
-	until atomic.Int64 // no write or close before this, in Unix nanoseconds
-	wd    atomic.Int64 // the handler's write deadline, in Unix nanoseconds; 0 is none
-	now   atomic.Bool  // no more holds: reset or closed
+	s       *Server
+	ip      string
+	until   atomic.Int64 // no write or close before this, in Unix nanoseconds
+	wd      atomic.Int64 // the handler's write deadline, in Unix nanoseconds; 0 is none
+	now     atomic.Bool  // no more holds: reset or closed
+	refused atomic.Bool  // a full listener refused it: reads end, the close waits for the floor
 }
 
 // SetDeadline and SetWriteDeadline keep the write deadline, so that Write can move it past the floor.
@@ -123,6 +166,9 @@ func (c *floorConn) mark() {
 }
 
 func (c *floorConn) Read(b []byte) (int, error) {
+	if c.refused.Load() {
+		return 0, io.EOF
+	}
 	n, err := c.Conn.Read(b)
 	if n > 0 {
 		c.mark()
@@ -133,14 +179,20 @@ func (c *floorConn) Read(b []byte) (int, error) {
 // Write holds the reply to the floor. The wait does not count against the handler's write deadline: a
 // request that came in before the deadline gets its reply.
 func (c *floorConn) Write(b []byte) (int, error) {
-	if !c.now.Load() {
-		until := time.Unix(0, c.until.Load())
-		if wd := c.wd.Load(); wd > time.Now().UnixNano() && wd < until.Add(time.Second).UnixNano() {
-			c.Conn.SetWriteDeadline(until.Add(time.Second))
-		}
-		c.s.floorUntil(c.ip, until)
-	}
+	c.hold()
 	return c.Conn.Write(b)
+}
+
+// hold waits until the floor has passed, as a write does.
+func (c *floorConn) hold() {
+	if c.now.Load() {
+		return
+	}
+	until := time.Unix(0, c.until.Load())
+	if wd := c.wd.Load(); wd > time.Now().UnixNano() && wd < until.Add(time.Second).UnixNano() {
+		c.Conn.SetWriteDeadline(until.Add(time.Second))
+	}
+	c.s.floorUntil(c.ip, until)
 }
 
 // Close holds a hang-up as Write holds a reply: an error that ends the connection comes no sooner.
@@ -151,11 +203,12 @@ func (c *floorConn) Close() error {
 	return c.Conn.Close()
 }
 
-// SetLinger reaches the TCP socket, for a reset (vite, node). A reset is not held: it stands for a
-// refused connection, or a crash after the scheduler's hold.
+// SetLinger reaches the TCP socket, for a reset (vite, node): a process that is down, or one that
+// crashed after the scheduler's hold. A reset is held as Close holds a hang-up: it comes no sooner
+// than any other reply.
 func (c *floorConn) SetLinger(sec int) error {
-	if sec == 0 {
-		c.now.Store(true)
+	if sec == 0 && !c.now.Swap(true) {
+		c.s.floorUntil(c.ip, time.Unix(0, c.until.Load()))
 	}
 	if l, ok := c.Conn.(linger); ok {
 		return l.SetLinger(sec)
@@ -165,8 +218,53 @@ func (c *floorConn) SetLinger(sec int) error {
 
 type linger interface{ SetLinger(sec int) error }
 
-// closeNow closes c without the floor's hold. A full listener refuses at once, from its accept
-// loop, so that a flood holds no more file descriptors than the listener's cap.
+// refusePen bounds the refused connections that wait out the floor at once: past it, a full
+// listener's refusal closes at once, so a flood holds at most this many descriptors more than the
+// listeners' caps.
+var refusePen = make(chan struct{}, 256)
+
+// refuseFull ends c, which a full listener refuses, once the floor has passed since it opened, as
+// every other close: c reads nothing more, and a timer closes it, so the accept loop does not
+// wait. With no floor (NoDelay), or past refusePen, it closes at once (closeNow).
+func refuseFull(c net.Conn) {
+	var fc *floorConn
+	for x := c; fc == nil; {
+		switch y := x.(type) {
+		case *floorConn:
+			fc = y
+		case *tls.Conn:
+			x = y.NetConn()
+		case *iisConn:
+			x = y.Conn
+		case *goErrConn:
+			x = y.Conn
+		case *helloConn:
+			x = y.Conn
+		default:
+			closeNow(c)
+			return
+		}
+	}
+	d := time.Until(time.Unix(0, fc.until.Load()))
+	if d <= 0 || fc.now.Load() {
+		closeNow(c)
+		return
+	}
+	select {
+	case refusePen <- struct{}{}:
+	default:
+		closeNow(c)
+		return
+	}
+	fc.refused.Store(true)
+	time.AfterFunc(d, func() {
+		closeNow(c)
+		<-refusePen
+	})
+}
+
+// closeNow closes c without the floor's hold: a refusal past refusePen, or one whose floor has
+// passed.
 func closeNow(c net.Conn) error {
 	for {
 		switch x := c.(type) {

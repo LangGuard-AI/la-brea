@@ -6,6 +6,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"maps"
 	"net"
 	"net/http"
 	"net/url"
@@ -48,6 +49,8 @@ type nodeState struct {
 	sync.Mutex
 	down time.Time              // crashed: nothing listens until systemd starts it again
 	mcp  map[string]*mcpSession // the MCP server's sessions by id (nodemcp.go)
+	// the down window whose down event is logged
+	downLogged time.Time
 }
 
 func (n *NodeSpec) prepare(p *Persona, pl *Plugin, sv *Service) error {
@@ -88,13 +91,26 @@ func (s *Server) nodeConn(c net.Conn, a *Adversary, ip, from string, m *Module) 
 	n := m.Respond.Node
 	a = s.T.Root(a)
 	st := n.state(a)
-	st.Lock()
-	down := !st.down.IsZero() && time.Now().Before(st.down)
-	st.Unlock()
-	if down { // connection refused, as near as an accepted socket gets
-		if tc, ok := c.(linger); ok {
-			tc.SetLinger(0)
+	// while the process is down: connection refused, as near as an accepted socket gets, a reset
+	// held to the floor; the down event once a session and window
+	isDown := func() bool {
+		st.Lock()
+		until := st.down
+		down := !until.IsZero() && time.Now().Before(until)
+		first := down && !st.downLogged.Equal(until)
+		if first {
+			st.downLogged = until
 		}
+		st.Unlock()
+		if down {
+			reset(c)
+			if first {
+				s.downLog(a, ip, m.Match.Listener, until)
+			}
+		}
+		return down
+	}
+	if isDown() {
 		return
 	}
 	br := bufio.NewReaderSize(c, 4096)
@@ -113,6 +129,9 @@ func (s *Server) nodeConn(c net.Conn, a *Adversary, ip, from string, m *Module) 
 			c.Write([]byte(vite.BadRequest))
 			return
 		case err != nil:
+			return
+		}
+		if isDown() { // it crashed since this keep-alive connection opened: the kernel reset every socket
 			return
 		}
 		c.SetReadDeadline(time.Time{})
@@ -170,10 +189,16 @@ func (s *Server) nodeRequest(a *Adversary, ip string, m *Module, r *vite.HTTPReq
 	case rt != nil:
 		res.Status, res.Body = 200, rt.Body
 	}
-	trigger, stage, tech := s.nodeOutcome(a, m, res, nil)
+	sink := &cloudSink{} // the cloud events wait for the hold, as an HTTP request's do
+	trigger, stage, tech := s.nodeOutcome(a, m, res, nil, cloudOut{sink, nodeClient(r)})
 	tpl := s.tplSignal(a, ip, r.Method, r.Target, r.Body, stage)
-	s.nodeLog(a, ip, m.Match.Listener, r, rt, res, trigger, tech, tpl)
-	if !s.hold(a, m.plugin.Delay, stage, time.Duration(res.Sleep*float64(time.Second)), 0) {
+	t0 := time.Now()
+	held := s.hold(a, m.plugin.Delay, stage, time.Duration(res.Sleep*float64(time.Second)), 0)
+	d := time.Since(t0)
+	ev := s.nodeLog(a, ip, m.Match.Listener, r, rt, res, trigger, tech, tpl)
+	s.Tel.Log("node", nodeHeld(ev, r, d, held))
+	sink.done(d)
+	if !held {
 		return res, false
 	}
 	if res.Crash {
@@ -184,9 +209,10 @@ func (s *Server) nodeRequest(a *Adversary, ip string, m *Module, r *vite.HTTPReq
 
 // nodeOutcome keeps what a run of the app did and fires its trigger: the path the HTTP routes and
 // the MCP tools that wrap them share. Each command the script ran, and each of calls, goes through
-// command intel (payloadIntel): its ATT&CK techniques and the network addresses written in it.
-func (s *Server) nodeOutcome(a *Adversary, m *Module, res nodeapi.Result, calls []vite.Call) (string, int, []string) {
-	trigger := "node." + s.shellResults(a, m.Respond.Node.Host, res.Files, res.Outs, res.Class)
+// command intel (payloadIntel): its ATT&CK techniques and the network addresses written in it. The
+// cloud events go through co.
+func (s *Server) nodeOutcome(a *Adversary, m *Module, res nodeapi.Result, calls []vite.Call, co cloudOut) (string, int, []string) {
+	trigger := "node." + s.shellResults(a, m.Respond.Node.Host, res.Files, res.Outs, res.Class, co)
 	stage, tech := s.trigger(a, m.plugin, trigger, m.Match.Listener)
 	for _, c := range res.Cmds {
 		calls = append(calls, vite.Call{API: "child_process.execSync", Arg: c})
@@ -272,10 +298,29 @@ func (s *Server) nodeServe(a *Adversary, n *NodeSpec, route string, body []byte)
 	return res, false
 }
 
+// nodeHeld adds to ev, a node or MCP request's event, what the web server's request event has: the
+// client's User-Agent and fingerprint (fp, as handle writes it; no TLS here) and the time the reply
+// was held. dropped says the hold gave up and no reply went out. The event is logged after the hold.
+func nodeHeld(ev map[string]any, r *vite.HTTPRequest, d time.Duration, held bool) map[string]any {
+	maps.Copy(ev, nodeClient(r))
+	ev["delay_ms"] = d.Milliseconds()
+	if !held {
+		ev["dropped"] = true
+	}
+	return ev
+}
+
+// nodeClient is a node or MCP request's ua (cut at 512 bytes) and fp, as handle writes them.
+func nodeClient(r *vite.HTTPRequest) map[string]any {
+	ua, _ := r.Get("User-Agent")
+	ua = truncate(ua, 512)
+	return map[string]any{"ua": ua, "fp": "ua:" + ua}
+}
+
 // nodeLog is the request's telemetry: the route, what the script was and ran, never file contents.
 // A request no route matched (the app's 404) adds its body (unmatched). tpl is its payload template
-// (tplSignal), "" for none.
-func (s *Server) nodeLog(a *Adversary, ip, service string, r *vite.HTTPRequest, rt *NodeRoute, res nodeapi.Result, trigger string, tech []string, tpl string) {
+// (tplSignal), "" for none. The caller logs it after the hold (nodeHeld).
+func (s *Server) nodeLog(a *Adversary, ip, service string, r *vite.HTTPRequest, rt *NodeRoute, res nodeapi.Result, trigger string, tech []string, tpl string) map[string]any {
 	ev := map[string]any{"adversary": a.ID, "ip": ip, "method": r.Method, "uri": truncate(r.Target, 4096), "trigger": trigger, "status": res.Status, "bytes": len(r.Body)}
 	if len(tech) > 0 {
 		ev["attack"] = tech
@@ -308,5 +353,5 @@ func (s *Server) nodeLog(a *Adversary, ip, service string, r *vite.HTTPRequest, 
 	if rt == nil {
 		s.unmatchedRaw(a, service, r, ev)
 	}
-	s.Tel.Log("node", ev)
+	return ev
 }

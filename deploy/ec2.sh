@@ -11,9 +11,12 @@
 #   KEY_NAME (an existing EC2 key pair), and for "ssh" KEY_FILE (its private key).
 # Optional: NAME (default labrea; tags every resource and tells deployments apart),
 #   INSTANCE_TYPE (default t4g.small), AZ (default the first zone that offers INSTANCE_TYPE),
-#   LABREA_SSH=1, LABREA_DOMAIN_TLD, LABREA_DNS_ZONE (passed to install.sh).
+#   LABREA_SSH=1, LABREA_DOMAIN_TLD, LABREA_DNS_ZONE, LABREA_FLOOR (the reply floor, a Go duration
+#   such as 1s; default 750ms) (passed to install.sh), ASN_DB (an IP-to-ASN table you downloaded,
+#   ip2asn-combined.tsv.gz: package.sh puts it in the package and install.sh gives labrea -asn-db).
 # Needs AWS CLI v2 (ec2-instance-connect open-tunnel), and go and git to build the package.
 set -eu
+case ${ASN_DB:-} in "" | /*) ;; *) export ASN_DB="$PWD/$ASN_DB" ;; esac # package.sh runs after the cd
 cd "$(dirname "$0")/.."
 export AWS_PAGER=""
 
@@ -67,6 +70,15 @@ up() {
 	for v in "${LABREA_DOMAIN_TLD:-}" "${LABREA_DNS_ZONE:-}"; do
 		case $v in *[!a-z0-9.-]*) die "LABREA_DOMAIN_TLD and LABREA_DNS_ZONE: lower-case letters, digits, . and - only" ;; esac
 	done
+	if [ -n "${LABREA_FLOOR:-}" ]; then # labrea's own flag parser checks it, and exits at -h
+		case $LABREA_FLOOR in *[!0-9.a-z]*) die "LABREA_FLOOR=$LABREA_FLOOR: a Go duration such as 750ms or 1s" ;; esac
+		err=$(go run ./cmd/labrea -floor="$LABREA_FLOOR" -h 2>&1 >/dev/null) ||
+			die "LABREA_FLOOR: $(printf '%s\n' "$err" | head -n 1)"
+	fi
+	if [ -n "${ASN_DB:-}" ]; then
+		. deploy/asn.sh
+		asn_check "$ASN_DB" || exit 1 # it says why
+	fi
 	[ -z "$(vpc_id)" ] || die "a deployment named $NAME exists: deploy/ec2.sh down, or set another NAME"
 	a ec2 describe-key-pairs --key-names "$KEY_NAME" >/dev/null || die "no key pair $KEY_NAME in $AWS_REGION"
 	loc=$(a s3api get-bucket-location --bucket "$S3_BUCKET") || die "cannot read bucket $S3_BUCKET"
@@ -130,8 +142,10 @@ up() {
 	sg_admin=$(sg admin "La Brea management interface: SSH from the Instance Connect Endpoint")
 	sg_eice=$(sg eice "EC2 Instance Connect Endpoint: SSH to the management interface")
 	perms=""
-	# install.sh's listeners: the core's, then the plug-ins' services it opens; nothing else
-	for p in tcp:80 tcp:3389 tcp:53 udp:53 tcp:443 tcp:3000 tcp:5173; do
+	# the whole public pool (install.sh, labrea -public-plan): the seed chooses which of these the
+	# instance serves; the host drops the others on the tarpit address, so they look filtered as every
+	# port this group does not open. tcp 22 only with LABREA_SSH=1, after the install (below)
+	for p in tcp:80 tcp:3389 tcp:53 udp:53 tcp:443 tcp:3000 tcp:5173 tcp:8080; do
 		perms="$perms {\"IpProtocol\":\"${p%:*}\",\"FromPort\":${p#*:},\"ToPort\":${p#*:},\"IpRanges\":[{\"CidrIp\":\"0.0.0.0/0\"}]}"
 	done
 	a ec2 authorize-security-group-ingress --group-id "$sg_tarpit" --ip-permissions "[$(echo "$perms" | sed 's/^ //; s/} {/},{/g')]" >/dev/null
@@ -159,6 +173,7 @@ up() {
 	[ "${LABREA_SSH:-}" = 1 ] && env="$env LABREA_SSH=1"
 	[ -n "${LABREA_DOMAIN_TLD:-}" ] && env="$env LABREA_DOMAIN_TLD=$LABREA_DOMAIN_TLD"
 	[ -n "${LABREA_DNS_ZONE:-}" ] && env="$env LABREA_DNS_ZONE=$LABREA_DNS_ZONE"
+	[ -n "${LABREA_FLOOR:-}" ] && env="$env LABREA_FLOOR=$LABREA_FLOOR"
 	cat >"$ud" <<EOF
 #!/bin/sh
 set -eu
@@ -210,6 +225,7 @@ La Brea is up.
   on the instance:
     admin token:  sudo grep ADMIN_TOKEN /etc/labrea/secrets.env
     telemetry:    journalctl -u labrea -o cat -f
+    public ports: journalctl -u labrea -o cat | grep 'public services'   (the seed's plan: ec2.md, Ports)
     DNS records:  sudo sh -c '. /etc/labrea/labrea.conf; cd /opt/labrea && runuser -u labrea -- bin/labrea \$LABREA_FLAGS -dns-records -public-ip $eip'
 EOF
 }

@@ -1,6 +1,34 @@
 # User agents (and SSH clients) the threat intelligence feed reports as unusual when hostile
 # clients use them: "attack" for attack and scanning tools, "client" for scripting clients and
-# libraries. One token per line after the class, matched case-insensitively anywhere in the string.
+# libraries. One token per line after the class, matched case-insensitively anywhere in the string;
+# the first line that matches decides. "research" is an internet research scanner that names
+# itself: the feed reports neither the string nor, when it is all an adversary sent and it tried no
+# login, lure or payload, the adversary's addresses. "client" strings go out as context only (a
+# software object in the adversary's grouping), never as indicators.
+research censysinspect
+research internetmeasurement
+research internet measurement
+research palo alto networks
+research paloaltonetworks
+research cortex xpanse
+research expanse
+research modatscanner
+research infrawatch
+research criminalip
+research genomecrawler
+research research-scanner
+research research scanner
+research researchscan
+research visionheight.com/scan
+research ipbase-scanner
+research forestengine
+research security.ipip.net
+research onyphe
+research netcraft
+research binaryedge
+research shadowserver
+research bitsightbot
+research leakix.net
 attack sqlmap
 attack nikto
 attack nuclei

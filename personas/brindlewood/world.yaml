@@ -1607,6 +1607,44 @@ hosts:
       KUBERNETES_PORT_443_TCP_PROTO: tcp
       KUBERNETES_PORT_443_TCP_PORT: "443"
       KUBERNETES_PORT_443_TCP_ADDR: 10.43.0.1
+  # bwp-mon01: the platform team's first Prometheus box, an on-premises VM that still scrapes
+  # itself. No other file names it, so with a deployment seed it is optional: the number is the
+  # per cent chance a deployment keeps it (internal/world/vary.go). Without a seed it is here.
+  - hostname: bwp-mon01
+    optional: 50
+    addr: 10.20.3.40
+    prefix: 24
+    iface: eth0
+    users:
+      - {name: prometheus, uid: 112, gid: 120, gecos: "Prometheus daemon", home: /var/lib/prometheus, shell: /usr/sbin/nologin}
+    groups:
+      - {name: prometheus, gid: 120}
+    dirs: [/etc/prometheus, /var/lib/prometheus, /var/lib/prometheus/metrics2, /var/lib/prometheus/node-exporter]
+    bins:
+      /usr/bin/prometheus: 43076632
+      /usr/bin/promtool: 39366904
+      /usr/bin/prometheus-node-exporter: 11670616
+    procs:
+      - {pid: 812, ppid: 1, user: prometheus, cmd: "/usr/bin/prometheus"}
+      - {pid: 815, ppid: 1, user: prometheus, cmd: "/usr/bin/prometheus-node-exporter", optional: 70, owns: [/etc/default/prometheus-node-exporter, /usr/bin/prometheus-node-exporter]}
+    listen:
+      - {proto: tcp6, local: "[::]:9090", pid: 812, prog: prometheus}
+      - {proto: tcp6, local: "[::]:9100", pid: 815, prog: prometheus-node}
+    files:
+      /etc/default/prometheus-node-exporter: |
+        # Set the command-line arguments to pass to the server.
+        ARGS=""
+      /etc/prometheus/prometheus.yml: |
+        # Sample config for Prometheus.
+
+        global:
+          scrape_interval:     15s
+          evaluation_interval: 15s
+
+        scrape_configs:
+          - job_name: 'prometheus'
+            static_configs:
+              - targets: ['localhost:9090']
 
 # DNS beyond the hosts (internal/world/dns.go): the DCs hold the AD zone, with every host above in
 # it. An admin added the egress firewall's names for the partners' APIs; some years the DCs got
@@ -1646,6 +1684,7 @@ maze:
         - {pid: 2316, name: BwpSettlementService.exe, user: 'NT AUTHORITY\NETWORK SERVICE', session: 0, mem_k: 186204}
         - {pid: 2390, name: nssm.exe, user: 'NT AUTHORITY\SYSTEM', session: 0, mem_k: 4120}
       listen: [{proto: TCP, local: "0.0.0.0:8443", pid: 2316}]
+      services: [{name: BwpSettlementService, display: BWP Settlement Service, pid: 2390}] # nssm runs it
       files:
         'D:\Apps\${host}\config\appsettings.Production.json': "{\r\n  \"Logging\": { \"LogLevel\": { \"Default\": \"Warning\" } },\r\n  \"Settlement\": { \"CutOffUtc\": \"16:30\", \"Acquirer\": \"Northgate Acquiring\" }\r\n}\r\n"
   - role: sql
@@ -1658,10 +1697,15 @@ maze:
       shares: {SQLBackups: 'D:\SQLBackups', Exports$: 'D:\Exports'}
       share_users: {SQLBACKUPS: [srv-admins], EXPORTS$: [srv-admins]}
       procs:
+        # optional: the per cent chance a generated copy runs it (internal/world/vary.go)
         - {pid: 3488, name: sqlservr.exe, user: 'NT SERVICE\MSSQLSERVER', session: 0, mem_k: 6291456}
-        - {pid: 3512, name: SQLAGENT.EXE, user: 'NT SERVICE\SQLSERVERAGENT', session: 0, mem_k: 48212}
-        - {pid: 3540, name: sqlwriter.exe, user: 'NT AUTHORITY\SYSTEM', session: 0, mem_k: 6880}
+        - {pid: 3512, name: SQLAGENT.EXE, user: 'NT SERVICE\SQLSERVERAGENT', session: 0, mem_k: 48212, optional: 85}
+        - {pid: 3540, name: sqlwriter.exe, user: 'NT AUTHORITY\SYSTEM', session: 0, mem_k: 6880, optional: 70}
       listen: [{proto: TCP, local: "0.0.0.0:1433", pid: 3488}]
+      services:
+        - {name: MSSQLSERVER, display: SQL Server (MSSQLSERVER), pid: 3488}
+        - {name: SQLSERVERAGENT, display: SQL Server Agent (MSSQLSERVER), pid: 3512}
+        - {name: SQLWriter, display: SQL Server VSS Writer, pid: 3540}
       files:
         'D:\SQLData\PaymentsProd.mdf': ""
         'D:\SQLData\PaymentsProd_log.ldf': ""
@@ -1685,7 +1729,7 @@ maze:
       dirs: ['C:\BuildAgent\work', 'C:\BuildAgent\conf']
       procs:
         - {pid: 1980, name: Agent.Listener.exe, user: 'NT AUTHORITY\NETWORK SERVICE', session: 0, mem_k: 92140}
-        - {pid: 2044, name: java.exe, user: 'NT AUTHORITY\NETWORK SERVICE', session: 0, mem_k: 812400}
+        - {pid: 2044, name: java.exe, user: 'NT AUTHORITY\NETWORK SERVICE', session: 0, mem_k: 812400, optional: 60} # a build that ran on
   - role: dc
     template: BWP-DC01
     tier: 4

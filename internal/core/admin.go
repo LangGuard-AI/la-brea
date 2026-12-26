@@ -51,6 +51,15 @@ func scannerOf(ips []string) string {
 	return ""
 }
 
+// floorMS is the floor the tarpit listeners hold every reply to, in ms, for the status page; 0 when
+// it is off (NoDelay).
+func (s *Server) floorMS() int64 {
+	if s.NoDelay {
+		return 0
+	}
+	return s.Lim.Floor().Milliseconds()
+}
+
 // Listening is one listener the process serves, for the admin page.
 type Listening struct {
 	Name string `json:"name"`
@@ -123,6 +132,7 @@ func (s *Server) Admin(token, feedToken string, listeners *[]Listening) http.Han
 			"plugins": s.Enabled(), "listeners": *listeners, "inflight": s.inflight.Load(),
 			"adversaries": advs, "events": events, "counts": counts,
 			"export": sinkStats(s.Tel, false), "webhook": sinkStats(s.Tel, true),
+			"floor_ms": s.floorMS(),
 		}
 		if s.Push != nil {
 			st["feed_push"] = s.Push.Stats()

@@ -20,12 +20,14 @@ type Config struct {
 }
 
 // State is what the dev server keeps between requests: the allow list import analysis grows,
-// the transform cache, and the last error (replayed to the next HMR client).
+// the transform cache, the last error (replayed to the next HMR client), and the global
+// properties payloads' code set.
 type State struct {
-	Allow []string          `json:"allow,omitempty"`
-	Cache map[string]string `json:"cache,omitempty"`
-	Err   string            `json:"err,omitempty"`
-	Fail  []string          `json:"fail,omitempty"` // URLs whose transform failed: their module stays in the graph
+	Allow   []string           `json:"allow,omitempty"`
+	Cache   map[string]string  `json:"cache,omitempty"`
+	Err     string             `json:"err,omitempty"`
+	Fail    []string           `json:"fail,omitempty"`    // URLs whose transform failed: their module stays in the graph
+	Globals map[string]*Global `json:"globals,omitempty"` // globalThis.x = ...: they live as long as the process
 }
 
 // Request is one HTTP request that reached Vite's middlewares (host check and CORS passed).
@@ -38,6 +40,9 @@ type Request struct {
 	Range  string  `json:"range,omitempty"`
 	Config Config  `json:"config"`
 	State  State   `json:"state"`
+	// GlobalCap is the most memory of global data (GlobalCost of State.Globals) the caller's
+	// budget across all sessions lets this one hold: 0 is no such budget, below 0 is none left.
+	GlobalCap int `json:"global_cap,omitempty"`
 }
 
 // Date and Conn mark where Node puts the Date and Connection headers.
@@ -71,6 +76,7 @@ type run struct {
 	cfg   Config
 	root  string
 	st    *State
+	g     *globals // st's global properties, with this request's bounds
 	req   Request
 	calls []Call
 	added []string
@@ -131,6 +137,7 @@ func Serve(h Host, r Request) Response {
 		st.Cache = map[string]string{}
 	}
 	c := &run{h: h, cfg: r.Config, root: strings.TrimSuffix(r.Config.Root, "/"), st: &st, req: r}
+	c.g = newGlobals(&st, globalLimit(r.GlobalCap))
 	before := c.watchedFiles()
 	res := c.serve()
 	switch c.exit {
@@ -144,6 +151,12 @@ func Serve(h Host, r Request) Response {
 		// restart fails and the old server stays); a config that bundles but throws restarts here
 		res.Restart = after[0] == before[0] || !parseFailsQuiet(after[0])
 	}
+	if res.Exit || res.Crash || res.Restart {
+		// the process is gone, and its globals with it.
+		// shortcut: Vite restarts in the same Node process, which keeps its globals; core starts a
+		// restarted server with an empty State, so they go here too
+		st.Globals = nil
+	}
 	res.State, res.Calls, res.Allowed = st, c.calls, c.added
 	if res.Class == "" {
 		res.Class = "probe"
@@ -151,7 +164,7 @@ func Serve(h Host, r Request) Response {
 			res.Class = "exploit"
 		}
 		for _, k := range c.calls {
-			if k.API != "" {
+			if k.API != "" && !IsCode(k.API) && !IsDecoded(k.API) { // a Function body or inflated text: no command ran
 				res.Class = "command"
 			}
 		}
@@ -898,6 +911,11 @@ func (c *run) sirvSend(abs, name string, info Info, mw string) (Response, bool) 
 	}
 	if c.req.Method == "GET" {
 		data, _ := c.h.Read(abs)
+		if info.Size == 0 && c.req.Range == "" {
+			// A procfs file reports size 0: sirv sends Content-Length: 0, and fs.createReadStream still
+			// reads the file to its end. Node does not check the length, so the bytes follow the head.
+			to = int64(len(data))
+		}
 		r.Body = data[min(int(from), len(data)):min(int(to), len(data))]
 	}
 	if !strings.HasPrefix(abs, c.root+"/") {
