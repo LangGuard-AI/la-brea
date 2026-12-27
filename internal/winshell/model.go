@@ -55,10 +55,12 @@ func ReplyTokens(unit string) int {
 // Unit kinds the model answers besides command lines: a dropped program run with no tool profile,
 // and a late-bound call on an object an uploaded assembly made. Such a unit is the kind's prefix and
 // a binUnit as JSON. The unit is the cache key, so the same binary and arguments give the same
-// answer for the whole session (a poller repeating one call costs one model call).
+// answer for the whole session (a poller repeating one call costs one model call). The leading NUL
+// is a mark no command line carries (run.uncovered drops NULs), so only programUnit and
+// instanceCall make such a unit: a command line that reads "program: {...}" stays a command.
 const (
-	unitProgram  = "program: "
-	unitAssembly = "assembly: "
+	unitProgram  = "\x00program: "
+	unitAssembly = "\x00assembly: "
 	unitPS       = "powershell: "
 )
 
@@ -186,17 +188,18 @@ func cutUTF8(s string, n int) string {
 }
 
 // facts is what the prompt says of a binary: size, format and machine, how it was built, a matched
-// tool profile, and the network indicators in its strings, JSON-quoted as data.
+// tool profile, and the network indicators in its strings. Every string is JSON-quoted as data.
 func (u binUnit) facts() string {
 	var f []string
 	if u.Size > 0 {
 		f = append(f, fmt.Sprintf("%d bytes", u.Size))
 	}
+	arch := quoteJSON(u.Arch)
 	switch u.Kind {
 	case "pe":
-		f = append(f, "Windows PE "+u.Arch, map[bool]string{true: ".NET assembly", false: "native code"}[u.DotNet])
+		f = append(f, "Windows PE, machine "+arch, map[bool]string{true: ".NET assembly", false: "native code"}[u.DotNet])
 	case "elf":
-		f = append(f, "Linux ELF "+u.Arch+" (does not run on Windows)")
+		f = append(f, "Linux ELF, machine "+arch+" (does not run on Windows)")
 	case "script":
 		q, _ := json.Marshal(u.Interp)
 		f = append(f, "script, #! line "+string(q))
@@ -250,8 +253,13 @@ func Prompt(h *Host, unit string) (system, user string, ok bool) {
 	if !bin && (strings.HasPrefix(unit, unitProgram) || strings.HasPrefix(unit, unitAssembly)) {
 		return "", "", false
 	}
-	var b strings.Builder
 	u := h.identity()
+	if h.Cwd == "" { // a view made for the model has none: the folder the shell starts in (Run, Inject)
+		v := *h
+		v.Cwd = map[bool]string{true: `C:\Windows\System32\inetsrv`, false: `C:\Windows\system32`}[strings.HasPrefix(strings.ToUpper(u.Name), `IIS APPPOOL\`)]
+		h = &v
+	}
+	var b strings.Builder
 	fmt.Fprintf(&b, "Host: %s, address %s/%d, gateway %s, domain %s (%s), Windows Server 2019 Datacenter 10.0.17763, up %d days\n",
 		h.Hostname, h.Addr, h.Prefix, h.Gateway, h.DNSDomain, h.Domain, int(time.Since(h.boot()).Hours()/24))
 	fmt.Fprintf(&b, "Account: %s (%s), privileges: %s\nWorking directory: %s\n", u.Name, u.SID, strings.Join(u.Privs, ", "), h.Cwd)
