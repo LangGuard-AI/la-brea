@@ -3,7 +3,6 @@ package main
 
 import (
 	"crypto/tls"
-	"encoding/json"
 	"flag"
 	"fmt"
 	"io"
@@ -496,22 +495,11 @@ func main() {
 		s.Pool.CrashDir = *crashDir
 	}
 	if *modelURL != "" {
-		if s.Model, err = model.New(*modelURL, *modelName, os.Getenv("LABREA_MODEL_KEY")); err != nil {
+		cfg := model.Config{URL: *modelURL, Model: *modelName, API: *modelAPI, KeyHeader: *modelKeyHeader, Body: *modelBody}
+		if s.Model, err = model.Setup(cfg, os.Getenv); err != nil {
 			log.Fatal(err)
 		}
-		s.Model.KeyHeader = *modelKeyHeader
-		if s.Model.API, err = model.APIFrom(*modelAPI, os.Getenv("LABREA_MODEL_API")); err != nil {
-			log.Fatalf("-model-api: %v", err)
-		}
-		if *modelBody == "" { // systemd splits $LABREA_FLAGS honouring, then removing, quotes (systemd.service, Command lines): JSON's own are lost
-			*modelBody = os.Getenv("LABREA_MODEL_BODY")
-		}
-		if *modelBody != "" {
-			if err := json.Unmarshal([]byte(*modelBody), &s.Model.Extra); err != nil {
-				log.Fatalf("-model-body: %v", err)
-			}
-		}
-		log.Printf("shell model fallback on: %s at %s (%s API, %s)", *modelName, *modelURL, s.Model.Kind(), s.Model.KeyIn())
+		log.Printf("shell model fallback on: %s", s.Model.Started())
 	}
 	for _, r := range s.SelfTest() {
 		log.Print(r)
