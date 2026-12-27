@@ -778,7 +778,7 @@ func (e *vbEval) instanceCall(o vbObj, call string, m vbMember) (vbObj, bool) {
 		tool = shell.MatchTool(e.req.Tools, "windows", "", nil, o.sum)
 	}
 	u := binOf(o.sum, int64(o.size), o.exe, tool)
-	u.Call = call[:min(len(call), 256)]
+	u.Call = cutUTF8(call, unitArgMax)
 	if m.call {
 		for _, a := range splitArgs(m.args) {
 			if len(u.CallArgs) > unitCallArgs { // text cuts the list to unitCallArgs and says so
