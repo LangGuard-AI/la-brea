@@ -500,10 +500,7 @@ func main() {
 			log.Fatal(err)
 		}
 		s.Model.KeyHeader = *modelKeyHeader
-		if *modelAPI == "" {
-			*modelAPI = os.Getenv("LABREA_MODEL_API")
-		}
-		if s.Model.API, err = model.CheckAPI(*modelAPI); err != nil {
+		if s.Model.API, err = model.APIFrom(*modelAPI, os.Getenv("LABREA_MODEL_API")); err != nil {
 			log.Fatalf("-model-api: %v", err)
 		}
 		if *modelBody == "" { // systemd splits $LABREA_FLAGS honouring, then removing, quotes (systemd.service, Command lines): JSON's own are lost

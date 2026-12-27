@@ -10,6 +10,7 @@ import (
 	"net/http/httptest"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 )
 
@@ -32,9 +33,27 @@ func TestOnlyTheModelHost(t *testing.T) {
 	if err != nil || reply != "hi" || tokens == 0 {
 		t.Fatalf("%q %d %v", reply, tokens, err)
 	}
-	c.URL = "http://127.0.0.2:" + strconv.Itoa(port) + "/v1" // anything else is refused by the dialer
-	if _, _, err := c.Complete(context.Background(), "s", "u", 10); err == nil {
-		t.Fatal("dialed a host other than the model host")
+	refusesOtherHost(t, c)
+}
+
+// refusesOtherHost points c at a live server on 127.0.0.2, which would answer a client that dialed
+// it, and checks that c's own dialer refuses it and the server gets no request.
+func refusesOtherHost(t *testing.T, c *Client) {
+	t.Helper()
+	l, err := net.Listen("tcp", "127.0.0.2:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var hits atomic.Int32
+	other := &httptest.Server{Listener: l, Config: &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits.Add(1)
+		w.Write([]byte(`{"choices":[{"message":{"content":"hi"}}],"type":"message","content":[{"type":"text","text":"hi"}]}`))
+	})}}
+	other.Start()
+	defer other.Close()
+	c.URL = other.URL + "/v1"
+	if _, _, err := c.Complete(context.Background(), "s", "u", 10); err == nil || !strings.Contains(err.Error(), "outbound: ") || hits.Load() != 0 {
+		t.Fatalf("dialed a host other than the model host: %v, %d requests", err, hits.Load())
 	}
 }
 
@@ -254,6 +273,23 @@ func TestCheckAPI(t *testing.T) {
 	}
 }
 
+// The -model-api flag wins; $LABREA_MODEL_API is read only when the flag is empty.
+func TestAPIFrom(t *testing.T) {
+	for _, c := range []struct{ flag, env, want string }{
+		{"", "", Chat}, {"", "messages", Messages}, {"", "chat", Chat},
+		{"chat", "messages", Chat}, {"messages", "", Messages}, {"messages", "bogus", Messages},
+	} {
+		if got, err := APIFrom(c.flag, c.env); err != nil || got != c.want {
+			t.Errorf("%+v: %q %v", c, got, err)
+		}
+	}
+	for _, c := range []struct{ flag, env string }{{"", "bogus"}, {"bogus", "messages"}, {"bogus", ""}} {
+		if got, err := APIFrom(c.flag, c.env); err == nil {
+			t.Errorf("%+v accepted as %q", c, got)
+		}
+	}
+}
+
 // Messages mode is pinned to the base URL's host as chat mode is.
 func TestMessagesOnlyTheModelHost(t *testing.T) {
 	srv, got := messagesServer(t, 200, `{"type":"message","content":[{"type":"text","text":"hi"}],"usage":{"input_tokens":1,"output_tokens":1}}`)
@@ -266,8 +302,5 @@ func TestMessagesOnlyTheModelHost(t *testing.T) {
 		t.Fatal(reply, err)
 	}
 	<-got
-	c.URL = strings.Replace(srv.URL, "127.0.0.1", "127.0.0.2", 1) + "/v1"
-	if _, _, err := c.Complete(context.Background(), "s", "u", 10); err == nil {
-		t.Fatal("dialed a host other than the model host")
-	}
+	refusesOtherHost(t, c)
 }

@@ -30,6 +30,7 @@ services:
       # read only if the matching flags are set; never put keys on the command line
       LABREA_MODEL_KEY: ${LABREA_MODEL_KEY:-}
       LABREA_MODEL_BODY: ${LABREA_MODEL_BODY:-} # request fields for -model-url, as JSON (-model-body)
+      LABREA_MODEL_API: ${LABREA_MODEL_API:-} # chat or messages (-model-api)
       LABREA_EXPORT_TOKEN: ${LABREA_EXPORT_TOKEN:-}
       LABREA_WEBHOOK_TOKEN: ${LABREA_WEBHOOK_TOKEN:-}
       LABREA_WEBHOOK_SECRET: ${LABREA_WEBHOOK_SECRET:-}
