@@ -256,18 +256,32 @@ func (s *Server) sql(m *Module, a *Adversary, r *http.Request, out outFn) *Respo
 	return resp
 }
 
-// fallback asks the model for each uncovered unit within the session's budget and caches the
-// answers it accepts. It reports whether any answer was added. With no model configured it does nothing.
+// fallback asks the model for uncovered units within the session's budget, at most fallbackCalls a
+// request, and caches the answers it accepts. A unit is asked once a session, whatever came back:
+// a poller that repeats a call the model failed on costs nothing more. It reports whether any
+// answer was added. With no model configured it does nothing.
 func (s *Server) fallback(ctx context.Context, a *Adversary, host string, units []string, m hostModel) bool {
 	if s.Model == nil {
 		return false
 	}
-	added := false
-	for _, unit := range units[:min(len(units), 3)] {
+	ov := s.ov(a)
+	asked := ov.Answers(askedKey(host))
+	added, calls := false, 0
+	for _, unit := range units {
+		if calls == fallbackCalls {
+			break
+		}
+		if _, done := asked[unit]; done {
+			continue
+		}
 		system, user, ok := m.prompt(unit)
 		if !ok || !s.T.ModelCall(a) {
 			continue
 		}
+		calls++
+		// The asked units are at most the session's model calls (ModelCalls), each within shell.MaxUnit.
+		asked[unit] = shell.Answer{}
+		ov.PutAnswer(askedKey(host), unit, shell.Answer{})
 		cctx, cancel := context.WithTimeout(ctx, 20*time.Second)
 		reply, tokens, err := s.Model.Complete(cctx, system, user, 600)
 		cancel()
@@ -278,11 +292,21 @@ func (s *Server) fallback(ctx context.Context, a *Adversary, host string, units 
 			ev["err"] = err.Error()
 		} else if ans, good = m.parse(unit, reply); good {
 			if len(ans.Files) > 0 {
-				s.ov(a).PutFiles(host, ans.Files)
+				ov.PutFiles(host, ans.Files)
 				ev["created"] = len(ans.Files)
+				var files []string // the files it wrote, not the folders whose time changed
+				for p, c := range ans.Files {
+					if !c.Dir && !c.Gone {
+						files = append(files, p)
+					}
+				}
+				if len(files) > 0 {
+					slices.Sort(files)
+					ev["files"] = files
+				}
 			}
 			ans.Files = nil
-			s.ov(a).PutAnswer(host, unit, ans)
+			ov.PutAnswer(host, unit, ans)
 			added = true
 		}
 		ev["accepted"] = good
@@ -290,6 +314,13 @@ func (s *Server) fallback(ctx context.Context, a *Adversary, host string, units 
 	}
 	return added
 }
+
+// fallbackCalls is the model calls one request makes at most.
+const fallbackCalls = 3
+
+// askedKey is where a session's overlay keeps the units it asked the model about on host, answered
+// or not: a key no host has.
+func askedKey(host string) string { return "\x00asked\x00" + host }
 
 type fetchKey struct{}
 
