@@ -81,6 +81,39 @@ func APIFrom(flag, env string) (string, error) {
 	return CheckAPI(flag)
 }
 
+// Config holds the model flags as given: -model-url, -model, -model-api, -model-key-header, -model-body.
+type Config struct {
+	URL, Model, API, KeyHeader, Body string
+}
+
+// Setup makes the client the model flags describe. The key comes from $LABREA_MODEL_KEY; an empty
+// API or Body is read from $LABREA_MODEL_API or $LABREA_MODEL_BODY. getenv is os.Getenv outside tests.
+func Setup(cfg Config, getenv func(string) string) (*Client, error) {
+	c, err := New(cfg.URL, cfg.Model, getenv("LABREA_MODEL_KEY"))
+	if err != nil {
+		return nil, err
+	}
+	c.KeyHeader = cfg.KeyHeader
+	if c.API, err = APIFrom(cfg.API, getenv("LABREA_MODEL_API")); err != nil {
+		return nil, fmt.Errorf("-model-api: %w", err)
+	}
+	body := cfg.Body
+	if body == "" { // systemd splits $LABREA_FLAGS honouring, then removing, quotes (systemd.service, Command lines): JSON's own are lost
+		body = getenv("LABREA_MODEL_BODY")
+	}
+	if body != "" {
+		if err := json.Unmarshal([]byte(body), &c.Extra); err != nil {
+			return nil, fmt.Errorf("-model-body: %w", err)
+		}
+	}
+	return c, nil
+}
+
+// Started describes the client for the start log: model, base URL, API and where the key goes, never the key.
+func (c *Client) Started() string {
+	return fmt.Sprintf("%s at %s (%s API, %s)", c.Model, c.URL, c.Kind(), c.KeyIn())
+}
+
 // Kind is the API the client speaks.
 func (c *Client) Kind() string {
 	if c.API == "" {

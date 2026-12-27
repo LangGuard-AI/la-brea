@@ -8,6 +8,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -286,6 +287,66 @@ func TestAPIFrom(t *testing.T) {
 	for _, c := range []struct{ flag, env string }{{"", "bogus"}, {"bogus", "messages"}, {"bogus", ""}} {
 		if got, err := APIFrom(c.flag, c.env); err == nil {
 			t.Errorf("%+v accepted as %q", c, got)
+		}
+	}
+}
+
+// Setup, as main calls it: the key from the environment, the API, key header and Extra from the flags
+// or, where a flag is empty, the environment, and the start log text. compose.yaml passes on every
+// variable Setup reads.
+func TestSetup(t *testing.T) {
+	env := map[string]string{}
+	read := map[string]bool{}
+	getenv := func(k string) string { read[k] = true; return env[k] }
+	const base = "http://127.0.0.1:1/v1"
+	c, err := Setup(Config{URL: base + "/", Model: "m"}, getenv)
+	if err != nil || c.URL != base || c.Key != "" || c.Kind() != Chat || c.Extra != nil || c.Started() != "m at "+base+" (chat API, no key)" {
+		t.Fatal(c, err)
+	}
+
+	env = map[string]string{"LABREA_MODEL_KEY": "k1", "LABREA_MODEL_API": "messages", "LABREA_MODEL_BODY": `{"max_tokens":300,"system":null}`}
+	c, err = Setup(Config{URL: base, Model: "m", KeyHeader: "bearer"}, getenv)
+	if err != nil || c.Key != "k1" || c.API != Messages || c.KeyHeader != "bearer" || len(c.Extra) != 2 || c.Extra["max_tokens"] != 300.0 ||
+		c.Started() != "m at "+base+" (messages API, key in Authorization: Bearer)" {
+		t.Fatal(c, err)
+	}
+	if v, ok := c.Extra["system"]; !ok || v != nil {
+		t.Fatal(c.Extra)
+	}
+	// the flags win over the environment
+	c, err = Setup(Config{URL: base, Model: "m", API: "chat", Body: `{"temperature":0}`}, getenv)
+	if err != nil || c.API != Chat || len(c.Extra) != 1 || c.Extra["temperature"] != 0.0 || c.Started() != "m at "+base+" (chat API, key in Authorization: Bearer)" {
+		t.Fatal(c, err)
+	}
+
+	for _, bad := range []struct {
+		cfg  Config
+		env  string // $LABREA_MODEL_API
+		want string
+	}{
+		{Config{URL: base, Model: "m", API: "responses"}, "", "-model-api"},
+		{Config{URL: base, Model: "m"}, "bogus", "-model-api"},
+		{Config{URL: base, Model: "m", Body: `[1]`}, "", "-model-body"},
+		{Config{URL: base, Model: "m", Body: `{`}, "", "-model-body"},
+		{Config{URL: base}, "", "model name"},
+		{Config{URL: "ftp://127.0.0.1/v1", Model: "m"}, "", "model: "},
+	} {
+		env["LABREA_MODEL_API"] = bad.env
+		if c, err := Setup(bad.cfg, getenv); err == nil || c != nil || !strings.Contains(err.Error(), bad.want) {
+			t.Errorf("%+v: %v %v, want an error naming %q", bad, c, err, bad.want)
+		}
+	}
+
+	b, err := os.ReadFile("../../compose.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(read) != 3 {
+		t.Errorf("Setup read %v", read)
+	}
+	for k := range read {
+		if !strings.Contains(string(b), "\n      "+k+": ${"+k+":-}") {
+			t.Errorf("compose.yaml does not pass on %s", k)
 		}
 	}
 }
