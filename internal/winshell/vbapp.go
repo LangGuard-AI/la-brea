@@ -839,12 +839,21 @@ func (e *vbEval) instanceCall(o vbObj, call string, args []string) (vbObj, bool)
 // argText is a call argument as the model is told it, cut to unitArgMax: its value; bytes as their
 // size and kind, never the bytes; an array literal as its type and its elements' values; the source
 // text when the engine cannot evaluate it. An exception the evaluation raises is not the call's.
+// An argument inside argEvalDepth others (o.M(o.M(o.M(...)))) is its source text, not evaluated,
+// so the work stays linear in the code's length whatever the nesting.
 func (e *vbEval) argText(a string) string {
+	if e.adepth >= argEvalDepth {
+		return cutUTF8(strings.TrimSpace(a), unitArgMax)
+	}
+	e.adepth++
+	defer func() { e.adepth-- }()
 	return cutUTF8(e.argValue(a, 0), unitArgMax)
 }
 
-// Bounds on an array literal argument: its nesting and the elements evaluated.
+// Bounds on a call argument: the arguments evaluated inside one another, an array literal's
+// nesting and the elements evaluated.
 const (
+	argEvalDepth  = 4
 	argArrayDepth = 2
 	argArrayElems = 8
 )
