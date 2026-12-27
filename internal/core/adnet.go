@@ -429,13 +429,13 @@ func (s *Server) smbConn(c net.Conn) {
 	a, _ := s.T.Resolve(nil, "smb|"+ip)
 	w := s.P.world
 	h := w.WinHost(w.Web.Host)
-	st := &smbState{a: a, ip: ip, srv: &proto.SMBServer{Started: time.Now().Add(-time.Duration(h.UptimeD) * 24 * time.Hour)},
+	st := &smbState{a: a, ip: ip, peer: c.RemoteAddr().String(), srv: &proto.SMBServer{Started: time.Now().Add(-time.Duration(h.UptimeD) * 24 * time.Hour)},
 		trees: map[uint32]*smbTree{}, files: map[[16]byte]*smbFile{}}
 	g := fnv.New128a()
 	s.salt().Mix(g)
 	g.Write([]byte(h.Hostname))
 	if fc, ok := c.(*fwdConn); ok { // reached through an SSH forward: the server is that host
-		st.fwd = fc.host
+		st.fwd, st.peer = fc.host, ""
 		g.Reset()
 		s.salt().Mix(g)
 		g.Write([]byte(strings.ToUpper(fc.host)))
@@ -1863,6 +1863,13 @@ func (s *Server) winrmExec(r *http.Request, a *Adversary, sess *winrmSess, line,
 		exec = "powershell -NoProfile -EncodedCommand " + base64.StdEncoding.EncodeToString(b)
 	}
 	host := sess.host
+	peer, port := r.RemoteAddr, 5985
+	if fwdHost(r) != "" {
+		peer = "" // through an SSH forward: no connection row (shellConn)
+	}
+	if r.TLS != nil {
+		port = 5986
+	}
 	var view *winshell.Host // the logged-on user's view: the model answers as that user, not the app pool
 	run := func() (winshell.Response, bool) {
 		var res winshell.Response
@@ -1876,6 +1883,7 @@ func (s *Server) winrmExec(r *http.Request, a *Adversary, sess *winrmSess, line,
 		if _, isDir, ok := v.Stat(cwd); ok && isDir {
 			v.Cwd = cwd
 		}
+		v.Conn = s.shellConn(host, port, peer) // netstat lists the WinRM connection itself
 		view = v
 		if err := s.Pool.Call("winexec", winshell.ExecRequest{Host: v, Line: exec, Tools: s.tools()}, &res); err != nil {
 			s.Tel.Log("engine_error", map[string]any{"adversary": a.ID, "engine": "winexec", "err": err.Error()})

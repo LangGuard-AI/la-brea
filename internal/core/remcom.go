@@ -153,7 +153,7 @@ func (s *Server) remcomWrite(st *smbState, f *smbFile, data []byte) {
 			p.stdout = append(p.stdout, []byte("Microsoft Windows [Version 10.0.17763.6532]\r\n(c) 2018 Microsoft Corporation. All rights reserved.\r\n\r\n"+p.cwd+">"))
 			return
 		}
-		out := s.sysExec(a, host, cmd, cwd, `C:\Windows\`+"RemComSvc.exe")
+		out := s.sysExec(a, host, cmd, cwd, `C:\Windows\`+"RemComSvc.exe", s.shellConn(host, 445, st.peer))
 		p.mu.Lock()
 		if out.Stdout != "" {
 			p.stdout = append(p.stdout, []byte(crlf(out.Stdout)))
@@ -210,7 +210,7 @@ func (s *Server) remcomLine(a *Adversary, host string, st *smbState, p *remcomPr
 	}
 	text := ""
 	if strings.TrimSpace(line) != "" {
-		out := s.sysExec(a, host, line, cwd, `C:\Windows\System32\cmd.exe`)
+		out := s.sysExec(a, host, line, cwd, `C:\Windows\System32\cmd.exe`, s.shellConn(host, 445, st.peer))
 		text = crlf(out.Stdout + out.Stderr)
 		if out.Cwd != "" {
 			cwd = out.Cwd

@@ -11,6 +11,22 @@ import (
 	"testing"
 )
 
+// A WinRM or SMB shell's connection is the client's to the web host's port; another host, or a
+// shell that came through an SSH forward (no peer), has none.
+func TestShellConn(t *testing.T) {
+	s := load(t)
+	w := s.P.world
+	addr := w.WinHost(w.Web.Host).Addr
+	if c := s.shellConn(strings.ToLower(w.Web.Host), 5985, "192.0.2.5:50123"); c == nil || c.Local != addr+":5985" || c.Remote != "192.0.2.5:50123" {
+		t.Errorf("web host: %+v", c)
+	}
+	for _, tc := range [][2]string{{w.Web.Host, ""}, {w.Web.Host, "192.0.2.5"}, {"BWP-DC01", "192.0.2.5:50123"}} {
+		if c := s.shellConn(tc[0], 445, tc[1]); c != nil {
+			t.Errorf("%s from %q: %+v", tc[0], tc[1], c)
+		}
+	}
+}
+
 // netstat through NemesIIS and through an uploaded web shell shows the request's own connection
 // (the client's address and port, held by http.sys, PID 4) and the app pool's connection to the
 // database its web.config names, under the w3wp.exe PID tasklist shows. REMOTE_PORT is the
