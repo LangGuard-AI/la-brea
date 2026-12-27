@@ -92,6 +92,32 @@ func TestNemesIISLargestFormLine(t *testing.T) {
 	}
 }
 
+// A body over the limit is logged when the engine fails too: after the engine error, the nemesiis
+// event has the body's hash, form_skipped and ASP.NET's error, and no signs or code.
+func TestNemesIISOverLimitEngineFails(t *testing.T) {
+	n := newNemTest(t)
+	closed, err := sandbox.Start(1, time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	closed.Close() // a call waits its time-out for a child, then fails busy
+	n.s.Pool = closed
+	body := []byte("d=" + strings.Repeat("A", 4<<20))
+	rec := n.send("POST", "over-fail", body, false, []string{`Response.Write("x")`}, "Content-Type", "application/x-www-form-urlencoded")
+	if rec.Code != 500 {
+		t.Errorf("%d", rec.Code)
+	}
+	head := sha256.Sum256(body[:4<<20])
+	ev := n.last("nemesiis", "over-fail")
+	if ev["form_skipped"] != "over_limit" || ev["error"] != "Maximum request length exceeded." || ev["body_sha256"] != hex.EncodeToString(head[:]) ||
+		ev["signs"] != nil || ev["code"] != nil {
+		t.Errorf("%v", ev)
+	}
+	if errs := n.events("engine_error"); len(errs) == 0 || errs[len(errs)-1]["engine"] != "vbinject" {
+		t.Errorf("engine errors: %v", errs)
+	}
+}
+
 // maxRequestLength comes from the site's web.config as ASP.NET reads it: 4096 KB when the file sets
 // none (or is not there) or sets a value ASP.NET refuses (over 2097151 KB), and never from an
 // element inside a comment.

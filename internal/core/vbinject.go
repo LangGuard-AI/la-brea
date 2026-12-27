@@ -351,6 +351,9 @@ func (s *Server) vbinject(m *Module, a *Adversary, r *http.Request, out outFn) *
 	}
 	// The body's room in MaxBodyBytes stays taken while the form is held and the engine runs: the
 	// server gives it back once this returns, before the reply is held (ServeHTTP).
+	// shortcut: it also stays taken while fetch and the model fallback wait, as the form is kept for
+	// the run after them, so other bodies over smallBody wait that long too (a big form takes up to
+	// three times its size, BodyDeadline).
 	req.Headers["host"] = r.Host // Go keeps Host out of r.Header; IIS gives it as HTTP_HOST
 	// Cookies as ASP.NET reads them: split at ';', cut at the first '=', the value as sent (Go's
 	// parser drops a value with a backslash or a quote), the first of a name.
@@ -399,18 +402,18 @@ func (s *Server) vbinject(m *Module, a *Adversary, r *http.Request, out outFn) *
 		return res, true
 	}
 	res, ok := run()
-	if !ok {
-		return out(500, "probe", rs.errorPage, "text/html; charset=utf-8")
-	}
 	service := cmp.Or(listenerOf(r), "http")
 	if tooLarge != "" {
 		// ASP.NET checks the length before any page runs (missing pages too), so nothing the code
-		// did is kept: the engine ran only to log the code. The bytes read are still inspected.
+		// did is kept: the engine ran only to log the code. The bytes read are still inspected,
+		// also when the engine failed (its engine_error says so, and the event has no signs or code).
 		// shortcut: ASP.NET refuses an unsized body only when the page reads it; here always.
-		ev := map[string]any{"adversary": a.ID, "signs": res.Signs, "injected": res.Injected, "path": truncate(r.URL.Path, 4096),
-			"error": "Maximum request length exceeded."}
+		ev := map[string]any{"adversary": a.ID, "path": truncate(r.URL.Path, 4096), "error": "Maximum request length exceeded."}
 		outcome := "probe"
-		if res.Injected {
+		if ok {
+			ev["signs"], ev["injected"] = res.Signs, res.Injected
+		}
+		if ok && res.Injected {
 			outcome, ev["code"] = "inject", truncate(res.Code, 4096)
 			s.textIntel(a, service, "code", res.Code, false)
 		}
@@ -420,6 +423,9 @@ func (s *Server) vbinject(m *Module, a *Adversary, r *http.Request, out outFn) *
 		resp := out(500, outcome, rs.errorPage, "text/html; charset=utf-8")
 		resp.inMB = nb.mb()
 		return resp
+	}
+	if !ok {
+		return out(500, "probe", rs.errorPage, "text/html; charset=utf-8")
 	}
 	if len(res.Fetch) > 0 && s.fetch(r.Context(), a, w.Web.Host, s.P.world.WinHost(w.Web.Host).Addr, res.Fetch) {
 		if again, ok := run(); ok {
