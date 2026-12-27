@@ -92,6 +92,40 @@ func TestNemesIISLargestFormLine(t *testing.T) {
 	}
 }
 
+// maxRequestLength comes from the site's web.config as ASP.NET reads it: 4096 KB when the file sets
+// none (or is not there) or sets a value ASP.NET refuses (over 2097151 KB), and never from an
+// element inside a comment.
+func TestNemesIISMaxRequest(t *testing.T) {
+	n := newNemTest(t)
+	h := n.s.P.world.WinHost(n.s.P.world.Web.Host)
+	root := n.s.P.Identity.WebRoot
+	name := root + `\web.config`
+	cfg := func(rt string) string {
+		return "<?xml version=\"1.0\"?>\r\n<configuration>\r\n  <system.web>\r\n    " + rt + "\r\n  </system.web>\r\n</configuration>\r\n"
+	}
+	for _, c := range []struct {
+		cfg  string
+		want int64
+	}{
+		{cfg(`<httpRuntime targetFramework="4.7.2" />`), 4096 << 10},
+		{cfg(`<httpRuntime targetFramework="4.7.2" maxRequestLength="8192" />`), 8192 << 10},
+		{cfg(`<httpRuntime maxRequestLength="2097151" />`), 2097151 << 10},
+		{cfg(`<httpRuntime maxRequestLength="2097152" />`), 4096 << 10},
+		{cfg(`<httpRuntime maxRequestLength="99999999" />`), 4096 << 10},
+		{cfg(`<!-- <httpRuntime maxRequestLength="10240" /> -->` + "\r\n    " + `<httpRuntime targetFramework="4.7.2" />`), 4096 << 10},
+		{cfg("<!--\r\n    old: <httpRuntime maxRequestLength=\"10240\" />\r\n    -->\r\n    " + `<httpRuntime maxRequestLength="8192" />`), 8192 << 10},
+	} {
+		h.Files[name] = c.cfg
+		if got := n.s.maxRequest(root); got != c.want {
+			t.Errorf("%d, want %d: %q", got, c.want, c.cfg)
+		}
+	}
+	delete(h.Files, name)
+	if got := n.s.maxRequest(root); got != 4096<<10 {
+		t.Errorf("no web.config: %d", got)
+	}
+}
+
 // The NemesIIS handler keeps the body's room in MaxBodyBytes while it holds the form and runs the
 // engine: the server gives it back after the route returns (ServeHTTP), not the handler.
 func TestNemesIISHoldsBodyRoom(t *testing.T) {
