@@ -57,13 +57,22 @@ var (
 	psAutoVar    = regexp.MustCompile(`(?i)^\$(null|true|false|psversiontable|host)((?:\s*\.\s*\w+)*)$`)
 	psVarPath    = regexp.MustCompile(`(?i)^\$(?:\w+:)?\w+(?:\.\w+)*$`)
 	psDotted     = regexp.MustCompile(`^\d+(?:\.\d+){2,}$`)
+	// psNumLit is a number in argument mode in a form not emulated here: hex, an exponent, a type
+	// suffix (l, d), a multiplier (kb ... pb), a + sign or a lone point.
+	psNumLit = regexp.MustCompile(`(?i)^[-+]?(?:0x[0-9a-f]+|(?:\d+\.?\d*|\.\d+)(?:e[-+]?\d+)?)[ld]?(?:[kmgtp]b)?$`)
 )
+
+// psKnownMax is the longest expression psKnown reads; recon expressions are far shorter. psValue
+// nests at most psNestMax deep, so one statement costs psKnown at most psNestMax+1 scans of this
+// many bytes. A longer expression takes psValue's other paths.
+const psKnownMax = 4 << 10
 
 // psKnown gives the values this file knows: [Environment]::X and [IntPtr]::Size with their
 // properties, $true, $false, $null, $PSVersionTable and $Host.Version with theirs, and X.ToString().
-// done is false for any other expression; ok is false for one of these forms it does not know.
+// done is false for any other expression, or one over psKnownMax; ok is false for one of these
+// forms it does not know.
 func (r *run) psKnown(c *call, e string) (v any, ok, done bool) {
-	if e == "" || e[0] != '[' && e[0] != '$' && e[len(e)-1] != ')' {
+	if e == "" || len(e) > psKnownMax || e[0] != '[' && e[0] != '$' && e[len(e)-1] != ')' {
 		return nil, false, false
 	}
 	if m := psToStr.FindStringSubmatch(e); m != nil && psUnit(strings.TrimSpace(m[1])) {
@@ -382,8 +391,9 @@ func (r *run) psExpandAll(c *call, body string) (string, bool) {
 }
 
 // psWord is one argument's value in argument mode: a quoted string, a variable or an expression
-// in parentheses, a number, or a bare word as text (a $ in it expands). ok is false for forms not
-// emulated (@(...), {...}, [...], backticks, a word glued to a quote).
+// in parentheses, a number, or a bare word as text (a $ in it expands), such as an address with
+// its port or a path. ok is false for forms not emulated (@(...), {...}, [...], backticks, a word
+// glued to a quote, numbers such as 0x10 or 1kb).
 func (r *run) psWord(c *call, w string) (any, bool) {
 	if w == "" || !r.psVarsKnown(w) {
 		return nil, false
@@ -424,7 +434,9 @@ func (r *run) psWord(c *call, w string) (any, bool) {
 		return r.psValue(c, w)
 	case psDotted.MatchString(w): // an address or a version is not a number: it stays text
 		return w, true
-	case strings.ContainsAny(w[:1], "@{[#.0123456789-") || strings.ContainsAny(w, "`'\"(){}<>&,;|"):
+	case psNumLit.MatchString(w):
+		return nil, false
+	case strings.ContainsAny(w[:1], "@{[#") || strings.ContainsAny(w, "`'\"(){}<>&,;|"):
 		return nil, false
 	case strings.Contains(w, "$"):
 		return r.psExpandAll(c, w)
@@ -488,6 +500,12 @@ func psWriteParam(host bool, name string) string {
 	return found
 }
 
+// psParamWord reports whether an argument-mode word names a parameter: a - followed by a letter,
+// _ or ?. Any other word that starts with - is a value, such as -5 or ---.
+func psParamWord(w string) bool {
+	return len(w) >= 2 && w[0] == '-' && (w[1]|0x20 >= 'a' && w[1]|0x20 <= 'z' || w[1] == '_' || w[1] == '?')
+}
+
 // psWrite runs Write-Output (echo, write) or Write-Host; false leaves the statement to the model.
 func (r *run) psWrite(c *call, st string) bool {
 	words := psFields(st)
@@ -496,8 +514,17 @@ func (r *run) psWrite(c *call, st string) bool {
 	sep, newline, named, pos := " ", true, false, false
 	for i := 1; i < len(words); i++ {
 		w := words[i]
-		if len(w) < 2 || w[0] != '-' || psNum.MatchString(w) {
-			if w[0] == '#' { // a comment: statements() may have cut it short
+		switch l := strings.ToLower(w); {
+		case l == "2>&1" || l == "2>$null": // the error stream: these cmdlets write none to it
+			continue
+		case l == "2>" && i+1 < len(words) && strings.EqualFold(words[i+1], "$null"):
+			i++
+			continue
+		case w == "--" || w == "--%": // end of parameters, stop-parsing: not emulated
+			return false
+		}
+		if !psParamWord(w) {
+			if w[0] == '#' { // a comment statements() left: not one that starts a word
 				return false
 			}
 			v, ok := r.psWordList(c, w)

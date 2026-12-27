@@ -141,7 +141,8 @@ func decodeUTF16(b64 string) string {
 	return string(utf16.Decode(u))
 }
 
-// statements splits on ; and newlines outside quotes and braces.
+// statements splits on ; and newlines outside quotes and braces. A # that starts a word outside
+// quotes starts a comment, which runs to the end of the line and is dropped.
 func statements(s string) []string {
 	var out []string
 	var b strings.Builder
@@ -154,6 +155,13 @@ func statements(s string) []string {
 			if ch == q {
 				q = 0
 			}
+		case ch == '#' && (i == 0 || strings.IndexByte(" \t\r\n;", s[i-1]) >= 0):
+			j := strings.IndexByte(s[i:], '\n')
+			if j < 0 {
+				j = len(s) - i
+			}
+			i += j - 1 // the newline, if any, ends the statement next
+			continue
 		case ch == '\'' || ch == '"':
 			q = ch
 		case ch == '{' || ch == '(':
