@@ -5,6 +5,7 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -14,7 +15,78 @@ import (
 	"testing"
 
 	"labrea/internal/model"
+	"labrea/internal/shell"
 )
+
+// A unit is marked asked before the call, in one step: a request running at the same time does
+// not ask it again, even one that started first and reaches it later. A call that got no reply (an
+// HTTP error) is asked again by a later request; one that got a reply is not. A Windows script,
+// program or assembly unit may take a longer reply than a command.
+func TestFallbackAsksOnce(t *testing.T) {
+	release, started := make(chan struct{}), make(chan struct{}, 1)
+	var mu sync.Mutex
+	calls := map[string]int{}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body struct {
+			Messages []struct{ Content string } `json:"messages"`
+		}
+		json.NewDecoder(r.Body).Decode(&body)
+		user := body.Messages[len(body.Messages)-1].Content
+		mu.Lock()
+		calls[user]++
+		n := calls[user]
+		mu.Unlock()
+		switch {
+		case user == "slow":
+			started <- struct{}{}
+			<-release
+		case user == "flaky" && n == 1:
+			http.Error(w, "busy", http.StatusServiceUnavailable)
+			return
+		}
+		w.Write([]byte(`{"choices":[{"message":{"role":"assistant","content":"{\"stdout\": \"ok\", \"exit\": 0}"}}],"usage":{"total_tokens":10}}`))
+	}))
+	var once sync.Once
+	free := func() { once.Do(func() { close(release) }) }
+	t.Cleanup(srv.Close)
+	t.Cleanup(free) // runs first: a failed test does not leave the handler waiting
+	s := &Server{T: NewTracker(DefaultBudget, nil), Tel: NewTelemetry(io.Discard)}
+	var err error
+	if s.Model, err = model.New(srv.URL+"/v1", "any-model", "k"); err != nil {
+		t.Fatal(err)
+	}
+	a, _ := s.T.Resolve(nil, "ua:lab|203.0.113.5")
+	m := hostModel{
+		prompt: func(u string) (string, string, bool) { return "system", u, true },
+		parse:  func(u, reply string) (shell.Answer, bool) { return shell.Answer{Stdout: "ok\n"}, true },
+	}
+	ctx := t.Context()
+	first := make(chan bool)
+	go func() { first <- s.fallback(ctx, a, "web", []string{"slow", "next"}, m) }()
+	<-started
+	// The second request skips "slow", which the first is asking, and asks "next" first.
+	if !s.fallback(ctx, a, "web", []string{"slow", "next"}, m) {
+		t.Error("second request: no answer")
+	}
+	free()
+	if !<-first {
+		t.Error("first request: no answer")
+	}
+	for i, want := range []bool{false, true, false} {
+		if got := s.fallback(ctx, a, "web", []string{"flaky"}, m); got != want {
+			t.Errorf("flaky %d: %v", i, got)
+		}
+	}
+	mu.Lock()
+	if calls["slow"] != 1 || calls["next"] != 1 || calls["flaky"] != 2 {
+		t.Errorf("model calls %v", calls)
+	}
+	mu.Unlock()
+	if wm := winModelOf(nil); wm.replyTokens(`program: {"sha256":"ab"}`) != 2000 || wm.replyTokens("powershell: x") != 2000 ||
+		wm.replyTokens("whoami") != 600 || m.replyTokens("x") != 600 {
+		t.Error("reply tokens")
+	}
+}
 
 // toolModel is a fake model provider for the attacker's tools: an assembly call returns a line
 // (an invented address for the member "Bad", which the checks reject), a program prints a line and

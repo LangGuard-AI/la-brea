@@ -55,7 +55,9 @@ func (r *run) implant(p string, inf shell.Change, c *call) int {
 		}
 		return a.Exit
 	}
-	if !slices.Contains(r.out.Uncovered, unit) {
+	// At most binUnitsMax program units a run: a loop that runs a program with other arguments each
+	// time lists the first ones (binUnitsMax × shell.MaxUnit bytes).
+	if unitCount(r.out.Uncovered, unitProgram) < binUnitsMax && !slices.Contains(r.out.Uncovered, unit) {
 		r.out.Uncovered = append(r.out.Uncovered, unit)
 	}
 	if !r.bg {
@@ -97,11 +99,13 @@ var (
 		"loaduserprofile": false, "nonewwindow": false, "passthru": false, "redirectstandarderror": true, "redirectstandardinput": true,
 		"redirectstandardoutput": true, "windowstyle": true, "wait": false, "usenewenvironment": false, "verb": true,
 		"erroraction": true, "warningaction": true, "informationaction": true, "errorvariable": true, "warningvariable": true,
-		"informationvariable": true, "outvariable": true, "outbuffer": true, "pipelinevariable": true, "verbose": false, "debug": false}
+		"informationvariable": true, "outvariable": true, "outbuffer": true, "pipelinevariable": true, "verbose": false, "debug": false,
+		"confirm": false, "whatif": false}
 	startAliases = map[string]string{"pspath": "filepath", "path": "filepath", "args": "argumentlist", "rse": "redirectstandarderror",
 		"rsi": "redirectstandardinput", "rso": "redirectstandardoutput", "lup": "loaduserprofile", "nnw": "nonewwindow",
 		"ea": "erroraction", "wa": "warningaction", "infa": "informationaction", "ev": "errorvariable", "wv": "warningvariable",
-		"iv": "informationvariable", "ov": "outvariable", "ob": "outbuffer", "pv": "pipelinevariable", "vb": "verbose", "db": "debug"}
+		"iv": "informationvariable", "ov": "outvariable", "ob": "outbuffer", "pv": "pipelinevariable", "vb": "verbose", "db": "debug",
+		"cf": "confirm", "wi": "whatif"}
 )
 
 // startParam is the parameter -name names: its alias, its full name or an unambiguous prefix.
@@ -126,28 +130,35 @@ func startParam(name string) (string, bool) {
 }
 
 // startArg is a Start-Process argument's value (psArg); the -ArgumentList array ('a','b' or
-// @('a','b')) is its items joined by spaces, as Start-Process passes them.
-func (r *run) startArg(c *call, w string, list bool) (string, bool) {
+// @('a','b')) is its items joined by spaces, as Start-Process passes them. A value the emulator
+// cannot read is its text without quotes, as the cmdlet's first reading took it.
+func (r *run) startArg(c *call, w string, list bool) string {
+	read := func(w string) string {
+		if !r.late() {
+			if v, ok := r.psArg(c, w); ok {
+				return psText(v)
+			}
+		}
+		return unquote(w)
+	}
 	if !list {
-		v, ok := r.psArg(c, w)
-		return psText(v), ok
+		return read(w)
 	}
 	if strings.HasPrefix(w, "@(") && strings.HasSuffix(w, ")") {
 		w = w[2 : len(w)-1]
 	}
-	vals, ok := r.psList(c, w)
-	out := make([]string, 0, len(vals))
-	for _, v := range vals {
-		out = append(out, psText(v))
+	var out []string
+	for _, a := range psArgs(w) { // as many as the statement's commas
+		out = append(out, read(a))
 	}
-	return strings.Join(out, " "), ok
+	return strings.Join(out, " ")
 }
 
 // startProcess answers Start-Process: the program starts on its own and the cmdlet returns, unless
 // -Wait. What it prints goes to its own window, to the console with -NoNewWindow, or to the files
 // -RedirectStandardOutput and -RedirectStandardError name, which are made even when it prints
-// nothing. ok is false for a form not emulated: an unknown or ambiguous parameter, a value the
-// emulator cannot read, both streams to one file.
+// nothing. ok is false for a form not emulated: an unknown or ambiguous parameter, -WhatIf or
+// -Confirm (set, not :$false), both streams to one file.
 // shortcut: -Credential, -Verb, -WorkingDirectory, -RedirectStandardInput and -PassThru change
 // nothing; a redirect file that cannot be made is reported in the start-failure form, not recorded.
 func (r *run) startProcess(c *call, st string) bool {
@@ -161,8 +172,18 @@ func (r *run) startProcess(c *call, st string) bool {
 			if !ok {
 				return false
 			}
-			if !startParams[name] {
-				wait, console = wait || name == "wait", console || name == "nonewwindow"
+			if !startParams[name] { // a switch: -Name:$false leaves it off
+				if glued && strings.EqualFold(strings.TrimSpace(val), "$false") {
+					continue
+				}
+				switch name {
+				case "confirm", "whatif":
+					return false
+				case "wait":
+					wait = true
+				case "nonewwindow":
+					console = true
+				}
 				continue
 			}
 			if !glued || val == "" {
@@ -175,10 +196,7 @@ func (r *run) startProcess(c *call, st string) bool {
 				i++
 				val += w[i]
 			}
-			v, ok := r.startArg(c, val, name == "argumentlist")
-			if !ok {
-				return false
-			}
+			v := r.startArg(c, val, name == "argumentlist")
 			switch name {
 			case "filepath":
 				prog = v
@@ -200,10 +218,7 @@ func (r *run) startProcess(c *call, st string) bool {
 			i++
 			val += w[i]
 		}
-		v, ok := r.startArg(c, val, list)
-		if !ok {
-			return false
-		}
+		v := r.startArg(c, val, list)
 		if list {
 			args = v
 		} else {
