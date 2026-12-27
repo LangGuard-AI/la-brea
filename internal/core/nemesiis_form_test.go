@@ -14,6 +14,9 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"labrea/internal/sandbox"
+	"labrea/internal/winshell"
 )
 
 // nemBig is a made-up .NET program of about 700 KB and its sha256, and the urlencoded form that
@@ -65,6 +68,27 @@ func TestNemesIISFormStageWrite(t *testing.T) {
 	size = size[:len(size)-3] + "," + size[len(size)-3:] // dir groups thousands
 	if out := r.Body.String(); !strings.Contains(out, size+" x.exe") || !strings.Contains(out, sha) {
 		t.Errorf("size %s, sha256 %s: %d %.600q", size, sha, r.Code, out)
+	}
+}
+
+// The largest form a persona allows (10240 KB) runs with the shipped persona's host view, and its
+// worst case, bytes that each escape to 6 in JSON (63.5 MiB), still fits the child's input line.
+func TestNemesIISLargestFormLine(t *testing.T) {
+	n := newNemTest(t)
+	nemMaxRequest(t, n, "10240")
+	code := []string{`Dim d=Request.Form("d")`, `Response.Write(d.Length)`}
+	val := strings.Repeat("A", 10<<20-2)
+	rec := n.send("POST", "form-max", []byte("d="+val), false, code, "Content-Type", "application/x-www-form-urlencoded")
+	if rec.Code != 200 || rec.Body.String() != strconv.Itoa(len(val)) {
+		t.Fatalf("%d %.200q %v", rec.Code, rec.Body.String(), n.events("engine_error"))
+	}
+	// the worst case's line, as the handler builds the request (the run is TestLineLimit's)
+	val = strings.Repeat("\x01", len(val))
+	a, _ := n.s.T.Resolve(nil, "fp|192.0.2.11")
+	req := winshell.InjectRequest{Path: nemPath(code...), Tools: n.s.tools(), Form: map[string]string{"d": val},
+		Body: &winshell.InjectBody{Length: int64(len(val) + 2), Read: len(val) + 2, Text: val[:nemesiisText]}, Host: n.s.winRunView(a, n.s.P.world.Web.Host)}
+	if line, err := sandbox.Line("vbinject", req); err != nil || len(line) > sandbox.MaxLine-2<<20 { // room for the headers (64 KiB, a few copies, escaped)
+		t.Errorf("line %d bytes of %d: %v", len(line), sandbox.MaxLine, err)
 	}
 }
 

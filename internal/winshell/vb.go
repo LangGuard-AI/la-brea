@@ -329,8 +329,9 @@ const maxStatements = 256
 //   - vbMax: one value. It is the core's largest body read (10 MiB), so a form value as big as the
 //     site takes works (a stage posted as base64).
 //   - vbBuilt: the bytes one request builds in all (concatenation, Base64, GetString). The values
-//     the request carries are not copied, so the child holds its input line (32 MiB at most), the
-//     request read from it and 30 MiB of strings it made, inside its 256 MiB memory limit.
+//     the request carries are not copied, so the child holds its input line (sandbox.MaxLine,
+//     twice while it reads it), the request and 30 MiB of strings it made, about 170 MiB at most,
+//     inside its 256 MiB memory limit.
 //   - vbReplyMax: the reply body.
 const (
 	vbMax      = 10 << 20
