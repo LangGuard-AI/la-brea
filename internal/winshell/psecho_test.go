@@ -40,6 +40,13 @@ func TestPSWriteOutput(t *testing.T) {
 		{`Write-Host`, "\n"},
 		{`$PSVersionTable | findstr PSVersion`, "PSVersion                      5.1.17763.6532\n"},
 		{`Write-Output abc | Out-File C:\ProgramData\w.txt; Get-Content C:\ProgramData\w.txt`, "abc\n"},
+		// bare words that start with -, . or a digit and are not numbers are text; # starts a comment
+		{`echo ---; echo done`, "---\ndone\n"},
+		{`echo 192.0.2.10:80 .\a.txt 1st -3x - ---`, "192.0.2.10:80\n.\\a.txt\n1st\n-3x\n-\n---\n"},
+		{`echo hi # c; echo commented out`, "hi\n"},
+		{"echo a#b\n# a whole line; echo no\nWrite-Host c #d", "a#b\nc\n"},
+		// redirections of the error stream change nothing: these cmdlets write none
+		{`Write-Output 'x' 2>&1; Write-Output y 2>$null; Write-Host z 2> $null`, "x\ny\nz\n"},
 	} {
 		o := Run(testHost(t), psEnc(tc[0]), nil)
 		if got := strings.ReplaceAll(o.Stdout, "\r\n", "\n"); got != tc[1] || o.Stderr != "" || len(o.Uncovered) > 0 {
@@ -64,10 +71,28 @@ func TestPSWriteOutput(t *testing.T) {
 		`$s = 'abc'; $s.Length`,
 		`[Environment]::NewLine`,
 		`$PSVersionTable.PSVersion | ConvertTo-Json`,
+		`echo 1kb`, `echo 1e3`, `echo 1d`, `echo +5`, `echo .5`, // numbers in forms not emulated
+		`echo -- x`,
+		`echo x 3>&1`,
 	} {
 		o := Run(testHost(t), psEnc(script), nil)
 		if len(o.Uncovered) == 0 || o.Stdout != "" {
 			t.Errorf("%s: %q uncovered %q", script, o.Stdout, o.Uncovered)
 		}
+	}
+}
+
+// psKnown reads an expression up to psKnownMax bytes only, so a deep .ToString() nest costs it
+// bounded work; the script goes to the model.
+func TestPSKnownBound(t *testing.T) {
+	e := "$true"
+	for len(e) <= psKnownMax {
+		e = "(" + e + ").ToString()"
+	}
+	if _, _, done := (&run{h: testHost(t), out: &Out{}}).psKnown(nil, e); done {
+		t.Errorf("psKnown read %d bytes", len(e))
+	}
+	if o := Run(testHost(t), psEnc("Write-Output ("+e+")"), nil); len(o.Uncovered) == 0 || o.Stdout != "" {
+		t.Errorf("deep nest: %q uncovered %d", o.Stdout, len(o.Uncovered))
 	}
 }
