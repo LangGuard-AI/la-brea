@@ -53,7 +53,8 @@ The script sets no API keys or tokens. `install.sh` writes a new `LABREA_ADMIN_T
 `LABREA_LURE_KEY` to `/etc/labrea/secrets.env` on the instance (root only). Add other keys there
 (`LABREA_MODEL_KEY`, `LABREA_EXPORT_TOKEN`, `LABREA_FEED_TOKEN`), then run
 `sudo systemctl restart labrea`. A model gateway, collector or webhook also needs an outbound rule in
-the security group and in `nftables.conf` (README, Deploy).
+the security group and in `nftables.conf` (README, Deploy). For Claude on Amazon Bedrock, follow
+Model fallback on Bedrock, below.
 
 ## The ASN table (optional)
 
@@ -278,6 +279,222 @@ aws ec2 authorize-security-group-ingress --region "$AWS_REGION" --group-id "$sg"
 The re-plan reads the DNS address from `-dns-dc-addr` in `labrea.conf` (or `LABREA_DNS_ADDR`), and
 lets the plan serve SSH when the host's sshd already moved (`LABREA_SSH=1` at the install). It prints
 `public services: ...`; the drop file follows at once.
+
+This version changes a comment in `nftables.conf` (the Bedrock rule, below), not its rules. An
+upgrade keeps your firewall file and puts the new one beside it as `/etc/nftables.conf.labrea-new`.
+
+## Model fallback on Bedrock (optional)
+
+The shell's model fallback (README, The model fallback) can use Claude on Amazon Bedrock. Bedrock
+serves Claude through Anthropic's Messages API on its `bedrock-mantle` endpoint, at
+`https://bedrock-mantle.<region>.api.aws/anthropic/v1/messages`. The instance keeps no IAM role and
+signs no requests, so it sends a Bedrock API key (a bearer token) that allows Bedrock inference only.
+The calls go to a VPC interface endpoint at a fixed private address in the private subnet, never
+through the internet gateway. The host firewall lets only the `labrea` user reach that one address,
+on port 443. The host still makes no DNS queries.
+
+The facts here were checked against the Claude and AWS documentation on 2026-12-27. Steps marked
+**Verify** are not covered by those documents: check them at the first setup.
+
+### 1. Choose the model
+
+Model IDs on `bedrock-mantle` start with `anthropic.`: for example `anthropic.claude-haiku-5-5`,
+`anthropic.claude-sonnet-5-5` or `anthropic.claude-opus-5-5`. Claude Opus 5.6, Claude Sonnet 5.6 and
+Claude Fable 5.2 are not served on `bedrock-mantle` (only on `bedrock-runtime`, which this client does
+not speak). Claude Haiku 4.5, Claude Sonnet 5 and Claude Opus 4.8, among others, are open to every
+Bedrock account; for the others, see Model access in the Bedrock console.
+
+Each answer gets 600 tokens, thinking included. Claude Haiku 5.5 can turn thinking off, so all 600
+tokens go to the answer: give it `LABREA_MODEL_BODY='{"thinking":{"type":"disabled"}}'` (step 4).
+Claude Opus 5.5 cannot turn thinking off: give it `LABREA_MODEL_BODY='{"output_config":{"effort":"low"}}'`
+so that thinking leaves room for the answer.
+
+Bedrock has a global route (no premium) and regional routes (10% more). **Verify** how a request on
+`bedrock-mantle` picks one; the documents checked do not say.
+
+### 2. The VPC interface endpoint
+
+On your machine, in the checkout, with `AWS_REGION` set as for `up`:
+
+```
+NAME=labrea   # as given to ec2.sh
+f="Name=tag:labrea-deploy,Values=$NAME"
+vpc=$(aws ec2 describe-vpcs --region "$AWS_REGION" --output text --filters "$f" --query 'Vpcs[0].VpcId')
+adm=$(aws ec2 describe-subnets --region "$AWS_REGION" --output text --filters "$f" \
+  "Name=cidr-block,Values=10.0.2.0/24" --query 'Subnets[0].SubnetId')
+sg_admin=$(aws ec2 describe-security-groups --region "$AWS_REGION" --output text --filters "$f" \
+  "Name=group-name,Values=$NAME-admin" --query 'SecurityGroups[0].GroupId')
+```
+
+Choose a free address in the private subnet. This guide uses `10.0.2.20`. AWS keeps `.0` to `.3` and
+`.255`, the management interface is `10.0.2.10`, and the Instance Connect Endpoint has one more. See
+the addresses in use:
+
+```
+aws ec2 describe-network-interfaces --region "$AWS_REGION" --output text \
+  --filters "Name=subnet-id,Values=$adm" --query 'NetworkInterfaces[].PrivateIpAddress'
+```
+
+A security group for the endpoint: TCP 443 in from the management interface only, nothing out. The
+management interface's group gets TCP 443 out to it, and nothing else:
+
+```
+sg_br=$(aws ec2 create-security-group --region "$AWS_REGION" --output text --vpc-id "$vpc" \
+  --group-name "$NAME-bedrock" --description "Bedrock endpoint: HTTPS from the La Brea management interface" \
+  --tag-specifications "ResourceType=security-group,Tags=[{Key=Name,Value=$NAME-bedrock},{Key=labrea-deploy,Value=$NAME}]" \
+  --query GroupId)
+aws ec2 revoke-security-group-egress --region "$AWS_REGION" --group-id "$sg_br" \
+  --ip-permissions 'IpProtocol=-1,IpRanges=[{CidrIp=0.0.0.0/0}]'
+aws ec2 authorize-security-group-ingress --region "$AWS_REGION" --group-id "$sg_br" \
+  --ip-permissions "IpProtocol=tcp,FromPort=443,ToPort=443,UserIdGroupPairs=[{GroupId=$sg_admin}]"
+aws ec2 authorize-security-group-egress --region "$AWS_REGION" --group-id "$sg_admin" \
+  --ip-permissions "IpProtocol=tcp,FromPort=443,ToPort=443,UserIdGroupPairs=[{GroupId=$sg_br}]"
+```
+
+Private DNS on the endpoint needs DNS hostnames on the VPC, which `ec2.sh` leaves off. The host makes
+no DNS queries, but with private DNS the endpoint serves the service's own name, the documented way:
+
+```
+aws ec2 modify-vpc-attribute --region "$AWS_REGION" --vpc-id "$vpc" --enable-dns-hostnames '{"Value":true}'
+```
+
+The endpoint (service `com.amazonaws.<region>.bedrock-mantle`), at the fixed address, with a policy
+that allows Bedrock inference only:
+
+```
+vpce=$(aws ec2 create-vpc-endpoint --region "$AWS_REGION" --output text --vpc-id "$vpc" \
+  --vpc-endpoint-type Interface --service-name "com.amazonaws.$AWS_REGION.bedrock-mantle" \
+  --subnet-ids "$adm" --subnet-configurations "SubnetId=$adm,Ipv4=10.0.2.20" \
+  --security-group-ids "$sg_br" --private-dns-enabled \
+  --policy-document '{"Statement":[{"Effect":"Allow","Principal":"*","Action":["bedrock-mantle:CreateInference","bedrock-mantle:CallWithBearerToken"],"Resource":"*"}]}' \
+  --tag-specifications "ResourceType=vpc-endpoint,Tags=[{Key=Name,Value=$NAME-bedrock},{Key=labrea-deploy,Value=$NAME}]" \
+  --query VpcEndpoint.VpcEndpointId)
+echo "$vpce"
+aws ec2 describe-vpc-endpoints --region "$AWS_REGION" --output text --vpc-endpoint-ids "$vpce" \
+  --query 'VpcEndpoints[0].State'      # again until it says available
+aws ec2 describe-network-interfaces --region "$AWS_REGION" --output text \
+  --filters "Name=subnet-id,Values=$adm" "Name=addresses.private-ip-address,Values=10.0.2.20" \
+  --query 'NetworkInterfaces[0].RequesterManaged'      # True: the endpoint has 10.0.2.20
+```
+
+**Verify** that `create-vpc-endpoint` takes `--subnet-ids` beside `--subnet-configurations` (both
+name the same subnet); if it refuses, leave out `--subnet-ids`.
+
+### 3. The Bedrock API key
+
+A long-term Bedrock API key belongs to an IAM user. Make a user for it with Bedrock inference only,
+then the key, valid for 90 days:
+
+```
+aws iam create-user --user-name "$NAME-bedrock"
+aws iam put-user-policy --user-name "$NAME-bedrock" --policy-name bedrock-inference --policy-document \
+  '{"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":["bedrock-mantle:CreateInference","bedrock-mantle:CallWithBearerToken"],"Resource":"*"}]}'
+aws iam create-service-specific-credential --user-name "$NAME-bedrock" \
+  --service-name bedrock.amazonaws.com --credential-age-days 90
+```
+
+`ServiceApiKeyValue` in the reply is the key: it is shown only once. `ServiceSpecificCredentialId`
+names the key for renewal and deletion. Do not put the key in a file in the checkout or in your shell
+history.
+
+- **Verify**: limit the key to the one model. The documents checked do not give the resource ARN or
+  condition key that names a model for `bedrock-mantle:CreateInference`. Find it in the Service
+  Authorization Reference (Amazon Bedrock Mantle) and use it in place of `"Resource":"*"`. Until then
+  the key can call every model the account has access to; La Brea's budget (step 5) still limits the
+  calls.
+- **Verify**: limit the key to the endpoint. Add
+  `"Condition":{"StringEquals":{"aws:SourceVpce":"<vpce id>"}}` to the statement, so a leaked key
+  does not work from the internet. Check that a call through the endpoint still works and that a call
+  from outside is refused.
+
+Short-term keys last 12 hours at most and are made from AWS credentials, which the instance does not
+have. AWS recommends long-term keys for exploration only; the limits above make a leaked key worth
+little.
+
+Renew the key before it expires. Make a new one as above, put it in `secrets.env` (step 4), restart,
+check the journal, then delete the old one:
+
+```
+aws iam list-service-specific-credentials --user-name "$NAME-bedrock" --service-name bedrock.amazonaws.com
+aws iam delete-service-specific-credential --user-name "$NAME-bedrock" \
+  --service-specific-credential-id <old ServiceSpecificCredentialId>
+```
+
+An expired or deleted key makes each call fail (`model` events with `"err"`): uncovered commands then
+get the answers they get with the fallback off. Nothing else stops.
+
+### 4. The host
+
+In an `ssh` session (Check, above). First the endpoint's name, pinned to its address: the firewall
+drops DNS, and La Brea reads `/etc/hosts`. Use your region in the name:
+
+```
+echo '10.0.2.20 bedrock-mantle.us-east-1.api.aws' | sudo tee -a /etc/hosts
+```
+
+The client still connects by that name, so the TLS check of the service's certificate does not
+change. **Verify** after a reboot that the line is still there (cloud-init can write `/etc/hosts`).
+
+Then the firewall: in `/etc/nftables.conf`, in the output chain under `# rules you add`, add
+
+```
+    ip daddr 10.0.2.20 tcp dport 443 meta skuid "labrea" accept
+```
+
+and load it: `sudo nft -c -f /etc/nftables.conf && sudo systemctl reload nftables`. An upgrade keeps
+the edited file.
+
+The key: run `sudoedit /etc/labrea/secrets.env` and add the line `LABREA_MODEL_KEY=<the key>`.
+
+The flags: run `sudoedit /etc/labrea/labrea.conf`, add these to `LABREA_FLAGS` (your region and
+model):
+
+```
+-model-url=https://bedrock-mantle.us-east-1.api.aws/anthropic/v1 -model-api=messages -model=anthropic.claude-haiku-5-5 -model-key-header=bearer
+```
+
+and, for Claude Haiku 5.5, this line of its own (step 1):
+
+```
+LABREA_MODEL_BODY='{"thinking":{"type":"disabled"}}'
+```
+
+Then `sudo systemctl restart labrea`. An upgrade keeps these flags. Check that the fallback is on:
+
+```
+journalctl -u labrea -o cat | grep 'model fallback on'
+```
+
+shows `shell model fallback on: anthropic.claude-haiku-5-5 at
+https://bedrock-mantle.us-east-1.api.aws/anthropic/v1 (messages API, key in Authorization: Bearer)`.
+The status page's Outbound table shows the Model row's host with `(anthropic.claude-haiku-5-5,
+messages API)`.
+
+Each call logs a `model` event: `journalctl -u labrea -o cat | grep '"event":"model"'`. An answer
+the checks accept has `"accepted":true`. `"err"` names a failure: for example `model: HTTP 403: ...`
+for a key without access to the model, or a timeout when the firewall rule, a security group rule or
+the `/etc/hosts` line is missing.
+
+To turn the fallback off, remove the four flags and `LABREA_MODEL_BODY`, then restart.
+
+### 5. Cost
+
+Bedrock bills each call's input and output tokens at its price for the model
+(https://aws.amazon.com/bedrock/pricing/). La Brea limits its own use: 40 calls and 80,000 tokens for
+each adversary, 200 calls and 400,000 tokens for each address in a UTC day, and 2,000 calls and
+4,000,000 tokens for the whole process in a UTC day. The token limits are checked before each call,
+so the calls in progress when one is reached can pass it by their own tokens. The interface endpoint bills for each hour and for each GB it carries
+(https://aws.amazon.com/privatelink/pricing/), used or not: delete it when the fallback is off.
+
+`deploy/ec2.sh down` deletes the endpoint and the `<NAME>-bedrock` group with the rest. If it stops
+at that group because the endpoint is still being deleted, run `down` again after a minute. It does
+not touch IAM: delete the key's user yourself:
+
+```
+aws iam delete-service-specific-credential --user-name "$NAME-bedrock" --service-specific-credential-id <id>
+aws iam delete-user-policy --user-name "$NAME-bedrock" --policy-name bedrock-inference
+aws iam delete-user --user-name "$NAME-bedrock"
+```
 
 ## DNS
 
