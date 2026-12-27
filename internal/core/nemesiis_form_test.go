@@ -92,6 +92,30 @@ func TestNemesIISLargestFormLine(t *testing.T) {
 	}
 }
 
+// An exception that names a path from the form keeps 4 KiB in the reply and the nemesiis event: a
+// path of 32767 characters or more raises PathTooLongException before it is copied, and a shorter
+// one's message is cut. So a multi-MiB value gives ASP.NET's 500, not an engine error.
+func TestNemesIISLongPathError(t *testing.T) {
+	n := newNemTest(t)
+	nemMaxRequest(t, n, "10240")
+	code := []string{`Response.WriteFile(Request.Form("d"))`}
+	for _, c := range []struct {
+		ua     string
+		size   int
+		prefix string
+	}{
+		{"path-long", 3 << 20, "The specified path, file name, or both are too long."},
+		{"path-cut", 32000, "Could not find "},
+	} {
+		body := []byte("d=" + strings.Repeat("%01", c.size)) // each byte escapes to 6 in JSON
+		rec := n.send("POST", c.ua, body, false, code, "Content-Type", "application/x-www-form-urlencoded")
+		e, _ := n.last("nemesiis", c.ua)["error"].(string)
+		if rec.Code != 500 || len(e) > 4096 || !strings.HasPrefix(e, c.prefix) || len(n.events("engine_error")) > 0 {
+			t.Errorf("%s: %d, error of %d bytes %.100q, engine errors %.300v", c.ua, rec.Code, len(e), e, n.events("engine_error"))
+		}
+	}
+}
+
 // A body over the limit is logged when the engine fails too: after the engine error, the nemesiis
 // event has the body's hash, form_skipped and ASP.NET's error, and no signs or code.
 func TestNemesIISOverLimitEngineFails(t *testing.T) {

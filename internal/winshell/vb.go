@@ -339,10 +339,15 @@ const maxStatements = 256
 //   - cmdTotal: the command lines one request runs in all. A command past it does not run and its
 //     statement is unparsed. Each line is copied a few times into the reply (process events,
 //     uncovered units, targets).
+//   - pathMax: a path a file call takes. A longer one raises PathTooLongException before it is
+//     copied, so a big value used as a path costs no copy.
+//   - excMax: an exception's message (the reply's error and a Catch's ex.Message), which can name a
+//     path or a type from the request.
 //
-// So the reply carries at most vbReplyMax of body, maxStatements × headerMax of headers and a few
-// copies of cmdTotal (files keep 64 KiB of text each within the session's quota, and the cache has
-// its own bounds): a few MiB, six times that as JSON at worst (TestVBReplyBounded measures 6 MiB).
+// So the reply carries at most vbReplyMax of body, maxStatements × headerMax of headers, excMax of
+// error and a few copies of cmdTotal (files keep 64 KiB of text each within the session's quota,
+// and the cache has its own bounds): a few MiB, six times that as JSON at worst
+// (TestVBReplyBounded measures 6 MiB).
 // The child holds its input line (sandbox.MaxLine, about twice while it reads it), the request,
 // vbBuilt and the reply: about 200 MiB at most, within the 256 MiB its garbage collector aims for
 // (its address space is capped at 2 GiB).
@@ -353,6 +358,8 @@ const (
 	headerMax  = 4 << 10
 	cmdLineMax = 32767
 	cmdTotal   = 256 << 10
+	pathMax    = 32767
+	excMax     = 4 << 10
 )
 
 // grow counts n more bytes the request builds; it is false, and counts nothing, past vbMax or vbBuilt.
@@ -371,7 +378,7 @@ func (e *vbEval) grow(n int) bool {
 // it are not checked against Windows.
 func (e *vbEval) command(file, args string) (string, bool) {
 	n := len(file) + 1 + len(args)
-	if n >= cmdLineMax && cmdChars(file, args)+1 >= cmdLineMax {
+	if n >= cmdLineMax && chars(cmdLineMax, file, args)+1 >= cmdLineMax {
 		e.raise("Win32Exception", "The filename or extension is too long")
 		return "", false
 	}
@@ -382,21 +389,36 @@ func (e *vbEval) command(file, args string) (string, bool) {
 	return strings.TrimSpace(file + " " + args), true
 }
 
-// cmdChars is the length of the strings in UTF-16 characters (utf16Len), counted no further than
-// cmdLineMax.
-func cmdChars(ss ...string) int {
+// chars is the length of the strings in UTF-16 characters (utf16Len), counted no further than most.
+func chars(most int, ss ...string) int {
 	n := 0
 	for _, s := range ss {
 		for _, r := range s {
 			if n++; r > 0xffff {
 				n++
 			}
-			if n >= cmdLineMax {
+			if n >= most {
 				return n
 			}
 		}
 	}
 	return n
+}
+
+// longPath reports whether p is too long for a file call: 32767 UTF-16 characters or more (.NET
+// Framework 4.6.2 and later take long paths up to that). It is checked before p is copied.
+// shortcut: the length is that of p as given, not of its full form, so a long p that folds short
+// (a\..\ many times) is too long here.
+func longPath(p string) bool { return len(p) >= pathMax && chars(pathMax, p) >= pathMax }
+
+// pathOK raises the PathTooLongException a file call gives for a path longer than it takes (its
+// message is written from documentation, not recorded).
+func (e *vbEval) pathOK(p string) bool {
+	if longPath(p) {
+		e.raise("PathTooLongException", "The specified path, file name, or both are too long. The fully qualified file name must be less than 260 characters, and the directory name must be less than 248 characters.")
+		return false
+	}
+	return true
 }
 
 // cutText is s cut to at most n bytes, at the start of a character.
@@ -500,7 +522,7 @@ type vbObj struct {
 }
 
 // vbExcBase maps each exception class the emulation raises to its base class.
-var vbExcBase = map[string]string{"FileNotFoundException": "IOException", "DirectoryNotFoundException": "IOException",
+var vbExcBase = map[string]string{"FileNotFoundException": "IOException", "DirectoryNotFoundException": "IOException", "PathTooLongException": "IOException",
 	"IOException": "SystemException", "UnauthorizedAccessException": "SystemException", "InvalidOperationException": "SystemException",
 	"Win32Exception": "ExternalException", "ExternalException": "SystemException", "SystemException": "Exception",
 	"BadImageFormatException": "SystemException", "ArgumentNullException": "ArgumentException", "ArgumentException": "SystemException",
@@ -517,7 +539,9 @@ func (e *vbEval) caught(typ string) bool {
 	return typ == ""
 }
 
-func (e *vbEval) raise(typ, msg string) { e.exc, e.excType = msg, typ }
+// raise sets the pending exception. Its message keeps excMax bytes.
+// shortcut: .NET keeps the whole message; a path near pathMax gives one of up to 32 KiB there.
+func (e *vbEval) raise(typ, msg string) { e.exc, e.excType = cutText(msg, excMax), typ }
 
 var (
 	reName    = regexp.MustCompile(`^(?:[A-Za-z_]\w*\s*\.\s*)*[A-Za-z_]\w*\s*$`)
@@ -694,7 +718,7 @@ func (e *vbEval) statement(st string) bool {
 				return false
 			}
 			p, ok := e.expr(args[0])
-			if !ok {
+			if !ok || !e.pathOK(p) {
 				return false
 			}
 			d, err := e.h.ReadFile(p)
@@ -710,7 +734,7 @@ func (e *vbEval) statement(st string) bool {
 			}
 			p, ok1 := e.expr(args[0])
 			v, ok2 := e.expr(args[1])
-			if !ok1 || !ok2 {
+			if !ok1 || !ok2 || !e.pathOK(p) {
 				return false
 			}
 			old := ""
@@ -1138,7 +1162,7 @@ func (e *vbEval) eval(s string) (string, bool) {
 			return string(rune(n)), true
 		}
 	case "file.readalltext":
-		if len(vals) == 1 {
+		if len(vals) == 1 && e.pathOK(vals[0]) {
 			d, err := e.h.ReadFile(vals[0])
 			if err != "" {
 				e.throw(err, vals[0])
@@ -1349,8 +1373,11 @@ func (e *vbEval) start(file, args string, p vbObj) (vbObj, bool) {
 	if !ok {
 		return vbObj{}, false
 	}
-	if p.dir != "" { // the command runs there; a folder that is not there starts nothing
-		d, dir, ok := e.h.Stat(p.dir)
+	if p.dir != "" { // the command runs there; a folder that is not there, or too long a path, starts nothing
+		d, dir, ok := "", false, false
+		if !longPath(p.dir) {
+			d, dir, ok = e.h.Stat(p.dir)
+		}
 		if !ok || !dir {
 			e.raise("Win32Exception", "The directory name is invalid")
 			return vbObj{}, false

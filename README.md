@@ -834,7 +834,8 @@ package has Go fuzz targets (`go test -fuzz`).
   At most the site's `maxRequestLength` is read (its web.config's, 4096 KB when it sets none, 10 MiB
   at most). A longer body gets ASP.NET's 500, with `error` `Maximum request length exceeded.`, and
   nothing the code did is kept. `form_skipped` (`over_limit`, `read_cap` or `cut`) says an urlencoded
-  body did not fill `Request.Form`. The bytes are never logged or kept. `loads`
+  body did not fill `Request.Form`. `error` (a failed build, the limit above, or the message of an
+  exception the code did not catch) keeps 4 KiB. The bytes are never logged or kept. `loads`
   lists the code's `Assembly.Load` calls: `source` (`body` or `code`), `size`, `sha256`, `kind`,
   `dotnet`, `ok`, and `cache` (the `HttpRuntime.Cache` key) for bytes an earlier request stored.
   The commands the code runs give `cloud` records for their domain and cloud calls, and

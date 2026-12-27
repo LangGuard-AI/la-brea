@@ -53,7 +53,7 @@ func TestVBBuiltBudget(t *testing.T) {
 
 // replyText is the size of the reply's fields that can carry values the code chose, before JSON.
 func replyText(r InjectResponse) int {
-	n := len(r.Body)
+	n := len(r.Body) + len(r.Error)
 	for _, h := range r.Headers {
 		n += len(h[0]) + len(h[1])
 	}
@@ -73,8 +73,10 @@ func replyText(r InjectResponse) int {
 
 // The sinks that copy a value into the reply or into a new string are bounded however big the
 // form: 250 statements that each give an 8 MiB form value (or a 32000-character one) to a header, a
-// command, a file or a writer give a reply of a few MiB, and the run allocates a bounded amount.
+// command, a file, a writer, a path or an exception's message give a reply of a few MiB, and the
+// run allocates a bounded amount.
 func TestVBReplyBounded(t *testing.T) {
+	const tooLong = "The specified path, file name, or both are too long. The fully qualified file name must be less than 260 characters, and the directory name must be less than 248 characters."
 	cl := strings.Repeat("\x01", 32000) // each byte escapes to 6 in JSON
 	form := map[string]string{"d": strings.Repeat("\x01", 8<<20), "c": cl}
 	rep := func(n int, st ...string) []string {
@@ -122,6 +124,31 @@ func TestVBReplyBounded(t *testing.T) {
 			rep(124, `w.WriteLine(Request.Form("d"))`, `Console.WriteLine(Request.Form("d"))`)...), func(r InjectResponse) bool {
 			return len(r.Unparsed) == 0 && r.Error == ""
 		}},
+		// a path of 32767 characters or more is refused before it is copied: Exists is False, a file
+		// call raises PathTooLongException, a working directory starts nothing
+		{"exists", rep(120, `If File.Exists(Request.Form("d")) Then Response.Write("y") Else Response.Write("n")`), func(r InjectResponse) bool {
+			return r.Body == strings.Repeat("n", 120) && len(r.Unparsed) == 0 && r.Error == ""
+		}},
+		{"paths", rep(16, slices.Concat(try(`Response.WriteFile(Request.Form("d"))`), try(`Response.Write(IO.File.ReadAllText(Request.Form("d")))`),
+			try(`IO.File.WriteAllText(Request.Form("d"), "x")`))...), func(r InjectResponse) bool {
+			for p := range r.Changes {
+				if len(p) > 1<<10 {
+					return false
+				}
+			}
+			return r.Body == strings.Repeat(tooLong+"|", 48) && len(r.Unparsed) == 0 && r.Error == ""
+		}},
+		{"uncaught", []string{`Response.WriteFile(Request.Form("d"))`}, func(r InjectResponse) bool { return r.Error == tooLong }},
+		{"workdir", append([]string{`Dim p As New Process()`, `p.StartInfo.FileName = "cmd.exe"`, `p.StartInfo.UseShellExecute = False`},
+			rep(40, slices.Concat([]string{`p.StartInfo.WorkingDirectory = Request.Form("d")`}, try(`p.Start()`))...)...), func(r InjectResponse) bool {
+			return procs(r) == 0 && r.Body == strings.Repeat("The directory name is invalid|", 40) && len(r.Unparsed) == 0 && r.Error == ""
+		}},
+		// a message that names a path under that limit keeps excMax bytes, caught or not
+		{"message", append(rep(48, try(`Response.WriteFile(Request.Form("c"))`)...), `Response.Write(IO.File.ReadAllText(Request.Form("c")))`),
+			func(r InjectResponse) bool {
+				return len(r.Error) == excMax && strings.HasPrefix(r.Error, "Could not find ") && len(r.Body) == 48*(excMax+1) &&
+					strings.HasPrefix(r.Body, r.Error+"|") && len(r.Unparsed) == 0
+			}},
 	} {
 		req := InjectRequest{Host: testHost(t), Path: "/(S(ab12cd34ef56gh78))/x\u201c\u2028" + strings.Join(c.code, "\u2028") + "\u2028'" + webadminPath,
 			Tools: tools, Form: form}
@@ -136,7 +163,7 @@ func TestVBReplyBounded(t *testing.T) {
 		runtime.ReadMemStats(&m1)
 		alloc := m1.TotalAlloc - m0.TotalAlloc
 		if !c.ok(r) {
-			t.Errorf("%s: %d processes, %d unparsed, error %q, %d headers, body %.200q", c.name, procs(r), len(r.Unparsed), r.Error, len(r.Headers), r.Body)
+			t.Errorf("%s: %d processes, %d unparsed, error %.200q, %d headers, body %.200q", c.name, procs(r), len(r.Unparsed), r.Error, len(r.Headers), r.Body)
 		}
 		// measured: 6 MiB of reply for the headers (1 MiB of values, escaped), 3 MiB for the commands;
 		// at most 54 MB allocated
