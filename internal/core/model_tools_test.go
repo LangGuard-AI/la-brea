@@ -20,8 +20,9 @@ import (
 
 // A unit is marked asked before the call, in one step: a request running at the same time does
 // not ask it again, even one that started first and reaches it later. A call that got no reply (an
-// HTTP error) is asked again by a later request; one that got a reply is not. A Windows script,
-// program or assembly unit may take a longer reply than a command.
+// HTTP error) is asked once more by a later request, and not after a second such call; one that
+// got a reply is not asked again. A Windows script, program or assembly unit may take a longer
+// reply than a command.
 func TestFallbackAsksOnce(t *testing.T) {
 	release, started := make(chan struct{}), make(chan struct{}, 1)
 	var mu sync.Mutex
@@ -40,7 +41,7 @@ func TestFallbackAsksOnce(t *testing.T) {
 		case user == "slow":
 			started <- struct{}{}
 			<-release
-		case user == "flaky" && n == 1:
+		case user == "flaky" && n == 1, user == "down":
 			http.Error(w, "busy", http.StatusServiceUnavailable)
 			return
 		}
@@ -77,8 +78,13 @@ func TestFallbackAsksOnce(t *testing.T) {
 			t.Errorf("flaky %d: %v", i, got)
 		}
 	}
+	for range 4 { // a model that never answers the unit: two calls, then no more
+		if s.fallback(ctx, a, "web", []string{"down"}, m) {
+			t.Error("down: an answer")
+		}
+	}
 	mu.Lock()
-	if calls["slow"] != 1 || calls["next"] != 1 || calls["flaky"] != 2 {
+	if calls["slow"] != 1 || calls["next"] != 1 || calls["flaky"] != 2 || calls["down"] != 2 {
 		t.Errorf("model calls %v", calls)
 	}
 	mu.Unlock()

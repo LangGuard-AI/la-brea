@@ -259,9 +259,9 @@ func (s *Server) sql(m *Module, a *Adversary, r *http.Request, out outFn) *Respo
 // fallback asks the model for uncovered units within the session's budget, at most fallbackCalls a
 // request, and caches the answers it accepts. A unit that got a reply is asked once a session,
 // whether its answer was kept or not: a poller that repeats a call costs nothing more. A call that
-// got no reply (a timeout, a dropped connection, an HTTP error) may be asked again by a later
-// request, within the budget. It reports whether any answer was added. With no model configured it
-// does nothing.
+// got no reply (a timeout, a dropped connection, an HTTP error) may be asked once more by a later
+// request, within the budget; after a second such call the unit is not asked again. It reports
+// whether any answer was added. With no model configured it does nothing.
 func (s *Server) fallback(ctx context.Context, a *Adversary, host string, units []string, m hostModel) bool {
 	if s.Model == nil {
 		return false
@@ -296,7 +296,11 @@ func (s *Server) fallback(ctx context.Context, a *Adversary, host string, units 
 		ans, good := shell.Answer{}, false
 		if err != nil {
 			ev["err"] = err.Error()
-			ov.DropAnswer(key, unit)
+			// The first call with no reply leaves a mark under failedKey and frees the unit for a later
+			// request; the second keeps it asked. The marks are at most the session's model calls.
+			if ov.MarkAnswer(failedKey(host), unit) {
+				ov.DropAnswer(key, unit)
+			}
 		} else if ans, good = m.parse(unit, reply); good {
 			if len(ans.Files) > 0 {
 				ov.PutFiles(host, ans.Files)
@@ -328,6 +332,9 @@ const fallbackCalls = 3
 // askedKey is where a session's overlay keeps the units it asked the model about on host, answered
 // or not: a key no host has.
 func askedKey(host string) string { return "\x00asked\x00" + host }
+
+// failedKey is where it keeps the units whose model call got no reply once.
+func failedKey(host string) string { return "\x00failed\x00" + host }
 
 type fetchKey struct{}
 
