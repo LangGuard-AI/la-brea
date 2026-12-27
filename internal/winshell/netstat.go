@@ -109,8 +109,8 @@ var (
 // connection pool keeps one open while the site serves requests. The site of pool P is
 // C:\inetpub\P (wwwroot for DefaultAppPool). A server that is not a world host, or one that does
 // not listen on the port, holds no connection.
-// shortcut: one connection per server, however many the pool holds; the database host's own
-// netstat or ss shows client ports of its own choosing.
+// shortcut: one connection per server, however many the pool holds; the database host's ps shows
+// its pooled backends with client ports of its own.
 func (r *run) dbConns() []nsRow {
 	var out []nsRow
 	seen := map[string]bool{}
