@@ -116,6 +116,9 @@ func TestHTTPConn(t *testing.T) {
 			t.Errorf("%s=%q: %+v", k, bad, c)
 		}
 	}
+	if c := NewConn("10.20.2.10", "5985", "192.0.2.5", "50123"); c == nil || *c != (Conn{"10.20.2.10:5985", "192.0.2.5:50123"}) {
+		t.Errorf("WinRM: %+v", c)
+	}
 }
 
 func TestDBAddr(t *testing.T) {

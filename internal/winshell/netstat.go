@@ -11,12 +11,13 @@ import (
 	"strings"
 )
 
-// The TCP connections netstat shows ESTABLISHED: the HTTP request a web shell or injected code
-// came in on, held by the process of the socket that accepted it (http.sys, PID 4), and each IIS
+// The TCP connections netstat shows ESTABLISHED: the connection the shell came in on (a web
+// shell's or injected code's HTTP request, a WinRM or SMB session), held by the process of the
+// socket that accepted it (the System process, PID 4, for http.sys and SMB), and each IIS
 // worker's pooled connection to the database its site's web.config names. Nothing else: a
 // connection the world does not give is not invented.
 
-// Conn is the connection the request this run answers came in on.
+// Conn is the connection the shell this run answers came in on.
 type Conn struct {
 	Local  string `json:"local"`  // address:port on this host
 	Remote string `json:"remote"` // the client's address:port
@@ -25,10 +26,16 @@ type Conn struct {
 // HTTPConn is the connection IIS's server variables describe: LOCAL_ADDR:SERVER_PORT to
 // REMOTE_ADDR:REMOTE_PORT. Nil when one is missing or not IPv4.
 func HTTPConn(vars map[string]string) *Conn {
-	local, err1 := netip.ParseAddr(vars["LOCAL_ADDR"])
-	remote, err2 := netip.ParseAddr(vars["REMOTE_ADDR"])
-	lp, err3 := strconv.ParseUint(vars["SERVER_PORT"], 10, 16)
-	rp, err4 := strconv.ParseUint(vars["REMOTE_PORT"], 10, 16)
+	return NewConn(vars["LOCAL_ADDR"], vars["SERVER_PORT"], vars["REMOTE_ADDR"], vars["REMOTE_PORT"])
+}
+
+// NewConn is the connection from addr:port (the client) to localAddr:localPort (this host). Nil
+// when one is missing or not IPv4.
+func NewConn(localAddr, localPort, addr, port string) *Conn {
+	local, err1 := netip.ParseAddr(localAddr)
+	remote, err2 := netip.ParseAddr(addr)
+	lp, err3 := strconv.ParseUint(localPort, 10, 16)
+	rp, err4 := strconv.ParseUint(port, 10, 16)
 	if err1 != nil || err2 != nil || err3 != nil || err4 != nil || lp == 0 || rp == 0 {
 		return nil
 	}

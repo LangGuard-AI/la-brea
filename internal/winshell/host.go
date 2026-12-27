@@ -77,7 +77,7 @@ type Host struct {
 	Tenant  *azure.Tenant           `yaml:"-" json:"tenant,omitempty"`  // the cloud tenant as this session sees it, if the host can reach it
 	Remotes map[string]*Host        `yaml:"-" json:"remotes,omitempty"` // other Windows hosts the command names, lower-case name -> host
 	Sess    *Session                `yaml:"-" json:"sess,omitempty"`
-	Conn    *Conn                   `yaml:"-" json:"conn,omitempty"` // the HTTP request this run answers came in on; nil if none
+	Conn    *Conn                   `yaml:"-" json:"conn,omitempty"` // the connection (HTTP, WinRM, SMB) the shell this run answers came in on; nil if none
 
 	idx    map[string]string // lower-case path -> path as created
 	isDir  map[string]bool
