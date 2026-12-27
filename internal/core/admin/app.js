@@ -682,7 +682,7 @@ function render(s) {
   const sk = $("sinks");
   sk.replaceChildren();
   const sinks = [["Export", s.export], ["Webhook", s.webhook]];
-  if (s.model) sinks.push(["Model", { host: s.model.host + " (" + s.model.name + ")" }]);
+  if (s.model) sinks.push(["Model", { host: s.model.host + " (" + s.model.name + ", " + s.model.api + " API)" }]);
   const worst = Math.max(0, ...sinks.map(([, k]) => sinkLevel(k) || 0));
   for (const [name, k] of sorted("sinks", sinks)) {
     if (!k) { row(sk, [td(name), Object.assign(td("Not configured", "muted"), { colSpan: 5 })]); continue; }
