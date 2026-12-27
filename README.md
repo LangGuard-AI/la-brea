@@ -174,7 +174,11 @@ what runs on them (`internal/world/vary.go`):
   service left out leaves no process, socket, service or owned file. A connect to a port in a
   world host's set opens (the service sends nothing and closes); a left-out service's port, or any
   port with nothing on it, is refused at once, as a closed port is. An internal `nc -z` scan shows
-  what `ss` on that host shows. Limits are in IMPROVEMENTS.md.
+  what `ss` on that host shows. On the web host, `netstat` also shows two kinds of ESTABLISHED
+  connection: the HTTP request a web shell or injected code came in on (the client's address and
+  port, held by http.sys, PID 4), and the IIS worker's connection to each world host its site's
+  `web.config` names as a database server, if that host listens on the port (w3wp.exe's PID, a
+  fixed local port). Limits are in IMPROVEMENTS.md.
 - Each maze copy rolls its role's optional services and draws its extras from its own name.
   Each world inside the maze varies with its own seed. A restart with the same `-seed-file` gives
   the same world. Without a seed nothing changes: the markers are taken out and the files load as
