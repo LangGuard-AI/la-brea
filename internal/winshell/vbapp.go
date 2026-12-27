@@ -968,6 +968,9 @@ func (e *vbEval) consoleWrite(args []string, line bool) bool {
 			return false
 		}
 	}
+	if len(v) > writerMax { // more than a writer holds: lost, as below, with no copy
+		return true
+	}
 	if line {
 		v += "\r\n"
 	}

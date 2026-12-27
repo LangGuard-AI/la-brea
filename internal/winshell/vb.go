@@ -325,18 +325,34 @@ func extractVB(path string) string {
 // a request runs no more than it in all (vbEval.steps), the bodies of single-line Ifs included.
 const maxStatements = 256
 
-// Bounds on the strings injected code makes, so concatenation and Base64 cannot grow without end:
+// Bounds on the strings injected code makes and on what it puts in the reply, so a big form value
+// cannot be copied without end:
 //   - vbMax: one value. It is the core's largest body read (10 MiB), so a form value as big as the
 //     site takes works (a stage posted as base64).
-//   - vbBuilt: the bytes one request builds in all (concatenation, Base64, GetString). The values
-//     the request carries are not copied, so the child holds its input line (sandbox.MaxLine,
-//     twice while it reads it), the request and 30 MiB of strings it made, about 170 MiB at most,
-//     inside its 256 MiB memory limit.
+//   - vbBuilt: the bytes one request builds or copies in all: concatenation, Base64, GetString and
+//     file writes (FileInfo hashes and inspects a copy). A value the request carries is not copied
+//     when it is read, stored in a variable, the cache or Items, or written to the reply.
 //   - vbReplyMax: the reply body.
+//   - headerMax: a response header value (the core sends 1024 bytes of it).
+//   - cmdLineMax: a command line, CreateProcess's limit in UTF-16 characters with its NUL. A longer
+//     one raises Win32Exception and starts nothing.
+//   - cmdTotal: the command lines one request runs in all. A command past it does not run and its
+//     statement is unparsed. Each line is copied a few times into the reply (process events,
+//     uncovered units, targets).
+//
+// So the reply carries at most vbReplyMax of body, maxStatements × headerMax of headers and a few
+// copies of cmdTotal (files keep 64 KiB of text each within the session's quota, and the cache has
+// its own bounds): a few MiB, six times that as JSON at worst (TestVBReplyBounded measures 6 MiB).
+// The child holds its input line (sandbox.MaxLine, about twice while it reads it), the request,
+// vbBuilt and the reply: about 200 MiB at most, within the 256 MiB its garbage collector aims for
+// (its address space is capped at 2 GiB).
 const (
 	vbMax      = 10 << 20
 	vbBuilt    = 3 * vbMax
 	vbReplyMax = 1 << 20
+	headerMax  = 4 << 10
+	cmdLineMax = 32767
+	cmdTotal   = 256 << 10
 )
 
 // grow counts n more bytes the request builds; it is false, and counts nothing, past vbMax or vbBuilt.
@@ -346,6 +362,52 @@ func (e *vbEval) grow(n int) bool {
 	}
 	e.built += n
 	return true
+}
+
+// command is the command line of file and args, checked before it starts: one over CreateProcess's
+// limit raises Win32Exception, and one past the request's cmdTotal is not run (false with no
+// exception, so its statement is unparsed). Nothing is copied before the check.
+// shortcut: VB's Shell and WScript.Shell raise this Win32Exception too; their own exceptions for
+// it are not checked against Windows.
+func (e *vbEval) command(file, args string) (string, bool) {
+	n := len(file) + 1 + len(args)
+	if n >= cmdLineMax && cmdChars(file, args)+1 >= cmdLineMax {
+		e.raise("Win32Exception", "The filename or extension is too long")
+		return "", false
+	}
+	if e.cmds+n > cmdTotal {
+		return "", false
+	}
+	e.cmds += n
+	return strings.TrimSpace(file + " " + args), true
+}
+
+// cmdChars is the length of the strings in UTF-16 characters (utf16Len), counted no further than
+// cmdLineMax.
+func cmdChars(ss ...string) int {
+	n := 0
+	for _, s := range ss {
+		for _, r := range s {
+			if n++; r > 0xffff {
+				n++
+			}
+			if n >= cmdLineMax {
+				return n
+			}
+		}
+	}
+	return n
+}
+
+// cutText is s cut to at most n bytes, at the start of a character.
+func cutText(s string, n int) string {
+	if len(s) <= n {
+		return s
+	}
+	for n > 0 && !utf8.RuneStart(s[n]) {
+		n--
+	}
+	return s[:n]
 }
 
 // vbStatements splits on line separators, newlines and colons outside strings. The colons of a
@@ -412,6 +474,7 @@ type vbEval struct {
 	rdepth int             // object expressions read inside one another (reflect)
 	failed map[string]bool // the object expressions of the statement being read that failed
 	built  int             // bytes of strings the request built (grow)
+	cmds   int             // bytes of the command lines the request ran (command)
 }
 
 // ifDepthMax bounds single-line Ifs nested in one another; a deeper one is not read.
@@ -599,7 +662,7 @@ func (e *vbEval) statement(st string) bool {
 		if head, meth, _ := strings.Cut(c, "."); strings.TrimSpace(m[3]) == "" && (meth == "write" || meth == "writeline") {
 			if o, ok := e.objVar(head); ok && o.kind == "writer" && len(args) == 1 { // a StringWriter's Write
 				v, ok := e.text(args[0])
-				if ok {
+				if ok && len(v) <= writerMax { // a longer one is lost (appendTo): no copy
 					e.appendTo(head, o, v+map[bool]string{true: "\r\n"}[meth == "writeline"])
 				}
 				return ok
@@ -650,11 +713,16 @@ func (e *vbEval) statement(st string) bool {
 			if !ok1 || !ok2 {
 				return false
 			}
+			old := ""
 			if strings.HasSuffix(c, "appendalltext") {
-				if old, err := e.h.ReadFile(p); err == "" {
-					v = old + v
+				if d, err := e.h.ReadFile(p); err == "" {
+					old = d
 				}
 			}
+			if !e.grow(len(old) + len(v)) { // FileInfo hashes and inspects a copy
+				return false
+			}
+			v = old + v
 			inf := FileInfo(e.req.Tools, base(e.h.abs(p)), []byte(v))
 			if err := e.h.write(p, inf.Data, inf); err != "" {
 				e.throw(err, p)
@@ -776,7 +844,7 @@ func (e *vbEval) header(name, value string) bool {
 	if !ok1 || !ok2 || !headerTok.MatchString(k) {
 		return false
 	}
-	e.resp.Headers = append(e.resp.Headers, [2]string{k, v})
+	e.resp.Headers = append(e.resp.Headers, [2]string{k, cutText(v, headerMax)})
 	return true
 }
 
@@ -1122,7 +1190,9 @@ func (e *vbEval) eval(s string) (string, bool) {
 		}
 	case "shell":
 		if len(vals) >= 1 && len(vals) <= 4 {
-			return e.vbShell(vals), true
+			if _, ok := e.command(vals[0], ""); ok {
+				return e.vbShell(vals), true
+			}
 		}
 	}
 	return "", false
@@ -1234,7 +1304,7 @@ func (e *vbEval) object(s string) (vbObj, bool) {
 			return vbObj{}, false
 		}
 		if p, ok := e.object(vals[0]); ok && p.kind == "psi" && len(vals) == 1 {
-			return e.start(p.file+" "+p.args, p)
+			return e.start(p.file, p.args, p)
 		} else if ok && p.kind == "nothing" && p.ref != "" { // a cache key that is not there: unparsed, as for Assembly.Load
 			return vbObj{}, false
 		}
@@ -1246,7 +1316,7 @@ func (e *vbEval) object(s string) (vbObj, bool) {
 		if !ok {
 			return vbObj{}, false
 		}
-		return e.start(file+" "+argv, vbObj{shell: true})
+		return e.start(file, argv, vbObj{shell: true})
 	case "createobject":
 		if prog, ok := e.expr(args); !ok || !strings.EqualFold(prog, "wscript.shell") || !strings.HasPrefix(rest, ".") {
 			return vbObj{}, false
@@ -1263,16 +1333,20 @@ func (e *vbEval) object(s string) (vbObj, bool) {
 		if !ok {
 			return vbObj{}, false
 		}
-		return e.start(line, vbObj{redirOut: true, redirErr: true}) // Exec's streams are always there
+		return e.start(line, "", vbObj{redirOut: true, redirErr: true}) // Exec's streams are always there
 	}
 	return vbObj{}, false
 }
 
-// start runs the process ProcessStartInfo p describes. .NET refuses to redirect the streams of a
-// process the shell starts, and starts nothing.
-func (e *vbEval) start(line string, p vbObj) (vbObj, bool) {
+// start runs the process ProcessStartInfo p describes, with the command line of file and args
+// (command). .NET refuses to redirect the streams of a process the shell starts, and starts nothing.
+func (e *vbEval) start(file, args string, p vbObj) (vbObj, bool) {
 	if p.shell && (p.redirIn || p.redirOut || p.redirErr) {
 		e.raise("InvalidOperationException", "The Process object must have the UseShellExecute property set to false in order to redirect IO streams.")
+		return vbObj{}, false
+	}
+	line, ok := e.command(file, args)
+	if !ok {
 		return vbObj{}, false
 	}
 	if p.dir != "" { // the command runs there; a folder that is not there starts nothing
@@ -1284,7 +1358,7 @@ func (e *vbEval) start(line string, p vbObj) (vbObj, bool) {
 		defer func(cwd string) { e.h.Cwd = cwd }(e.h.Cwd)
 		e.h.Cwd = d
 	}
-	out, errOut := e.exec(strings.TrimSpace(line))
+	out, errOut := e.exec(line)
 	return vbObj{kind: "proc", out: out, errOut: errOut, redirOut: p.redirOut, redirErr: p.redirErr}, true
 }
 
@@ -1294,7 +1368,7 @@ func (e *vbEval) startProc(name string, o vbObj) bool {
 		e.raise("InvalidOperationException", "Cannot start process because a file name has not been provided.")
 		return false
 	}
-	p, ok := e.start(o.file+" "+o.args, o)
+	p, ok := e.start(o.file, o.args, o)
 	if ok {
 		o.ran, o.out, o.errOut = true, p.out, p.errOut
 		e.objs[name] = o
