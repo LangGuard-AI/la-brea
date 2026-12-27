@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"unicode/utf8"
 
 	"labrea/internal/shell"
 )
@@ -324,8 +325,27 @@ func extractVB(path string) string {
 // a request runs no more than it in all (vbEval.steps), the bodies of single-line Ifs included.
 const maxStatements = 256
 
-// vbMax bounds a string value and the reply body, so concatenation and Base64 cannot grow without end.
-const vbMax = 1 << 20
+// Bounds on the strings injected code makes, so concatenation and Base64 cannot grow without end:
+//   - vbMax: one value. It is the core's largest body read (10 MiB), so a form value as big as the
+//     site takes works (a stage posted as base64).
+//   - vbBuilt: the bytes one request builds in all (concatenation, Base64, GetString). The values
+//     the request carries are not copied, so the child holds its input line (32 MiB at most), the
+//     request read from it and 30 MiB of strings it made, inside its 256 MiB memory limit.
+//   - vbReplyMax: the reply body.
+const (
+	vbMax      = 10 << 20
+	vbBuilt    = 3 * vbMax
+	vbReplyMax = 1 << 20
+)
+
+// grow counts n more bytes the request builds; it is false, and counts nothing, past vbMax or vbBuilt.
+func (e *vbEval) grow(n int) bool {
+	if n > vbMax || e.built+n > vbBuilt {
+		return false
+	}
+	e.built += n
+	return true
+}
 
 // vbStatements splits on line separators, newlines and colons outside strings. The colons of a
 // single-line If (If c Then a : b) are its own: the line is one statement.
@@ -390,6 +410,7 @@ type vbEval struct {
 	steps  int             // statements the request has run, the bodies of single-line Ifs included
 	rdepth int             // object expressions read inside one another (reflect)
 	failed map[string]bool // the object expressions of the statement being read that failed
+	built  int             // bytes of strings the request built (grow)
 }
 
 // ifDepthMax bounds single-line Ifs nested in one another; a deeper one is not read.
@@ -759,7 +780,7 @@ func (e *vbEval) header(name, value string) bool {
 }
 
 func (e *vbEval) write(v string) {
-	if len(e.resp.Body)+len(v) <= vbMax {
+	if len(e.resp.Body)+len(v) <= vbReplyMax {
 		e.resp.Body += v
 	}
 }
@@ -867,15 +888,18 @@ func (e *vbEval) value(s string) (string, bool) {
 func (e *vbEval) eval(s string) (string, bool) {
 	parts := splitConcat(strings.TrimSpace(s))
 	if len(parts) > 1 {
-		var b strings.Builder
-		for _, p := range parts {
+		vals, n := make([]string, len(parts)), 0
+		for i, p := range parts {
 			v, ok := e.expr(p)
-			if !ok || b.Len()+len(v) > vbMax {
+			if n += len(v); !ok || n > vbMax {
 				return "", false
 			}
-			b.WriteString(v)
+			vals[i] = v
 		}
-		return b.String(), true
+		if !e.grow(n) {
+			return "", false
+		}
+		return strings.Join(vals, ""), true
 	}
 	s = parts[0]
 	if len(s) >= 2 && s[0] == '"' && s[len(s)-1] == '"' && !strings.Contains(strings.ReplaceAll(s[1:len(s)-1], `""`, ""), `"`) {
@@ -1030,8 +1054,12 @@ func (e *vbEval) eval(s string) (string, bool) {
 					}
 					return r
 				}, v)
+			} else if !utf8.ValidString(v) {
+				v = strings.ToValidUTF8(v, "\uFFFD")
+			} else {
+				return v, true // no copy
 			}
-			return strings.ToValidUTF8(v, "\uFFFD"), true
+			return v, e.grow(len(v))
 		}
 	case "chr", "chrw":
 		if len(vals) != 1 {
@@ -1049,12 +1077,12 @@ func (e *vbEval) eval(s string) (string, bool) {
 			return d, err == ""
 		}
 	case "convert.frombase64string":
-		if len(vals) == 1 {
+		if len(vals) == 1 && e.grow(base64.StdEncoding.DecodedLen(len(vals[0]))) {
 			b, err := base64.StdEncoding.DecodeString(vals[0])
 			return string(b), err == nil
 		}
 	case "convert.tobase64string":
-		if len(vals) == 1 {
+		if len(vals) == 1 && e.grow(base64.StdEncoding.EncodedLen(len(vals[0]))) {
 			return base64.StdEncoding.EncodeToString([]byte(vals[0])), true
 		}
 	case "encoding.utf8.getbytes", "encoding.ascii.getbytes", "encoding.default.getbytes":
