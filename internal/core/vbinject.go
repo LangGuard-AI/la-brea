@@ -63,8 +63,12 @@ func readNemesiisBody(r *http.Request, max int64) (body []byte, declared int64, 
 	return body, declared, err != nil, false
 }
 
-// reMaxRequest finds httpRuntime's maxRequestLength (KB) in a web.config.
-var reMaxRequest = regexp.MustCompile(`(?is)<httpRuntime\b[^>]*?\bmaxRequestLength\s*=\s*["']\s*(\d{1,7})\s*["']`)
+// reMaxRequest finds httpRuntime's maxRequestLength (KB) in a web.config, once reXMLComment has
+// taken out its comments.
+var (
+	reMaxRequest = regexp.MustCompile(`(?is)<httpRuntime\b[^>]*?\bmaxRequestLength\s*=\s*["']\s*(\d{1,7})\s*["']`)
+	reXMLComment = regexp.MustCompile(`(?s)<!--.*?-->`)
+)
 
 // maxRequest is the site's httpRuntime maxRequestLength in bytes, as the web.config in its folder
 // root sets it in the world: ASP.NET's 4096 KB when it sets none, or a value ASP.NET refuses (over
@@ -87,7 +91,7 @@ func (s *Server) maxRequest(root string) int64 {
 			}
 		}
 	}
-	if m := reMaxRequest.FindStringSubmatch(cfg); m != nil {
+	if m := reMaxRequest.FindStringSubmatch(reXMLComment.ReplaceAllString(cfg, "")); m != nil {
 		if v, err := strconv.ParseInt(m[1], 10, 64); err == nil && v <= 2097151 {
 			kb = v
 		}
