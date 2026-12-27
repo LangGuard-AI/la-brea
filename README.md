@@ -582,10 +582,12 @@ records the ELF or PE architecture, interpreter, needed libraries and indicators
   returns at once. It shows in `ps`, `top`, `tasklist` and `Get-Process`, `ss` shows its SYN-SENT
   socket, and `kill` stops it.
 - **Model answers on Windows.** With the [model fallback](#the-model-fallback) on, running an
-  unknown Windows program, and a late-bound call (`CallByName`) on an object a NemesIIS-loaded
-  assembly made, go to the model once a session. The model gets the facts the inspection kept
-  (size, PE machine, .NET or native, a matched tool profile, endpoints; never the bytes or the
-  hash) and the command line or the call with its arguments, as JSON data. Its answer is what the
+  unknown Windows program, and a call into a NemesIIS-loaded assembly (a late-bound call such as
+  `CallByName` on an object it made, a method's `Invoke`, a type's `InvokeMember`), go to the
+  model once a session. The model gets the facts the inspection kept (size, PE machine, .NET or
+  native, built with Go, a miner, a matched tool profile, the endpoints, URLs and host names in its
+  strings; never the bytes or the hash) and the command line or the call with its arguments, as
+  JSON data; the files a command names are given as JSON strings too. Its answer is what the
   program prints (to the console, a cmd redirect or a `Start-Process -RedirectStandardOutput`
   file) or what the call returns, or a throw (the page's 500). The answer for a program, a call or
   a PowerShell script may also write up to 4 text files of 4 KiB in folders the account can write,

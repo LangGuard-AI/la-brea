@@ -807,6 +807,34 @@ func (o *Overlay) PutAnswer(host, cmd string, a shell.Answer) {
 	o.grow(len(cmd) + len(a.Stdout))
 }
 
+// MarkAnswer caches an empty answer for cmd unless one is there, in one step: false if one was.
+func (o *Overlay) MarkAnswer(host, cmd string) bool {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	if _, ok := o.answers[host][cmd]; ok {
+		return false
+	}
+	if o.answers == nil {
+		o.answers = map[string]map[string]shell.Answer{}
+	}
+	if o.answers[host] == nil {
+		o.answers[host] = map[string]shell.Answer{}
+	}
+	o.answers[host][cmd] = shell.Answer{}
+	o.grow(len(cmd))
+	return true
+}
+
+// DropAnswer removes cmd's cached answer.
+func (o *Overlay) DropAnswer(host, cmd string) {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	if a, ok := o.answers[host][cmd]; ok {
+		delete(o.answers[host], cmd)
+		o.grow(-len(cmd) - len(a.Stdout))
+	}
+}
+
 func (o *Overlay) Answers(host string) map[string]shell.Answer {
 	o.mu.Lock()
 	defer o.mu.Unlock()

@@ -447,6 +447,7 @@ func winModelOf(h *winshell.Host) hostModel {
 	return hostModel{
 		prompt: func(u string) (string, string, bool) { return winshell.Prompt(h, u) },
 		parse:  func(u, reply string) (shell.Answer, bool) { return winshell.ParseAnswer(h, u, reply) },
+		tokens: winshell.ReplyTokens,
 	}
 }
 

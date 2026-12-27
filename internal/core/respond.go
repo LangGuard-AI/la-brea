@@ -257,39 +257,46 @@ func (s *Server) sql(m *Module, a *Adversary, r *http.Request, out outFn) *Respo
 }
 
 // fallback asks the model for uncovered units within the session's budget, at most fallbackCalls a
-// request, and caches the answers it accepts. A unit is asked once a session, whatever came back:
-// a poller that repeats a call the model failed on costs nothing more. It reports whether any
-// answer was added. With no model configured it does nothing.
+// request, and caches the answers it accepts. A unit that got a reply is asked once a session,
+// whether its answer was kept or not: a poller that repeats a call costs nothing more. A call that
+// got no reply (a timeout, a dropped connection, an HTTP error) may be asked again by a later
+// request, within the budget. It reports whether any answer was added. With no model configured it
+// does nothing.
 func (s *Server) fallback(ctx context.Context, a *Adversary, host string, units []string, m hostModel) bool {
 	if s.Model == nil {
 		return false
 	}
-	ov := s.ov(a)
-	asked := ov.Answers(askedKey(host))
+	ov, key := s.ov(a), askedKey(host)
 	added, calls := false, 0
 	for _, unit := range units {
 		if calls == fallbackCalls {
 			break
 		}
-		if _, done := asked[unit]; done {
+		// The unit is marked asked before the call, in one step, so a request running at the same time
+		// (the attacker sends several at once) does not ask it too. The marks kept are at most the
+		// session's model calls (ModelCalls), each within shell.MaxUnit.
+		if !ov.MarkAnswer(key, unit) {
 			continue
 		}
 		system, user, ok := m.prompt(unit)
-		if !ok || !s.T.ModelCall(a) {
+		if !ok {
+			ov.DropAnswer(key, unit)
 			continue
 		}
+		if !s.T.ModelCall(a) {
+			ov.DropAnswer(key, unit)
+			break // a budget is spent: no later unit gets a call either
+		}
 		calls++
-		// The asked units are at most the session's model calls (ModelCalls), each within shell.MaxUnit.
-		asked[unit] = shell.Answer{}
-		ov.PutAnswer(askedKey(host), unit, shell.Answer{})
 		cctx, cancel := context.WithTimeout(ctx, 20*time.Second)
-		reply, tokens, err := s.Model.Complete(cctx, system, user, 600)
+		reply, tokens, err := s.Model.Complete(cctx, system, user, m.replyTokens(unit))
 		cancel()
 		s.T.ModelTokens(a, tokens)
 		ev := map[string]any{"adversary": a.ID, "unit": unit, "tokens": tokens}
 		ans, good := shell.Answer{}, false
 		if err != nil {
 			ev["err"] = err.Error()
+			ov.DropAnswer(key, unit)
 		} else if ans, good = m.parse(unit, reply); good {
 			if len(ans.Files) > 0 {
 				ov.PutFiles(host, ans.Files)
@@ -393,6 +400,15 @@ func (s *Server) fetch(ctx context.Context, a *Adversary, host, addr string, uni
 type hostModel struct {
 	prompt func(unit string) (system, user string, ok bool)
 	parse  func(unit, reply string) (shell.Answer, bool)
+	tokens func(unit string) int // the reply's output tokens at most; nil for 600
+}
+
+// replyTokens is the most output tokens the reply for unit may take.
+func (m hostModel) replyTokens(unit string) int {
+	if m.tokens == nil {
+		return 600
+	}
+	return m.tokens(unit)
 }
 
 func (s *Server) linuxModel(a *Adversary, host string) hostModel {
