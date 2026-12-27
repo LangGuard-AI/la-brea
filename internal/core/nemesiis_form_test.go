@@ -141,4 +141,18 @@ func TestBodyBudgetForm(t *testing.T) {
 	case <-time.After(500 * time.Millisecond):
 		t.Fatal("the second body still waits after the form's responder was done")
 	}
+	// a Content-Length so large that three times it overflows still takes the whole budget
+	var used int64
+	huge := BodyDeadline(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		bodies.Lock()
+		used = bodies.used
+		bodies.Unlock()
+	}))
+	r := httptest.NewRequest("POST", "/huge", strings.NewReader("d=1"))
+	r.ContentLength = 1 << 62
+	r.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	huge.ServeHTTP(httptest.NewRecorder(), r)
+	if used < MaxBodyBytes {
+		t.Errorf("reserved %d of %d", used, MaxBodyBytes)
+	}
 }
