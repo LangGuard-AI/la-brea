@@ -637,7 +637,7 @@ func (e *vbEval) reflect(s string) (o vbObj, ok, done bool) {
 			return vbObj{}, false, true
 		}
 		e.invoke("Activator.CreateInstance("+t.name+")", t.sum)
-		o = vbObj{kind: "instance", name: t.name, sum: t.sum}
+		o = vbObj{kind: "instance", name: t.name, sum: t.sum, size: t.size, exe: t.exe}
 	case name == "windowsidentity.getcurrent" && len(args) == 0:
 		o = vbObj{kind: "identity"}
 	case name == "process.getcurrentprocess" && len(args) == 0:
@@ -678,7 +678,7 @@ func (e *vbEval) member(o vbObj, m vbMember) (vbObj, bool) {
 		v, ok := o.str()
 		return vbObj{kind: "string", out: v}, ok
 	}
-	from := vbObj{sum: o.sum}
+	from := vbObj{sum: o.sum, size: o.size, exe: o.exe} // what an assembly makes carries its facts, for the model
 	switch o.kind + "." + n {
 	case "asm.createinstance":
 		t, ok := e.arg(m.args, 0)
@@ -754,10 +754,85 @@ func (e *vbEval) member(o vbObj, m vbMember) (vbObj, bool) {
 		return vbObj{kind: "string", out: strconv.Itoa(o.size)}, !m.call
 	}
 	if o.kind == "instance" && n != "" { // a late-bound call on what CreateInstance made: its code does not run
-		e.invoke(strings.TrimPrefix(o.name+"."+m.name, "."), o.sum)
-		return vbObj{kind: "nothing"}, true
+		call := strings.TrimPrefix(o.name+"."+m.name, ".")
+		e.invoke(call, o.sum)
+		return e.instanceCall(o, call, m)
 	}
 	return vbObj{}, false
+}
+
+func init() {
+	// A method that throws inside a late-bound call surfaces as TargetInvocationException.
+	vbExcBase["TargetInvocationException"] = "ApplicationException"
+	vbExcBase["ApplicationException"] = "Exception"
+}
+
+// instanceCall answers a late-bound call on an object an uploaded assembly made. Its code never
+// runs: the model's answer for the call, cached in the session, is the return value as a string,
+// or says the call threw (TargetInvocationException, which the page does not catch gives the error
+// page). With no answer the call gives Nothing, as before, and goes to the model as an uncovered
+// unit that names the assembly's facts and the call with its evaluated arguments.
+func (e *vbEval) instanceCall(o vbObj, call string, m vbMember) (vbObj, bool) {
+	tool := ""
+	if o.sum != "" {
+		tool = shell.MatchTool(e.req.Tools, "windows", "", nil, o.sum)
+	}
+	u := binOf(o.sum, int64(o.size), o.exe, tool)
+	u.Call = call[:min(len(call), 256)]
+	if m.call {
+		for _, a := range splitArgs(m.args) {
+			if len(u.CallArgs) > unitCallArgs { // text cuts the list to unitCallArgs and says so
+				break
+			}
+			if strings.TrimSpace(a) != "" {
+				u.CallArgs = append(u.CallArgs, e.argText(a))
+			}
+		}
+	}
+	unit := u.text(unitAssembly)
+	if a, ok := e.h.Answers[unit]; ok {
+		if a.Exit != 0 {
+			e.raise("TargetInvocationException", "Exception has been thrown by the target of an invocation.")
+			return vbObj{}, false
+		}
+		return vbObj{kind: "string", out: crlf(a.Stdout)}, true
+	}
+	n := 0
+	for _, x := range e.resp.Uncovered {
+		if strings.HasPrefix(x, unitAssembly) {
+			n++
+		}
+	}
+	if n < InvokesMax && !slices.Contains(e.resp.Uncovered, unit) { // at most InvokesMax such units a request
+		e.resp.Uncovered = append(e.resp.Uncovered, unit)
+	}
+	return vbObj{kind: "nothing"}, true
+}
+
+// argText is a call argument as the model is told it: its value, cut to unitArgMax; bytes as their
+// size and kind, never the bytes; the source text when the engine cannot evaluate it. An exception
+// the evaluation raises is not the call's.
+func (e *vbEval) argText(a string) string {
+	exc, typ := e.exc, e.excType
+	v, ok := e.value(a)
+	if e.exc != exc {
+		e.exc, e.excType, ok = exc, typ, false
+	}
+	if !ok {
+		return cutUTF8(strings.TrimSpace(a), unitArgMax)
+	}
+	c, item := e.itemOf(v)
+	switch {
+	case !item: // the body inside other text
+		return "Byte[]"
+	case c.Kind != "bytes":
+		return cutUTF8(v, unitArgMax)
+	}
+	s := fmt.Sprintf("Byte[] of %d bytes", c.Size)
+	if x := c.Exe; x != nil && x.Kind == "pe" {
+		s += " (a Windows PE " + x.Arch + map[bool]string{true: " .NET assembly)", false: " program)"}[x.DotNet]
+	}
+	return s
 }
 
 // invoke records a call on a loaded assembly or on what it made; nothing runs.
