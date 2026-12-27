@@ -159,8 +159,11 @@ func (r *run) psFile(c *call, st string) (done, ok bool) {
 		return true, true
 	}
 	if len(st) >= 2 && (st[0] == '\'' || st[0] == '"') && st[len(st)-1] == st[0] && len(psPlus(st)) == 1 { // a string alone prints itself
-		c.out.WriteString(psFormatValue(r.psString(st)))
-		return true, true
+		v, ok := r.psWord(c, st) // a variable or $(...) with no value here leaves it to the model (psecho.go)
+		if ok {
+			c.out.WriteString(psFormatValue(v))
+		}
+		return true, ok
 	}
 	return false, false
 }
@@ -267,7 +270,7 @@ func (r *run) psLines(v any, formatted bool) ([]string, bool) {
 				}
 			}
 			return true
-		case map[string]any:
+		case map[string]any, psNet:
 			if formatted {
 				for _, l := range strings.Split(strings.TrimSuffix(psFormatValue(x), "\n"), "\n") {
 					if !add(l) {

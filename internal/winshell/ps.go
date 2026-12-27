@@ -281,7 +281,7 @@ func (r *run) psStatement(c *call, st string) bool {
 	}
 	if len(parts) == 2 && psToJSON.MatchString(parts[1]) {
 		v, ok := r.psValue(c, strings.TrimSpace(parts[0]))
-		if !ok {
+		if _, isNet := v.(psNet); !ok || isNet { // a .NET object's JSON (all its properties) is not kept here
 			return false
 		}
 		opts, depth := strings.ToLower(psToJSON.FindStringSubmatch(parts[1])[1]), 2
@@ -308,15 +308,7 @@ func (r *run) psStatement(c *call, st string) bool {
 		c.printf("%s\n", r.h.Cwd)
 		return true
 	}
-	switch strings.ToLower(st) {
-	case "$psversiontable":
-		c.printf("\nName                           Value\n----                           -----\nPSVersion                      5.1.17763.6532\nPSEdition                      Desktop\nPSCompatibleVersions           {1.0, 2.0, 3.0, 4.0...}\nBuildVersion                   10.0.17763.6532\nCLRVersion                     4.0.30319.42000\nWSManStackVersion              3.0\nPSRemotingProtocolVersion      2.3\nSerializationVersion           1.1.0.1\n\n\n")
-		return true
-	case "$psversiontable.psversion", "$host.version":
-		c.printf("\nMajor  Minor  Build  Revision\n-----  -----  -----  --------\n5      1      17763  6532\n\n\n")
-		return true
-	}
-	if len(st) > 1 && st[0] == '(' && st[len(st)-1] == ')' && len(statements(st[1:len(st)-1])) == 1 {
+	if len(st) > 1 && st[0] == '(' && psClose(st, 0) == len(st)-1 && len(statements(st[1:len(st)-1])) == 1 {
 		st = strings.TrimSpace(st[1 : len(st)-1]) // (expr) prints its value as expr does
 	}
 	before := c.out.Len()
@@ -339,6 +331,12 @@ func (r *run) psStatement(c *call, st string) bool {
 			c.out.WriteString(s)
 		}
 	}()
+	if v, ok, done := r.psKnown(c, st); done { // $PSVersionTable, [Environment]::X, X.ToString() alone print their value
+		if ok {
+			c.out.WriteString(psFormatValue(v))
+		}
+		return ok
+	}
 	if handled, ok := r.psVar(c, st); handled || strings.HasPrefix(st, "$") {
 		return handled && ok
 	}
@@ -421,7 +419,7 @@ func (r *run) psStatement(c *call, st string) bool {
 		}
 		c.printf("%s\n", appLockerXML)
 	case "echo", "write-output", "write-host", "write":
-		c.printf("%s\n", unquote(rest))
+		return r.psWrite(c, st)
 	case "get-childitem", "gci", "ls", "dir":
 		return r.psDir(c, pathArg())
 	case "get-content", "gc", "cat", "type":

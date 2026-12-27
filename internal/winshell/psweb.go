@@ -42,8 +42,11 @@ func (r *run) psVar(c *call, st string) (handled, ok bool) {
 		if !found {
 			return false, false
 		}
-		c.out.WriteString(psFormatValue(psMember(v, m[2])))
-		return true, true
+		v, known := psProps(v, m[2])
+		if known {
+			c.out.WriteString(psFormatValue(v))
+		}
+		return true, known
 	}
 	if len(psPlus(st)) > 1 || psNum.MatchString(st) {
 		v, ok := r.psValue(c, st)
@@ -124,7 +127,10 @@ func (r *run) psValue(c *call, e string) (any, bool) {
 		f, err := strconv.ParseFloat(e, 64)
 		return f, err == nil
 	}
-	if len(e) > 2 && e[0] == '(' && e[len(e)-1] == ')' {
+	if v, ok, done := r.psKnown(c, e); done { // [Environment]::X, $PSVersionTable, X.ToString() (psecho.go)
+		return v, ok
+	}
+	if len(e) > 2 && e[0] == '(' && psClose(e, 0) == len(e)-1 {
 		return r.psValue(c, strings.TrimSpace(e[1:len(e)-1]))
 	}
 	if len(e) >= 2 && (e[0] == '"' || e[0] == '\'') && e[len(e)-1] == e[0] {
@@ -133,7 +139,8 @@ func (r *run) psValue(c *call, e string) (any, bool) {
 	}
 	if m := psRef.FindStringSubmatch(e); m != nil {
 		v, found := r.vars[strings.ToLower(m[1])]
-		return psMember(v, m[2]), found
+		v, known := psProps(v, m[2])
+		return v, found && known
 	}
 	if (r.h.Tenant != nil || r.h.Web != "") && psWebCmd.MatchString(e+" ") {
 		return r.psWeb(c, e)
@@ -335,6 +342,8 @@ func psFormatValue(v any) string {
 	switch x := v.(type) {
 	case nil:
 		return ""
+	case psNet:
+		return x.shown
 	case psBytes:
 		if len(x) == 0 {
 			return ""
