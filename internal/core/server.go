@@ -661,10 +661,10 @@ func BodyDeadline(h http.Handler) http.Handler {
 			if n < 0 {
 				n = unsizedBody
 			}
-			if ct, _, _ := mime.ParseMediaType(r.Header.Get("Content-Type")); ct == "application/x-www-form-urlencoded" {
-				n *= 3 // its text and the parsed form are held beside it (MaxBodyBytes)
-			}
 			n = min(n, MaxBodyBytes)
+			if ct, _, _ := mime.ParseMediaType(r.Header.Get("Content-Type")); ct == "application/x-www-form-urlencoded" {
+				n = min(3*n, MaxBodyBytes) // its text and the parsed form are held beside it (MaxBodyBytes)
+			}
 			if !takeBody(n, r.Context().Done()) {
 				return // the client went away while waiting
 			}
