@@ -143,7 +143,7 @@ func TestMessages(t *testing.T) {
 		string(msgs) != `[{"content":"usr","role":"user"}]` { // keys sorted: decoded, then encoded again
 		t.Fatal(b)
 	}
-	if c.KeyIn() != "x-api-key" {
+	if c.KeyIn() != "key in x-api-key" {
 		t.Fatal(c.KeyIn())
 	}
 
@@ -153,7 +153,7 @@ func TestMessages(t *testing.T) {
 	if r := <-got; r.hdr.Get("Authorization") != "Bearer k1" || r.hdr.Get("x-api-key") != "" {
 		t.Fatal(r.hdr)
 	}
-	if c.KeyIn() != "Authorization: Bearer" {
+	if c.KeyIn() != "key in Authorization: Bearer" {
 		t.Fatal(c.KeyIn())
 	}
 	c.KeyHeader = "api-key"
@@ -226,7 +226,7 @@ func TestChatUnchanged(t *testing.T) {
 		msgs, _ := json.Marshal(r.body["messages"])
 		if err != nil || reply != "hi" || tokens != 7 || r.path != "POST /v1/chat/completions" || r.hdr.Get("anthropic-version") != "" ||
 			r.hdr.Get("Authorization") != "Bearer k1" || r.hdr.Get("x-api-key") != "" || len(r.body) != 3 ||
-			string(msgs) != `[{"content":"sys","role":"system"},{"content":"usr","role":"user"}]` || c.Kind() != Chat || c.KeyIn() != "Authorization: Bearer" {
+			string(msgs) != `[{"content":"sys","role":"system"},{"content":"usr","role":"user"}]` || c.Kind() != Chat || c.KeyIn() != "key in Authorization: Bearer" {
 			t.Fatalf("%q: %q %d %v %+v", api, reply, tokens, err, r)
 		}
 	}

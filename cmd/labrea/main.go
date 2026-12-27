@@ -39,8 +39,9 @@ func main() {
 	cert := flag.String("tls-cert", "", "TLS certificate (enables HTTPS)")
 	key := flag.String("tls-key", "", "TLS key")
 	telPath := flag.String("telemetry", "-", "telemetry file, - for stdout")
-	modelKeyHeader := flag.String("model-key-header", "", "header that carries $LABREA_MODEL_KEY as is, e.g. api-key for Azure OpenAI's /openai/v1 endpoint; empty sends it as Authorization: Bearer")
-	modelURL := flag.String("model-url", "", "OpenAI-compatible base URL for the shell's model fallback, e.g. https://api.openai.com/v1; empty turns the fallback off. The key is read from $LABREA_MODEL_KEY")
+	modelKeyHeader := flag.String("model-key-header", "", "header that carries $LABREA_MODEL_KEY as is, e.g. api-key for Azure OpenAI's /openai/v1 endpoint, or bearer for Authorization: Bearer (Bedrock API keys); empty sends it as Authorization: Bearer for -model-api chat and as x-api-key for messages")
+	modelURL := flag.String("model-url", "", "base URL of the model API for the shell's model fallback, e.g. https://api.openai.com/v1 (chat) or https://api.anthropic.com/v1 (messages, see -model-api); empty turns the fallback off. The key is read from $LABREA_MODEL_KEY")
+	modelAPI := flag.String("model-api", "", "the API -model-url speaks: chat (OpenAI-compatible /chat/completions, the default) or messages (Anthropic's Messages API, /messages: Anthropic, or Claude on Amazon Bedrock's bedrock-mantle endpoint). Unset, $LABREA_MODEL_API")
 	modelName := flag.String("model", "", "model name for -model-url")
 	modelBody := flag.String("model-body", "", `request fields for -model-url to add or override, as a JSON object, e.g. {"reasoning_effort":"low"} or {"temperature":0}; null removes one: {"max_completion_tokens":null,"max_tokens":600} for a server that knows only max_tokens. Unset, $LABREA_MODEL_BODY`)
 	exportURL := flag.String("export-url", "", "send every telemetry event to this collector as batched NDJSON; bearer token from $LABREA_EXPORT_TOKEN")
@@ -499,6 +500,12 @@ func main() {
 			log.Fatal(err)
 		}
 		s.Model.KeyHeader = *modelKeyHeader
+		if *modelAPI == "" {
+			*modelAPI = os.Getenv("LABREA_MODEL_API")
+		}
+		if s.Model.API, err = model.CheckAPI(*modelAPI); err != nil {
+			log.Fatalf("-model-api: %v", err)
+		}
 		if *modelBody == "" { // systemd splits $LABREA_FLAGS honouring, then removing, quotes (systemd.service, Command lines): JSON's own are lost
 			*modelBody = os.Getenv("LABREA_MODEL_BODY")
 		}
@@ -507,7 +514,7 @@ func main() {
 				log.Fatalf("-model-body: %v", err)
 			}
 		}
-		log.Printf("shell model fallback on: %s at %s", *modelName, *modelURL)
+		log.Printf("shell model fallback on: %s at %s (%s API, %s)", *modelName, *modelURL, s.Model.Kind(), s.Model.KeyIn())
 	}
 	for _, r := range s.SelfTest() {
 		log.Print(r)

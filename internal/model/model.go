@@ -94,16 +94,16 @@ func (c *Client) keyHeader() (string, string) {
 	return "Authorization", "Bearer "
 }
 
-// KeyIn says where the key goes, for the start log: never the key itself.
+// KeyIn says where the key goes, for the start log ("key in x-api-key", "no key"): never the key itself.
 func (c *Client) KeyIn() string {
 	if c.Key == "" {
 		return "no key"
 	}
 	h, p := c.keyHeader()
 	if p == "" {
-		return h
+		return "key in " + h
 	}
-	return h + ": " + strings.TrimSpace(p)
+	return "key in " + h + ": " + strings.TrimSpace(p)
 }
 
 // endpoint puts /chat/completions after the base URL's path, ahead of any query it carries.
