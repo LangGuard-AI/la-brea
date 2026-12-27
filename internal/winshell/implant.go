@@ -225,15 +225,25 @@ func (r *run) startProcess(c *call, st string) bool {
 			prog = v
 		}
 	}
-	if prog == "" || rso != "" && strings.EqualFold(r.h.abs(rso), r.h.abs(rse)) {
+	// A path cannot hold a quote mark.
+	if prog == "" || strings.Contains(prog, `"`) || rso != "" && strings.EqualFold(r.h.abs(rso), r.h.abs(rse)) {
 		return false
 	}
+	// Start-Process hands the program its command line with no cmd.exe between: the emulator's cmd
+	// parse must not read &, |, < or > in it, so they go quoted or escaped. cmd.exe reads its own.
+	line := quoteArg(prog)
+	if strings.ContainsAny(prog, "&|<>^") {
+		line = `"` + prog + `"`
+	}
 	if args != "" {
-		args = " " + args
+		if !isCmd(prog) {
+			args = cmdEscape(args)
+		}
+		line += " " + args
 	}
 	bg := r.bg
 	r.bg = !wait
-	o, e := r.line(quoteArg(prog)+args, "")
+	o, e := r.line(line, "")
 	r.bg = bg
 	fail := func(msg string) bool {
 		c.errorf("Start-Process : This command cannot be run due to the error: %s\nAt line:1 char:1\n+ %s\n+ %s\n    + CategoryInfo          : InvalidOperation: (:) [Start-Process], InvalidOperationException\n    + FullyQualifiedErrorId : InvalidOperationException,Microsoft.PowerShell.Commands.StartProcessCommand\n \n",
@@ -323,4 +333,28 @@ func quoteArg(p string) string {
 		return `"` + p + `"`
 	}
 	return p
+}
+
+// isCmd reports whether program p is cmd.exe, which parses its own command line.
+func isCmd(p string) bool {
+	b := strings.ToLower(path.Base(strings.ReplaceAll(p, `\`, "/")))
+	return b == "cmd" || b == "cmd.exe"
+}
+
+// cmdEscape puts cmd's escape character before its operators and % outside quotes, so the
+// emulator's cmd parse passes s on as it is: the carets go before the program sees its arguments.
+// shortcut: inside quotes a %NAME% of the environment is still expanded.
+func cmdEscape(s string) string {
+	var b strings.Builder
+	q := false
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if c == '"' {
+			q = !q
+		} else if !q && strings.IndexByte("&|<>^%", c) >= 0 {
+			b.WriteByte('^')
+		}
+		b.WriteByte(c)
+	}
+	return b.String()
 }

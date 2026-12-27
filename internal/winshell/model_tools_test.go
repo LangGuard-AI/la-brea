@@ -273,3 +273,35 @@ func TestModelScriptFiles(t *testing.T) {
 		t.Error("reply tokens")
 	}
 }
+
+// Start-Process gives the program its arguments as they are: &, <, > and % in them are not cmd's.
+// cmd.exe itself still reads them.
+func TestModelStartProcessArgs(t *testing.T) {
+	h := testHost(t)
+	put(t, h, `C:\Users\Public\b.exe`, mkPE(0x8664, "\x00https://203.0.113.9:8443/api\x00"))
+	for _, c := range []struct{ list, want string }{
+		{`'-u','http://192.0.2.1/?a=1&b=2'`, `-u http://192.0.2.1/?a=1&b=2`},
+		{`'-x','a > C:\Users\Public\zz.txt'`, `-x a > C:\Users\Public\zz.txt`},
+		{`'-p','50%','<x>'`, `-p 50% <x>`},
+	} {
+		n := h.Clone()
+		o := Run(n, `powershell -c "Start-Process C:\Users\Public\b.exe -ArgumentList `+c.list+`"`, tools)
+		if len(o.Uncovered) != 1 || o.Stderr != "" {
+			t.Fatalf("%s: %+v", c.list, o)
+		}
+		if _, u, _ := parseBin(o.Uncovered[0]); u.Args != c.want {
+			t.Errorf("%s: args %q", c.list, u.Args)
+		}
+		if _, made := n.Changes[`C:\Users\Public\zz.txt`]; made {
+			t.Errorf("%s: a redirection ran", c.list)
+		}
+	}
+	if got := cmdEscape(`a&b "c&d" ^x %P%`); got != `a^&b "c&d" ^^x ^%P^%` {
+		t.Errorf("escaped: %s", got)
+	}
+	n := h.Clone()
+	Run(n, `powershell -c "Start-Process cmd.exe -ArgumentList '/c whoami > C:\Users\Public\c.txt' -Wait"`, tools)
+	if _, made := n.Changes[`C:\Users\Public\c.txt`]; !made {
+		t.Errorf("cmd.exe: no redirection: %v", n.Changes)
+	}
+}
