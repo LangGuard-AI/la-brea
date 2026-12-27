@@ -364,12 +364,21 @@ func (s *Server) vbinject(m *Module, a *Adversary, r *http.Request, out outFn) *
 	appKey, now := s.appKey(a, strings.ToLower(w.Web.Host)), time.Now()
 	var recycled bool
 	req.App, recycled = s.appView(appKey, now, rs.idle)
-	// mark adds to an event what each of this request's events says: the body and a form left out.
+	// appView cleared the recycle, so the first event this request logs says it: a nemesiis event
+	// (404, refused body or injected) or an engine error.
+	recycle := func(ev map[string]any) {
+		if recycled { // the app pool had recycled: the cache was empty and Shared Sub New ran again
+			ev["recycled"], recycled = true, false
+		}
+	}
+	// mark adds to a nemesiis event what each of this request's events says: the body and a form
+	// left out.
 	mark := func(ev map[string]any) {
 		nb.fields(ev)
 		if formSkipped != "" {
 			ev["form_skipped"] = formSkipped
 		}
+		recycle(ev)
 	}
 	run := func() (winshell.InjectResponse, bool) {
 		var res winshell.InjectResponse
@@ -378,7 +387,9 @@ func (s *Server) vbinject(m *Module, a *Adversary, r *http.Request, out outFn) *
 		}
 		req.Host = s.winRunView(a, w.Web.Host)
 		if err := s.Pool.Call("vbinject", req, &res); err != nil {
-			s.Tel.Log("engine_error", map[string]any{"adversary": a.ID, "engine": "vbinject", "err": err.Error()})
+			ev := map[string]any{"adversary": a.ID, "engine": "vbinject", "err": err.Error()}
+			recycle(ev)
+			s.Tel.Log("engine_error", ev)
 			return res, false
 		}
 		return res, true
@@ -454,9 +465,6 @@ func (s *Server) vbinject(m *Module, a *Adversary, r *http.Request, out outFn) *
 	}
 	if inv := invokes(res.Invokes); len(inv) > 0 {
 		ev["invokes"] = inv
-	}
-	if recycled { // the app pool had recycled: the cache was empty and Shared Sub New ran again
-		ev["recycled"] = true
 	}
 	s.Tel.Log("nemesiis", ev)
 	for _, e := range res.Events {

@@ -843,7 +843,8 @@ fuzz targets (`go test -fuzz`).
   request value the code read (`header:x-k`, `query:c`, `form:d`, `cookie:k`, or `param:x` when
   `Request("x")` found it nowhere) to its value, cleaned and cut at 512 bytes, in clear. `invokes`
   lists the calls the code made on a loaded assembly or on what it made (`call`, `sha256`); none of
-  them runs. `recycled: true` says the session's app pool had recycled before the request.
+  them runs. `recycled: true` says the session's app pool had recycled before the request; it is on
+  the request's first event only, the `nemesiis` event (a 404 too) or an `engine_error`.
 - **Export.** `-export-url` sends every event to a collector as batched NDJSON, with the bearer token
   in `LABREA_EXPORT_TOKEN`.
 - **Webhook.** `-webhook-url` posts selected events (`-webhook-events`, default `adversary_detected`)
