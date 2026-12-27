@@ -102,7 +102,8 @@ type redir struct {
 type simple struct {
 	words  []string // quotes removed
 	spans  [][2]int // where each word is in the line
-	raw    string   // the arguments as typed, for echo and for programs that parse their own command line
+	raw    string   // the arguments as typed, for programs that parse their own command line
+	text   string   // what follows the command name up to the operator that ends it, redirections cut, blanks kept: echo prints it
 	redirs []redir
 	block  string // a (block) in place of a command: its commands share the redirections
 }
@@ -224,20 +225,20 @@ func tokens(line string) ([]token, bool) {
 			w.WriteByte(c)
 		case '&', '|':
 			flush(i)
-			op := string(c)
+			op, s := string(c), i
 			if i+1 < len(line) && line[i+1] == c {
 				op += op
 				i++
 			}
-			toks = append(toks, token{op: op, start: i, end: i + 1})
+			toks = append(toks, token{op: op, start: s, end: i + 1})
 		case '<', '>':
-			fd := 1
+			fd, s := 1, i
 			if c == '<' {
 				fd = 0
 			}
 			// "2>" and "1>": a lone digit word just before the operator is its handle.
 			if in && w.Len() == 1 && (w.String() == "1" || w.String() == "2") && start == i-1 {
-				fd = int(w.String()[0] - '0')
+				fd, s = int(w.String()[0]-'0'), i-1
 				w.Reset()
 				in = false
 			}
@@ -248,11 +249,11 @@ func tokens(line string) ([]token, bool) {
 				i++
 			}
 			if c == '>' && i+2 < len(line) && line[i+1] == '&' && (line[i+2] == '1' || line[i+2] == '2') {
-				toks = append(toks, token{op: ">&", fd: fd, s: string(line[i+2]), start: i, end: i + 3})
+				toks = append(toks, token{op: ">&", fd: fd, s: string(line[i+2]), start: s, end: i + 3})
 				i += 2
 				continue
 			}
-			toks = append(toks, token{op: op, fd: fd, start: i, end: i + 1})
+			toks = append(toks, token{op: op, fd: fd, start: s, end: i + 1})
 		default:
 			if !in {
 				in, start = true, i
@@ -304,6 +305,25 @@ func uncaret(s string) string {
 	return b.String()
 }
 
+// cutOut is line[from:to] without the redirections in cuts (in line order); the blanks around them
+// stay, as cmd gives a command its arguments: "echo a > f b" prints "a  b".
+func cutOut(line string, from, to int, cuts [][2]int) string {
+	var b strings.Builder
+	for _, c := range cuts {
+		if c[1] <= from || c[0] >= to {
+			continue
+		}
+		if c[0] > from {
+			b.WriteString(line[from:c[0]])
+		}
+		from = c[1]
+	}
+	if from < to {
+		b.WriteString(line[from:to])
+	}
+	return b.String()
+}
+
 // parse splits a line into pipelines. ok is false for constructs it does not emulate
 // (blocks, for, if, call), which then go to the model as one unit.
 func parse(line string) (items []item, ok bool) {
@@ -313,13 +333,17 @@ func parse(line string) (items []item, ok bool) {
 	}
 	var cur simple
 	var pipe []simple
+	var cuts [][2]int // the command's redirections with their targets, where they are in the line
 	op := ""
-	end := func() {
+	end := func(stop int) { // stop: where the operator that ends the command starts
+		if len(cur.spans) > 0 {
+			cur.text = uncaret(cutOut(line, cur.spans[0][1], stop, cuts))
+		}
 		if n := len(cur.spans); n > 1 {
-			cur.raw = uncaret(line[cur.spans[1][0]:cur.spans[n-1][1]])
+			cur.raw = uncaret(cutOut(line, cur.spans[1][0], cur.spans[n-1][1], cuts))
 		}
 		pipe = append(pipe, cur)
-		cur = simple{}
+		cur, cuts = simple{}, nil
 	}
 	for i := 0; i < len(toks); i++ {
 		t := toks[i]
@@ -345,24 +369,26 @@ func parse(line string) (items []item, ok bool) {
 			if len(cur.words) == 0 && cur.block == "" {
 				return nil, false
 			}
-			end()
+			end(t.start)
 			if t.op != "|" {
 				items = append(items, item{pipe: pipe, op: op})
 				pipe, op = nil, t.op
 			}
 		case ">&":
 			cur.redirs = append(cur.redirs, redir{fd: t.fd, op: ">&", target: t.s})
+			cuts = append(cuts, [2]int{t.start, t.end})
 		default:
 			if i+1 >= len(toks) || toks[i+1].op != "" {
 				return nil, false
 			}
 			cur.redirs = append(cur.redirs, redir{fd: t.fd, op: t.op, target: toks[i+1].s})
+			cuts = append(cuts, [2]int{t.start, toks[i+1].end})
 			i++
 		}
 	}
 	switch {
 	case len(cur.words) > 0 || cur.block != "":
-		end()
+		end(len(line))
 	case len(cur.redirs) > 0 || len(pipe) > 0:
 		return nil, false
 	}
@@ -589,12 +615,8 @@ func (r *run) dispatch(c simple, stdin string) (string, string) {
 	name := c.words[0]
 	// "echo." and "cd.." are builtins with the argument glued on.
 	if l := strings.ToLower(name); strings.HasPrefix(l, "echo") && len(l) > 4 && strings.ContainsAny(l[4:5], ".:/") {
-		text := name[5:]
-		if c.raw != "" {
-			text += " " + c.raw
-		}
 		r.last = 0
-		return text + "\n", ""
+		return name[5:] + c.text + "\n", "" // "echo. > f" writes a blank and the line end
 	} else if strings.HasPrefix(l, "cd") && len(l) > 2 && (l[2] == '.' || l[2] == '\\') {
 		c.words = append([]string{"cd", name[2:]}, c.words[1:]...)
 		name = "cd"
@@ -612,6 +634,9 @@ func (r *run) dispatch(c simple, stdin string) (string, string) {
 		return r.switchDrive(name)
 	}
 	if lower := strings.ToLower(name); builtins[lower] && !strings.ContainsAny(name, `\/.`) {
+		if lower == "echo" { // echo prints the blanks before a redirection or an operator: "echo X > f" writes "X "
+			return r.builtin(lower, strings.TrimLeft(c.text, " \t"), c, stdin)
+		}
 		return r.builtin(lower, c.raw, c, stdin)
 	}
 	path, ok := r.lookPath(name)
