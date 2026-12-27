@@ -829,7 +829,10 @@ fuzz targets (`go test -fuzz`).
   runs to the end of a body cut short (`body_truncated`) is a part of one: it has `truncated: true`
   and is no file IOC, nor is a raw program body cut so; the addresses in its strings still are. In `body` the base64 of
   a program shows as `[program sha256:<hash>]`, and a body that is only that base64 has no `body`.
-  At most 4 MiB is read. The bytes are never logged or kept. `loads`
+  At most the site's `maxRequestLength` is read (its web.config's, 4096 KB when it sets none, 10 MiB
+  at most). A longer body gets ASP.NET's 500, with `error` `Maximum request length exceeded.`, and
+  nothing the code did is kept. `form_skipped` (`over_limit`, `read_cap` or `cut`) says an urlencoded
+  body did not fill `Request.Form`. The bytes are never logged or kept. `loads`
   lists the code's `Assembly.Load` calls: `source` (`body` or `code`), `size`, `sha256`, `kind`,
   `dotnet`, `ok`, and `cache` (the `HttpRuntime.Cache` key) for bytes an earlier request stored.
   The commands the code runs give `cloud` records for their domain and cloud calls, and
@@ -1911,7 +1914,8 @@ and so `deploy/ec2.sh` do). Enabling one means some of its replies are not lab r
 attacker may tell it from the real product:
 
 - `iis-nemesiis`: its replies are hand-made. It reads a request body of any method (also one sent
-  with `Expect: 100-continue`) up to 4 MiB, hashes it and inspects it in the sandbox. A program in
+  with `Expect: 100-continue`) up to the site's `maxRequestLength` (10 MiB at most; a longer body
+  gets ASP.NET's 500), hashes it and inspects it in the sandbox. A program in
   it gives a `file` IOC and the addresses in its strings. Text gives the addresses in it and in the
   layers it carries encoded. The injected code reads the body through `HttpContext.Current`,
   `Items`, `Request.BinaryRead`, `InputStream`, `ContentLength` and `TotalBytes`. `Assembly.Load` of
