@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -32,32 +33,66 @@ func reservedHeader(name string) bool {
 }
 
 // A NemesIIS request's body: loaders post their next stage there, which the injected code reads
-// (Request.BinaryRead) and loads (Assembly.Load).
+// (Request.BinaryRead, Request.Form) and loads (Assembly.Load).
 const (
-	nemesiisRead = 4 << 20  // body bytes read at most: room for a stage-3 assembly
-	nemesiisText = 64 << 10 // body text given to the engine and to text intel
+	nemesiisRead    = 10 << 20 // body bytes read at most: the largest maxRequestLength a persona sets (10240 KB)
+	nemesiisText    = 64 << 10 // body text given to the engine and to text intel
+	aspMaxRequestKB = 4096     // ASP.NET's httpRuntime maxRequestLength when web.config sets none
 )
 
-// readNemesiisBody reads up to nemesiisRead bytes of a request's body, whatever its method and
-// type, never past its Content-Length, within the read deadline its listener set (BodyDeadline).
-// declared is Content-Length, -1 when unsized; cut says bytes were left (an unsized body that the
-// read did not see end counts as cut). A client that expects 100-continue gets the interim reply
-// now, as IIS sends it when the page reads the body; the floor holds it like any reply.
-func readNemesiisBody(r *http.Request) (body []byte, declared int64, cut bool) {
+// readNemesiisBody reads up to max bytes of a request's body, whatever its method and type, never
+// past its Content-Length, within the read deadline its listener set (BodyDeadline). declared is
+// Content-Length, -1 when unsized; cut says bytes were left (an unsized body that the read did not
+// see end counts as cut); long says the body is longer than max (its Content-Length, or more bytes
+// came). A client that expects 100-continue gets the interim reply now, as IIS sends it when the
+// page reads the body; the floor holds it like any reply.
+func readNemesiisBody(r *http.Request, max int64) (body []byte, declared int64, cut, long bool) {
 	declared = r.ContentLength
 	if r.Body == nil || r.Body == http.NoBody || declared == 0 {
-		return nil, 0, false
+		return nil, 0, false, false
 	}
 	if declared > 0 {
-		buf := make([]byte, min(declared, nemesiisRead)) // the listener reserved this much (BodyDeadline)
+		buf := make([]byte, min(declared, max)) // the listener reserved this much (BodyDeadline)
 		k, _ := io.ReadFull(r.Body, buf)
-		return buf[:k], declared, declared > int64(k)
+		return buf[:k], declared, declared > int64(k), declared > max
 	}
-	body, err := io.ReadAll(io.LimitReader(r.Body, nemesiisRead+1))
-	if len(body) > nemesiisRead {
-		return body[:nemesiisRead], declared, true
+	body, err := io.ReadAll(io.LimitReader(r.Body, max+1))
+	if int64(len(body)) > max {
+		return body[:max], declared, true, true
 	}
-	return body, declared, err != nil
+	return body, declared, err != nil, false
+}
+
+// reMaxRequest finds httpRuntime's maxRequestLength (KB) in a web.config.
+var reMaxRequest = regexp.MustCompile(`(?is)<httpRuntime\b[^>]*?\bmaxRequestLength\s*=\s*["']\s*(\d{1,7})\s*["']`)
+
+// maxRequest is the site's httpRuntime maxRequestLength in bytes, as the web.config in its folder
+// root sets it in the world: ASP.NET's 4096 KB when it sets none, or a value ASP.NET refuses (over
+// 2097151 KB).
+// shortcut: the world's web.config, not the session's copy: a web.config the session wrote does not change it.
+func (s *Server) maxRequest(root string) int64 {
+	kb := int64(aspMaxRequestKB)
+	w := s.P.world
+	h := w.WinHost(w.Web.Host)
+	if h == nil {
+		return kb << 10
+	}
+	name := cmp.Or(strings.TrimSuffix(root, `\`), `C:\inetpub\wwwroot`) + `\web.config`
+	cfg, ok := h.Files[name]
+	if !ok {
+		for p, d := range h.Files {
+			if strings.EqualFold(p, name) {
+				cfg = d
+				break
+			}
+		}
+	}
+	if m := reMaxRequest.FindStringSubmatch(cfg); m != nil {
+		if v, err := strconv.ParseInt(m[1], 10, 64); err == nil && v <= 2097151 {
+			kb = v
+		}
+	}
+	return kb << 10
 }
 
 // nemBody is what is kept of a NemesIIS request's body once read: never its bytes.
@@ -279,9 +314,32 @@ func (s *Server) vbinject(m *Module, a *Adversary, r *http.Request, out outFn) *
 		req.Headers[strings.ToLower(k)] = v[0]
 	}
 	addParams(req.Query, r.URL.RawQuery)
-	body, declared, cut := readNemesiisBody(r)
-	if ct, _, _ := mime.ParseMediaType(r.Header.Get("Content-Type")); ct == "application/x-www-form-urlencoded" && len(body) <= 64<<10 && !cut {
-		addParams(req.Form, string(body)) // the app's other forms' limit: a longer form stays empty
+	if s.P.Identity != nil {
+		req.Root = s.P.Identity.WebRoot
+	}
+	// ASP.NET refuses a body over the site's maxRequestLength: HttpException "Maximum request
+	// length exceeded." and the runtime error page. A body within it fills Request.Form whole.
+	// shortcut: a site whose limit is over nemesiisRead (no persona's is) refuses a body between
+	// the two as well, as the bytes past the read are not seen (form_skipped "read_cap").
+	limit := s.maxRequest(req.Root)
+	body, declared, cut, long := readNemesiisBody(r, min(limit, nemesiisRead))
+	tooLarge := ""
+	switch {
+	case declared > limit || long && limit <= nemesiisRead:
+		tooLarge = "over_limit"
+	case long:
+		tooLarge = "read_cap"
+	}
+	formSkipped := "" // why an urlencoded body is not in Request.Form
+	if ct, _, _ := mime.ParseMediaType(r.Header.Get("Content-Type")); ct == "application/x-www-form-urlencoded" {
+		switch {
+		case tooLarge != "":
+			formSkipped = tooLarge
+		case cut: // the body ended early: the page never gets a whole form
+			formSkipped = "cut"
+		default:
+			addParams(req.Form, string(body))
+		}
 	}
 	nb := s.nemesiisBody(a, body, declared, cut)
 	if nb != nil {
@@ -302,13 +360,17 @@ func (s *Server) vbinject(m *Module, a *Adversary, r *http.Request, out outFn) *
 			}
 		}
 	}
-	if s.P.Identity != nil {
-		req.Root = s.P.Identity.WebRoot
-	}
 	req.Vars = s.iisVars(r, req.Root)
 	appKey, now := s.appKey(a, strings.ToLower(w.Web.Host)), time.Now()
 	var recycled bool
 	req.App, recycled = s.appView(appKey, now, rs.idle)
+	// mark adds to an event what each of this request's events says: the body and a form left out.
+	mark := func(ev map[string]any) {
+		nb.fields(ev)
+		if formSkipped != "" {
+			ev["form_skipped"] = formSkipped
+		}
+	}
 	run := func() (winshell.InjectResponse, bool) {
 		var res winshell.InjectResponse
 		if s.Pool == nil {
@@ -325,6 +387,25 @@ func (s *Server) vbinject(m *Module, a *Adversary, r *http.Request, out outFn) *
 	if !ok {
 		return out(500, "probe", rs.errorPage, "text/html; charset=utf-8")
 	}
+	service := cmp.Or(listenerOf(r), "http")
+	if tooLarge != "" {
+		// ASP.NET checks the length before any page runs (missing pages too), so nothing the code
+		// did is kept: the engine ran only to log the code. The bytes read are still inspected.
+		// shortcut: ASP.NET refuses an unsized body only when the page reads it; here always.
+		ev := map[string]any{"adversary": a.ID, "signs": res.Signs, "injected": res.Injected, "path": truncate(r.URL.Path, 4096),
+			"error": "Maximum request length exceeded."}
+		outcome := "probe"
+		if res.Injected {
+			outcome, ev["code"] = "inject", truncate(res.Code, 4096)
+			s.textIntel(a, service, "code", res.Code, false)
+		}
+		mark(ev)
+		s.Tel.Log("nemesiis", ev)
+		s.nemesiisBodyIntel(a, service, nb, false)
+		resp := out(500, outcome, rs.errorPage, "text/html; charset=utf-8")
+		resp.inMB = nb.mb()
+		return resp
+	}
 	if len(res.Fetch) > 0 && s.fetch(r.Context(), a, w.Web.Host, s.P.world.WinHost(w.Web.Host).Addr, res.Fetch) {
 		if again, ok := run(); ok {
 			res = again
@@ -335,10 +416,9 @@ func (s *Server) vbinject(m *Module, a *Adversary, r *http.Request, out outFn) *
 			res = again
 		}
 	}
-	service := cmp.Or(listenerOf(r), "http")
 	if !res.Injected {
 		ev := map[string]any{"adversary": a.ID, "signs": res.Signs, "injected": false, "path": truncate(r.URL.Path, 4096)}
-		nb.fields(ev)
+		mark(ev)
 		s.Tel.Log("nemesiis", ev)
 		s.nemesiisBodyIntel(a, service, nb, false)
 		resp := out(404, "probe", s.P.notFound, "text/html")
@@ -365,7 +445,7 @@ func (s *Server) vbinject(m *Module, a *Adversary, r *http.Request, out outFn) *
 	ev := map[string]any{"adversary": a.ID, "signs": res.Signs, "injected": true, "code": truncate(res.Code, 4096),
 		"unparsed": res.Unparsed, "targets": res.Targets, "uncovered": res.Uncovered, "class": res.Class, "sleep": res.Sleep,
 		"cached": res.Cached, "error": res.Error, "attack": tech}
-	nb.fields(ev)
+	mark(ev)
 	if loads := nb.loads(res.Loads); len(loads) > 0 {
 		ev["loads"] = loads
 	}
