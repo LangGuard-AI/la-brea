@@ -287,8 +287,8 @@ func (s *Server) vbinject(m *Module, a *Adversary, r *http.Request, out outFn) *
 	if nb != nil {
 		req.Body = &winshell.InjectBody{Length: max(declared, 0), Read: nb.read, Kind: bodyKind(nb.exe), Text: nb.text, SHA256: nb.sum, Exe: nb.exe}
 	}
-	// The bytes are not kept: their room comes back before the engine runs and the reply is held.
-	bodyDone(r)
+	// The body's room in MaxBodyBytes stays taken while the form is held and the engine runs: the
+	// server gives it back once this returns, before the reply is held (ServeHTTP).
 	req.Headers["host"] = r.Host // Go keeps Host out of r.Header; IIS gives it as HTTP_HOST
 	// Cookies as ASP.NET reads them: split at ';', cut at the first '=', the value as sent (Go's
 	// parser drops a value with a backslash or a quote), the first of a name.
