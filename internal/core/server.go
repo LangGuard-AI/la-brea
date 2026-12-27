@@ -11,6 +11,7 @@ import (
 	"io"
 	"labrea/internal/model"
 	"math/rand/v2"
+	"mime"
 	"net"
 	"net/http"
 	"os"
@@ -591,7 +592,11 @@ func (s *Server) ConnState(c net.Conn, st http.ConnState) {
 // upload is read, parsed and handed to the sandbox in memory, several times its size, so many
 // uploads at once (one per rotated identity) fill memory although little of each is kept. Past it
 // a request waits for room, as an overloaded server is slow; the room comes back once the
-// responder is done with the body, before the response is held for its delay.
+// responder is done with the body, before the response is held for its delay. An urlencoded body
+// takes three times its size: the body, its text and the values decoded from it (addParams) are
+// held at once while the responder works, which for a percent-encoded base64 upload is all three.
+// The sandbox call's own copies of a request (the marshalled request, the child's input line) are
+// not counted here: sandbox.MaxLine bounds each and the pool's size bounds how many there are.
 var MaxBodyBytes int64 = 32 << 20
 
 const (
@@ -655,6 +660,9 @@ func BodyDeadline(h http.Handler) http.Handler {
 		if n := r.ContentLength; n < 0 || n > smallBody {
 			if n < 0 {
 				n = unsizedBody
+			}
+			if ct, _, _ := mime.ParseMediaType(r.Header.Get("Content-Type")); ct == "application/x-www-form-urlencoded" {
+				n *= 3 // its text and the parsed form are held beside it (MaxBodyBytes)
 			}
 			n = min(n, MaxBodyBytes)
 			if !takeBody(n, r.Context().Done()) {
