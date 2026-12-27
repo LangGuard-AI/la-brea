@@ -4,6 +4,9 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
+	"encoding/json"
+	"runtime"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -45,5 +48,100 @@ func TestVBBuiltBudget(t *testing.T) {
 	r = injectBody(t, nil, map[string]string{"d": strings.Repeat("x", 2<<20)}, `Response.Write(Request.Form("d"))`, `Response.Write("tail")`)
 	if r.Body != "tail" || len(r.Unparsed) > 0 {
 		t.Errorf("reply: %d bytes %v", len(r.Body), r.Unparsed)
+	}
+}
+
+// replyText is the size of the reply's fields that can carry values the code chose, before JSON.
+func replyText(r InjectResponse) int {
+	n := len(r.Body)
+	for _, h := range r.Headers {
+		n += len(h[0]) + len(h[1])
+	}
+	for _, e := range r.Events {
+		n += len(e.Image) + len(e.Cmdline) + len(e.Path)
+	}
+	for _, l := range [][]string{r.Unparsed, r.Uncovered, r.Targets} {
+		for _, s := range l {
+			n += len(s)
+		}
+	}
+	for _, c := range r.Changes {
+		n += len(c.Data)
+	}
+	return n
+}
+
+// The sinks that copy a value into the reply or into a new string are bounded however big the
+// form: 250 statements that each give an 8 MiB form value (or a 32000-character one) to a header, a
+// command, a file or a writer give a reply of a few MiB, and the run allocates a bounded amount.
+func TestVBReplyBounded(t *testing.T) {
+	cl := strings.Repeat("\x01", 32000) // each byte escapes to 6 in JSON
+	form := map[string]string{"d": strings.Repeat("\x01", 8<<20), "c": cl}
+	rep := func(n int, st ...string) []string {
+		var out []string
+		for range n {
+			out = append(out, st...)
+		}
+		return out
+	}
+	procs := func(r InjectResponse) (n int) {
+		for _, e := range r.Events {
+			if e.Kind == "process" && !strings.HasSuffix(e.Image, `\vbc.exe`) && !strings.HasSuffix(e.Image, `\cvtres.exe`) {
+				n++
+			}
+		}
+		return n
+	}
+	try := func(st string) []string {
+		return []string{"Try", st, "Catch ex As Exception", `Response.Write(ex.Message & "|")`, "End Try"}
+	}
+	for _, c := range []struct {
+		name string
+		code []string
+		ok   func(r InjectResponse) bool
+	}{
+		{"header", rep(250, `Response.AddHeader("X-A", Request.Form("d"))`), func(r InjectResponse) bool {
+			return len(r.Headers) == 250 && len(r.Headers[249][1]) == headerMax && r.Error == ""
+		}},
+		// a command line over CreateProcess's limit raises Win32Exception and starts nothing
+		{"long", rep(12, slices.Concat(try(`Shell(Request.Form("d"))`), try(`Process.Start("cmd.exe", Request.Form("d"))`),
+			try(`CreateObject("WScript.Shell").Exec(Request.Form("d"))`), try(`Process.Start(New ProcessStartInfo(Request.Form("d")))`))...),
+			func(r InjectResponse) bool {
+				return procs(r) == 0 && r.Error == "" && len(r.Unparsed) == 0 && r.Body == strings.Repeat("The filename or extension is too long|", 48)
+			}},
+		// the request's command lines stop at cmdTotal: 8 of 32001 bytes run, the rest are unparsed
+		{"commands", rep(250, `Shell(Request.Form("c"))`), func(r InjectResponse) bool {
+			return procs(r) >= 8 && len(r.Unparsed) == 242 && r.Error == ""
+		}},
+		// three 8 MiB writes fit vbBuilt; the rest are unparsed
+		{"files", append([]string{`Dim f="C:\Windows\Temp\f.txt"`}, rep(249, `IO.File.WriteAllText(f, Request.Form("d"))`)...), func(r InjectResponse) bool {
+			return len(r.Unparsed) == 246 && r.Error == "" && r.Changes[`C:\Windows\Temp\f.txt`].Size == 8<<20
+		}},
+		// a write longer than a writer holds is lost, with no copy
+		{"writer", append([]string{`Dim w As New IO.StringWriter`, `Console.SetOut(w)`},
+			rep(124, `w.WriteLine(Request.Form("d"))`, `Console.WriteLine(Request.Form("d"))`)...), func(r InjectResponse) bool {
+			return len(r.Unparsed) == 0 && r.Error == ""
+		}},
+	} {
+		req := InjectRequest{Host: testHost(t), Path: "/(S(ab12cd34ef56gh78))/x\u201c\u2028" + strings.Join(c.code, "\u2028") + "\u2028'" + webadminPath,
+			Tools: tools, Form: form}
+		var m0, m1 runtime.MemStats
+		runtime.GC()
+		runtime.ReadMemStats(&m0)
+		r := Inject(req)
+		if n := replyText(r); n > 2<<20 { // checked before the reply is marshalled
+			t.Fatalf("%s: %d bytes of values in the reply", c.name, n)
+		}
+		b, err := json.Marshal(r)
+		runtime.ReadMemStats(&m1)
+		alloc := m1.TotalAlloc - m0.TotalAlloc
+		if !c.ok(r) {
+			t.Errorf("%s: %d processes, %d unparsed, error %q, %d headers, body %.200q", c.name, procs(r), len(r.Unparsed), r.Error, len(r.Headers), r.Body)
+		}
+		// measured: 6 MiB of reply for the headers (1 MiB of values, escaped), 3 MiB for the commands;
+		// at most 54 MB allocated
+		if err != nil || len(b) > 8<<20 || alloc > 128<<20 {
+			t.Errorf("%s: reply %d bytes, %d bytes allocated, %v", c.name, len(b), alloc, err)
+		}
 	}
 }
