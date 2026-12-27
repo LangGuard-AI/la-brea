@@ -110,7 +110,7 @@ func has(list []string, v string) bool {
 // Inject reads the VB.NET a NemesIIS request carries and emulates its effects as the app pool account.
 func Inject(req InjectRequest) (resp InjectResponse) {
 	h := req.Host
-	h.Cwd = `C:\Windows\System32\inetsrv`
+	h.Cwd, h.Conn = `C:\Windows\System32\inetsrv`, HTTPConn(req.Vars)
 	resp.Signs = Signs(req.Path)
 	// The page is the path up to its .aspx, without the cookieless token; what follows is path info.
 	page := reToken.ReplaceAllString(req.Path, "")

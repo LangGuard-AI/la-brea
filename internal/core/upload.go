@@ -225,6 +225,7 @@ func (s *Server) webshell(m *Module, a *Adversary, r *http.Request, out outFn) *
 			return res, false
 		}
 		req.Host = s.winRunView(a, w.Web.Host)
+		req.Host.Conn = winshell.HTTPConn(s.iisVars(r, "")) // netstat shows the request's own connection
 		if err := s.Pool.Call("win", req, &res); err != nil {
 			s.Tel.Log("engine_error", map[string]any{"adversary": a.ID, "engine": "win", "err": err.Error()})
 			return res, false
