@@ -433,8 +433,11 @@ func (r *run) line(line, stdin string) (string, string) {
 	return out.String(), errs.String()
 }
 
-// uncovered gives a cached model answer for the unit, or records it for the model.
+// uncovered gives a cached model answer for the unit, or records it for the model. A command line
+// holds no NUL (Windows ends it at one); dropping them keeps a line from carrying the mark of a
+// program or assembly unit (model.go).
 func (r *run) uncovered(unit string) (string, string) {
+	unit = strings.ReplaceAll(unit, "\x00", "")
 	if a, ok := r.h.Answers[unit]; ok {
 		r.last = a.Exit
 		return a.Stdout, ""

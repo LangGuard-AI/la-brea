@@ -88,7 +88,7 @@ func TestFallbackAsksOnce(t *testing.T) {
 		t.Errorf("model calls %v", calls)
 	}
 	mu.Unlock()
-	if wm := winModelOf(nil); wm.replyTokens(`program: {"sha256":"ab"}`) != 2000 || wm.replyTokens("powershell: x") != 2000 ||
+	if wm := winModelOf(nil); wm.replyTokens("\x00program: {\"sha256\":\"ab\"}") != 2000 || wm.replyTokens(`program: {"sha256":"ab"}`) != 600 || wm.replyTokens("powershell: x") != 2000 ||
 		wm.replyTokens("whoami") != 600 || m.replyTokens("x") != 600 {
 		t.Error("reply tokens")
 	}
@@ -163,7 +163,7 @@ func TestModelAssemblyCallThroughNemesIIS(t *testing.T) {
 			t.Fatalf("request %d: %d %q, %d model calls", i, r.Code, r.Body, fake.calls())
 		}
 	}
-	if p := fake.prompts[0]; strings.Contains(p, sha) || strings.Contains(p, "lab-model-asm") || !strings.Contains(p, "Windows PE x86-64, .NET assembly") ||
+	if p := fake.prompts[0]; strings.Contains(p, sha) || strings.Contains(p, "lab-model-asm") || !strings.Contains(p, `Windows PE, machine "x86-64", .NET assembly`) ||
 		!strings.Contains(p, `{"type":"R","member":"RunMulti","args":[]}`) {
 		t.Errorf("prompt:\n%s", p)
 	}
@@ -171,7 +171,7 @@ func TestModelAssemblyCallThroughNemesIIS(t *testing.T) {
 	if len(ev) != 1 {
 		t.Fatalf("model events: %v", ev)
 	}
-	if unit, _ := ev[0]["unit"].(string); ev[0]["accepted"] != true || !strings.HasPrefix(unit, "assembly: ") {
+	if unit, _ := ev[0]["unit"].(string); ev[0]["accepted"] != true || !strings.HasPrefix(unit, "\x00assembly: ") {
 		t.Fatalf("model event: %v", ev[0])
 	}
 	for i := range 2 {
@@ -237,10 +237,10 @@ func TestModelProgramThroughNemesIIS(t *testing.T) {
 		}
 		unit, _ := ev[0]["unit"].(string)
 		files, _ := ev[0]["files"].([]any)
-		if ev[0]["accepted"] != true || !strings.HasPrefix(unit, "program: ") || !slices.Equal(files, []any{`C:\Users\Public\system.txt`}) {
+		if ev[0]["accepted"] != true || !strings.HasPrefix(unit, "\x00program: ") || !slices.Equal(files, []any{`C:\Users\Public\system.txt`}) {
 			t.Errorf("model event: %v", ev[0])
 		}
-		if p := fake.prompts[0]; !strings.Contains(p, `"nopause"`) || !strings.Contains(p, "Windows PE x86-64, native code") {
+		if p := fake.prompts[0]; !strings.Contains(p, `"nopause"`) || !strings.Contains(p, `Windows PE, machine "x86-64", native code`) {
 			t.Errorf("prompt:\n%s", p)
 		}
 	}
