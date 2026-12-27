@@ -73,6 +73,14 @@ func CheckAPI(s string) (string, error) {
 	return "", fmt.Errorf("API %q: want %s or %s", s, Chat, Messages)
 }
 
+// APIFrom returns the API the -model-api flag names, or env ($LABREA_MODEL_API) if the flag is empty.
+func APIFrom(flag, env string) (string, error) {
+	if flag == "" {
+		flag = env
+	}
+	return CheckAPI(flag)
+}
+
 // Kind is the API the client speaks.
 func (c *Client) Kind() string {
 	if c.API == "" {

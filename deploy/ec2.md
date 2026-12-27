@@ -382,13 +382,25 @@ name the same subnet); if it refuses, leave out `--subnet-ids`.
 
 ### 3. The Bedrock API key
 
-A long-term Bedrock API key belongs to an IAM user. Make a user for it with Bedrock inference only,
-then the key, valid for 90 days:
+A long-term Bedrock API key belongs to an IAM user. Make a user for it that can call the one model
+of step 1 and nothing else, then the key, valid for 90 days. `bedrock-mantle:CreateInference` takes
+the condition key `bedrock-mantle:Model`, whose value is the model ID that `bedrock-mantle` uses (the
+`-model` flag, step 4). `bedrock-mantle:CallWithBearerToken` does not take it, so it has a statement
+of its own:
 
 ```
+acct=$(aws sts get-caller-identity --output text --query Account)
+model=anthropic.claude-haiku-5-5   # the model of step 1
+policy=$(cat <<EOF
+{"Version":"2012-10-17","Statement":[
+ {"Effect":"Allow","Action":"bedrock-mantle:CreateInference",
+  "Resource":"arn:aws:bedrock-mantle:$AWS_REGION:$acct:project/*",
+  "Condition":{"StringEquals":{"bedrock-mantle:Model":"$model"}}},
+ {"Effect":"Allow","Action":"bedrock-mantle:CallWithBearerToken","Resource":"*"}]}
+EOF
+)
 aws iam create-user --user-name "$NAME-bedrock"
-aws iam put-user-policy --user-name "$NAME-bedrock" --policy-name bedrock-inference --policy-document \
-  '{"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":["bedrock-mantle:CreateInference","bedrock-mantle:CallWithBearerToken"],"Resource":"*"}]}'
+aws iam put-user-policy --user-name "$NAME-bedrock" --policy-name bedrock-inference --policy-document "$policy"
 aws iam create-service-specific-credential --user-name "$NAME-bedrock" \
   --service-name bedrock.amazonaws.com --credential-age-days 90
 ```
@@ -397,19 +409,35 @@ aws iam create-service-specific-credential --user-name "$NAME-bedrock" \
 names the key for renewal and deletion. Do not put the key in a file in the checkout or in your shell
 history.
 
-- **Verify**: limit the key to the one model. The documents checked do not give the resource ARN or
-  condition key that names a model for `bedrock-mantle:CreateInference`. Find it in the Service
-  Authorization Reference (Amazon Bedrock Mantle) and use it in place of `"Resource":"*"`. Until then
-  the key can call every model the account has access to; La Brea's budget (step 5) still limits the
-  calls.
-- **Verify**: limit the key to the endpoint. Add
-  `"Condition":{"StringEquals":{"aws:SourceVpce":"<vpce id>"}}` to the statement, so a leaked key
-  does not work from the internet. Check that a call through the endpoint still works and that a call
-  from outside is refused.
+When you change the model, set `model` to the new ID and run `put-user-policy` again: it replaces
+the policy. Until then the key is refused for the new model.
+
+Check that the key works for the model and is refused for another one the account can use (here
+Claude Haiku 4.5; if step 1 chose it, name another). The calls go over the internet, from your
+machine:
+
+```
+read -rs KEY      # paste the key: it stays out of the history and the process list
+for m in "$model" anthropic.claude-haiku-4-5; do
+  printf 'Authorization: Bearer %s\n' "$KEY" | curl -sS -o /dev/null -w "$m %{http_code}\n" -H @- \
+    -H 'anthropic-version: 2023-06-01' -H 'content-type: application/json' \
+    -d '{"model":"'"$m"'","max_tokens":16,"messages":[{"role":"user","content":"hi"}]}' \
+    "https://bedrock-mantle.$AWS_REGION.api.aws/anthropic/v1/messages"
+done
+unset KEY
+```
+
+The first line ends in `200`; the second must not.
+
+- **Verify**: limit the key to the endpoint. Add `"aws:SourceVpce":"<vpce id>"` to both statements:
+  in the first, inside its `StringEquals` beside `bedrock-mantle:Model`; in the second, as
+  `"Condition":{"StringEquals":{"aws:SourceVpce":"<vpce id>"}}`. Then a leaked key does not work
+  from the internet. Run `put-user-policy` again, then check that a call through the endpoint still
+  works (step 4, the journal) and that the check above, from outside, is refused for both models.
 
 Short-term keys last 12 hours at most and are made from AWS credentials, which the instance does not
-have. AWS recommends long-term keys for exploration only; the limits above make a leaked key worth
-little.
+have. AWS recommends long-term keys for exploration only. The policy above keeps a leaked key to the
+one model; the endpoint condition, once verified, also keeps it to calls through the endpoint.
 
 Renew the key before it expires. Make a new one as above, put it in `secrets.env` (step 4), restart,
 check the journal, then delete the old one:
