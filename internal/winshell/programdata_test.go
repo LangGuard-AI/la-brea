@@ -16,13 +16,13 @@ func TestProgramDataCreate(t *testing.T) {
 	if o.Stderr != "" || o.Exit != 0 {
 		t.Fatalf("create: exit %d %q", o.Exit, o.Stderr)
 	}
-	if c := h.Changes[`C:\ProgramData\wuauclt.tmp`]; c.Data != "T1\r\nT2\r\n" || !strings.EqualFold(c.Meta, `iis apppool\bwpay`) {
+	if c := h.Changes[`C:\ProgramData\wuauclt.tmp`]; c.Data != "T1 \r\nT2 \r\n" || !strings.EqualFold(c.Meta, `iis apppool\bwpay`) {
 		t.Errorf("wuauclt.tmp change: %+v", c)
 	}
 	h2 := testHost(t)
 	h2.Apply(h.Changes)
 	o = Run(h2, `echo T3>> C:\ProgramData\wuauclt.tmp & type C:\ProgramData\wuauclt.tmp & type C:\ProgramData\Agent\cfg\a.ini & echo y> C:\ProgramData\Agent\b.ini & del C:\ProgramData\Agent\cfg\a.ini`, nil)
-	if o.Stdout != "T1\r\nT2\r\nT3\r\nx\r\n" || o.Stderr != "" {
+	if o.Stdout != "T1 \r\nT2 \r\nT3 \r\nx\r\n" || o.Stderr != "" { // echo keeps the blank before &
 		t.Errorf("a later run: %q %q", o.Stdout, o.Stderr)
 	}
 	// the owner survives a run that only adds to a folder it made

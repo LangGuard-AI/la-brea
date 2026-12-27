@@ -535,8 +535,8 @@ func (r *run) runBatch(i int) (string, string) {
 			}
 			if strings.HasSuffix(l, "(") || strings.HasPrefix(next, ")") {
 				l += " " + next
-			} else {
-				l += " & " + next
+			} else { // the line end ends the command with no blank: echo prints none
+				l += "&" + next
 			}
 		}
 		l = r.batchArgs(l)
