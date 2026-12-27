@@ -475,41 +475,75 @@ func (r *run) simple(c simple, stdin string) (string, string) {
 	} else {
 		out, errs = r.dispatch(c, stdin)
 	}
-	for _, rd := range c.redirs {
+	return r.redirect(c.redirs, out, errs)
+}
+
+// Where a stream goes after its redirections: the console's stdout (or the pipe), the console's
+// stderr, NUL, or else an index into the command's output files.
+const (
+	toOut = -1
+	toErr = -2
+	toNul = -3
+)
+
+// redirect sends a command's stdout and stderr where its redirections say. cmd.exe binds them left
+// to right: in "> f 2>&1" stderr goes where stdout goes by then (f), in "2>&1 > f" to the console's
+// stdout. Each output file is written, empty when nothing goes to it, as cmd opens it before the
+// command runs. When both streams go to one file, stdout comes first.
+// shortcut: the command runs before its files are opened, so one that cannot be opened (Access is
+// denied) does not keep it from running, as it would in cmd.
+func (r *run) redirect(redirs []redir, out, errs string) (string, string) {
+	fd := [3]int{0, toOut, toErr}
+	var files []redir
+	for _, rd := range redirs {
 		switch {
-		case rd.op == ">&" && rd.fd == 2:
-			out, errs = out+errs, ""
-		case rd.op == ">&":
-		case rd.op == ">" || rd.op == ">>":
-			data := &out
-			if rd.fd == 2 {
-				data = &errs
-			}
-			if strings.EqualFold(rd.target, "nul") {
-				*data = ""
+		case rd.op == ">&" && (rd.fd == 1 || rd.fd == 2):
+			fd[rd.fd] = fd[rd.target[0]-'0'] // tokens gives 1 or 2
+		case (rd.op == ">" || rd.op == ">>") && (rd.fd == 1 || rd.fd == 2):
+			if psNul(rd.target) { // the NUL device, in any folder and with any extension
+				fd[rd.fd] = toNul
 				continue
 			}
-			content := *data
-			fh, file, err := r.fileAt(rd.target)
-			if err == "" && rd.op == ">>" {
-				if old, err := fh.ReadFile(file); err == "" {
-					content = old + content
-				}
-			}
-			if err == "" {
-				err = fh.write(file, crlf(content), noInfo)
-			}
-			if err == "" && fh != r.h {
-				r.keep(fh)
-			}
-			if err != "" {
-				r.last = 1
-				return "", errs + err + "\n"
-			}
-			*data = ""
+			files = append(files, rd)
+			fd[rd.fd] = len(files) - 1
 		}
 	}
-	return out, errs
+	data := make([]strings.Builder, len(files))
+	var conOut, conErr strings.Builder
+	for _, s := range [2]struct {
+		to   int
+		text string
+	}{{fd[1], out}, {fd[2], errs}} {
+		switch s.to {
+		case toOut:
+			conOut.WriteString(s.text)
+		case toErr:
+			conErr.WriteString(s.text)
+		case toNul:
+		default:
+			data[s.to].WriteString(s.text)
+		}
+	}
+	for i, rd := range files {
+		content := data[i].String()
+		fh, file, err := r.fileAt(rd.target)
+		if err == "" && rd.op == ">>" {
+			if old, err := fh.ReadFile(file); err == "" {
+				content = old + content
+			}
+		}
+		if err == "" {
+			err = fh.write(file, crlf(content), noInfo)
+		}
+		if err == "" && fh != r.h {
+			r.keep(fh)
+		}
+		if err != "" {
+			r.last = 1
+			return "", conErr.String() + err + "\n"
+		}
+	}
+	return conOut.String(), conErr.String()
 }
 
 // fileAt is the host and path a redirection's file is on: here, or a share's host for a UNC path,
