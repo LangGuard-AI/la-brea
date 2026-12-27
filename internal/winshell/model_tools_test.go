@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"labrea/internal/shell"
 )
@@ -271,6 +272,47 @@ func TestModelScriptFiles(t *testing.T) {
 	}
 	if ReplyTokens(unit) != 2000 || ReplyTokens(`powershell: x`) != 2000 || ReplyTokens("dir") != 600 {
 		t.Error("reply tokens")
+	}
+}
+
+// Call arguments are evaluated argEvalDepth calls deep; a deeper one is its source text, so code
+// that nests calls thousands deep costs little.
+func TestModelAssemblyCallDeepArgs(t *testing.T) {
+	s := &vbSession{h: testHost(t)}
+	asm := dotnetPE(0x8664, "lab-deep")
+	s.send(InjectRequest{Form: map[string]string{"d": base64.StdEncoding.EncodeToString(asm)}},
+		`HttpRuntime.Cache("dx")=Convert.FromBase64String(HttpContext.Current.Request.Form("d"))`)
+	call := `CallByName(o,"M",1,`
+	nested := func(n int) string { return strings.Repeat(call, n) + `"65"` + strings.Repeat(")", n) }
+	argsOf := func(n int) [][]string {
+		t.Helper()
+		r := s.send(InjectRequest{}, `Dim o=CallByName(Reflection.Assembly.Load(HttpRuntime.Cache("dx")),"CreateInstance",1,"D")`,
+			`HttpContext.Current.Response.Write(`+nested(n)+`)`, `HttpContext.Current.Response.Write("|done")`)
+		if r.Body != "|done" || r.Error != "" || len(r.Unparsed) > 0 || unitCount(r.Uncovered, unitAssembly) > binUnitsMax {
+			t.Fatalf("%d deep: %q %q, %d units", n, r.Body, r.Error, len(r.Uncovered))
+		}
+		var args [][]string
+		for _, unit := range r.Uncovered {
+			_, u, ok := parseBin(unit)
+			if !ok || len(u.CallArgs) != 1 || len(u.CallArgs[0]) > unitArgMax {
+				t.Errorf("%d deep: unit %.300q", n, unit)
+			}
+			args = append(args, u.CallArgs)
+		}
+		return args
+	}
+	// Two deep: the inner call is a unit, and the outer is told the inner's value (Nothing, "").
+	if a := argsOf(2); !slices.EqualFunc(a, [][]string{{"65"}, {""}}, slices.Equal) {
+		t.Errorf("two deep: %q", a)
+	}
+	// Eight deep: argEvalDepth arguments are evaluated inside the outermost call's; the next one is
+	// its source text, the last three calls.
+	if a := argsOf(8); !slices.EqualFunc(a, [][]string{{nested(8 - argEvalDepth - 1)}, {""}}, slices.Equal) {
+		t.Errorf("eight deep: %q", a)
+	}
+	start := time.Now()
+	if argsOf(8000); time.Since(start) > 2*time.Second {
+		t.Errorf("8000 deep took %v", time.Since(start))
 	}
 }
 
