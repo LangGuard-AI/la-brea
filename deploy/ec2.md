@@ -514,9 +514,31 @@ each adversary, 200 calls and 400,000 tokens for each address in a UTC day, and 
 so the calls in progress when one is reached can pass it by their own tokens. The interface endpoint bills for each hour and for each GB it carries
 (https://aws.amazon.com/privatelink/pricing/), used or not: delete it when the fallback is off.
 
-`deploy/ec2.sh down` deletes the endpoint and the `<NAME>-bedrock` group with the rest. If it stops
-at that group because the endpoint is still being deleted, run `down` again after a minute. It does
-not touch IAM: delete the key's user yourself:
+To delete the endpoint, with the variables of step 2 set, delete it and wait until its network
+interface is gone:
+
+```
+vpce=$(aws ec2 describe-vpc-endpoints --region "$AWS_REGION" --output text --filters "$f" \
+  "Name=service-name,Values=com.amazonaws.$AWS_REGION.bedrock-mantle" --query 'VpcEndpoints[0].VpcEndpointId')
+aws ec2 delete-vpc-endpoints --region "$AWS_REGION" --vpc-endpoint-ids "$vpce"
+aws ec2 describe-network-interfaces --region "$AWS_REGION" --output text \
+  --filters "Name=vpc-id,Values=$vpc" "Name=addresses.private-ip-address,Values=10.0.2.20" \
+  --query 'length(NetworkInterfaces)'      # again until it says 0
+```
+
+Do this before `deploy/ec2.sh down` too: `down` does not wait for that interface, and it cannot
+delete the `<NAME>-bedrock` group while the interface is there. With the interface gone, `down`
+deletes the group with the rest. To keep the deployment, delete the group yourself:
+
+```
+sg_br=$(aws ec2 describe-security-groups --region "$AWS_REGION" --output text --filters "$f" \
+  "Name=group-name,Values=$NAME-bedrock" --query 'SecurityGroups[0].GroupId')
+aws ec2 revoke-security-group-egress --region "$AWS_REGION" --group-id "$sg_admin" \
+  --ip-permissions "IpProtocol=tcp,FromPort=443,ToPort=443,UserIdGroupPairs=[{GroupId=$sg_br}]"
+aws ec2 delete-security-group --region "$AWS_REGION" --group-id "$sg_br"
+```
+
+`down` does not touch IAM: delete the key's user yourself:
 
 ```
 aws iam delete-service-specific-credential --user-name "$NAME-bedrock" --service-specific-credential-id <id>
