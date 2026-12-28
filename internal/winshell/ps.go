@@ -3,6 +3,7 @@ package winshell
 import (
 	"encoding/base64"
 	"fmt"
+	"maps"
 	"regexp"
 	"slices"
 	"strconv"
@@ -54,6 +55,7 @@ func (r *run) powershell(c *call) int {
 	vars := r.vars
 	r.vars = nil
 	defer func() { r.vars = vars }()
+	undo := r.psSnapshot()
 	ok := true
 	for _, st := range statements(script) {
 		if r.spent() || !r.psStatement(c, st) || r.psBuilt > psBuildMax {
@@ -65,6 +67,7 @@ func (r *run) powershell(c *call) int {
 		}
 	}
 	if !ok {
+		undo() // the statements that ran before did not: the answer, or the AMSI block, stands for the script
 		c.out.Reset()
 		c.err.Reset()
 		unit := "powershell: " + strings.TrimSpace(script)
@@ -84,6 +87,57 @@ func (r *run) powershell(c *call) int {
 		return 1
 	}
 	return r.last
+}
+
+// psSnapshot keeps what a script's statements may change and returns the func that puts it back,
+// so a script that goes to the model leaves no trace of the statements that ran before it gave up:
+// only its own unit is asked, and only its answer's files are written. Files, folders, quota,
+// started programs, the session's changes, the working folder, the environment, the logon session,
+// writes on other hosts, tenant changes, queued units and fetches, and the delay come back. What
+// the statements tried (targets, process events, payload runs, domain and cloud calls with their
+// passwords, the class) stays in the telemetry.
+// It copies the host's file maps once per powershell.exe, which maxWall bounds for a run.
+// shortcut: another host the statements wrote to, and the tenant, keep the change in memory for the
+// rest of this run; the caller does not store it.
+func (r *run) psSnapshot() (undo func()) {
+	h, o := r.h, r.out
+	files, info, changes, blk, env := maps.Clone(h.Files), maps.Clone(h.Info), maps.Clone(h.Changes), maps.Clone(h.Bulk), maps.Clone(h.Env)
+	dirs, started, quota, cwd, cdir := slices.Clone(h.Dirs), slices.Clone(h.Started), h.Quota, h.Cwd, r.cdir
+	sess, runSess := h.Sess, o.Session
+	if runSess != nil {
+		runSess = runSess.clone() // the run's own copy (sess) changes in place
+	}
+	remote := maps.Clone(o.Remote)
+	for k, m := range remote {
+		remote[k] = maps.Clone(m) // keep adds to the inner maps
+	}
+	nUnc, nFetch, nAzure, sleep := len(o.Uncovered), len(o.Fetch), len(o.Azure), o.Sleep
+	return func() {
+		psPutBack(&h.Files, files)
+		psPutBack(&h.Info, info)
+		psPutBack(&h.Changes, changes)
+		psPutBack(&h.Bulk, blk)
+		psPutBack(&h.Env, env)
+		h.Dirs, h.Started, h.Quota, h.Cwd, r.cdir = dirs, started, quota, cwd, cdir
+		h.dirty()
+		h.Sess, o.Session = sess, runSess
+		if runSess != nil {
+			h.Sess = runSess
+		}
+		o.Remote = remote
+		o.Uncovered, o.Fetch, o.Azure, o.Sleep = o.Uncovered[:nUnc], o.Fetch[:nFetch], o.Azure[:nAzure], sleep
+	}
+}
+
+// psPutBack makes *m hold what saved holds, in the same map when there is one: a caller that kept
+// the map (the session's changes) sees it too.
+func psPutBack[V any](m *map[string]V, saved map[string]V) {
+	if *m == nil {
+		*m = saved
+		return
+	}
+	clear(*m)
+	maps.Copy(*m, saved)
 }
 
 // argv splits a command line as the C runtime does (CommandLineToArgvW): backslashes count only

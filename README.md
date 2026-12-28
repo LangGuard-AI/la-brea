@@ -462,6 +462,11 @@ still capped at Dmax. Each adversary gets at most 2 requests served at once. Pas
   pipeline in front of a writer or `iex` has at most 16 stages, the text one write makes (each
   line with its CR LF, counted while it is made) is at most 1 MiB and a comma list has at most
   65536 values: a script past a limit goes to the model whole. A script stops when it has printed 4 MiB, which is all the reply shows.
+  A script that goes to the model is undone first: the files, folders, started programs, working
+  folder and model units of the statements that ran before the one it could not emulate are taken
+  back, so only the script's unit is asked and only its answer's files are written. What those
+  statements tried (endpoints, process events, payload runs, domain calls and passwords) stays in
+  the telemetry. Each `powershell.exe` starts with no variables, and one it never set is `$null`.
 - **SQL engine.** PostgreSQL 16 emulation: lexer, parser, evaluator, error messages, catalogs and
   `COPY ... FROM PROGRAM`, which goes to the Linux shell on the database host.
 - **AD listeners.** SMB2 (shares, PsExec-style services, DCERPC pipes), Kerberos over TCP and UDP
