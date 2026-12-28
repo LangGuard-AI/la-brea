@@ -42,7 +42,18 @@ The reply takes a moment. That's the tarpit.
 
 Each start runs every enabled plug-in's tests first. One that fails is refused and logged, and the start line lists the ones that passed.
 
-## 4. Replay a recorded attack
+## 4. Open the status page
+
+Stop La Brea and start it again with a status page beside the tarpit:
+
+```
+export LABREA_ADMIN_TOKEN=$(openssl rand -hex 16); echo "$LABREA_ADMIN_TOKEN"
+./labrea -seed-file deploy_seed -listen 127.0.0.1:8080 -admin-listen 127.0.0.1:8081
+```
+
+Open `http://127.0.0.1:8081/` and sign in with the token. Your own requests come from loopback, so they are hidden until you untick Hide operator and Hide whitelisted in the adversary table. [Status page]({{ '/status-page/' | relative_url }}) has the rest.
+
+## 5. Replay a recorded attack
 
 This plays a recorded attack against the company in memory, through every stage, and checks each step:
 
@@ -50,7 +61,7 @@ This plays a recorded attack against the company in memory, through every stage,
 ./labrea -replay testdata/replay/full-attack.yaml -telemetry /dev/null
 ```
 
-## 5. Run the tests
+## 6. Run the tests
 
 ```
 go test ./...

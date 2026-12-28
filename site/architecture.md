@@ -60,7 +60,7 @@ The store becomes STIX 2.1: an indicator and a sighting per observable, a groupi
 
 ### Status page
 
-The operator's page shows listeners, plug-ins, queues, event counts, recent events, the adversaries, and a map of the company as an attacker meets it. It and the TAXII server listen only on the management address, and La Brea refuses an address that a tarpit listener uses.
+The operator's page shows the adversaries, a map of the company as an attacker meets it, each adversary's path, the listeners and plug-ins, the outbound queues and recent events, and changes settings for the next start. It and the TAXII server listen only on the management address, and La Brea refuses an address that a tarpit listener uses. [Status page]({{ '/status-page/' | relative_url }}) has screenshots.
 
 ### Egress guard
 

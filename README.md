@@ -91,6 +91,18 @@ Run it on loopback and fetch the home page. Telemetry goes to stdout:
 curl -i http://127.0.0.1:8080/
 ```
 
+Open the status page beside it. It needs a token of 16 characters or more, from the environment:
+
+```
+export LABREA_ADMIN_TOKEN=$(openssl rand -hex 16); echo "$LABREA_ADMIN_TOKEN"
+./labrea -seed-file deploy_seed -listen 127.0.0.1:8080 -admin-listen 127.0.0.1:9090
+```
+
+Go to `http://127.0.0.1:9090/` and sign in with the token. Overview has the map of the company and
+the adversaries; Settings changes flags for the next start (see the [status page](#telemetry) under
+Telemetry). Loopback is operator traffic by default (`-operator-nets own`) and the feed never reports it, so
+your own `curl` shows in the Adversaries table only with Hide operator and Hide whitelisted unticked.
+
 Replay a recorded attack in memory. It walks stages 0 to 5 and checks each step:
 
 ```
