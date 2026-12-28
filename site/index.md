@@ -1,46 +1,45 @@
 ---
 title: Home
-description: "La Brea is a tarpit: a deception server that poses as a whole fake company and keeps attack bots busy."
+description: "La Brea is a honeypot and tarpit. It poses as a whole fake company, lets attack bots break in, and keeps them busy."
 permalink: /
 ---
-<div class="hero">
+<section class="hero" aria-labelledby="hero-title">
 <div>
-<h1>La Brea</h1>
-<p class="tag">A tarpit for attack bots.</p>
-<p>La Brea is a deception server. It poses as a whole fake company on the internet: a web site, a Windows domain, Linux servers, databases, a Kubernetes cluster and a cloud tenant. Each part has weaknesses that an attack bot can find and exploit. Each exploit works just well enough to lead to the next step, and every step is slow. The bot spends its time and money on a company that does not exist. La Brea records everything it does and turns it into threat intelligence.</p>
-<div class="cta"><a class="btn primary" href="{{ '/quickstart/' | relative_url }}">Quickstart</a><a class="btn" href="{{ '/docs/' | relative_url }}">Documentation</a></div>
+<h1 id="hero-title">La Brea</h1>
+<p class="tag">A honeypot and tarpit for attack bots.</p>
+<p class="sub">It poses as a whole company and lets bots break in. The deeper they get, the slower it answers, and what they do becomes threat intelligence.</p>
+<div class="cta"><a class="btn primary" href="{{ '/quickstart/' | relative_url }}">Quickstart</a><a class="btn" href="{{ '/architecture/' | relative_url }}">How it works</a></div>
 </div>
-<img src="{{ '/assets/mark.webp' | relative_url }}" alt="" width="220" height="220">
-</div>
+{% include hero-art.html %}
+</section>
 
-## Features
+## What it does
 
 <div class="grid">
-<div class="card"><h3>A seeded fake company</h3><p>One seed file makes one consistent company: its names, people, hosts, files and data. The same seed gives the same company after every restart, so a returning attacker finds what it saw before. Each deployment gets its own company.</p></div>
-<div class="card"><h3>An endless maze</h3><p>Each host a bot breaks into points to one or two more. They are made on demand, stay the same once found, and lead further in. The bot never reaches the end.</p></div>
-<div class="card"><h3>Many protocol fronts</h3><p>A web site, SSH, Remote Desktop, the Windows domain's protocols, DNS, a database, and Kubernetes and cloud APIs. Plug-ins add services. A deployment shows only a few of them on the internet; the rest are reached from inside.</p></div>
-<div class="card"><h3>Slow on purpose</h3><p>One scheduler holds every reply. Delays grow as an attacker goes deeper, vary with jitter, and never drop below a minimum the operator sets.</p></div>
-<div class="card"><h3>Every action recorded</h3><p>Each request, login, command and dropped file is one JSON event. Send the events to a collector or a webhook.</p></div>
-<div class="card"><h3>IOCs and ATT&amp;CK</h3><p>La Brea records what attackers bring: addresses, tools, hashes of dropped programs, and the URLs inside them. It maps what they do to MITRE ATT&amp;CK technique IDs.</p></div>
-<div class="card"><h3>STIX 2.1 and TAXII 2.1</h3><p>Your threat intelligence platform pulls the feed over TAXII 2.1, or La Brea pushes it to a collection of yours. Every object carries a TLP marking.</p></div>
-<div class="card"><h3>A private status page</h3><p>The operator's page shows listeners, adversaries, their path through the company, and event counts. It runs on a management address only.</p></div>
-<div class="card"><h3>Optional model fallback</h3><p>For a command no emulator covers, La Brea can ask a language model to write the output. Each answer is checked against the world and dropped if it invents anything. Off by default.</p></div>
+<div class="card"><h3>A company from one seed</h3><p>One seed file decides the company: its name, people, hosts, files and data. Restart it and the same company comes back, so a bot that returns finds what it saw last time. Every deployment gets its own.</p></div>
+<div class="card"><h3>A maze with no bottom</h3><p>Every host a bot breaks into points at one or two more. They're made when the bot gets there and stay put once found.</p></div>
+<div class="card"><h3>Lots of protocols</h3><p>Web, SSH, Remote Desktop, the Windows domain's protocols, DNS, a database, Kubernetes and cloud APIs, and whatever plug-ins add. A deployment puts only a few of them on the internet. The rest are reached from inside.</p></div>
+<div class="card"><h3>Slow on purpose</h3><p>One scheduler holds every reply. The deeper a bot gets, the longer it waits, with jitter so no two waits match. You set the minimum.</p></div>
+<div class="card"><h3>Lures</h3><p>A lure kit is a fake leaked config file for your own web site. Its credentials only work at La Brea, so each scanner that uses them shows up as its own adversary, tied to the leak.</p><p class="more"><a href="{{ '/lures/' | relative_url }}">How lures work</a></p></div>
+<div class="card"><h3>Every action logged</h3><p>Each request, login, command and dropped file is one JSON event. Ship them to a collector or a webhook.</p></div>
+<div class="card"><h3>IOCs and ATT&amp;CK</h3><p>Source addresses, tools, hashes of dropped programs and the URLs inside them, mapped to MITRE ATT&amp;CK technique IDs.</p></div>
+<div class="card"><h3>STIX 2.1 and TAXII 2.1</h3><p>Your threat intel platform pulls the feed over TAXII, or La Brea pushes it to a collection of yours. Each object carries a TLP marking.</p></div>
+<div class="card"><h3>Plug-ins</h3><p>New weaknesses, products and hosts are plug-ins: YAML, recordings and files, no code. Their tests run at every start.</p><p class="more"><a href="{{ '/plugins/' | relative_url }}">Write a plug-in</a></p></div>
+<div class="card"><h3>A private status page</h3><p>Listeners, adversaries, the path each one took through the company, and event counts. It is only on the management address.</p></div>
+<div class="card"><h3>A model, if you want one</h3><p>When a bot runs a command no emulator knows, La Brea can ask a language model for the output. Anything that contradicts the world is thrown away. Off unless you turn it on.</p></div>
 </div>
 
-## Safety
+## How it stays safe
 
-- It never runs attacker input. Shells, SQL, web shells and dropped programs are emulated from data.
-- It has no real egress. Outbound attempts fail inside the emulation, and the host firewall drops new outbound traffic.
-- It never hosts a payload. An uploaded file is kept only as its size and hash.
-- Parsers run in sandboxed child processes, and they are fuzzed.
-- Plug-ins are data only: YAML, recordings and files, never code.
-- Fake credentials are issued per session. Secrets come from the environment, never from flags.
-- Passwords that attackers try stay in the operator's telemetry. They never go into the threat intelligence feed.
+- It never runs what attackers send. Shells, SQL, web shells and dropped programs are emulated from data.
+- Nothing gets out. Outbound attempts fail inside the emulation, and the host firewall drops new outbound connections anyway.
+- It doesn't host payloads. An uploaded file is kept as a size and a hash.
+- Parsers run in sandboxed child processes, and they're fuzzed.
+- Plug-ins can't run code.
+- Fake credentials are issued per session. Real secrets come from environment variables, never from flags.
+- Passwords that bots try stay in your telemetry and never go into the feed.
 
-## Who it is for
+## Who it's for
 
-Security teams and researchers who want to study automated attacks, collect fresh indicators, and waste attackers' time. You run it on a host of its own, away from your real networks. See [Deploy]({{ '/deploy/' | relative_url }}).
+Security teams and researchers who want indicators from bots that are attacking right now, and who don't mind wasting those bots' time. Give it a host of its own, away from your real networks. [Deploy]({{ '/deploy/' | relative_url }}) has the setup.
 
-## Licence
-
-La Brea is licensed under the Server Side Public License, version 1 (SSPL). The full text is in `LICENSE` in the source. Files copied from upstream software keep their upstream licences. `THIRD_PARTY_NOTICES.md` lists them.
