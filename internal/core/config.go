@@ -168,6 +168,7 @@ type Module struct {
 	CostPerMB float64 `yaml:"cost_per_mb"`
 	plugin    *Plugin
 	re        *regexp.Regexp
+	cves      []string // CVE's ids (cveIDs); an exploit's events carry them (cveShown)
 }
 
 type Match struct {
@@ -623,6 +624,9 @@ func (m *Module) prepare(p *Persona) error {
 		if m.re, err = regexp.Compile(m.Match.PathRegex); err != nil {
 			return err
 		}
+	}
+	if m.cves, err = cveIDs(m.CVE); err != nil {
+		return err
 	}
 	var sv *Service
 	for _, x := range m.plugin.Services {
