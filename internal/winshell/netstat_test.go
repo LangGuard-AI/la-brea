@@ -101,6 +101,35 @@ func TestNetstatEstablished(t *testing.T) {
 	}
 }
 
+// netstat -r prints the route table, as route print does. -b needs an elevated token, which the
+// pool identity does not have. The statistics (-e, -s) and the display options not emulated go to
+// the model, not the connection table.
+func TestNetstatFlags(t *testing.T) {
+	route := Run(testHost(t), "route print", nil).Stdout
+	for _, line := range []string{"netstat -r", "netstat -rn", "netstat /r"} {
+		o := Run(testHost(t), line, nil)
+		if o.Stdout != route || !strings.Contains(o.Stdout, "IPv4 Route Table") || strings.Contains(o.Stdout, "Active Connections") || o.Exit != 0 || len(o.Uncovered) > 0 {
+			t.Errorf("%s: exit %d uncovered %q:\n%s", line, o.Exit, o.Uncovered, o.Stdout)
+		}
+	}
+	for _, line := range []string{"netstat -abno", "netstat -b", "netstat -an -b -p tcp"} {
+		if o := Run(testHost(t), line, nil); o.Stdout != "The requested operation requires elevation.\r\n" || o.Exit != 1 || len(o.Uncovered) > 0 {
+			t.Errorf("%s: %+v", line, o)
+		}
+	}
+	for _, line := range []string{"netstat -e", "netstat -s", "netstat -es", "netstat -ano -s", "netstat -f", "netstat -an -t", "netstat -z"} {
+		if o := Run(testHost(t), line, nil); len(o.Uncovered) != 1 || strings.Contains(o.Stdout, "Active Connections") {
+			t.Errorf("%s: %q uncovered %q", line, o.Stdout, o.Uncovered)
+		}
+	}
+	// an administrator gets past the elevation check; the process names -b adds are the model's
+	h := testHost(t)
+	h.Users[0].Groups = append(h.Users[0].Groups, `BUILTIN\Administrators`)
+	if o := Run(h, "netstat -abno", nil); len(o.Uncovered) != 1 || strings.Contains(o.Stdout, "elevation") {
+		t.Errorf("admin -b: %+v", o)
+	}
+}
+
 func TestHTTPConn(t *testing.T) {
 	v := map[string]string{"LOCAL_ADDR": "10.20.2.10", "SERVER_PORT": "443", "REMOTE_ADDR": "::ffff:198.51.100.4", "REMOTE_PORT": "40001"}
 	if c := HTTPConn(v); c == nil || *c != (Conn{"10.20.2.10:443", "198.51.100.4:40001"}) {
