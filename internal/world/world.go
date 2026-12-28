@@ -811,9 +811,9 @@ func (o *Overlay) PutAnswer(host, cmd string, a shell.Answer) {
 }
 
 // answerSize is what a cached answer counts against the overlay cap: the command, the output and
-// the files it writes (a Windows answer: at most 4 of 4 KiB).
+// the files it writes (a Windows answer: at most 4 of 4 KiB) and its connection.
 func answerSize(cmd string, a shell.Answer) int {
-	n := len(cmd) + len(a.Stdout)
+	n := len(cmd) + len(a.Stdout) + len(a.Conn)
 	for p, d := range a.Writes {
 		n += len(p) + len(d)
 	}

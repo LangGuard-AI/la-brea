@@ -24,9 +24,10 @@ resolves in DNS, answers on its ports and keeps its files. See [the maze](#the-m
 a command none of them covers, La Brea can ask a language model (any OpenAI-compatible API, hosted
 or local, or Anthropic's Messages API, also on Amazon Bedrock) to write that command's output for
 the host. The model gets the host's records. Its answer is checked against the world and dropped if
-it invents an address, host, account, path or process
-the world does not hold. The answer is cached for the session, and is never turned into world data
-or run. Everything else, including the company, its site, its files and every maze host, comes from
+it invents an address, host, account, path, process or secret
+the world does not hold, or says a connection out of the network worked. The answer is cached for
+the session. It is never turned into shared world data or run: in a session it can only become the
+content of up to 4 files of 4 KiB that a Windows answer writes, checked as output is. Everything else, including the company, its site, its files and every maze host, comes from
 seeded data and templates, not from a model. So the same seed always gives the same world, and with
 the fallback off, no attacker text reaches any model.
 
@@ -49,7 +50,11 @@ Safety guarantees:
   and no reply waits more than Dmax, 23 s.
 - The tarpit gives no privilege escalation. `sudo` never succeeds for a user who is not root, and
   privilege-escalation exploits fail. A root shell comes only from an SSH logon as root, and that
-  shell is emulated too. Root runs `sudo` and `su` with no password, as on a real host.
+  shell is emulated too. Root runs `sudo` and `su` with no password, as on a real host. One
+  exception in what is printed: with the model fallback on, the model may write that a dropped
+  Windows program run by an account with SeImpersonatePrivilege (the IIS app pool) got a SYSTEM
+  token, as a potato exploit prints. The identity does not change: the next `whoami` is still the
+  app pool, and nothing runs as SYSTEM.
 - Parsers run sandboxed, in seccomp-confined child processes, and they are fuzzed.
 - Plug-ins are data only. They hold YAML, recordings and files, never code.
 - Secrets come from the environment, never from flags.
@@ -667,13 +672,31 @@ shows the model's host, name and API.
 The model runs outside the sandbox. The engine reports the commands it did not cover, the core asks
 the model, checks the answer, caches it in the session and runs the request again. An answer is
 dropped if it is not the JSON asked for, or if it contradicts the world: an IPv4 address, host name,
-account, home folder, persona path, process name, file owner or `key=value` file line the world does
-not hold. Addresses every host prints (loopback, link-local, multicast, netmasks) and version numbers
-such as `WALinuxAgent-2.11.1.12` are not taken for world addresses. On Windows the model is also
-told the host's ESTABLISHED connections, the ones `netstat` shows, and an answer whose ESTABLISHED
-rows show another connection (even to a world host) is dropped. The model's text never becomes
-world data. Each session gets 40 calls and 80k tokens. Past that, or with the fallback off, an
-uncovered command prints `sh: 1: X: not found`.
+account, home folder, persona path, process name, file owner or `key=value` line of a file the
+command names that the world does not hold. Addresses every host prints (loopback, link-local,
+multicast, netmasks) and version numbers such as `WALinuxAgent-2.11.1.12` are not taken for world
+addresses. A Windows answer, and each file it writes, is also dropped if:
+
+- a line names an address outside the world, or a host name the unit or the program's strings give,
+  and does not say the connection failed. Every connection out of the network fails, so `connected
+  to`, a download or a beacon is dropped, and a timeout, a refusal or a name that does not resolve is
+  kept.
+- it shows an ESTABLISHED row that is not one of the host's connections (the ones `netstat` shows,
+  which the model is told). Each end, as an address or a host name with a port number or a service
+  name, is resolved, and the two ends must be one connection. A row with one unknown end, or an IPv6
+  end, is dropped.
+- it shows a password hash, a Kerberos ticket, a NetNTLM response or a secret value (`password=`,
+  `token:` and the like) the records do not hold.
+- a file it writes has a name NTFS cannot hold: a control character, one of `<>:"|?*` or a device
+  name such as `CON`.
+
+Control characters, C1 too, are removed from every answer. The working directory and the names and
+contents of files, which an attacker can set, are JSON-quoted in the prompt, so none adds a line to
+it. A cached Windows answer that shows the request's own connection shows the connection of the
+request that uses it. The model's text never becomes shared world data, a process or an account
+change: in a session it can only become the content of the files a Windows answer writes. Each
+session gets 40 calls and 80k tokens. Past that, or with the fallback off, an uncovered command
+prints `sh: 1: X: not found`.
 
 ### The sandbox
 
