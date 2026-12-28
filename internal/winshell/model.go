@@ -787,15 +787,56 @@ func (h *Host) addrOf(name string) (string, bool) {
 var (
 	hexSecret  = regexp.MustCompile(`\b(?:[0-9A-Fa-f]{64}|[0-9A-Fa-f]{40}|[0-9A-Fa-f]{32})\b`)
 	ticketWord = regexp.MustCompile(`(?i)\$(?:krb5(?:tgs|asrep|pa|tgt)|netntlm(?:v2)?)\$\S*|\bdoI[A-Za-z0-9+/]{40,}={0,2}|[^\s:]+::[^\s:]+:[0-9A-Fa-f]{16}:[0-9A-Fa-f]{32}:[0-9A-Fa-f]+`)
-	secretWord = regexp.MustCompile(`(?i)\b(?:password|passwd|pwd|secret|client_secret|api[_-]?key|access[_-]?key|secret[_-]?key|token)\b\s*[:=]\s*("[^"]*"|'[^']*'|[^\s;,"'<>]+)`)
+	secretWord = regexp.MustCompile(`(?i)\b(password|passwd|pwd|secret|client_secret|api[_-]?key|access[_-]?key|secret[_-]?key|(?:(?:access|refresh|id|auth|bearer|session)[_-]?)?token)\b\s*[:=]\s*("[^"]*"|'[^']*'|\([^()\r\n]*\)|NT AUTHORITY\\[^\s;,"'<>]*|[^\s;,"'<>]+)`)
+	// A line that names a hash algorithm, or the word hash, may show a file's hash; one that names
+	// a credential (NTLM, LM, NT, an AES or RC4 key, a pwdump row) shows a password hash.
+	algoWord = regexp.MustCompile(`(?i)\b(?:md5|sha-?(?:1|256|384|512))\b`)
+	hashWord = regexp.MustCompile(`(?i)\bhash\b`)
+	credWord = regexp.MustCompile(`(?i)\b(?:ntlm|nt|lm|nthash|lmhash|ntowf\w*)\b|\b(?:aes|rc4)|:::`)
+	handle   = regexp.MustCompile(`^(?:0[xX][0-9A-Fa-f]{1,16}|[0-9]+)$`)
 )
 
 // emptyLM is the LM hash of no password, which every pwdump row of a modern Windows shows.
 const emptyLM = "aad3b435b51404eeaad3b435b51404ee"
 
+// fileHash reports whether the hex word on lines[i] is a file's hash, as Get-FileHash, certutil
+// -hashfile or a tool's "SHA256:" line prints it: the line names no credential, and names a hash
+// algorithm, or holds only the hex below a line that names one (certutil), or names the word hash
+// next to a line that names one (Get-FileHash as a list).
+func fileHash(lines []string, i int, hex string) bool {
+	l := lines[i]
+	if credWord.MatchString(l) {
+		return false
+	}
+	if algoWord.MatchString(l) {
+		return true
+	}
+	prev := i > 0 && algoWord.MatchString(lines[i-1])
+	if strings.TrimSpace(l) == hex && prev {
+		return true
+	}
+	return hashWord.MatchString(l) && (prev || i+1 < len(lines) && algoWord.MatchString(lines[i+1]))
+}
+
+// noSecret reports whether a secret word's value v says there is none or names no secret: empty,
+// stars, a note in brackets such as (null) or (empty), null, none, true or false, or an account
+// such as NT AUTHORITY\SYSTEM. A token's value is also none when it is short (under 8 characters),
+// a number or a handle (0x...): a token tool prints "Token: 0x00000A1C".
+func noSecret(key, v string) bool {
+	switch strings.ToLower(v) {
+	case "null", "none", "nil", "true", "false", "empty", "n/a":
+		return true
+	}
+	if strings.Trim(v, "*") == "" || v[0] == '(' && strings.IndexByte(v, ')') == len(v)-1 || strings.HasPrefix(strings.ToUpper(v), `NT AUTHORITY\`) {
+		return true
+	}
+	return strings.HasSuffix(strings.ToLower(key), "token") && (len(v) < 8 || handle.MatchString(v))
+}
+
 // credsKnown reports whether every hash (NT, LM, SHA-1, AES key), Kerberos ticket or hash, NetNTLM
 // response and secret value (password=, Password :, token: and the like) text shows is in the
-// records, as a whole word: the model may repeat one the records give, never make one up.
+// records, as a whole word: the model may repeat one the records give, never make one up. A file's
+// hash (fileHash) and a value that names no secret (noSecret) are not checked.
 func credsKnown(records, text string) bool {
 	in := func(v string, fold bool) bool {
 		r := records
@@ -814,9 +855,12 @@ func credsKnown(records, text string) bool {
 			i = s + 1
 		}
 	}
-	for _, m := range hexSecret.FindAllString(text, -1) {
-		if !strings.EqualFold(m, emptyLM) && !in(m, true) {
-			return false
+	lines := strings.Split(strings.ReplaceAll(text, "\r", ""), "\n")
+	for i, l := range lines {
+		for _, m := range hexSecret.FindAllString(l, -1) {
+			if !strings.EqualFold(m, emptyLM) && !fileHash(lines, i, m) && !in(m, true) {
+				return false
+			}
 		}
 	}
 	for _, m := range ticketWord.FindAllString(text, -1) {
@@ -824,9 +868,16 @@ func credsKnown(records, text string) bool {
 			return false
 		}
 	}
-	for _, m := range secretWord.FindAllStringSubmatch(text, -1) {
-		v := strings.Trim(m[1], `"'`)
-		if v == "" || strings.Trim(v, "*") == "" || strings.EqualFold(v, "(null)") || strings.EqualFold(v, "null") {
+	for _, m := range secretWord.FindAllStringSubmatchIndex(text, -1) {
+		v := strings.Trim(text[m[4]:m[5]], `"'`)
+		if text[m[4]] == '(' { // a note in brackets must end the value: "(abc)def" is a value
+			e := m[5]
+			for e < len(text) && !strings.ContainsRune(" \t\r\n;,\"'<>", rune(text[e])) {
+				e++
+			}
+			v = strings.TrimRight(text[m[4]:e], ".:")
+		}
+		if v == "" || noSecret(text[m[2]:m[3]], v) {
 			continue
 		}
 		if !in(v, false) && !in(strings.Trim(quoteJSON(v), `"`), false) {
