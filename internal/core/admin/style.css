@@ -103,3 +103,6 @@ ul.acts pre.cmd { margin-top:2px; }
 ol.hops { margin:8px 0 0; padding-left:32px; }
 ol.hops li { margin:2px 0; }
 .keys { display:grid; grid-template-columns:max-content minmax(0, 320px); gap:8px 12px; align-items:center; }
+#m-form { grid-template-columns:max-content minmax(0, 480px); }
+.mbtn { display:flex; flex-wrap:wrap; gap:8px; margin-top:12px; }
+#m-msg .status { white-space:normal; word-break:break-word; }

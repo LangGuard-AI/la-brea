@@ -514,7 +514,8 @@ have. AWS recommends long-term keys for exploration only. The policy above keeps
 one model; the endpoint condition, once verified, also keeps it to calls through the endpoint.
 
 Renew the key before it expires. Make a new one as above, put it in `secrets.env` (step 4), restart,
-check the journal, then delete the old one:
+check the journal, then delete the old one. If you saved the settings on the status page, enter the
+new key there instead: Test, then Save and use, with no restart. Then delete the old one:
 
 ```
 aws iam list-service-specific-credentials --user-name "$NAME-bedrock" --service-name bedrock.amazonaws.com
@@ -546,6 +547,19 @@ Then the firewall: in `/etc/nftables.conf`, in the output chain under `# rules y
 and load it: `sudo nft -c -f /etc/nftables.conf && sudo systemctl reload nftables`. An upgrade keeps
 the edited file.
 
+Then the model settings: on the status page, or in the files.
+
+**On the status page**, through the `ssh` tunnel at `http://localhost:9090/`, in Model fallback:
+Provider URL `https://bedrock-mantle.us-east-1.api.aws/v1` (your region), Model
+`nvidia.nemotron-nano-3-30b`, API Chat Completions, Auth method Bearer token, the key, and Extra
+request fields `{"reasoning_effort":"none"}` (the model's `LABREA_MODEL_BODY` from step 1). Test
+must show the model's reply. Then Save and use: the settings apply at once, with no restart.
+La Brea keeps them in `/var/lib/labrea/model.json` (mode 0600, the key in clear), so they stay
+after a restart and an upgrade, and they win over the model flags. The page never shows the key
+again.
+
+**In the files**, instead:
+
 The key: run `sudoedit /etc/labrea/secrets.env` and add the line `LABREA_MODEL_KEY=<the key>`.
 
 The flags: run `sudoedit /etc/labrea/labrea.conf`, add these to `LABREA_FLAGS` (your region and
@@ -569,8 +583,13 @@ journalctl -u labrea -o cat | grep 'model fallback on'
 ```
 
 shows `shell model fallback on: nvidia.nemotron-nano-3-30b at
-https://bedrock-mantle.us-east-1.api.aws/v1 (chat API, key in Authorization: Bearer)`. The status
-page's Outbound table shows the Model row's host with `(nvidia.nemotron-nano-3-30b, chat API)`.
+https://bedrock-mantle.us-east-1.api.aws/v1 (chat API, key in Authorization: Bearer)`. For settings
+saved on the status page, the line ends with `, as saved on the admin page
+(/var/lib/labrea/model.json)` after the next restart, and the flags' line says `model flags not in
+use`. The status page's Outbound table shows the Model row with
+`(nvidia.nemotron-nano-3-30b, chat API)`, and its Model fallback section shows `In use:
+nvidia.nemotron-nano-3-30b at https://bedrock-mantle.us-east-1.api.aws/v1 (chat API, key in
+Authorization: Bearer)`.
 
 Each call logs a `model` event: `journalctl -u labrea -o cat | grep '"event":"model"'`. An answer
 the checks accept has `"accepted":true`. `"err"` names a failure, for example:
@@ -584,7 +603,10 @@ the checks accept has `"accepted":true`. `"err"` names a failure, for example:
   (step 1).
 - `model: no text in the reply`: the reply held reasoning only, or nothing.
 
-To turn the fallback off, remove the four flags and `LABREA_MODEL_BODY`, then restart.
+To turn the fallback off, click Turn off on the status page, or remove the four flags and
+`LABREA_MODEL_BODY`, then restart. Settings saved on the status page win over the flags until you
+click Use the start flags there. After Turn off, the start log says `shell model fallback off:
+turned off on the admin page (/var/lib/labrea/model.json)`.
 
 ### 5. Cost
 
