@@ -680,7 +680,9 @@ sockets, no exec, no file writes. The parent refuses to use the pool if a self-c
 filter is not working, and plug-ins that need it are then refused. `-crash-dir` keeps each input
 that crashed, hung or panicked an engine, for triage and as fuzz seeds: at most 1000 files of at
 most 256 KiB (250 MiB); in a longer input each string over 4 KiB is replaced by its length and
-sha256. A request to an engine is at most 64 MiB, and a reply over 16 MiB is an error. Each parser
+sha256. A request to an engine is at most 64 MiB: its size is counted before it is built, and a
+longer one is refused. The requests being built and sent take at most 192 MiB of memory at once;
+past that a request waits, then fails as busy. A reply over 16 MiB is an error. Each parser
 package has Go fuzz targets (`go test -fuzz`).
 
 ### Telemetry

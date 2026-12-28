@@ -595,8 +595,9 @@ func (s *Server) ConnState(c net.Conn, st http.ConnState) {
 // responder is done with the body, before the response is held for its delay. An urlencoded body
 // takes three times its size: the body, its text and the values decoded from it (addParams) are
 // held at once while the responder works, which for a percent-encoded base64 upload is all three.
-// The sandbox call's own copies of a request (the marshalled request, the child's input line) are
-// not counted here: sandbox.MaxLine bounds each and the pool's size bounds how many there are.
+// The sandbox call's own copies of a request (the line being encoded and sent) are not counted
+// here: sandbox.MaxLineBytes bounds them process-wide (192 MiB), and a line too long to send is
+// refused before it is built (sandbox.MaxLine).
 var MaxBodyBytes int64 = 32 << 20
 
 const (
