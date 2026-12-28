@@ -91,6 +91,7 @@ type advIOC struct {
 	Stage  int                  `json:"stage"`
 	Why    []string             `json:"why,omitempty"`    // login, lure, payload
 	Attack map[string]time.Time `json:"attack,omitempty"` // ATT&CK techniques it showed, the first attackMax, and when first
+	CVE    map[string]time.Time `json:"cve,omitempty"`    // CVE ids it exploited (cveShown), the first cveMax, and when first
 	Last   time.Time            `json:"last"`
 	// Cluster is the tracker's cluster it is in, when not its own ID: the feed makes one grouping per
 	// cluster. Follow clusterJoins from it for a join made since the last save.
@@ -577,6 +578,9 @@ func (c *IOCs) merge(from, to string) {
 		for _, id := range slices.Sorted(maps.Keys(f.Attack)) {
 			addAttack(t, id, f.Attack[id])
 		}
+		for _, id := range slices.Sorted(maps.Keys(f.CVE)) {
+			addCVE(t, id, f.CVE[id])
+		}
 		t.ResearchUA, t.OtherUA = t.ResearchUA || f.ResearchUA, t.OtherUA || f.OtherUA
 		delete(c.adv, from)
 	}
@@ -705,7 +709,7 @@ func (c *IOCs) snapshot() iocFile {
 	}
 	for id, a := range c.adv {
 		x := *a
-		x.Why, x.Attack = slices.Clone(a.Why), maps.Clone(a.Attack)
+		x.Why, x.Attack, x.CVE = slices.Clone(a.Why), maps.Clone(a.Attack), maps.Clone(a.CVE)
 		f.Adversaries[id] = &x
 	}
 	for id, r := range c.pub {

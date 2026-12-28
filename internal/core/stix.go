@@ -29,8 +29,9 @@ import (
 // The threat intelligence feed as STIX 2.1: an identity for this sensor, the TLP marking, and per
 // reported observable an indicator and its sighting (plus the address and its autonomous system as
 // SCOs), and a grouping per adversary, with an attack-pattern per ATT&CK technique it showed and a
-// relationship from each of its indicators to each. Which observables are reported, and why, is in
-// reportable.
+// relationship from each of its indicators to each (indicates), and a vulnerability per CVE it
+// exploited with a relationship from each of its indicators to each (related-to: STIX 2.1 defines
+// no indicator-to-vulnerability type). Which observables are reported, and why, is in reportable.
 
 // stixSCONS is the namespace STIX 2.1 (2.9) gives SCOs' deterministic IDs; labreaNS is La Brea's own,
 // under which each deployment's seed makes the namespace of its indicators, sightings and groupings,
@@ -603,8 +604,8 @@ func (f feedObj) version() string {
 // pubRec is an indicator (with its sighting), a grouping or a relationship the feed has sent: enough
 // to send it again, revoked, once it leaves the feed (an address now ignored, an observable trimmed,
 // an adversary merged into another). STIX allows no version after a revoked one, so an observable
-// reported again gets a new ID. An attack-pattern is kept too, for when it was first sent; it
-// describes a technique, not an attacker, so this build never revokes it.
+// reported again gets a new ID. An attack-pattern or a vulnerability is kept too, for when it was
+// first sent; it describes a technique or a flaw, not an attacker, so this build never revokes it.
 type pubRec struct {
 	Type    string    `json:"t"`
 	Name    string    `json:"n"` // what its ID is made from
@@ -612,6 +613,7 @@ type pubRec struct {
 	Refs    string    `json:"s,omitempty"`   // a grouping's object_refs, hashed: a member that leaves makes a new version
 	Source  string    `json:"src,omitempty"` // a relationship's source_ref
 	Target  string    `json:"dst,omitempty"` // and target_ref
+	Rel     string    `json:"rel,omitempty"` // and relationship_type when not indicates
 	Created time.Time `json:"c"`
 	Changed time.Time `json:"m,omitzero"` // a grouping's last change of members; when the feed first sent a relationship or an attack-pattern
 	Revoked time.Time `json:"r,omitzero"`
@@ -700,7 +702,7 @@ func (c *IOCs) build(s iocFile, now time.Time) (out []feedObj, changed bool) {
 		tlp = tlps["white"]
 	}
 	marks := []string{tlp["id"].(string)}
-	ident := id("identity", who)
+	ident := id("identity", "La Brea sensor") // the name aside: -sensor renames the producer, not its objects' created_by_ref
 	add(tlp, at(s.Created))
 	add(map[string]any{"type": "identity", "spec_version": "2.1", "id": ident, "created": stixTime(s.Created), "modified": stixTime(at(s.Created)),
 		"name": who, "identity_class": "system", "object_marking_refs": marks}, at(s.Created))
@@ -882,16 +884,18 @@ func (c *IOCs) build(s iocFile, now time.Time) (out []feedObj, changed bool) {
 	// older than the build that first sent them (pubRec.Changed); a relationship also goes out again
 	// with its indicator, as an autonomous system does with its addresses. An attack-pattern's
 	// date_added stays, so it comes before every relationship to it. Past relMax relationships, the
-	// adversaries first seen last get none (their groupings still list the attack-patterns).
+	// adversaries first seen last get none (their groupings still list the attack-patterns). The CVE
+	// ids an adversary exploited (cveShown) are vulnerabilities in the same way, each of its
+	// indicators related-to each.
 	type relRec struct {
-		src, dst, name string
-		at, added      time.Time
+		src, dst, name, rel string
+		at, added           time.Time
 	}
 	type apRec struct {
 		name string
 		at   time.Time
 	}
-	rels, aps := map[string]*relRec{}, map[string]*apRec{}
+	rels, aps, vuls := map[string]*relRec{}, map[string]*apRec{}, map[string]*apRec{}
 	advs := slices.Collect(maps.Keys(inds))
 	slices.SortFunc(advs, func(a, b string) int { return cmp.Or(gtime[a][0].Compare(gtime[b][0]), cmp.Compare(a, b)) })
 	for _, x := range advs {
@@ -915,8 +919,35 @@ func (c *IOCs) build(s iocFile, now time.Time) (out []feedObj, changed bool) {
 				case r == nil && len(rels) >= relMax:
 					continue
 				case r == nil:
-					rels[rid] = &relRec{in.id, apid, name, when, in.mod}
+					rels[rid] = &relRec{in.id, apid, name, "", when, in.mod}
 				default: // an indicator two adversaries share
+					r.at = minTime(r.at, when)
+				}
+				groups[cl(x)] = append(groups[cl(x)], rid)
+			}
+		}
+		cves := s.Adversaries[x].CVE
+		for _, cv := range slices.Sorted(maps.Keys(cves)) {
+			if !cveRE.MatchString(cv) {
+				continue // not one cveShown records: an edited store
+			}
+			vid, vName := live("vulnerability", cv)
+			when := maxTime(gtime[x][0], cves[cv])
+			if p := vuls[vid]; p == nil {
+				vuls[vid] = &apRec{vName, when}
+			} else {
+				p.at = minTime(p.at, when)
+			}
+			groups[cl(x)] = append(groups[cl(x)], vid)
+			for _, in := range inds[x] {
+				rid, name := live("relationship", in.name+"\x00"+vName)
+				when := maxTime(in.first, cves[cv])
+				switch r := rels[rid]; {
+				case r == nil && len(rels) >= relMax:
+					continue
+				case r == nil:
+					rels[rid] = &relRec{in.id, vid, name, "related-to", when, in.mod}
+				default:
 					r.at = minTime(r.at, when)
 				}
 				groups[cl(x)] = append(groups[cl(x)], rid)
@@ -927,16 +958,32 @@ func (c *IOCs) build(s iocFile, now time.Time) (out []feedObj, changed bool) {
 		sent[rid] = true
 		r := pub[rid]
 		if r == nil {
-			r = &pubRec{Type: "relationship", Name: x.name, Source: x.src, Target: x.dst, Created: x.at, Changed: now}
+			r = &pubRec{Type: "relationship", Name: x.name, Source: x.src, Target: x.dst, Rel: x.rel, Created: x.at, Changed: now}
 			pub[rid], changed = r, true
 		}
 		add(map[string]any{"type": "relationship", "spec_version": "2.1", "id": rid, "created": stixTime(r.Created), "modified": stixTime(at(r.Created)),
-			"created_by_ref": ident, "relationship_type": "indicates", "source_ref": r.Source, "target_ref": r.Target, "object_marking_refs": marks}, maxTime(at(r.Created), maxTime(x.added, r.Changed)))
+			"created_by_ref": ident, "relationship_type": cmp.Or(r.Rel, "indicates"), "source_ref": r.Source, "target_ref": r.Target, "object_marking_refs": marks},
+			maxTime(at(r.Created), maxTime(x.added, r.Changed)))
 	}
 	for apid, x := range aps {
 		if pub[apid] == nil {
 			pub[apid], changed = &pubRec{Type: "attack-pattern", Name: x.name, Created: x.at, Changed: now}, true
 		}
+	}
+	for vid, x := range vuls {
+		if pub[vid] == nil {
+			pub[vid], changed = &pubRec{Type: "vulnerability", Name: x.name, Created: x.at, Changed: now}, true
+		}
+	}
+	for x, r := range pub { // once sent, a vulnerability stays, as an attack-pattern does
+		if r.Type != "vulnerability" || !r.Revoked.IsZero() {
+			continue
+		}
+		sent[x] = true
+		cv, _, _ := strings.Cut(r.Name, "\x00")
+		add(map[string]any{"type": "vulnerability", "spec_version": "2.1", "id": x, "created": stixTime(r.Created), "modified": stixTime(at(r.Created)),
+			"created_by_ref": ident, "name": cv, "description": "Exploited against an emulation of the product at a La Brea sensor (no real service was at risk).",
+			"external_references": []map[string]any{{"source_name": "cve", "external_id": cv}}, "object_marking_refs": marks}, at(maxTime(r.Created, r.Changed)))
 	}
 	for x, r := range pub { // once sent, an attack-pattern stays: consumers may hold relationships to it
 		if r.Type != "attack-pattern" || !r.Revoked.IsZero() {
@@ -1022,7 +1069,7 @@ func (c *IOCs) build(s iocFile, now time.Time) (out []feedObj, changed bool) {
 			m["name"], m["description"] = "Withdrawn indicator", "This La Brea sensor no longer reports this: the operator ignores it now, or it aged out of the sensor's store."
 			add(sm, r.Revoked)
 		case "relationship":
-			m["relationship_type"], m["source_ref"], m["target_ref"] = "indicates", r.Source, r.Target
+			m["relationship_type"], m["source_ref"], m["target_ref"] = cmp.Or(r.Rel, "indicates"), r.Source, r.Target
 		case "attack-pattern": // only one a build from before attack-patterns revoked, taking it for a grouping
 			tid, _, _ := strings.Cut(r.Name, "\x00")
 			m["name"] = cmp.Or(techniques[tid].Name, tid)

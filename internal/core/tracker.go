@@ -228,7 +228,9 @@ func (t *Tracker) Resolve(tokens []string, fpIP string) (a *Adversary, isNew boo
 		a = t.newAdversaryLocked(randToken(16), fpIP, ip, t.now(), op)
 		isNew = true
 		t.perIP[ip] = append(t.perIP[ip], a)
-		t.tel.Log("adversary_new", map[string]any{"adversary": a.ID, "fp_ip": fpIP})
+		ev := map[string]any{"adversary": a.ID, "fp_ip": fpIP}
+		t.asFields(ev, ip)
+		t.tel.Log("adversary_new", ev)
 	}
 	// Tokens are bound only when the tarpit issues them (BindToken), never from attacker input.
 	if _, ok := t.keys["f:"+fpIP]; !ok {
@@ -1111,6 +1113,11 @@ type AdversaryView struct {
 	Whitelisted bool      `json:"whitelisted,omitempty"`
 	Scanner     string    `json:"scanner,omitempty"` // the scanning service whose published ranges hold an address
 
+	// The AS of its address at first contact (IPs[0]), from the -asn-db table: none without one.
+	ASN     uint32 `json:"asn,omitempty"`
+	ASName  string `json:"as_name,omitempty"`
+	Country string `json:"country,omitempty"`
+
 	// track lane
 	ClusterID    string   `json:"cluster_id"`
 	ClusterSize  int      `json:"cluster_size"`            // members ever (advCluster.N)
@@ -1151,6 +1158,8 @@ func (t *Tracker) Snapshot() []AdversaryView {
 		if c := clusterRoot(a.cl); c != nil {
 			v[len(v)-1].ClusterID, v[len(v)-1].ClusterSize, v[len(v)-1].ClusterRules = c.ID, c.N, clusterRules(c)
 		}
+		x := &v[len(v)-1]
+		x.ASN, x.ASName, x.Country, _ = t.asOf(a.ip)
 	}
 	slices.SortFunc(v, func(x, y AdversaryView) int { return y.LastSeen.Compare(x.LastSeen) })
 	return v

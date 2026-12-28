@@ -183,6 +183,7 @@ func (s *Server) sshConn(c net.Conn, host string, keys []ssh.Signer) {
 	user := conn.User()
 	logon := map[string]any{"adversary": a.ID, "service": "ssh", "ip": ip, "user": user, "host": hostKey, "client": string(conn.ClientVersion()), "result": "ok"}
 	sshClientFields(logon, rec.State())
+	s.T.asFields(logon, ip)
 	s.Tel.Log("listener", logon)
 	if s.P.world.MazeLinux(host) != nil { // a jump to a generated host: it is reached
 		s.linuxResults(a, "", nil, []string{hostKey}) // the listener event placed it

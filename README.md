@@ -674,6 +674,19 @@ fuzz targets (`go test -fuzz`).
   Linux shell (`cred_set`: `user`, `password`, `method` (`chpasswd` or `passwd`) and `host`; a
   `chpasswd -e` line gives `hash` in place of `password`). This helps you make IOCs. These user
   names, passwords and secrets never go into the threat intelligence feed (STIX/TAXII).
+- **Sensor, ports, CVEs and AS.** With `-sensor NAME`, every event has `sensor`. `request` has
+  `src_port`, the client's port (`ip` is its address), and `dst_ip` and `dst_port`, the address and
+  port of the listener the request came in on (none for a request forwarded through an SSH
+  session). The events of a request that exploited a plug-in's product (`request`, `vite`, `node`,
+  `mcp`, `vmdir`) carry the module's CVE ids in `cve`, a list, when the trigger shows T1190 (the
+  module's `cve`, Plug-in anatomy); a page or probe of the product carries none. With `-asn-db`,
+  the events that open a session or connection carry the client address's `asn` (the AS number),
+  `as_name` and `country` (each when the table has it): `adversary_new`, each `request`, a
+  `listener` event of phase `connect` (RDP, SMB, LDAP) and the SSH listener's `ok` or `failed`
+  result (one per SSH connection). Other events do not repeat them, and the plug-in engines' events
+  (`vite`, `node`, `mcp`, `vmdir`) have none: their adversary's `adversary_new` has the AS of its
+  first address. The status page's adversaries have `asn`, `as_name` and `country` of their first
+  address too. No address is looked up online.
 - **Canaries.** `cred_issued` of a canary's secret has `canary`, the canary's name. `lure_used` of a
   canary has `canary: true` and `lure`, the canary's name, and is logged once per owner and secret.
   It has `used_by` when another session used the secret before its owner did; when the owner used
@@ -1009,13 +1022,20 @@ reported adversary showed (the plug-ins map their triggers to techniques, see Pl
 an `attack-pattern` with its ATT&CK ID, link and tactics (`kill_chain_phases`), and each of the
 adversary's indicators `indicates` it (a `relationship`); both are in its grouping. An adversary
 with no indicator reported shows none of its techniques: there is nothing to link them to. An
-attack-pattern, once sent, stays; a relationship is revoked with its indicator. The feed holds at
+attack-pattern, once sent, stays; a relationship is revoked with its indicator. Each CVE a reported
+adversary exploited (the `cve` of the module whose T1190 trigger answered it, up to 16 an
+adversary) is a `vulnerability`: its `name` is the CVE id, with the external reference
+`source_name` `cve` and `external_id` the id. Each of the adversary's indicators is `related-to`
+it (STIX 2.1 defines no relationship from an indicator to a vulnerability), and both are in its
+grouping. A vulnerability stays once sent, as an attack-pattern does. The feed holds at
 most 30,000 relationships: past that, the adversaries first seen last get none, though their
-groupings still list the attack-patterns. Object IDs are stable for the
+groupings still list the attack-patterns and vulnerabilities. Object IDs are stable for the
 deployment, so a re-export updates objects instead of duplicating them. Address and AS objects use
 STIX's own deterministic IDs. What leaves the feed (an address you then ignore, an adversary merged
-into another, an old entry dropped from the store) is sent again with `revoked: true`. Changing
-`-feed-tlp`, `-asn-db` or the sensor tag sends every object again as a new version.
+into another, an old entry dropped from the store) is sent again with `revoked: true`. The
+producer is an `identity` named `La Brea sensor`, or `La Brea sensor NAME` with `-sensor NAME`; its
+ID does not change with the name. Changing `-feed-tlp`, `-asn-db` or `-sensor` sends every object
+again as a new version.
 
 One client network (a /24, or an IPv6 /48) can add only so many entries of each kind, so a client
 flooding the tarpit with made-up user agents or programs does not push out the rest.
@@ -1043,8 +1063,9 @@ are kept before `-feed-ignore`'s single addresses, of which the first 64 in all 
 - **AS and hosting provider.** `-asn-db FILE` reads iptoasn.com's table (`ip2asn-combined.tsv.gz`
   for IPv4 and IPv6, or `ip2asn-v4.tsv.gz`), plain or gzipped, from https://iptoasn.com. It is read
   from disk at start, and the start log shows `ASN table FILE: <n> ranges`. La Brea makes no whois,
-  RDAP or DNS lookups. The table also gives the AS scope of the `tpl` and `rdp` cluster rules. It is
-  optional: without it, the feed has no AS data and those rules link within one /16. The tarpit has
+  RDAP or DNS lookups. The table also gives the AS scope of the `tpl` and `rdp` cluster rules, and
+  the `asn`, `as_name` and `country` of events (Telemetry). It is optional: without it, the feed
+  and the events have no AS data and those rules link within one /16. The tarpit has
   no egress, so you download the table on your machine and ship it in the package (Deploy, AWS EC2,
   The ASN table). Download it again about once a month and upgrade.
 - **TLP.** `-feed-tlp` sets the marking on every object. The default is `white`: anyone may share
@@ -1331,6 +1352,9 @@ and installs La Brea; runbook in [deploy/ec2.md](deploy/ec2.md). In short:
   `LABREA_FLOOR` (a Go duration, e.g. `1s`) becomes `-floor`: a first install writes it, an upgrade
   adds it or replaces the `-floor` in `labrea.conf` and keeps the other flags. Unset, the first
   install writes no `-floor` (the default, 750 ms) and an upgrade changes nothing.
+  `LABREA_SENSOR` (letters, digits, `.`, `_` and `-`, at most 64, e.g. `eu-west-1a`) becomes
+  `-sensor` the same way: the `sensor` field of every event and the feed's identity name. Unset, it
+  writes or changes nothing.
 - **Changing the floor later.** Edit `-floor` in `LABREA_FLAGS` in `/etc/labrea/labrea.conf`, then
   `sudo systemctl restart labrea`. The start log shows the floor in use:
   `journalctl -u labrea -o cat | grep 'with jitter'` gives, for example,
@@ -1538,13 +1562,14 @@ All flags, from `labrea -h`:
 | Plug-in services | `-plugin-listen NAME=ADDR[,...]` | Serve plug-in services on addresses of their own |
 | | `-plugin-tls NAME=CERT:KEY[,...]` | Serve those services over TLS with your certificate |
 | Telemetry | `-telemetry FILE` | Events file, `-` for stdout (default) |
+| | `-sensor NAME` | This sensor's name: `sensor` on every event, and the feed's identity name (`La Brea sensor NAME`). Printable characters, at most 64 bytes, no space at either end; empty (default) adds neither |
 | | `-export-url URL` | Send every event to a collector as batched NDJSON |
 | | `-webhook-url URL` | POST selected events |
 | | `-webhook-events LIST` | Events for the webhook (default `adversary_detected`) |
 | | `-webhook-format FORMAT` | `json` (default), `text`, `pagerduty` or `teams` |
 | | `-telemetry-spool DIR` | Keep refused batches and resend them every 30 s |
 | | `-admin-listen ADDR` | The operator's status page, and the TAXII feed with `LABREA_FEED_TOKEN` |
-| Threat intelligence feed | `-asn-db FILE` | iptoasn.com's IP-to-ASN table, plain or `.gz`, read at start: AS and hosting provider in the feed, and the AS scope of the `tpl` and `rdp` cluster rules (without it, a /16). `-identity` reads it too, and exits on a table it cannot read |
+| Threat intelligence feed | `-asn-db FILE` | iptoasn.com's IP-to-ASN table, plain or `.gz`, read at start: AS and hosting provider in the feed and in events (`asn`, `as_name`, `country`), and the AS scope of the `tpl` and `rdp` cluster rules (without it, a /16). `-identity` reads it too, and exits on a table it cannot read |
 | | `-feed-ignore LIST` | Never report these: addresses, CIDRs (your own scanners) and domain suffixes |
 | | `-operator-nets LIST` | Operator addresses: `own` (default: this host's addresses, loopback, listen addresses, `-public-ip`, `-dns-dc-addr`), IPs and CIDRs, comma separated; `none` turns it off. Their events get `operator: true` and stay out of the feed, the counts and the webhook |
 | | `-feed-tlp TLP` | `white` (default; `clear` is the same), `green`, `amber`, `amber+strict` or `red` |
@@ -1584,6 +1609,7 @@ Environment variables. Secrets are read only from the environment, never from fl
 | `LABREA_DNS_ADDR` | install.sh | The public address DNS gives the DC; with a public one the plan may serve DNS |
 | `LABREA_PUBLIC_REPLAN` | install.sh | `1` on an upgrade: write the seed's listener flags again, keep every other flag |
 | `LABREA_FLOOR` | install.sh, ec2.sh | Writes `-floor` to `labrea.conf` (first install and upgrade); unset changes nothing |
+| `LABREA_SENSOR` | install.sh, ec2.sh | Writes `-sensor` to `labrea.conf` (first install and upgrade): letters, digits, `.`, `_` and `-`, at most 64; unset changes nothing |
 | `ARCHES` | package.sh | Architectures to build (default `amd64 arm64`) |
 | `ASN_DB` | package.sh, ec2.sh | An IP-to-ASN table (`ip2asn-combined.tsv.gz`) to put in the package; `install.sh` installs it and adds `-asn-db` when `labrea.conf` has none |
 | `SUBNET` | docker-egress.sh | The compose network (default `172.30.53.0/24`) |
@@ -1603,7 +1629,10 @@ only. The persona enables it by listing its name in `plugins:`. The top-level ke
 - `modules`: each has a `match` (`listener`, `methods`, `path` or `path_regex`), a `respond` (a core
   responder `kind` such as `static`, `dump`, `env`, `login`, `page`, `redirect`, `sql`, `upload`, `webshell`,
   `k8s`, `winrm`, `vite`, `drupal`, `vmdir`, `vcenter` or `node`, with its settings), a `trigger`, and optionally
-  `cost` or `cost_per_mb`.
+  `cost` or `cost_per_mb`, and `cve`: the product's CVE ids (`CVE-2026-143945`; more than one
+  separated by commas or spaces). A request that a trigger with T1190 in `attack` answers carries
+  them in its event's `cve`, and the feed gets a vulnerability for each (Threat intelligence feed).
+  A module whose `cve` holds something else is refused.
 - `stage_map`: trigger and outcome to stage, e.g. `backup.download: 3`.
 - `attack`: trigger to the MITRE ATT&CK techniques it shows, e.g. `vite.exploit: [T1190]`. A
   trigger left out shows none. A request fires only its highest trigger, so list there the
