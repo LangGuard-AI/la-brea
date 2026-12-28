@@ -51,6 +51,16 @@ func (s *sizer) value(v reflect.Value, depth int) {
 	}
 	t := v.Type()
 	switch {
+	case t.Kind() != reflect.Pointer && v.CanAddr() && reflect.PointerTo(t).Implements(marshalerType): // as encoding/json, first
+		if b, err := v.Addr().Interface().(json.Marshaler).MarshalJSON(); err == nil {
+			s.n += len(b)
+		}
+		return
+	case t.Kind() != reflect.Pointer && v.CanAddr() && !t.Implements(marshalerType) && reflect.PointerTo(t).Implements(textMarshalerType):
+		if b, err := v.Addr().Interface().(encoding.TextMarshaler).MarshalText(); err == nil {
+			s.n += quotedLen(string(b))
+		}
+		return
 	case t == rawMessageType:
 		if v.IsNil() {
 			s.n += 4
