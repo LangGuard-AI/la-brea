@@ -161,12 +161,12 @@ func (b *globalBudget) settle(vs *viteState, held, took, now int) int {
 	return now
 }
 
-// lateRequest is a sandbox request that is made when it is encoded. Pool.Call encodes a request
-// only once it has a free worker, so what the function takes (budget room) is not held while the
-// request waits in the queue.
+// lateRequest is a sandbox request (sandbox.Late) that is made only once Pool.Call has a free
+// worker, so what the function takes (budget room) is not held while the request waits in the
+// queue. Call sizes the value before it builds the line, as for any request.
 type lateRequest func() any
 
-func (f lateRequest) MarshalJSON() ([]byte, error) { return json.Marshal(f()) }
+func (f lateRequest) Value() any { return f() }
 
 // viteDown is how long a crashed dev server stays down before its developer notices and restarts it.
 // shortcut: a fixed time, while a real one waits for a person; make it a working-hours clock if that shows.

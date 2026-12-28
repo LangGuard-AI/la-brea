@@ -111,9 +111,18 @@ type envelope struct {
 	Seed   []byte `json:"seed,omitempty"` // the deployment's, so engines derive what the core does
 }
 
-// prepare wraps req for engine and sizes the line, newline included. A request that is itself a
-// json.Marshaler (core's lateRequest) is encoded here, once: sizing would call it again.
+// Late is a request made only when it is sent (core's lateRequest): Call takes its value once it
+// has a worker, sizes that value as any other request and builds the line only after it holds the
+// line's room.
+type Late interface{ Value() any }
+
+// prepare wraps req for engine and sizes the line, newline included. A Late request is made here.
+// A request that is itself a json.Marshaler (no engine's is) is encoded here, once, before it is
+// sized (sizing would call it again), so its line is built before its room is held.
 func prepare(engine string, req any) (envelope, int, error) {
+	if l, ok := req.(Late); ok {
+		req = l.Value()
+	}
 	if m, ok := req.(json.Marshaler); ok {
 		if _, raw := req.(json.RawMessage); !raw {
 			b, err := m.MarshalJSON()
