@@ -175,6 +175,46 @@ func TestChatStopped(t *testing.T) {
 	}
 }
 
+// Chat mode removes the reasoning blocks at the start of the content (<reasoning> from Bedrock's
+// bedrock-runtime, <think> from other servers), whose braces would reach the answer's JSON search. A
+// reply with no text after them, or no text at all, gives an error and counts its tokens, as with
+// the Messages API.
+func TestChatReasoning(t *testing.T) {
+	call := func(content any) (string, int, error) {
+		reply, _ := json.Marshal(map[string]any{"choices": []any{map[string]any{"message": map[string]any{"content": content}, "finish_reason": "stop"}},
+			"usage": map[string]any{"total_tokens": 50}})
+		srv, _ := messagesServer(t, 200, string(reply))
+		c, err := New(srv.URL+"/v1", "m", "k")
+		if err != nil {
+			t.Fatal(err)
+		}
+		return c.Complete(context.Background(), "sys", "usr", 600)
+	}
+	const answer = `{"stdout": "uid=33(www-data)\n", "exit": 0}`
+	for _, content := range []string{
+		`<reasoning>The command is id; reply {"stdout": ...}</reasoning>` + answer,
+		"\n<think>\n{draft}\n</think>\n\n" + answer,
+		"<reasoning>a</reasoning> <think>b {</think>" + answer,
+		"<think>a</think><reasoning>b {</reasoning>" + answer, // a later tag, then an earlier one
+		"<reasoning>a {</reasoning>\n<reasoning>b }</reasoning>" + answer,
+	} {
+		if reply, tokens, err := call(content); reply != answer || tokens != 50 || err != nil {
+			t.Errorf("%q: %q %d %v", content, reply, tokens, err)
+		}
+	}
+	for _, content := range []any{"<reasoning>cut short {", "<think>x</think>  ", "", " \n", nil} {
+		if reply, tokens, err := call(content); reply != "" || tokens != 50 || err == nil || !strings.Contains(err.Error(), "no text") {
+			t.Errorf("%q: %q %d %v", content, reply, tokens, err)
+		}
+	}
+	// a tag that is not at the start belongs to the answer
+	for _, content := range []string{`{"stdout": "<think>", "exit": 0}`, " " + answer + "\n"} {
+		if reply, _, err := call(content); reply != content || err != nil {
+			t.Errorf("%q: %q %v", content, reply, err)
+		}
+	}
+}
+
 // seen is one request a fake Messages server got.
 type seen struct {
 	path, query string

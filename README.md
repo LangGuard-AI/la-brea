@@ -22,7 +22,7 @@ resolves in DNS, answers on its ports and keeps its files. See [the maze](#the-m
 **Where generative AI is used.** In one place, and it is optional: the
 [model fallback](#the-model-fallback). The emulators answer most commands from data. When a bot runs
 a command none of them covers, La Brea can ask a language model (any OpenAI-compatible API, hosted
-or local, or Anthropic's Messages API, also on Amazon Bedrock) to write that command's output for
+or local, also on Amazon Bedrock, or Anthropic's Messages API) to write that command's output for
 the host. The model gets the host's records. Its answer is checked against the world and dropped if
 it invents an address, host, account, path, process or secret
 the world does not hold, or says a connection out of the network worked. The answer is cached for
@@ -641,13 +641,17 @@ is off unless `-model-url` is set. The key comes from `LABREA_MODEL_KEY`, and th
 only the configured host. `-model-api` (unset: `LABREA_MODEL_API`) chooses the API:
 
 - `chat`, the default: the OpenAI-compatible `/chat/completions` API, so most providers, gateways
-  and local servers work. The request carries `max_completion_tokens` (hidden reasoning included).
-  A reply cut at that limit (`finish_reason` `length`) or filtered (`content_filter`) gives no
-  answer, but its tokens count. The key goes as `Authorization: Bearer`.
+  and local servers work. Amazon Bedrock serves it too:
+  [deploy/ec2.md, Model fallback on Bedrock](deploy/ec2.md#model-fallback-on-bedrock-optional) sets
+  up a low-cost open model there with a Bedrock API key. The request carries
+  `max_completion_tokens` (hidden reasoning included). Reasoning blocks at the start of the reply's
+  text (`<reasoning>...</reasoning>`, `<think>...</think>`) are removed. A reply cut at the limit
+  (`finish_reason` `length`), filtered (`content_filter`) or with no text after the reasoning gives
+  no answer, but its tokens count. The key goes as `Authorization: Bearer`.
 - `messages`: Anthropic's Messages API (`/messages` under the base URL, `anthropic-version:
   2023-06-01`), for Anthropic (`-model-url https://api.anthropic.com/v1`) and for Claude on Amazon
   Bedrock's `bedrock-mantle` endpoint with a Bedrock API key
-  ([deploy/ec2.md, Model fallback on Bedrock](deploy/ec2.md#model-fallback-on-bedrock-optional)). The
+  ([deploy/ec2.md, Choose the model](deploy/ec2.md#1-choose-the-model)). The
   system text goes in `system`, the request carries `max_tokens` (thinking included), and the
   reply's text blocks are the answer. The tokens counted are the input, output and cached input
   tokens. A reply with no text (thinking that used all the tokens), a refusal (`stop_reason`
@@ -665,7 +669,11 @@ that is not a header name stops the start. `-model-key-header bearer` sends it a
 carries `temperature`, since current models reject any but their default. `-model-body` adds or
 overrides fields, as a JSON object, and `null` removes one:
 
-- `{"reasoning_effort":"low"}` keeps a reasoning model's hidden reasoning inside the token limit.
+- `{"reasoning_effort":"none"}` turns a model's reasoning off where the model allows it, such as
+  NVIDIA Nemotron Nano 3 30B, so all the tokens go to the answer. `{"reasoning_effort":"low"}` keeps
+  the reasoning of a model that always reasons, such as gpt-oss, inside the token limit. The table in
+  [deploy/ec2.md, Choose the model](deploy/ec2.md#1-choose-the-model) gives the body for each
+  Bedrock model it lists.
 - `{"temperature":0}` for a model that still accepts it.
 - `{"max_completion_tokens":null,"max_tokens":600}` for a server that knows only `max_tokens` and
   rejects unknown fields. A number for `max_tokens` or `max_completion_tokens` is the least a call
@@ -675,15 +683,14 @@ overrides fields, as a JSON object, and `null` removes one:
   such as Claude Haiku 5.5, so all the tokens go to the answer. Claude Sonnet 5.5 refuses `disabled`
   and takes `{"thinking":{"type":"between_tools"}}` instead. Both work only at `high` effort or
   lower. A model that always thinks, such as Claude Opus 5.5, refuses both: give it
-  `{"output_config":{"effort":"low"}}`. The table in
-  [deploy/ec2.md, Choose the model](deploy/ec2.md#1-choose-the-model) gives the body for each model.
+  `{"output_config":{"effort":"low"}}`.
 
 Under systemd, put the JSON in `LABREA_MODEL_BODY='...'` on its own line of
 `/etc/labrea/labrea.conf`: systemd splits `$LABREA_FLAGS` at whitespace and removes its quotes,
 the JSON's own among them.
 
 The start log names the model, the URL, the API and where the key goes, never the key:
-`shell model fallback on: M at URL (messages API, key in Authorization: Bearer)`. The status page
+`shell model fallback on: M at URL (chat API, key in Authorization: Bearer)`. The status page
 shows the model's host, name and API.
 
 The model runs outside the sandbox. The engine reports the commands it did not cover, the core asks
@@ -1498,7 +1505,8 @@ and installs La Brea; runbook in [deploy/ec2.md](deploy/ec2.md). In short:
     at most 3 calls for its own units and 3 more for the pages a shell's fetch gets.
   - `model` events: `files` lists the files an answer wrote; a dropped program's run or an assembly
     call has `kind`, and its `unit` is `program: ` or `assembly: ` and the facts as JSON; a refused
-    or cut reply has an `err`.
+    or cut reply has an `err`, and so does a chat reply with no text. A chat reply's reasoning
+    blocks at its start (`<reasoning>`, `<think>`) are removed before the checks.
   - `nemesiis` events: new `form_skipped` and `dropped` (what a request's caps left out); `error`
     `Maximum request length exceeded.` for a body over the site's limit; `recycled` is now on the
     request's first event only (the `nemesiis` event, a 404 too, or an `engine_error`).
@@ -1695,7 +1703,7 @@ All flags, from `labrea -h`:
 | | `-feed-export FILE` | Write the feed as one STIX 2.1 bundle from the store beside `-seed-file`, and exit |
 | | `-feed-push-url URL` | Push new and changed feed objects to a TAXII 2.1 collection every minute |
 | Model fallback | `-model-url URL` | Base URL of the model API. Empty turns the fallback off |
-| | `-model-api API` | `chat` (OpenAI-compatible, the default) or `messages` (Anthropic's Messages API, also Claude on Bedrock); unset, `LABREA_MODEL_API` |
+| | `-model-api API` | `chat` (OpenAI-compatible, the default, also on Amazon Bedrock) or `messages` (Anthropic's Messages API, also Claude on Bedrock); unset, `LABREA_MODEL_API` |
 | | `-model NAME` | Model name |
 | | `-model-key-header NAME` | Send the key in this header, as is; `bearer` sends it as `Authorization: Bearer`. Empty: `Authorization: Bearer` (chat), `x-api-key` (messages) |
 | | `-model-body JSON` | Request fields to add or override, e.g. `{"reasoning_effort":"low"}`; `null` removes one (falls back to `LABREA_MODEL_BODY`) |

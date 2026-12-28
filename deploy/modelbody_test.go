@@ -6,11 +6,11 @@ import (
 	"encoding/json"
 	"os"
 	"regexp"
-	"slices"
 	"strconv"
 	"strings"
 	"testing"
 
+	"labrea/internal/model"
 	"labrea/internal/winshell"
 )
 
@@ -80,76 +80,125 @@ func TestUpgradeNote(t *testing.T) {
 	}
 }
 
-// ec2.md step 1 does not say the client cannot speak bedrock-runtime (it serves the same Messages
-// API), and marks the model's Region availability on bedrock-mantle as a Verify step: the AWS model
-// cards and the Claude docs disagree on it.
-func TestBedrockEndpointClaims(t *testing.T) {
+// bedrockModels are the models ec2.md step 1 lists, with the LABREA_MODEL_BODY their AWS model cards
+// support (checked 2026-12-28). Each serves Chat Completions In-Region in us-east-1 on bedrock-mantle,
+// under /v1, and is Active. The Nemotron models turn reasoning off with "none"; gpt-oss always
+// reasons, "low" at the least.
+var bedrockModels = map[string]string{
+	"nvidia.nemotron-nano-3-30b":   `{"reasoning_effort":"none"}`,
+	"openai.gpt-oss-20b":           `{"reasoning_effort":"low"}`,
+	"nvidia.nemotron-super-3-120b": `{"reasoning_effort":"none"}`,
+	"openai.gpt-oss-120b":          `{"reasoning_effort":"low"}`,
+}
+
+// recommended is the model that ec2.md's setup uses: the cheapest of bedrockModels.
+const recommended = "nvidia.nemotron-nano-3-30b"
+
+// claudeBodies are the LABREA_MODEL_BODY values the Claude docs give (checked 2026-12-27): Claude
+// Haiku 5.5 turns thinking off with "disabled", Claude Sonnet 5.5 refuses "disabled" (HTTP 400) and
+// takes "between_tools", Claude Opus 5.5 always thinks and takes low effort.
+var claudeBodies = map[string]string{
+	"anthropic.claude-haiku-5-5":  `{"thinking":{"type":"disabled"}}`,
+	"anthropic.claude-sonnet-5-5": `{"thinking":{"type":"between_tools"}}`,
+	"anthropic.claude-opus-5-5":   `{"output_config":{"effort":"low"}}`,
+}
+
+// Each model row of ec2.md step 1 is one of bedrockModels with its body, the recommended model is the
+// first row, and README's model section names the bodies of these models and of the Claude models.
+// A Claude model is not a row: step 1 gives Claude Haiku 5.5 as an option, with its flags and body.
+func TestBedrockModelBodies(t *testing.T) {
 	step := between(t, readDoc(t, "ec2.md"), "### 1. Choose the model", "### 2. ")
-	if strings.Contains(step, "does not speak") || !strings.Contains(step, "/anthropic/v1/messages") {
-		t.Error("step 1 says the client does not speak bedrock-runtime, or does not say that it serves the Messages API")
+	row := regexp.MustCompile("(?m)^\\| [^|]+ \\| `([a-z0-9.-]+)` \\| [^|]+ \\| `LABREA_MODEL_BODY='([^']*)'` \\|$")
+	rows := row.FindAllStringSubmatch(step, -1)
+	if len(rows) == 0 || rows[0][1] != recommended || !strings.Contains(rows[0][0], "(recommended)") {
+		t.Fatalf("step 1's first model row is not %s, marked recommended: %q", recommended, rows)
 	}
-	verified := false
-	for _, p := range strings.Split(step, "\n\n") {
-		if strings.Contains(p, "**Verify**") && strings.Contains(p, "Region") && strings.Contains(p, "bedrock-mantle") {
-			verified = true
+	listed := map[string]bool{}
+	for _, m := range rows {
+		id, body := m[1], m[2]
+		listed[id] = true
+		switch want, ok := bedrockModels[id]; {
+		case !ok:
+			t.Errorf("step 1 lists %s, which this test does not know: check its AWS model card (Chat Completions on bedrock-mantle, lifecycle, reasoning effort values)", id)
+		case !json.Valid([]byte(body)) || body != want:
+			t.Errorf("%s: LABREA_MODEL_BODY %s, want %s", id, body, want)
 		}
 	}
-	if !verified {
-		t.Error("step 1 has no Verify paragraph for the model's Region on bedrock-mantle")
+	readme := between(t, readDoc(t, "../README.md"), "### The model fallback", "### The sandbox")
+	for id, body := range bedrockModels {
+		if !listed[id] {
+			t.Errorf("step 1 has no row for %s", id)
+		}
+		if !strings.Contains(readme, "`"+body+"`") {
+			t.Errorf("README, The model fallback does not name %s's body %s", id, body)
+		}
+	}
+	for id, body := range claudeBodies {
+		if !strings.Contains(readme, "`"+body+"`") {
+			t.Errorf("README, The model fallback does not name %s's body %s", id, body)
+		}
+	}
+	claude := strings.Join(strings.Fields(step), " ")
+	for _, s := range []string{
+		"`-model-url=https://bedrock-mantle.us-east-1.api.aws/anthropic/v1 -model-api=messages -model=anthropic.claude-haiku-5-5 -model-key-header=bearer`",
+		"`LABREA_MODEL_BODY='" + claudeBodies["anthropic.claude-haiku-5-5"] + "'`",
+	} {
+		if !strings.Contains(claude, s) {
+			t.Errorf("step 1's Claude option does not have %s", s)
+		}
 	}
 }
 
-// Each model ID that ec2.md step 1 names has a table row with the LABREA_MODEL_BODY the Claude docs
-// give for it (checked 2026-12-27): Claude Haiku 5.5 turns thinking off with "disabled", Claude Sonnet
-// 5.5 refuses "disabled" (HTTP 400) and takes "between_tools", Claude Opus 5.5 always thinks and takes
-// low effort. README's -model-body bullet names the same bodies.
-func TestBedrockModelBodies(t *testing.T) {
-	want := map[string]string{
-		"anthropic.claude-haiku-5-5":  `{"thinking":{"type":"disabled"}}`,
-		"anthropic.claude-sonnet-5-5": `{"thinking":{"type":"between_tools"}}`,
-		"anthropic.claude-opus-5-5":   `{"output_config":{"effort":"low"}}`,
+// ec2.md's Bedrock section is one setup: the key's policy (step 3), the flags and the body (step 4)
+// name the recommended model, the start log it shows is the one the client writes, and the check
+// calls Chat Completions on bedrock-mantle. Step 1 has Verify paragraphs for the model's Region and
+// for the request fields, which no call has checked for each model; the Claude option's own Verify
+// does not count.
+func TestBedrockSetup(t *testing.T) {
+	doc := readDoc(t, "ec2.md")
+	norm := func(s string) string { return strings.Join(strings.Fields(s), " ") }
+	const base = "https://bedrock-mantle.us-east-1.api.aws/v1"
+	c, err := model.New(base, recommended, "k")
+	if err != nil {
+		t.Fatal(err)
 	}
-	read := func(f string) string {
-		b, err := os.ReadFile(f)
-		if err != nil {
-			t.Fatal(err)
-		}
-		return string(b)
+	c.API, c.KeyHeader = model.Chat, model.Bearer
+	var body struct {
+		Effort string `json:"reasoning_effort"`
 	}
-	doc := read("ec2.md")
-	i := strings.Index(doc, "### 1. Choose the model")
-	j := strings.Index(doc, "### 2. ")
-	if i < 0 || j < i {
-		t.Fatal("ec2.md has no step 1")
+	if err := json.Unmarshal([]byte(bedrockModels[recommended]), &body); err != nil || body.Effort == "" {
+		t.Fatal(bedrockModels[recommended], err)
 	}
-	step := doc[i:j]
-
-	named := regexp.MustCompile(`anthropic\.claude-[a-z0-9-]+`).FindAllString(step, -1)
-	slices.Sort(named)
-	named = slices.Compact(named)
-	rows := map[string]string{}
-	row := regexp.MustCompile("(?m)^\\| [^|]+ \\| `(anthropic\\.claude-[a-z0-9-]+)` \\| `LABREA_MODEL_BODY='([^']*)'` \\|$")
-	for _, m := range row.FindAllStringSubmatch(step, -1) {
-		rows[m[1]] = m[2]
+	steps := map[string][]string{
+		"### 2. The VPC interface endpoint": {`--service-name "com.amazonaws.$AWS_REGION.bedrock-mantle"`},
+		"### 3. The Bedrock API key": {
+			"model=" + recommended + " # the model of step 1",
+			"effort=" + body.Effort + " #",
+			`url="https://bedrock-mantle.$AWS_REGION.api.aws/v1/chat/completions"`,
+		},
+		"### 4. The host": {
+			"-model-url=" + base + " -model-api=chat -model=" + recommended + " -model-key-header=bearer",
+			"LABREA_MODEL_BODY='" + bedrockModels[recommended] + "'",
+			"shell model fallback on: " + c.Started(),
+		},
 	}
-	for _, id := range named {
-		body, ok := rows[id]
-		switch {
-		case !ok:
-			t.Errorf("step 1 names %s but gives it no LABREA_MODEL_BODY row", id)
-		case want[id] == "":
-			t.Errorf("step 1 names %s, which this test does not know: check its thinking in the Claude docs", id)
-		case !json.Valid([]byte(body)) || body != want[id]:
-			t.Errorf("%s: LABREA_MODEL_BODY %s, want %s", id, body, want[id])
+	for start, want := range steps {
+		text := norm(between(t, doc, start, "\n### "))
+		for _, s := range want {
+			if !strings.Contains(text, s) {
+				t.Errorf("ec2.md, %s does not have %q", start[4:], s)
+			}
 		}
 	}
-	readme := read("../README.md")
-	for id, body := range want {
-		if !slices.Contains(named, id) {
-			t.Errorf("step 1 does not name %s", id)
+	var region, fields bool
+	for _, p := range strings.Split(between(t, doc, "### 1. Choose the model", "### 2. "), "\n\n") {
+		if !strings.Contains(p, "**Verify**") || strings.Contains(p, "Claude") {
+			continue
 		}
-		if !strings.Contains(readme, "`"+body+"`") {
-			t.Errorf("README does not name %s's body %s", id, body)
-		}
+		region = region || strings.Contains(p, "Region") && strings.Contains(p, "bedrock-mantle")
+		fields = fields || strings.Contains(p, "`max_completion_tokens`") && strings.Contains(p, "`reasoning_effort`")
+	}
+	if !region || !fields {
+		t.Errorf("step 1 lacks a Verify paragraph: Region on bedrock-mantle %v, request fields %v", region, fields)
 	}
 }
