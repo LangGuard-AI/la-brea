@@ -358,10 +358,9 @@ func (r *run) psExpandAll(c *call, body string) (string, bool) {
 				return "", false
 			}
 			v, ok := r.psValue(c, strings.TrimSpace(body[i+2:end]))
-			if !ok {
+			if !ok || !r.psAppend(&b, v) {
 				return "", false
 			}
-			b.WriteString(psText(v))
 			i = end
 		case ch == '$':
 			name, n, ok := psVarName(body[i+1:])
@@ -373,10 +372,9 @@ func (r *run) psExpandAll(c *call, body string) (string, bool) {
 				continue
 			}
 			v, ok := r.psVarValue(c, name)
-			if !ok {
+			if !ok || !r.psAppend(&b, v) {
 				return "", false
 			}
-			b.WriteString(psText(v))
 			i += n
 		default:
 			b.WriteByte(ch)
@@ -388,6 +386,48 @@ func (r *run) psExpandAll(c *call, body string) (string, bool) {
 	}
 	s := b.String()
 	return s, r.psGrow(len(s))
+}
+
+// psAppend adds v's text to an expansion. It is false, and uses up the run's budget, when the text
+// is too long (psTextCap) or makes the expansion longer than psTextMax.
+func (r *run) psAppend(b *strings.Builder, v any) bool {
+	s, fits := psTextCap(v)
+	if !fits || b.Len()+len(s) > psTextMax {
+		r.psGrow(psTextMax + 1)
+		return false
+	}
+	b.WriteString(s)
+	return true
+}
+
+// psTextCap is psText for a value that may be an array of many long items, such as a comma list
+// that names one long variable psListMax times. It stops joining once the text passes psTextMax,
+// so it holds at most psTextMax plus one item's text (a value is at most psTextMax when built).
+// fits is false then, and for arrays nested deeper than psNestMax.
+func psTextCap(v any) (s string, fits bool) {
+	var b strings.Builder
+	fits = psTextTo(&b, v, 0)
+	return b.String(), fits
+}
+
+func psTextTo(b *strings.Builder, v any, depth int) bool {
+	a, isArr := v.([]any)
+	switch {
+	case !isArr:
+		b.WriteString(psText(v))
+	case depth > psNestMax:
+		return false
+	default:
+		for i, e := range a {
+			if i > 0 {
+				b.WriteByte(' ') // $OFS, as psText joins
+			}
+			if !psTextTo(b, e, depth+1) {
+				return false
+			}
+		}
+	}
+	return b.Len() <= psTextMax
 }
 
 // psWord is one argument's value in argument mode: a quoted string, a variable or an expression
@@ -573,7 +613,11 @@ func (r *run) psWrite(c *call, st string) bool {
 			}
 			vals, named = append(vals, v), true
 		case "separator":
-			sep = psText(v)
+			var b strings.Builder
+			if !r.psAppend(&b, v) {
+				return false
+			}
+			sep = b.String()
 		default: // a colour changes nothing in the text
 			if n, isNum := v.(float64); isNum && n >= 0 && n < 16 && n == float64(int(n)) {
 				continue
@@ -606,6 +650,9 @@ func (r *run) psOutput(c *call, vals []any) bool {
 			return true
 		case []any:
 			if len(x) > 0 && !slices.ContainsFunc(x, func(e any) bool { _, obj := e.(map[string]any); return !obj }) {
+				if _, fits := psTextCap(x); !fits { // many references to one large object: its table is not built here
+					return false
+				}
 				c.out.WriteString(psFormatValue(x))
 				return true
 			}
