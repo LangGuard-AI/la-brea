@@ -78,7 +78,7 @@ func replyText(r InjectResponse) int {
 func TestVBReplyBounded(t *testing.T) {
 	const tooLong = "The specified path, file name, or both are too long. The fully qualified file name must be less than 260 characters, and the directory name must be less than 248 characters."
 	cl := strings.Repeat("\x01", 32000) // each byte escapes to 6 in JSON
-	form := map[string]string{"d": strings.Repeat("\x01", 8<<20), "c": cl}
+	form := map[string]string{"d": strings.Repeat("\x01", 8<<20), "c": cl, "a": base64.StdEncoding.EncodeToString(dotnetPE(0x8664, "lab-bounded"))}
 	rep := func(n int, st ...string) []string {
 		var out []string
 		for range n {
@@ -139,6 +139,12 @@ func TestVBReplyBounded(t *testing.T) {
 			return r.Body == strings.Repeat(tooLong+"|", 48) && len(r.Unparsed) == 0 && r.Error == ""
 		}},
 		{"uncaught", []string{`Response.WriteFile(Request.Form("d"))`}, func(r InjectResponse) bool { return r.Error == tooLong }},
+		// an assembly call's arguments are read for the model: the copy that inspects a value counts
+		// against vbBuilt, so three 8 MiB values are read and the rest are their source text
+		{"calls", append([]string{`Dim o=CallByName(Reflection.Assembly.Load(Convert.FromBase64String(Request.Form("a"))),"CreateInstance",1,"ES")`},
+			rep(240, `Response.Write(CallByName(o,"Run",1,Request.Form("d")))`)...), func(r InjectResponse) bool {
+			return unitCount(r.Uncovered, unitAssembly) == 2 && len(r.Unparsed) == 0 && r.Error == ""
+		}},
 		{"workdir", append([]string{`Dim p As New Process()`, `p.StartInfo.FileName = "cmd.exe"`, `p.StartInfo.UseShellExecute = False`},
 			rep(40, slices.Concat([]string{`p.StartInfo.WorkingDirectory = Request.Form("d")`}, try(`p.Start()`))...)...), func(r InjectResponse) bool {
 			return procs(r) == 0 && r.Body == strings.Repeat("The directory name is invalid|", 40) && len(r.Unparsed) == 0 && r.Error == ""

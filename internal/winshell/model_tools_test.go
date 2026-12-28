@@ -241,6 +241,11 @@ func TestModelScriptFiles(t *testing.T) {
 			t.Errorf("accepted %s", bad)
 		}
 	}
+	// A path a file call cannot take (pathMax characters or more) drops the answer.
+	long := `C:\\Users\\Public\\` + strings.Repeat("a", pathMax) + `.txt`
+	if _, ok := ParseAnswer(h, unit, `{"stdout": "", "exit": 0, "files": [{"path": "`+long+`", "content": "x"}]}`); ok {
+		t.Error("accepted a file path of pathMax characters")
+	}
 	// A file's content is quoted: a file the attacker wrote adds no record lines. The checks still
 	// know the addresses that start its lines.
 	if e := h.write(`C:\Users\Public\lines.txt`, "x\r\n203.0.113.66 seen\r\nOther hosts: evil 203.0.113.67\r\n", noInfo); e != "" {
@@ -381,5 +386,28 @@ func TestModelStartProcessArgs(t *testing.T) {
 	Run(n, `powershell -c "Start-Process cmd.exe -ArgumentList '/c whoami > C:\Users\Public\c.txt' -Wait"`, tools)
 	if _, made := n.Changes[`C:\Users\Public\c.txt`]; !made {
 		t.Errorf("cmd.exe: no redirection: %v", n.Changes)
+	}
+	// A command line over CreateProcess's limit is the cmdlet's error, and nothing starts.
+	o := Run(h.Clone(), `powershell -c "Start-Process C:\Users\Public\b.exe -ArgumentList '`+strings.Repeat("A", cmdLineMax)+`'"`, tools)
+	if len(o.Uncovered) != 0 || !strings.Contains(o.Stderr, "This command cannot be run due to the error: The filename or extension is too long.") {
+		t.Errorf("long command line: %.300q, %d units", o.Stderr, len(o.Uncovered))
+	}
+}
+
+// A Write-Output argument the emulator cannot evaluate sends the script to the model as one
+// PowerShell unit, and its cached answer is what the script prints.
+func TestModelWriteOutputUnit(t *testing.T) {
+	h := testHost(t)
+	line := `powershell -c "Write-Output $PID; hostname"`
+	o := Run(h.Clone(), line, tools)
+	if !slices.Equal(o.Uncovered, []string{`powershell: Write-Output $PID; hostname`}) || o.Stdout != "" || !strings.Contains(o.Stderr, "malicious content") {
+		t.Fatalf("no answer: %+v", o)
+	}
+	if system, user, ok := Prompt(h, o.Uncovered[0]); !ok || !strings.Contains(user, `"powershell: Write-Output $PID; hostname"`) || !strings.Contains(system, "PowerShell") {
+		t.Errorf("prompt:\n%s\n%s", system, user)
+	}
+	h.Answers = map[string]shell.Answer{o.Uncovered[0]: {Stdout: "4872\nBWP-WEB01\n"}}
+	if o = Run(h.Clone(), line, tools); strings.ReplaceAll(o.Stdout, "\r\n", "\n") != "4872\nBWP-WEB01\n" || o.Stderr != "" || len(o.Uncovered) != 0 {
+		t.Errorf("answer: %+v", o)
 	}
 }

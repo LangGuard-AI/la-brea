@@ -329,9 +329,10 @@ const maxStatements = 256
 // cannot be copied without end:
 //   - vbMax: one value. It is the core's largest body read (10 MiB), so a form value as big as the
 //     site takes works (a stage posted as base64).
-//   - vbBuilt: the bytes one request builds or copies in all: concatenation, Base64, GetString and
-//     file writes (FileInfo hashes and inspects a copy). A value the request carries is not copied
-//     when it is read, stored in a variable, the cache or Items, or written to the reply.
+//   - vbBuilt: the bytes one request builds or copies in all: concatenation, Base64, GetString,
+//     file writes (FileInfo hashes and inspects a copy) and the assembly call arguments read for the
+//     model (argValue inspects a copy). A value the request carries is not copied when it is read,
+//     stored in a variable, the cache or Items, or written to the reply.
 //   - vbReplyMax: the reply body.
 //   - headerMax: a response header value (the core sends 1024 bytes of it).
 //   - cmdLineMax: a command line, CreateProcess's limit in UTF-16 characters with its NUL. A longer

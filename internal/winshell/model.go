@@ -391,8 +391,9 @@ func (h *Host) namedFiles(b *strings.Builder, text string) {
 
 // ParseAnswer checks a reply with the same rules as the Linux shell's. For PowerShell, program and
 // assembly units it also takes the files the reply says were written: text only, at most
-// answerFilesMax of answerFileMax bytes each, checked as output is, in folders the account can
-// write and within the session's quota; any other file drops the answer. An assembly answer's exit
+// answerFilesMax of answerFileMax bytes each, checked as output is, at a drive path shorter than
+// pathMax, in folders the account can write and within the session's quota; any other file drops
+// the answer. An assembly answer's exit
 // is 0 (returned) or 1 (threw).
 func ParseAnswer(h *Host, unit, reply string) (shell.Answer, bool) {
 	known := map[string]string{"gateway": h.Gateway}
@@ -465,7 +466,7 @@ func ParseAnswer(h *Host, unit, reply string) (shell.Answer, bool) {
 	c.Changes = nil // the clone's own writes, not the view's
 	for _, f := range raw.Files {
 		p := strings.TrimSpace(f.Path)
-		if len(p) < 4 || p[1] != ':' || p[2] != '\\' {
+		if len(p) < 4 || p[1] != ':' || p[2] != '\\' || longPath(p) {
 			return shell.Answer{}, false
 		}
 		text := cutUTF8(f.Content, answerFileMax)
