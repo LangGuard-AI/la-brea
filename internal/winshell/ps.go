@@ -344,8 +344,8 @@ func (r *run) psStatement(c *call, st string) bool {
 		c.printf("%s\n", r.h.Cwd)
 		return true
 	}
-	if len(st) > 1 && st[0] == '(' && psClose(st, 0) == len(st)-1 && len(statements(st[1:len(st)-1])) == 1 {
-		st = strings.TrimSpace(st[1 : len(st)-1]) // (expr) prints its value as expr does
+	if len(st) > 1 && st[0] == '(' && psClose(st, 0) == len(st)-1 && len(statements(st[1:len(st)-1])) == 1 && len(psSplit(st[1:len(st)-1], '|')) == 1 {
+		st = strings.TrimSpace(st[1 : len(st)-1]) // (expr) prints its value as expr does; a pipeline in it is left to the model
 	}
 	before := c.out.Len()
 	defer func() {
