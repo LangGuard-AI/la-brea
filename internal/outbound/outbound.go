@@ -8,6 +8,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"strings"
 	"time"
 )
 
@@ -40,7 +41,22 @@ func Client(rawURL string, timeout time.Duration) (*http.Client, error) {
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}, nil
 }
 
-// Host is the host:port a URL's client may reach, for comparing destinations.
+// Target is where a URL's client connects and how: the scheme, the host in lower case without a
+// trailing dot, and the port, the default one put in ("https://api.example.net:443"). Two URLs with
+// the same Target reach the same server over the same protocol. "" for a URL Client refuses.
+func Target(rawURL string) string {
+	u, err := url.Parse(rawURL)
+	if err != nil || (u.Scheme != "https" && u.Scheme != "http") || u.Hostname() == "" {
+		return ""
+	}
+	port := u.Port()
+	if port == "" {
+		port = map[string]string{"https": "443", "http": "80"}[u.Scheme]
+	}
+	return u.Scheme + "://" + net.JoinHostPort(strings.TrimSuffix(strings.ToLower(u.Hostname()), "."), port)
+}
+
+// Host is the host:port a URL's client may reach, for showing a destination.
 func Host(rawURL string) string {
 	u, err := url.Parse(rawURL)
 	if err != nil {
