@@ -680,7 +680,9 @@ sockets, no exec, no file writes. The parent refuses to use the pool if a self-c
 filter is not working, and plug-ins that need it are then refused. `-crash-dir` keeps each input
 that crashed, hung or panicked an engine, for triage and as fuzz seeds: at most 1000 files of at
 most 256 KiB (250 MiB); in a longer input each string over 4 KiB is replaced by its length and
-sha256. A request to an engine is at most 64 MiB, and a reply over 16 MiB is an error. Each parser
+sha256. A request to an engine is at most 64 MiB: its size is counted before it is built, and a
+longer one is refused. The requests being built and sent take at most 192 MiB of memory at once;
+past that a request waits, then fails as busy. A reply over 16 MiB is an error. Each parser
 package has Go fuzz targets (`go test -fuzz`).
 
 ### Telemetry
@@ -885,7 +887,9 @@ package has Go fuzz targets (`go test -fuzz`).
   a program shows as `[program sha256:<hash>]`, and a body that is only that base64 has no `body`.
   At most the site's `maxRequestLength` is read (its web.config's, 4096 KB when it sets none, 10 MiB
   at most). A longer body gets ASP.NET's 500, with `error` `Maximum request length exceeded.`, and
-  nothing the code did is kept. `form_skipped` (`over_limit`, `read_cap` or `cut`) says an urlencoded
+  nothing the code did is kept. A body declared over 30000000 bytes gets IIS's 404.13 first (the
+  not-found page, `error` `404.13`, the declared length only): nothing is read and no code runs.
+  `form_skipped` (`over_limit`, `read_cap` or `cut`) says an urlencoded
   body did not fill `Request.Form`. `error` (a failed build, the limit above, or the message of an
   exception the code did not catch) keeps 4 KiB. The bytes are never logged or kept. `loads`
   lists the code's `Assembly.Load` calls: `source` (`body` or `code`), `size`, `sha256`, `kind`,
@@ -899,7 +903,10 @@ package has Go fuzz targets (`go test -fuzz`).
   `Request("x")` found it nowhere) to its value, cleaned and cut at 512 bytes, in clear. `invokes`
   lists the calls the code made on a loaded assembly or on what it made (`call`, `sha256`); none of
   them runs. `recycled: true` says the session's app pool had recycled before the request; it is on
-  the request's first event only, the `nemesiis` event (a 404 too) or an `engine_error`.
+  the request's first event only, the `nemesiis` event (a 404 too) or an `engine_error`. A request
+  lists at most 64 distinct `uncovered` units (128 KiB in all, each cut at 4 KiB), 256 distinct
+  `targets` (each cut at 256 bytes), 256 process events (`edr`, 512 KiB of text) and 64 program
+  runs; `dropped` counts what it left out.
 - **Export.** `-export-url` sends every event to a collector as batched NDJSON, with the bearer token
   in `LABREA_EXPORT_TOKEN`.
 - **Webhook.** `-webhook-url` posts selected events (`-webhook-events`, default `adversary_detected`)
@@ -1974,7 +1981,7 @@ attacker may tell it from the real product:
 
 - `iis-nemesiis`: its replies are hand-made. It reads a request body of any method (also one sent
   with `Expect: 100-continue`) up to the site's `maxRequestLength` (10 MiB at most; a longer body
-  gets ASP.NET's 500), hashes it and inspects it in the sandbox. A program in
+  gets ASP.NET's 500, and one declared over 30000000 bytes IIS's 404.13), hashes it and inspects it in the sandbox. A program in
   it gives a `file` IOC and the addresses in its strings. Text gives the addresses in it and in the
   layers it carries encoded. The injected code reads the body through `HttpContext.Current`,
   `Items`, `Request.BinaryRead`, `InputStream`, `ContentLength` and `TotalBytes`. `Assembly.Load` of

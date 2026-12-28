@@ -30,7 +30,9 @@ type Out struct {
 	Cwd       string                             `json:"cwd,omitempty"`       // a remote shell's folder after the run
 	Reached   []string                           `json:"reached,omitempty"`   // other hosts the run connected to, lower-case
 	Runs      []shell.ProgRun                    `json:"runs,omitempty"`      // dropped programs the run started, for payload_run
+	Dropped   int                                `json:"dropped,omitempty"`   // units, events, targets and runs past their caps (outcap.go)
 	lines     int                                // command lines run, on every host (spent)
+	kept      outKept                            // what bound has checked
 }
 
 // Event is one endpoint-detection record: a process start or an antivirus detection.
@@ -78,6 +80,7 @@ func Run(h *Host, line string, tools []Tool) Out {
 	stdout, stderr := r.line(line, "")
 	out.Stdout, out.Stderr = shell.Clip(crlf(stdout), crlf(stderr)) // the Linux shell's caps: the same sandbox reply
 	out.Exit = r.last
+	out.bound()
 	return *out
 }
 
@@ -410,7 +413,9 @@ const (
 
 // spent counts a command line and reports whether the run is out of lines or time. Each 2 KB read
 // from files counts a line too (findstr scans slower than grep), so a loop re-reading a big file stops soon.
+// It also bounds what the lines so far reported (Out.bound), so a loop does not grow them first.
 func (r *run) spent() bool {
+	r.out.bound()
 	r.out.lines++
 	return r.out.lines+r.h.readB>>11 > maxLines || r.late()
 }
