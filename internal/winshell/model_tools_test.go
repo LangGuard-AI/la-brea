@@ -378,6 +378,8 @@ func TestModelConnections(t *testing.T) {
 		"  TCP    10.20.2.10:49700       10.20.3.15:5432        ESTABLISHED     4872\n", // the database from another port
 		"  TCP    10.20.2.10:80          203.0.113.7:51999      ESTABLISHED     4\n",    // the client from another port
 		"10.20.2.10 49700 10.20.1.10 445 Established Internet 4\n",
+		"10.20.2.10 49700 10.20.3.15 445 Established Internet 4872\n", // the database's address, not its port
+		"10.20.2.10 80 203.0.113.7 51999 Established Internet 4\n",
 		"  TCP    10.20.2.10:49700       198.51.100.9:443       ESTABLISHED     4\n",
 	} {
 		if _, ok := ParseAnswer(h, unit, reply(table+bad)); ok {
