@@ -4,3 +4,4 @@
 /dist
 # the IP-to-ASN table (-asn-db, package.sh ASN_DB): downloaded for a deploy, never committed
 ip2asn*
+/site/_site
