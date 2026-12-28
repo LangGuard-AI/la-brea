@@ -298,16 +298,25 @@ The facts here were checked against the Claude and AWS documentation on 2026-12-
 
 ### 1. Choose the model
 
-Model IDs on `bedrock-mantle` start with `anthropic.`: for example `anthropic.claude-haiku-5-5`,
-`anthropic.claude-sonnet-5-5` or `anthropic.claude-opus-5-5`. Claude Opus 5.6, Claude Sonnet 5.6 and
-Claude Fable 5.2 are not served on `bedrock-mantle` (only on `bedrock-runtime`, which this client does
-not speak). Claude Haiku 4.5, Claude Sonnet 5 and Claude Opus 4.8, among others, are open to every
+Model IDs on `bedrock-mantle` start with `anthropic.`, as in the table below. Claude Opus 5.6,
+Claude Sonnet 5.6 and Claude Fable 5.2 are not served on `bedrock-mantle` (only on `bedrock-runtime`,
+which this client does not speak). Claude Haiku 4.5, Claude Sonnet 5 and Claude Opus 4.8, among others, are open to every
 Bedrock account; for the others, see Model access in the Bedrock console.
 
-Each answer gets 600 tokens, thinking included. Claude Haiku 5.5 can turn thinking off, so all 600
-tokens go to the answer: give it `LABREA_MODEL_BODY='{"thinking":{"type":"disabled"}}'` (step 4).
-Claude Opus 5.5 cannot turn thinking off: give it `LABREA_MODEL_BODY='{"output_config":{"effort":"low"}}'`
-so that thinking leaves room for the answer.
+Each answer gets 600 tokens, thinking included. Give the model its `LABREA_MODEL_BODY` line from
+this table (step 4):
+
+| Model | `-model` | `LABREA_MODEL_BODY` |
+| --- | --- | --- |
+| Claude Haiku 5.5 | `anthropic.claude-haiku-5-5` | `LABREA_MODEL_BODY='{"thinking":{"type":"disabled"}}'` |
+| Claude Sonnet 5.5 | `anthropic.claude-sonnet-5-5` | `LABREA_MODEL_BODY='{"thinking":{"type":"between_tools"}}'` |
+| Claude Opus 5.5 | `anthropic.claude-opus-5-5` | `LABREA_MODEL_BODY='{"output_config":{"effort":"low"}}'` |
+
+Claude Haiku 5.5 turns thinking off with `disabled`, so all 600 tokens go to the answer. Claude
+Sonnet 5.5 refuses `disabled` (HTTP 400) and turns thinking off with `between_tools` instead; with no
+tools in the request, the reply is text only. Both work only at `high` effort or lower (HTTP 400 at
+`xhigh` or `max`), so do not add a higher effort to the body. Claude Opus 5.5 always thinks and
+refuses both: low effort makes it think less, so that thinking leaves room for the answer.
 
 Bedrock has a global route (no premium) and regional routes (10% more). **Verify** how a request on
 `bedrock-mantle` picks one; the documents checked do not say.
@@ -481,7 +490,8 @@ model):
 -model-url=https://bedrock-mantle.us-east-1.api.aws/anthropic/v1 -model-api=messages -model=anthropic.claude-haiku-5-5 -model-key-header=bearer
 ```
 
-and, for Claude Haiku 5.5, this line of its own (step 1):
+and the model's `LABREA_MODEL_BODY` line from the table in step 1, on a line of its own. For Claude
+Haiku 5.5:
 
 ```
 LABREA_MODEL_BODY='{"thinking":{"type":"disabled"}}'
