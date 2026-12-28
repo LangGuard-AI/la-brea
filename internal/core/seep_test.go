@@ -6,16 +6,19 @@ import (
 	"crypto/elliptic"
 	"crypto/hmac"
 	"crypto/sha256"
+	"crypto/tls"
 	"crypto/x509"
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"encoding/pem"
 	"fmt"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
 	"os"
+	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
@@ -175,6 +178,7 @@ func TestSeepSitesRefused(t *testing.T) {
 		"acme-www@3 quiet 198.51.100.7 acme.example.com\nshop@1 quiet 198.51.100.7 shop.example.com",
 		"acme-www@3 quiet 198.51.100.0/29 acme.example.com dedicated\nshop@1 quiet 198.51.100.7 shop.example.com",
 		"acme-www@3 quiet 192.0.2.1 acme.example.com",                                              // an operator address
+		"acme-www@3 quiet 192.0.2.0/24 acme.example.com dedicated",                                 // a prefix that holds one
 		"acme-www@3 quiet 198.51.100.0/29 acme.example.com",                                        // a prefix with no dedicated
 		"acme-www@3 quiet 2001:db8::/64 acme.example.com",                                          // the same in IPv6
 		"acme-www@3 bait 198.51.100.7 acme.example.com",                                            // not served in this phase
@@ -805,5 +809,142 @@ func TestSeepHealth(t *testing.T) {
 		if err := m.prepare(s.P); (err == nil) != (c.path != "") || err == nil && m.Match.Path != c.path {
 			t.Errorf("%+v: %v, path %q", c.m, err, m.Match.Path)
 		}
+	}
+}
+
+// seepCount counts the bytes read from a connection.
+type seepCount struct {
+	net.Conn
+	n int
+}
+
+func (c *seepCount) Read(b []byte) (int, error) {
+	n, err := c.Conn.Read(b)
+	c.n += n
+	return n, err
+}
+
+// A peer outside every site gets no TLS byte and the close after the floor, and makes no adversary
+// and no request event, only a seep_reject. The gate passes 16 connections per peer and 64 per site.
+func TestSeepGate(t *testing.T) {
+	s, buf := seepServer(t, seepTestSites) // no site holds 127.0.0.1
+	s.NoDelay = false
+	floor := 60 * time.Millisecond
+	if err := s.Lim.SetFloor(floor); err != nil {
+		t.Fatal(err)
+	}
+	ln := netListen(t)
+	go s.ServeSeep(ln)
+	c := &seepCount{Conn: must(net.Dial("tcp", ln.Addr().String()))}
+	defer c.Close()
+	c.SetDeadline(time.Now().Add(10 * time.Second))
+	start := time.Now()
+	err := tls.Client(c, &tls.Config{InsecureSkipVerify: true}).Handshake()
+	if took := time.Since(start); err == nil || c.n > 0 || took < floor {
+		t.Errorf("handshake %v with %d bytes back after %v; want an error, no byte, no sooner than %v", err, c.n, took, floor)
+	}
+	rej := buf.events("seep_reject")
+	if len(rej) != 1 || rej[0]["peer"] != "127.0.0.1" || rej[0]["site"] != "" || rej[0]["reason"] != "peer" {
+		t.Errorf("seep_reject: %v", rej)
+	}
+	if len(buf.events("adversary_new")) > 0 || len(buf.events("request")) > 0 {
+		t.Error("a gate reject made an adversary or a request event")
+	}
+
+	g := &seepGate{s: s, sites: map[string]int{}, peers: map[string]int{}}
+	for range seepPeerConns {
+		if why := g.take("acme-www", "198.51.100.7"); why != "" {
+			t.Fatalf("refused under the caps: %s", why)
+		}
+	}
+	if g.take("acme-www", "198.51.100.7") != "conns" {
+		t.Error("a peer's 17th connection passed")
+	}
+	for i := seepPeerConns; i < seepSiteConns; i++ {
+		g.take("acme-www", fmt.Sprintf("198.51.100.%d", i))
+	}
+	if g.take("acme-www", "198.51.100.200") != "conns" || g.take("shop", "198.51.100.8") != "" {
+		t.Error("the site cap: a site's 65th connection passed, or another site's first was refused")
+	}
+	a, _ := net.Pipe()
+	sc := &seepConn{Conn: a, gate: g, site: "acme-www", peer: "198.51.100.7"}
+	sc.Close()
+	sc.Close()
+	if g.sites["acme-www"] != seepSiteConns-1 || g.peers["198.51.100.7"] != seepPeerConns-1 {
+		t.Errorf("after one close (twice): site %d, peer %d", g.sites["acme-www"], g.peers["198.51.100.7"])
+	}
+}
+
+// A reload (SIGHUP) puts a site added to the file in use and refuses one removed, with no restart,
+// and a request in flight when its site goes still finishes. The listener presents a site's oldest
+// generation's certificate, the one an app part way through a rotation trusts.
+func TestSeepReload(t *testing.T) {
+	docReportable(t)
+	s, buf := trackServer(t)
+	s.T.IOC = must(LoadIOCs("", s.P))
+	s.NoDelay = false
+	if err := s.Lim.SetFloor(200 * time.Millisecond); err != nil { // the window in which the reload lands
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	for _, id := range []string{"acme-www@3", "acme-www@4", "shop@1"} {
+		must(SeepKit(seepTestRoot, id, "127.0.0.1:9443", dir))
+	}
+	file := filepath.Join(dir, "seep-sites")
+	load := func(text string) (*SeepSites, error) {
+		if err := os.WriteFile(file, []byte(text), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return LoadSeep(file, dir, seepTestRoot, nil)
+	}
+	s.SetSeepSites(must(load("acme-www@4 quiet 127.0.0.1 acme.example.com\nacme-www@3 quiet 127.0.0.1 acme.example.com\n")))
+	ln := netListen(t)
+	go s.ServeSeep(ln)
+	get := func(from, site, gen string) (int, string, error) {
+		f := []string{site, gen, strconv.FormatInt(time.Now().Unix(), 10), seepTestRID, "203.0.113.9", "none", "-"}
+		r, _ := http.NewRequest("GET", "https://"+ln.Addr().String()+"/x", nil)
+		r.Header.Set("Seep-Auth", seepTestAuth(seepTestRoot, f, "GET", "/x"))
+		client := &http.Client{Timeout: 10 * time.Second, Transport: &http.Transport{DisableKeepAlives: true,
+			DialContext:     (&net.Dialer{LocalAddr: &net.TCPAddr{IP: net.ParseIP(from)}}).DialContext,
+			TLSClientConfig: &tls.Config{InsecureSkipVerify: true}}} // the app pins the certificate; the test reads its name
+		resp, err := client.Do(r)
+		if err != nil {
+			return 0, "", err
+		}
+		resp.Body.Close()
+		return resp.StatusCode, resp.TLS.PeerCertificates[0].Subject.CommonName, nil
+	}
+	if code, cn, err := get("127.0.0.1", "acme-www", "4"); err != nil || code != 404 || cn != "acme-www@3" {
+		t.Fatalf("before the reload: %d, certificate %q, %v", code, cn, err)
+	}
+
+	type result struct {
+		code int
+		err  error
+	}
+	done := make(chan result, 1)
+	reqs := len(buf.events("request"))
+	go func() {
+		code, _, err := get("127.0.0.1", "acme-www", "3")
+		done <- result{code, err}
+	}()
+	netWait(t, "the request in flight", func() bool { return len(buf.events("request")) > reqs }) // logged before the reply's hold
+	s.SetSeepSites(must(load("shop@1 quiet 127.0.0.2 shop.example.com\n")))
+	select {
+	case r := <-done:
+		t.Fatalf("the request finished before the reload: %d %v", r.code, r.err)
+	default:
+	}
+	if r := <-done; r.err != nil || r.code != 404 {
+		t.Errorf("the request in flight across the reload: %d %v", r.code, r.err)
+	}
+	if _, _, err := get("127.0.0.1", "acme-www", "4"); err == nil {
+		t.Error("the removed site was served")
+	}
+	if code, cn, err := get("127.0.0.2", "shop", "1"); err != nil || code != 404 || cn != "shop@1" || seepAdv(s.T, "seep|shop/203.0.113.9") == "" {
+		t.Errorf("the added site: %d, certificate %q, %v", code, cn, err)
+	}
+	if _, err := load("shop@1 quiet 127.0.0.2 shop.example.com\nnew@1 quiet 127.0.0.3 new.example.com\n"); err == nil || !strings.Contains(err.Error(), "new@1") {
+		t.Errorf("a site with no kit: %v", err)
 	}
 }
