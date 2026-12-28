@@ -1,3 +1,8 @@
+---
+title: Deploy
+description: "Run La Brea locally, in Docker, or on a cloud host."
+permalink: /deploy/
+---
 # Deploy
 
 Start on your own machine, then move to Docker or a cloud host.
@@ -15,7 +20,7 @@ La Brea invites attackers in. Set it up so that nothing they do can reach anythi
 
 ## Local
 
-Build and run on loopback, as in the [Quickstart](quickstart.html). Use it to try the company, the plug-ins and the replays. Nothing listens beyond your machine.
+Build and run on loopback, as in the [Quickstart]({{ '/quickstart/' | relative_url }}). Use it to try the company, the plug-ins and the replays. Nothing listens beyond your machine.
 
 ## Docker
 
@@ -33,7 +38,7 @@ sudo deploy/docker-egress.sh
 - **Egress.** Docker forwards container traffic past the host firewall. `deploy/docker-egress.sh` drops new outbound connections from the compose network. Run it after each boot.
 - **Telemetry** goes to the container's stdout.
 
-More in [Documentation: Docker](docs.html#docker).
+More in [Documentation: Docker]({{ '/docs/' | relative_url }}#docker).
 
 ## A cloud host
 
@@ -66,4 +71,4 @@ deploy/ec2.sh down
 - Upgrade by building a new package and running its `install.sh` on the instance. It keeps the configuration, the seed and the firewall.
 - To make the company believable, register its domain and publish its records. `labrea -dns-records` prints them as a zone file.
 
-More in [Documentation: Isolation](docs.html#isolation), [Prerequisites](docs.html#prerequisites), [Inputs](docs.html#inputs) and [Delete](docs.html#delete).
+More in [Documentation: Isolation]({{ '/docs/' | relative_url }}#isolation), [Prerequisites]({{ '/docs/' | relative_url }}#prerequisites), [Inputs]({{ '/docs/' | relative_url }}#inputs) and [Delete]({{ '/docs/' | relative_url }}#delete).

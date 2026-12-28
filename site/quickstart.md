@@ -1,3 +1,8 @@
+---
+title: Quickstart
+description: "From a clone to a running La Brea on your own machine."
+permalink: /quickstart/
+---
 # Quickstart
 
 The shortest path from a clone to La Brea running on your own machine.
@@ -55,5 +60,5 @@ This takes several minutes.
 
 ## Next
 
-- Do not put La Brea on the internet before you read [Deploy](deploy.html). It needs a host of its own and a firewall that drops outbound traffic.
-- All flags and environment variables are in [Documentation](docs.html#configuration-reference).
+- Do not put La Brea on the internet before you read [Deploy]({{ '/deploy/' | relative_url }}). It needs a host of its own and a firewall that drops outbound traffic.
+- All flags and environment variables are in [Documentation]({{ '/docs/' | relative_url }}#configuration-reference).

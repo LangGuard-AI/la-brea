@@ -1,37 +1,45 @@
 # The project site
 
-A static site for GitHub Pages, built by a small Go program (its own module, one dependency:
-goldmark). `.github/workflows/pages.yml` builds it on every change and deploys it from `main`.
+The site for labrea.langguard.ai: a Jekyll site, with one plugin of its own (`_plugins/labrea.rb`).
+`.github/workflows/site.yml` tests and builds it on every change and keeps the built site as the
+`site` artifact. Publishing it to the host is not wired up yet.
 
 ```
 cd site
-go test ./...
-go run . -repo .. -out _site
-python3 -m http.server -d _site 8000    # then open http://127.0.0.1:8000/
+bundle install
+bundle exec ruby test/labrea_test.rb
+bundle exec jekyll build      # into _site/
+bundle exec jekyll serve      # then open http://127.0.0.1:4000/
 ```
 
-- `pages/*.md`: the hand-written pages (Home, Quickstart, Architecture, Deploy, LaBrea Network).
-  Raw HTML is allowed in them; the architecture diagram is inline SVG.
-- `docs.html` is rendered at build time from the repository's own markdown: the sections that
-  `docs` in `main.go` lists, by heading. A heading that is gone fails the build.
-- `layout.html` and `static/`: the page frame, the stylesheet, the logo and the favicon.
+- `index.md`, `quickstart.md`, `architecture.md`, `deploy.md`, `network.md`: the hand-written
+  pages. The architecture diagram is inline SVG in `_includes/architecture-diagram.html`.
+- `/docs/` has no source file here. The plugin renders it at build time from the repository's own
+  markdown: the sections that `repo_docs` in `_config.yml` lists, by heading. A heading that is
+  gone fails the build.
+- `_layouts/default.html` and `assets/`: the page frame, the stylesheet, the logo and the favicon.
+- `_config.yml` also holds the nav.
 
 ## The fingerprint check
 
 The site is public and La Brea is a deception server, so the build refuses to publish anything that
-would help someone spot a running La Brea (`rules.go`):
+would help someone spot a running La Brea:
 
 - `denylist.txt` lists terms and patterns: the reply floor, the status page's port and API, the
   plug-in ports, banners, emulated CVEs, internal names.
-- The build adds terms from the repository itself: each persona's name, brand, partners, people and
-  host names, and the plug-ins' names. A new host name is covered with no edit.
+- The plugin adds terms from the repository itself: each persona's name, brand, partners, people
+  and host names, and the plug-ins' names. A new host name is covered with no edit.
 - Any IPv4 address outside 192.0.2.0/24, 198.51.100.0/24, 203.0.113.0/24 and loopback is a hit.
 
-In the rendered docs, a block (a paragraph, list item, table row or code block) that holds a hit is
-left out, and the build log lists each one. Then every file written is checked again, hand-written
-pages too: one hit fails the build.
+In `/docs/`, a block (a paragraph, list item, table row or code block) that holds a hit is left
+out, and the build log lists each one. After the build, every file written is checked again, the
+hand-written pages too. One hit fails the build and deletes `_site/`, so nothing is left to publish
+by mistake.
 
-To publish another section, add its heading to `docs`, build, and read the page and the log. Add a
-section only if it describes the operator's side. What attackers see (ports, timings, banners, the
-default company, emulation limits) stays in the source. If a common word among the themed host
-names drops a block it should not, add it to `denylist.txt` as `!word`.
+To publish another section, add its heading to `repo_docs`, build, and read the page and the log.
+Add a section only if it describes the operator's side. What attackers see (ports, timings,
+banners, the default company, emulation limits) stays in the source. If a common word among the
+themed host names drops a block it should not, add it to `denylist.txt` as `!word`.
+
+The site's own domain is in `_config.yml` (`url`) but no page prints it: `denylist.txt` refuses
+internal names, the company's included. Keep links relative (`relative_url`).
