@@ -2,6 +2,7 @@ package core
 
 import (
 	"bytes"
+	"context"
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
@@ -88,8 +89,12 @@ func TestFallbackAsksOnce(t *testing.T) {
 			t.Error("down: an answer")
 		}
 	}
+	// A page served for a shell's fetch asks no model: the fetching request's calls are all it makes.
+	if s.fallback(context.WithValue(ctx, fetchKey{}, true), a, "web", []string{"nested"}, m) {
+		t.Error("nested: an answer")
+	}
 	mu.Lock()
-	if calls["slow"] != 1 || calls["next"] != 1 || calls["flaky"] != 2 || calls["down"] != 2 {
+	if calls["slow"] != 1 || calls["next"] != 1 || calls["flaky"] != 2 || calls["down"] != 2 || calls["nested"] != 0 {
 		t.Errorf("model calls %v", calls)
 	}
 	mu.Unlock()
@@ -227,6 +232,85 @@ func TestModelConnectionsInView(t *testing.T) {
 	check("web shell", &wf, s.P.world.WinHost(s.P.world.Web.Host).Addr, run.RemoteAddr, rec.Body.String())
 }
 
+// A cached answer that shows the request's connection shows the connection of the request that
+// uses it: a second request from another client port gets its own port, with no new model call.
+func TestModelAnswerConnCached(t *testing.T) {
+	row := regexp.MustCompile(`([\d.]+):80 to ([\d.]+):(\d+) \(PID 4\)`)
+	fake := toolModel{reply: func(system, user string) string {
+		m := row.FindStringSubmatch(user)
+		if m == nil {
+			return ""
+		}
+		b, _ := json.Marshal(map[string]any{"stdout": fmt.Sprintf("%s 80 %s %s Established Internet 4\n", m[1], m[2], m[3]), "exit": 0})
+		return string(b)
+	}}
+	n := newNemTest(t)
+	var err error
+	if n.s.Model, err = model.New(fake.start(t).URL+"/v1", "any-model", "k"); err != nil {
+		t.Fatal(err)
+	}
+	web := n.s.P.world.WinHost(n.s.P.world.Web.Host).Addr
+	code := []string{`Response.Write(CreateObject("WScript.Shell").Exec(HttpContext.Current.Request.Headers("X-C")).StdOut.ReadAll())`}
+	for _, port := range []string{"50001", "50002"} {
+		req := httptest.NewRequest("GET", nemPath(code...), nil)
+		req.RemoteAddr = "192.0.2.1:" + port
+		req.Header.Set("User-Agent", "lab-conn-cache")
+		req.Header.Set("X-C", `powershell -c "Get-NetTCPConnection -State Established"`)
+		rec := httptest.NewRecorder()
+		n.s.handle(rec, req)
+		if got := strings.ReplaceAll(rec.Body.String(), "\r\n", "\n"); got != web+" 80 192.0.2.1 "+port+" Established Internet 4\n" || fake.calls() != 1 {
+			t.Errorf("port %s: %q, %d model calls", port, rec.Body, fake.calls())
+		}
+	}
+}
+
+// Windows answers are the account's: a program the app pool ran through NemesIIS is asked again
+// when an administrator runs it over WinRM, and that prompt names the administrator. Each account
+// then keeps its own answer.
+func TestModelAnswersPerAccount(t *testing.T) {
+	var fake toolModel
+	n := newNemTest(t)
+	var err error
+	if n.s.Model, err = model.New(fake.start(t).URL+"/v1", "any-model", "k"); err != nil {
+		t.Fatal(err)
+	}
+	pe := nemPE(0x8664, false, "")
+	form := []byte("d=" + url.QueryEscape(base64.StdEncoding.EncodeToString(pe)))
+	drop := []string{`System.IO.File.WriteAllBytes("C:\Windows\Tasks\b.exe",Convert.FromBase64String(HttpContext.Current.Request.Form("d")))`, `HttpContext.Current.Response.Write("W_OK")`}
+	run := []string{`Response.Write(CreateObject("WScript.Shell").Exec(HttpContext.Current.Request.Headers("X-C")).StdOut.ReadAll())`}
+	line := `cmd /c C:\Windows\Tasks\b.exe -x`
+	if r := n.send("POST", "lab-acct", form, false, drop, "Content-Type", "application/x-www-form-urlencoded"); r.Body.String() != "W_OK" {
+		t.Fatalf("drop: %d %q", r.Code, r.Body)
+	}
+	if r := n.send("GET", "lab-acct", nil, false, run, "X-C", line); r.Body.String() != "[*] done\r\n" || fake.calls() != 1 {
+		t.Fatalf("app pool: %q, %d model calls", r.Body, fake.calls())
+	}
+	a, _ := n.s.T.Resolve(nil, "ua:lab-acct|192.0.2.1")
+	a = n.s.T.Root(a)
+	web := n.s.P.world.Web.Host
+	u := n.s.winRunView(a, web).Dom.User("svc_settle") // an administrator of the web host
+	if u == nil {
+		t.Fatal("no svc_settle")
+	}
+	sess := &winrmSess{user: u, host: web}
+	req := httptest.NewRequest("POST", "/wsman", nil)
+	req.RemoteAddr = "192.0.2.1:50100"
+	for i := range 2 {
+		if out := n.s.winrmExec(req, a, sess, line, ""); out.Stdout != "[*] done\r\n" || fake.calls() != 2 {
+			t.Fatalf("winrm %d: %+v, %d model calls", i, out, fake.calls())
+		}
+	}
+	if p := fake.prompts[0]; !strings.Contains(p, `Account: iis apppool\bwpay`) {
+		t.Errorf("first prompt:\n%s", p)
+	}
+	if p := fake.prompts[1]; !strings.Contains(p, `Account: bwpay\svc_settle`) || strings.Contains(p, "Account: iis apppool") {
+		t.Errorf("second prompt:\n%s", p)
+	}
+	if r := n.send("GET", "lab-acct", nil, false, run, "X-C", line); r.Body.String() != "[*] done\r\n" || fake.calls() != 2 {
+		t.Errorf("app pool again: %q, %d model calls", r.Body, fake.calls())
+	}
+}
+
 // The attacker's loader: a late-bound call on what an uploaded assembly made. With a model, the page
 // holds the model's text, and the poller's identical request makes no new model call; an answer
 // the checks reject gives Nothing, as before, and is not asked again; one request asks at most 3.
@@ -261,8 +345,12 @@ func TestModelAssemblyCallThroughNemesIIS(t *testing.T) {
 	if len(ev) != 1 {
 		t.Fatalf("model events: %v", ev)
 	}
-	if unit, _ := ev[0]["unit"].(string); ev[0]["accepted"] != true || !strings.HasPrefix(unit, "\x00assembly: ") {
+	// The unit is logged without its NUL mark, which a JSON store such as PostgreSQL jsonb refuses.
+	if unit, _ := ev[0]["unit"].(string); ev[0]["accepted"] != true || !strings.HasPrefix(unit, "assembly: {") || ev[0]["kind"] != "assembly" {
 		t.Fatalf("model event: %v", ev[0])
+	}
+	if strings.Contains(n.log.String(), `\u0000`) {
+		t.Error("a NUL in telemetry")
 	}
 	for i := range 2 {
 		if r := n.send("GET", "lab-model", nil, false, loader("Bad")); r.Code != 200 || r.Body.String() != "" || fake.calls() != 2 {
@@ -328,8 +416,11 @@ func TestModelProgramThroughNemesIIS(t *testing.T) {
 		}
 		unit, _ := ev[0]["unit"].(string)
 		files, _ := ev[0]["files"].([]any)
-		if ev[0]["accepted"] != true || !strings.HasPrefix(unit, "\x00program: ") || !slices.Equal(files, []any{`C:\Users\Public\system.txt`}) {
+		if ev[0]["accepted"] != true || !strings.HasPrefix(unit, "program: {") || ev[0]["kind"] != "program" || !slices.Equal(files, []any{`C:\Users\Public\system.txt`}) {
 			t.Errorf("model event: %v", ev[0])
+		}
+		if strings.Contains(n.log.String(), `\u0000`) {
+			t.Error("a NUL in telemetry")
 		}
 		if p := fake.prompts[0]; !strings.Contains(p, `"nopause"`) || !strings.Contains(p, `Windows PE, machine "x86-64", native code`) {
 			t.Errorf("prompt:\n%s", p)

@@ -693,8 +693,12 @@ addresses. A Windows answer, and each file it writes, is also dropped if:
 Control characters, C1 too, are removed from every answer. The working directory and the names and
 contents of files, which an attacker can set, are JSON-quoted in the prompt, so none adds a line to
 it. A cached Windows answer that shows the request's own connection shows the connection of the
-request that uses it. The model's text never becomes shared world data, a process or an account
-change: in a session it can only become the content of the files a Windows answer writes. Each
+request that uses it. Windows answers are kept per account: the prompt names the account and its
+rights, so a unit the app pool's run got an answer for is asked again when an administrator runs it
+over WinRM, and SYSTEM (PsExec) sees neither. The model's text never becomes shared world data, a
+process or an account change: in a session it can only become the content of the files a Windows
+answer writes. One request makes at most 3 model calls: a page a shell fetches from the site
+(`curl`, `Invoke-WebRequest`) asks none, and its uncovered commands are not answered. Each
 session gets 40 calls and 80k tokens. Past that, or with the fallback off, an uncovered command
 prints `sh: 1: X: not found`.
 
@@ -738,6 +742,14 @@ package has Go fuzz targets (`go test -fuzz`).
   are logged in clear: guesses, the fake secrets La Brea issued (`cred_issued`, `secret`) and lure
   kit passwords (`lure_used`, `secret`, and `cred_tried`). This helps you make IOCs. These user
   names, passwords and secrets never go into the threat intelligence feed (STIX/TAXII).
+- **Model calls.** Each call to the [model fallback](#the-model-fallback) logs `model` with `unit`
+  (the command, script or call asked about), `tokens`, `accepted` (the answer passed the checks) and
+  `err` (no reply: a timeout or an HTTP error). A dropped Windows program's run or an assembly call
+  also has `kind` (`program` or `assembly`), and its `unit` is `program: ` or `assembly: ` and the
+  facts as JSON. An answer that makes files has `created` (their count) and `files` (the files it
+  writes, without folders). The `uncovered` lists of the shell events (`webshell`, `nemesiis`,
+  `winrm_command` and the others) show units the same way: no unit is logged with the NUL
+  character that marks it inside La Brea, which JSON stores such as PostgreSQL jsonb refuse.
 - **Canaries.** `cred_issued` of a canary's secret has `canary`, the canary's name. `lure_used` of a
   canary has `canary: true` and `lure`, the canary's name, and is logged once per owner and secret.
   It has `used_by` when another session used the secret before its owner did; when the owner used
