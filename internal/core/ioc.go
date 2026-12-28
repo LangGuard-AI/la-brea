@@ -72,7 +72,7 @@ type IOCs struct {
 
 // Observable is one value attackers showed, with when, where and by whom.
 type Observable struct {
-	Kind     string    `json:"kind"` // ip, ua, ssh, file, url, domain, addr, wallet, hassh, payload_sha256, rdp_cookie, ja4
+	Kind     string    `json:"kind"` // ip, ua, ssh, file, url, domain, addr, wallet, hassh, payload_sha256, rdp_cookie, ja4, hdr_fp
 	Value    string    `json:"value"`
 	First    time.Time `json:"first"`
 	Last     time.Time `json:"last"`
@@ -111,6 +111,7 @@ var iocCaps = map[string][2]int{"ip": {30000, 256}, "ua": {2000, 32}, "ssh": {10
 	"payload_sha256": {4000, 64}, "rdp_cookie": {1000, 16}, "ja4": {2000, 16}, // track lane: the cluster signals' own kinds (cluster.go)
 	"wallet": {2000, 64}, // ioc lane: cryptocurrency wallets in payloads (a miner's payout address)
 	"hassh":  {1000, 16}, // shell lane: a tool's HASSH (sshhassh.go), as many as the ssh client strings
+	"hdr_fp": {1000, 16}, // a tool's HTTP header-order fingerprint (hdrfp.go), as many as the HASSH values
 }
 
 // shortcut: past advMax the adversaries not hostile go first, then those no observable names, then

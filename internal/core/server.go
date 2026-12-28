@@ -198,6 +198,7 @@ func (s *Server) handle(w http.ResponseWriter, r *http.Request) *Adversary {
 		tokens = append(tokens, c.Value)
 	}
 	a, isNew := s.T.Resolve(tokens, fp+"|"+ip)
+	hd := takeHdr(r) // its header names in wire order: HTTP/1.x through the IIS rewriter only (hdrfp.go)
 	r, sink := withCloudSink(r)
 	defer sink.flush() // the shell runs' cloud events, once the reply's hold is over
 
@@ -270,6 +271,7 @@ func (s *Server) handle(w http.ResponseWriter, r *http.Request) *Adversary {
 		tplBody = nil
 	}
 	tpl := s.tplSignal(a, ip, r.Method, r.RequestURI, tplBody, stage) // the unmatched body only, nil for a matched module
+	s.hdrSignal(a, ip, ip, svc, hd)
 	// ASP.NET issues its session cookie from pages, never from IIS's static files or error pages.
 	// shortcut: a first contact that is static or a 404 is not cookie-bound; bind on the next page once the tracker can say whether it has a token.
 	if isNew && lis == "" && !resp.own {
@@ -290,6 +292,7 @@ func (s *Server) handle(w http.ResponseWriter, r *http.Request) *Adversary {
 		"adversary": a.ID, "ip": ip, "fp": fp, "ua": truncate(r.UserAgent(), 512), "method": r.Method, "uri": truncate(r.RequestURI, 32<<10),
 		"status": resp.Status, "trigger": resp.trigger, "listener": lis, "stage": cur, "step": n, "delay_ms": d.Milliseconds(),
 	}
+	hd.fields(ev)
 	if vh != "" {
 		ev["vhost"] = truncate(vh, 256)
 	}
