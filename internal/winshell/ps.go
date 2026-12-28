@@ -49,6 +49,11 @@ func (r *run) powershell(c *call) int {
 		c.printf("Windows PowerShell\nCopyright (C) Microsoft Corporation. All rights reserved.\n\nPS %s> ", r.h.Cwd)
 		return 0
 	}
+	// Variables belong to this powershell.exe: one started before it on the line, or the one that
+	// started it, does not pass its own on (psVarValue reads a name not set here as $null).
+	vars := r.vars
+	r.vars = nil
+	defer func() { r.vars = vars }()
 	ok := true
 	for _, st := range statements(script) {
 		if r.spent() || !r.psStatement(c, st) || r.psBuilt > psBuildMax {

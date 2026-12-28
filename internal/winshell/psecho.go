@@ -232,9 +232,8 @@ func psQuoteEnd(s string) int {
 	return -1
 }
 
-// psVarsKnown reports whether every variable s names outside single quotes has a value here: one
-// the script set, $env:X, or one psKnown gives. PowerShell has many more ($PID, $HOME, $_ ...);
-// a script that uses them goes to the model.
+// psVarsKnown reports whether every variable s names outside single quotes has a value here (see
+// psVarValue). A script that uses one PowerShell sets itself ($PID, $HOME, $_ ...) goes to the model.
 func (r *run) psVarsKnown(s string) bool {
 	dq := false
 	for i := 0; i < len(s); i++ {
@@ -297,11 +296,15 @@ func (r *run) psVarKnown(name string) bool {
 	return ok
 }
 
-// psVarValue is a variable's value inside a string: the script's, $env:X ($null when unset), or
-// one psKnown gives.
+// psVarValue is a variable's value inside a string: the script's, $env:X ($null when unset), one
+// psKnown gives, or $null for one this powershell.exe never set (Set-StrictMode is off). ok is false
+// for a variable PowerShell sets itself (psAutoVars) and for a drive-qualified name ($variable:x,
+// ${C:\file}), whose values are not kept here.
+// shortcut: a variable a common parameter sets (Start-Process -ErrorVariable e) is not kept, so it
+// reads as $null.
 func (r *run) psVarValue(c *call, name string) (any, bool) {
 	l := strings.ToLower(name)
-	for _, scope := range []string{"global:", "script:", "local:"} {
+	for _, scope := range []string{"global:", "script:", "local:", "private:"} {
 		l = strings.TrimPrefix(l, scope)
 	}
 	if strings.HasPrefix(l, "env:") {
@@ -318,8 +321,28 @@ func (r *run) psVarValue(c *call, name string) (any, bool) {
 		v, ok, _ := r.psKnown(c, "$"+l)
 		return v, ok
 	}
-	return nil, false
+	if strings.Contains(l, ":") || psAutoVars[l] || strings.HasSuffix(l, "preference") {
+		return nil, false
+	}
+	return nil, true
 }
+
+// psAutoVars are the variables Windows PowerShell 5.1 sets itself, lower case, besides the
+// *Preference ones and those psKnown gives: their values are not kept here.
+var psAutoVars = func() map[string]bool {
+	m := map[string]bool{}
+	for _, n := range strings.Fields(`_ args input pid home pwd pshome profile psscriptroot pscommandpath myinvocation error
+		lastexitcode executioncontext shellid psculture psuiculture psboundparameters matches stacktrace ofs host psitem this
+		foreach switch sender event eventargs eventsubscriber pscmdlet psdebugcontext pssenderinfo consolefilename
+		nestedpromptlevel psedition psemailserver psdefaultparametervalues pssessionapplicationname
+		pssessionconfigurationname pssessionoption outputencoding formatenumerationlimit errorview maximumaliascount
+		maximumdrivecount maximumerrorcount maximumfunctioncount maximumhistorycount maximumvariablecount transcript
+		logcommandhealthevent logcommandlifecycleevent logenginehealthevent logenginelifecycleevent
+		logproviderhealthevent logproviderlifecycleevent`) {
+		m[n] = true
+	}
+	return m
+}()
 
 // psGetenv is $env:NAME: the process environment, without cmd's dynamic variables (%CD%, %DATE% ...).
 func (r *run) psGetenv(name string) (string, bool) {
@@ -432,8 +455,8 @@ func psTextTo(b *strings.Builder, v any, depth int) bool {
 
 // psWord is one argument's value in argument mode: a quoted string, a variable or an expression
 // in parentheses, a number, or a bare word as text (a $ in it expands), such as an address with
-// its port, a path or a variable with a path glued on. ok is false for forms not emulated
-// (@(...), {...}, [...], backticks, a word glued to a quote, numbers such as 0x10 or 1kb).
+// its port, a path, a status marker ([+]) or a variable with a path glued on. ok is false for forms
+// not emulated (@(...), {...}, backticks, a word glued to a quote, numbers such as 0x10 or 1kb).
 func (r *run) psWord(c *call, w string) (any, bool) {
 	if w == "" || !r.psVarsKnown(w) {
 		return nil, false
@@ -483,7 +506,9 @@ func (r *run) psWord(c *call, w string) (any, bool) {
 		return w, true
 	case psNumLit.MatchString(w):
 		return nil, false
-	case strings.ContainsAny(w[:1], "@{[#") || strings.ContainsAny(w, "`'\"(){}<>&,;|"):
+	case strings.ContainsAny(w[:1], "@{#") || strings.ContainsAny(w, "`'\"(){}<>&,;| \t"):
+		// [ is not special in argument mode: [+] and [math]::pi are text. A blank is in a word only
+		// inside brackets (psFields), where PowerShell ends the word.
 		return nil, false
 	case strings.Contains(w, "$"):
 		return r.psExpandAll(c, w)
