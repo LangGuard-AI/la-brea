@@ -558,8 +558,8 @@ used, no gateway is drawn. The DNS listener REFUSES the far sides' names (their 
 inside their network), `-dns-records` lists none of them, and the threat intelligence feed never
 reports them.
 
-The plug-in ships off. To turn it on, add `worlds` to the persona's `plugins:` list and run with
-`-seed-file` (and `-domain-tld` for the reseller). `labrea -identity -worlds 2` lists the companies a
+The plug-in ships on. Gateways are drawn only with `-seed-file` (and the reseller only with
+`-domain-tld`). To turn it off, take `worlds` out of the persona's `plugins:` list. `labrea -identity -worlds 2` lists the companies a
 deployment holds, two levels down, with their domains and networks. Each world keeps its registry of
 revealed hosts in `worlds/<id>.hosts` beside `dns-hosts`.
 
@@ -2015,7 +2015,7 @@ attacker can find.
 | `iis-nemesiis` | web-service | IIS and ASP.NET NemesIIS, CVE-2026-142748 | gated |
 | `drupal-newsroom` | web-service | A Drupal JSON:API newsroom, CVE-2026-154269 | gated |
 | `vcenter-vmdir` | web-service | vCenter 8.0 U3's directory service, CVE-2026-123903 | gated |
-| `worlds` | hosts | Gateways to other companies inside the maze: a subsidiary and a reseller | off |
+| `worlds` | hosts | Gateways to other companies inside the maze: a subsidiary and a reseller | enabled |
 
 `node-rules-runner` answers a JSON `POST` the way a service calling `JSON.parse` on Node 26.15.0 does:
 V8's exact error messages, positions and lines (checked against 2078 inputs to real Node), Node's
@@ -2120,8 +2120,8 @@ attacker may tell it from the real product:
   `/favicon.ico` is the proxy's empty 404. A vCenter trigger fires only for vCenter's own paths
   (`/ui`, `/websso`, `/sdk`, `/mob`, `/folder` and the API roots under `/api` and `/rest`).
 
-`worlds` is off, not gated: it emulates no product, but its far sides have not had a realism round
-yet (do they read as two companies, side by side?). Enable it the same way, with `-seed-file`; see
+`worlds` is on, not gated: it emulates no product. Its far sides have not had a realism round yet
+(do they read as two companies, side by side?). It draws gateways only with `-seed-file`; see
 [worlds inside the maze](#worlds-inside-the-maze).
 
 ## Limits and status
