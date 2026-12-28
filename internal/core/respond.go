@@ -269,7 +269,8 @@ func (s *Server) sql(m *Module, a *Adversary, r *http.Request, out outFn) *Respo
 // and asked marks are the account's (m.account): the prompt names the account and its rights, so
 // another account's run asks again.
 func (s *Server) fallback(ctx context.Context, a *Adversary, host string, units []string, m hostModel) bool {
-	if s.Model == nil {
+	llm := s.llm() // one client for the whole request, whatever the admin page changes meanwhile
+	if llm == nil {
 		return false
 	}
 	calls, _ := ctx.Value(callsKey{}).(*atomic.Int32)
@@ -300,7 +301,7 @@ func (s *Server) fallback(ctx context.Context, a *Adversary, host string, units 
 		}
 		calls.Add(1)
 		cctx, cancel := context.WithTimeout(ctx, 20*time.Second)
-		reply, tokens, err := s.Model.Complete(cctx, system, user, m.replyTokens(unit))
+		reply, tokens, err := llm.Complete(cctx, system, user, m.replyTokens(unit))
 		cancel()
 		s.T.ModelTokens(a, tokens)
 		ev := map[string]any{"adversary": a.ID, "unit": logUnit(unit), "tokens": tokens}

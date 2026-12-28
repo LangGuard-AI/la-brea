@@ -215,6 +215,41 @@ func TestChatReasoning(t *testing.T) {
 	}
 }
 
+// Settings make the same client as the flags, refuse what Setup refuses, and give the client's
+// settings back.
+func TestSettingsClient(t *testing.T) {
+	st := Settings{URL: "https://bedrock-mantle.us-east-1.api.aws/v1/", Model: "nvidia.nemotron-nano-3-30b", API: "chat",
+		KeyHeader: "bearer", Body: `{"reasoning_effort":"none"}`, Key: "k1"}
+	c, err := st.Client()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.URL != "https://bedrock-mantle.us-east-1.api.aws/v1" || c.Model != st.Model || c.Key != "k1" || c.KeyHeader != Bearer ||
+		c.Kind() != Chat || c.Extra["reasoning_effort"] != "none" {
+		t.Fatalf("%+v", c)
+	}
+	back := c.Settings()
+	if back.URL != c.URL || back.Model != st.Model || back.API != Chat || back.KeyHeader != Bearer || back.Body != st.Body || back.Key != "k1" {
+		t.Fatalf("%+v", back)
+	}
+	if empty, _ := (Settings{URL: "http://127.0.0.1:11434/v1", Model: "m"}).Client(); empty == nil || empty.Kind() != Chat || empty.Extra != nil || empty.KeyIn() != "no key" {
+		t.Fatalf("%+v", empty)
+	}
+	for _, bad := range []Settings{
+		{URL: "ftp://models.example.net/v1", Model: "m"},
+		{URL: "https://models.example.net/v1"},
+		{URL: "https://models.example.net/v1", Model: "m", KeyHeader: "x key"},
+		{URL: "https://models.example.net/v1", Model: "m", API: "soap"},
+		{URL: "https://models.example.net/v1", Model: "m", Body: "[1]"},
+		{URL: "https://models.example.net/v1", Model: "m", Body: "{"},
+		{URL: "https://models.example.net/v1", Model: "m", Key: "k\r\nX-Other: 1"},
+	} {
+		if c, err := bad.Client(); err == nil {
+			t.Errorf("%+v: no error, %+v", bad, c)
+		}
+	}
+}
+
 // seen is one request a fake Messages server got.
 type seen struct {
 	path, query string
