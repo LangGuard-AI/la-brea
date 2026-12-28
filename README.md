@@ -22,10 +22,12 @@ resolves in DNS, answers on its ports and keeps its files. See [the maze](#the-m
 **Where generative AI is used.** In one place, and it is optional: the
 [model fallback](#the-model-fallback). The emulators answer most commands from data. When a bot runs
 a command none of them covers, La Brea can ask a language model (any OpenAI-compatible API, hosted
-or local) to write that command's output for the host. The model gets the host's records. Its answer is
-checked against the world and dropped if it invents an address, host, account, path or process
-the world does not hold. The answer is cached for the session, and is never turned into world data
-or run. Everything else, including the company, its site, its files and every maze host, comes from
+or local, also on Amazon Bedrock, or Anthropic's Messages API) to write that command's output for
+the host. The model gets the host's records. Its answer is checked against the world and dropped if
+it invents an address, host, account, path, process or secret
+the world does not hold, or says a connection out of the network worked. The answer is cached for
+the session. It is never turned into shared world data or run: in a session it can only become the
+content of up to 4 files of 4 KiB that a Windows answer writes, checked as output is. Everything else, including the company, its site, its files and every maze host, comes from
 seeded data and templates, not from a model. So the same seed always gives the same world, and with
 the fallback off, no attacker text reaches any model.
 
@@ -48,7 +50,11 @@ Safety guarantees:
   and no reply waits more than Dmax, 23 s.
 - The tarpit gives no privilege escalation. `sudo` never succeeds for a user who is not root, and
   privilege-escalation exploits fail. A root shell comes only from an SSH logon as root, and that
-  shell is emulated too. Root runs `sudo` and `su` with no password, as on a real host.
+  shell is emulated too. Root runs `sudo` and `su` with no password, as on a real host. One
+  exception in what is printed: with the model fallback on, the model may write that a dropped
+  Windows program run by an account with SeImpersonatePrivilege (the IIS app pool) got a SYSTEM
+  token, as a potato exploit prints. The identity does not change: the next `whoami` is still the
+  app pool, and nothing runs as SYSTEM.
 - Parsers run sandboxed, in seccomp-confined child processes, and they are fuzzed.
 - Plug-ins are data only. They hold YAML, recordings and files, never code.
 - Secrets come from the environment, never from flags.
@@ -174,7 +180,13 @@ what runs on them (`internal/world/vary.go`):
   service left out leaves no process, socket, service or owned file. A connect to a port in a
   world host's set opens (the service sends nothing and closes); a left-out service's port, or any
   port with nothing on it, is refused at once, as a closed port is. An internal `nc -z` scan shows
-  what `ss` on that host shows. Limits are in IMPROVEMENTS.md.
+  what `ss` on that host shows. On the web host, `netstat` also shows two kinds of ESTABLISHED
+  connection: the one the shell came in on, a web shell's or injected code's HTTP request (on port
+  80, or 443 over TLS, as IIS's `SERVER_PORT` gives it; never the port a Host header names) or a
+  WinRM or SMB session (the client's address and port, held by the System process, PID 4), and the
+  IIS worker's connection to each world host its site's
+  `web.config` names as a database server, if that host listens on the port (w3wp.exe's PID, a
+  fixed local port). Limits are in IMPROVEMENTS.md.
 - Each maze copy rolls its role's optional services and draws its extras from its own name.
   Each world inside the maze varies with its own seed. A restart with the same `-seed-file` gives
   the same world. Without a seed nothing changes: the markers are taken out and the files load as
@@ -486,7 +498,9 @@ still capped at Dmax. Each adversary gets at most 2 requests served at once. Pas
   uploaded handler to find what it does (run a command, put, read or fetch a file). A domain engine
   answers `net use`, `winrs`, `nltest`, `ntdsutil`, mimikatz, Rubeus and Certify. As on a stock
   Windows Server, the app pool identity can add files and folders to `C:\ProgramData` and change
-  what it added, also in later requests; the vendor folders already there stay read-only.
+  what it added, also in later requests; the vendor folders already there stay read-only. As NTFS
+  does, a write or a new folder with a name longer than 255 characters fails (cmd: "The filename or
+  extension is too long."; PowerShell and VB.NET: `PathTooLongException`) and stores nothing.
   PowerShell writes files with `Out-File` (and `>`, `>>`), `Set-Content`, `Add-Content` and
   `[IO.File]::WriteAllText`/`AppendAllText`/`WriteAllBytes`, with the size each encoding gives, and
   reads them back with `Get-Content` and `[IO.File]::ReadAllText`. It knows `Join-Path`,
@@ -499,6 +513,13 @@ still capped at Dmax. Each adversary gets at most 2 requests served at once. Pas
   pipeline in front of a writer or `iex` has at most 16 stages, the text one write makes (each
   line with its CR LF, counted while it is made) is at most 1 MiB and a comma list has at most
   65536 values: a script past a limit goes to the model whole. A script stops when it has printed 4 MiB, which is all the reply shows.
+  A script that goes to the model is undone first: the files, folders, started programs, working
+  folder and model units of the statements that ran before the one it could not emulate are taken
+  back, so only the script's unit is asked and only its answer's files are written. What those
+  statements tried (endpoints, process events, payload runs, domain calls and passwords) stays in
+  the telemetry. So do the programs they wrote, on this host or another: each is a `payload_drop`
+  with its hash and IOCs, though no host keeps the file (at most 64 a run). Each `powershell.exe`
+  starts with no variables, and one it never set is `$null`.
 - **SQL engine.** PostgreSQL 16 emulation: lexer, parser, evaluator, error messages, catalogs and
   `COPY ... FROM PROGRAM`, which goes to the Linux shell on the database host.
 - **AD listeners.** SMB2 (shares, PsExec-style services, DCERPC pipes), Kerberos over TCP and UDP
@@ -643,6 +664,29 @@ records the ELF or PE architecture, interpreter, needed libraries and indicators
   foreground it hangs, then gives up within Dmax. In the background (`&`, `nohup`, `start /b`) it
   returns at once. It shows in `ps`, `top`, `tasklist` and `Get-Process`, `ss` shows its SYN-SENT
   socket, and `kill` stops it.
+- **Model answers on Windows.** With the [model fallback](#the-model-fallback) on, running an
+  unknown Windows program, and a call into a NemesIIS-loaded assembly (a late-bound call such as
+  `CallByName` on an object it made, a method's `Invoke`, a type's `InvokeMember`), go to the
+  model once a session. The model gets the facts the inspection kept (size, PE machine, .NET or
+  native, built with Go, a miner, a matched tool profile, the endpoints, URLs and host names in its
+  strings; never the bytes or the hash; every string JSON-quoted) and the command line or the call
+  with its arguments, as JSON data; the files a command names are given as JSON strings too. A
+  command line that reads like such a unit stays a command. Its answer is what the
+  program prints (to the console, a cmd redirect or a `Start-Process -RedirectStandardOutput`
+  file) or what the call returns, or a throw (the page's 500). The answer for a program, a call or
+  a PowerShell script may also write up to 4 text files of 4 KiB in folders the account can write,
+  checked as output is. The cached answer keeps them, and each run that uses it writes them again,
+  so a file deleted since is back. With no answer, the implant behaviour above applies and a call
+  gives Nothing. `Start-Process` makes its `-RedirectStandardOutput` and `-RedirectStandardError`
+  files also with no model, empty when no answer gives the output, as PowerShell makes them. A form
+  it does not emulate (a parameter it does not know, `-WhatIf`, or `-Confirm` set) sends the script
+  to the model; with no answer the script gets PowerShell's antivirus (AMSI) block, as every
+  uncovered script does. This is a fidelity change: Start-Process used to ignore those parameters
+  and make no redirect file. Start-Process fails only when the program itself cannot start (not
+  found, blocked by AppLocker, not for this machine). What the program prints, its errors too, goes
+  to its own window (not shown), to the console with `-NoNewWindow`, or to the redirect files, and
+  its exit code is not the cmdlet's: `Start-Process cmd -ArgumentList '/c nosuch.exe'` prints
+  nothing.
 - **Real errors.** A wrong-architecture ELF, a missing library, a bad interpreter or a Windows
   program on Linux fails with the error the real system prints.
 - **Tool profiles.** Known tools are recognised by hash, a marker string or name, and answered
@@ -655,31 +699,130 @@ records the ELF or PE architecture, interpreter, needed libraries and indicators
 ### The model fallback
 
 The shells cover most commands. For the rest, an optional model fallback asks a language model. It
-is off unless `-model-url` is set. It speaks the OpenAI-compatible `/chat/completions` API, so most
-providers, gateways and local servers work. The key comes from `LABREA_MODEL_KEY`, and the client
-can reach only the configured host.
+is off unless `-model-url` is set or the status page turns it on (On the status page, below). The
+key comes from `LABREA_MODEL_KEY` (or the status page), and the client can reach only the configured
+host. `-model-api` (unset: `LABREA_MODEL_API`) chooses the API:
 
-The request carries `max_completion_tokens` (600, hidden reasoning included) and no `temperature`,
-since current models reject any but their default. `-model-body` adds or overrides fields, as a JSON
-object, and `null` removes one:
+- `chat`, the default: the OpenAI-compatible `/chat/completions` API, so most providers, gateways
+  and local servers work. Amazon Bedrock serves it too:
+  [deploy/ec2.md, Model fallback on Bedrock](deploy/ec2.md#model-fallback-on-bedrock-optional) sets
+  up a low-cost open model there with a Bedrock API key. The request carries
+  `max_completion_tokens` (hidden reasoning included). Reasoning blocks at the start of the reply's
+  text (`<reasoning>...</reasoning>`, `<think>...</think>`) are removed. A reply cut at the limit
+  (`finish_reason` `length`), filtered (`content_filter`) or with no text after the reasoning gives
+  no answer, but its tokens count. The key goes as `Authorization: Bearer`.
+- `messages`: Anthropic's Messages API (`/messages` under the base URL, `anthropic-version:
+  2023-06-01`), for Anthropic (`-model-url https://api.anthropic.com/v1`) and for Claude on Amazon
+  Bedrock's `bedrock-mantle` endpoint with a Bedrock API key
+  ([deploy/ec2.md, Choose the model](deploy/ec2.md#1-choose-the-model)). The
+  system text goes in `system`, the request carries `max_tokens` (thinking included), and the
+  reply's text blocks are the answer. The tokens counted are the input, output and cached input
+  tokens. A reply with no text (thinking that used all the tokens), a refusal (`stop_reason`
+  `refusal`, also one with some text) or a reply cut short (`max_tokens`,
+  `model_context_window_exceeded`) gives no answer, but its tokens count. The key goes as
+  `x-api-key`.
 
-- `{"reasoning_effort":"low"}` keeps a reasoning model's hidden reasoning inside the 600 tokens.
+The token limit is 600 for a command and 2000 for a Windows PowerShell script, a dropped program or
+an assembly call, whose answer may also write files. A call that gives no answer for one of the
+reasons above may be asked once more by a later request, as after a timeout.
+
+`-model-key-header NAME` sends the key in another header, as is (Azure OpenAI's `api-key`); a NAME
+that is not a header name stops the start. `-model-key-header bearer` sends it as
+`Authorization: Bearer` in either API, which is how Bedrock API keys are sent. Neither request
+carries `temperature`, since current models reject any but their default. `-model-body` adds or
+overrides fields, as a JSON object, and `null` removes one:
+
+- `{"reasoning_effort":"none"}` turns a model's reasoning off where the model allows it, such as
+  NVIDIA Nemotron Nano 3 30B, so all the tokens go to the answer. `{"reasoning_effort":"low"}` keeps
+  the reasoning of a model that always reasons, such as gpt-oss, inside the token limit. The table in
+  [deploy/ec2.md, Choose the model](deploy/ec2.md#1-choose-the-model) gives the body for each
+  Bedrock model it lists.
 - `{"temperature":0}` for a model that still accepts it.
 - `{"max_completion_tokens":null,"max_tokens":600}` for a server that knows only `max_tokens` and
-  rejects unknown fields.
+  rejects unknown fields. A number for `max_tokens` or `max_completion_tokens` is the least a call
+  sends, not a cap: a call whose own limit is larger sends its own, so a Windows script still gets
+  2000. A larger number raises the limit of every call.
+- `{"thinking":{"type":"disabled"}}` (messages) turns thinking off on a Claude model that allows it,
+  such as Claude Haiku 5.5, so all the tokens go to the answer. Claude Sonnet 5.5 refuses `disabled`
+  and takes `{"thinking":{"type":"between_tools"}}` instead. Both work only at `high` effort or
+  lower. A model that always thinks, such as Claude Opus 5.5, refuses both: give it
+  `{"output_config":{"effort":"low"}}`.
 
 Under systemd, put the JSON in `LABREA_MODEL_BODY='...'` on its own line of
 `/etc/labrea/labrea.conf`: systemd splits `$LABREA_FLAGS` at whitespace and removes its quotes,
 the JSON's own among them.
 
+The start log names the model, the URL, the API and where the key goes, never the key:
+`shell model fallback on: M at URL (chat API, key in Authorization: Bearer)`. The status page
+shows the model's host, name and API.
+
+**On the status page.** The Model fallback section sets the same settings while La Brea runs:
+the provider URL, the model, the API, the auth method (Bearer token, the `x-api-key` header, the
+`api-key` header, another header, or no key), the API key, and the extra request fields (the JSON
+of `-model-body`). Save and use puts them in use at once, for every request after it, in place of
+the model flags. With `-seed-file`, La Brea keeps them in `model.json` beside the seed file, mode
+0600, the key in clear (as `LABREA_MODEL_KEY` is in `/etc/labrea/secrets.env`), so they stay after
+a restart and an upgrade. The start log then says
+`shell model fallback on: M at URL (chat API, key in Authorization: Bearer), as saved on the admin page (PATH)`,
+or `shell model fallback off: turned off on the admin page (PATH)`. With the model flags set too,
+it first says `model flags not in use: M at URL (...); the settings saved on the admin page apply`.
+Without `-seed-file` they stay until the next restart, and the page says so. A `model.json` that
+La Brea cannot read gives a warning in the start log, and the flags apply.
+
+The page never shows the key again: leave the key field empty to keep the key in use. It is kept
+only for the same scheme, host and port, so a key never goes to a server it was not entered for,
+nor over plain HTTP when it was entered for HTTPS. Test makes one call
+with the settings in the form and shows the reply or the error. It changes nothing, and it is not
+counted in an adversary's budget. Turn off stops the fallback, also after a restart. Use the start
+flags removes `model.json`, and the flags apply again. The firewall must still let La Brea reach
+the URL's host (`deploy/nftables.conf`). Each change and test logs a `model_settings` event with
+its `action`. Save and test add `host`, `model`, `api` and `key_in` (where the key goes, never the
+key), and test adds `ok`, `tokens` and `err`. A request the page refuses logs nothing.
+
+`GET /api/model` with the admin token gives the settings without the key (`key_set` says if one is
+set). `POST /api/model` with JSON changes them: `{"action":"save", "url": ..., "model": ...,
+"api": "chat", "key_header": "bearer", "key": ..., "body": "{\"reasoning_effort\":\"none\"}"}`
+(`body` is the JSON object as a string, as `-model-body` takes it; an empty `key` keeps the key in
+use for the same scheme, host and port, and `"no_key": true` sends none), `{"action":"test", ...}`
+with the same fields, `{"action":"off"}` and `{"action":"flags"}`.
+
 The model runs outside the sandbox. The engine reports the commands it did not cover, the core asks
 the model, checks the answer, caches it in the session and runs the request again. An answer is
 dropped if it is not the JSON asked for, or if it contradicts the world: an IPv4 address, host name,
-account, home folder, persona path, process name, file owner or `key=value` file line the world does
-not hold. Addresses every host prints (loopback, link-local, multicast, netmasks) and version numbers
-such as `WALinuxAgent-2.11.1.12` are not taken for world addresses. The model's text never becomes
-world data. Each session gets 40 calls and 80k tokens. Past that, or with the fallback off, an
-uncovered command prints `sh: 1: X: not found`.
+account, home folder, persona path, process name, file owner or `key=value` line of a file the
+command names that the world does not hold. Addresses every host prints (loopback, link-local,
+multicast, netmasks) and version numbers such as `WALinuxAgent-2.11.1.12` are not taken for world
+addresses. A Windows answer, and each file it writes, is also dropped if:
+
+- a line names an address outside the world, or a host name the unit or the program's strings give,
+  and does not say the connection failed. Every connection out of the network fails, so `connected
+  to`, a download or a beacon is dropped, and a timeout, a refusal or a name that does not resolve is
+  kept.
+- it shows an ESTABLISHED row that is not one of the host's connections (the ones `netstat` shows,
+  which the model is told). Each end, as an address or a host name with a port number or a service
+  name, is resolved, and the two ends must be one connection. A row with one unknown end, or an IPv6
+  end, is dropped.
+- it shows a password hash, a Kerberos ticket, a NetNTLM response or a secret value (`password=`,
+  `access_token:` and the like) the records do not hold. A file's hash is not a password hash: a hex
+  word on a line that names MD5 or SHA and no credential (NTLM, LM, NT, an AES or RC4 key, a pwdump
+  row), or below or next to one as `certutil -hashfile` and `Get-FileHash` print it, is kept. A value
+  that names no secret is kept too: `(null)`, `(empty)`, `None`, `True`, `NT AUTHORITY\SYSTEM`, and
+  for a `token:` a number, a handle (`0x00000A1C`) or anything under 8 characters, as a potato tool
+  prints them.
+- a file it writes has a name NTFS cannot hold: a control character, one of `<>:"|?*` or a device
+  name such as `CON`.
+
+Control characters, C1 too, are removed from every answer. The working directory and the names and
+contents of files, which an attacker can set, are JSON-quoted in the prompt, so none adds a line to
+it. A cached Windows answer that shows the request's own connection shows the connection of the
+request that uses it. Windows answers are kept per account: the prompt names the account and its
+rights, so a unit the app pool's run got an answer for is asked again when an administrator runs it
+over WinRM, and SYSTEM (PsExec) sees neither. The model's text never becomes shared world data, a
+process or an account change: in a session it can only become the content of the files a Windows
+answer writes. One request makes at most 3 model calls for its own commands, and the pages a
+shell's fetch gets from a site (`curl`, `Invoke-WebRequest` to a web shell or a maze host's tool)
+at most 3 more between them. Each session gets 40 calls and 80k tokens. Past that, or with the fallback off, an uncovered command
+prints `sh: 1: X: not found`.
 
 ### The sandbox
 
@@ -688,8 +831,12 @@ Drupal, Kubernetes) run in a pool of child processes. A child is the same binary
 clean environment. Before it reads any input it sets resource limits and a seccomp filter: no
 sockets, no exec, no file writes. The parent refuses to use the pool if a self-check shows the
 filter is not working, and plug-ins that need it are then refused. `-crash-dir` keeps each input
-that crashed, hung or panicked an engine, for triage and as fuzz seeds. Each parser package has Go
-fuzz targets (`go test -fuzz`).
+that crashed, hung or panicked an engine, for triage and as fuzz seeds: at most 1000 files of at
+most 256 KiB (250 MiB); in a longer input each string over 4 KiB is replaced by its length and
+sha256. A request to an engine is at most 64 MiB: its size is counted before it is built, and a
+longer one is refused. The requests being built and sent take at most 192 MiB of memory at once;
+past that a request waits, then fails as busy. A reply over 16 MiB is an error. Each parser
+package has Go fuzz targets (`go test -fuzz`).
 
 ### Telemetry
 
@@ -698,7 +845,8 @@ fuzz targets (`go test -fuzz`).
   `cred_set`, `lure_used`, `ssh_cmd`, `ssh_forward`, `sql`, `webshell`, `upload`, `payload_drop`, `payload_run`,
   `script_drop`, `key_planted`, `maze`, `listener`, `dns_query`, `dns_limit`, `accept_error`, `ioc`, `ioc_dropped`, `attack`, `cluster_link`,
   `cluster_shared`, `tracker_load`, `model`, `world_load`, `world_evict`, `world_enter`,
-  `world_error`, `whitelist` (an operator's change on the status page), and the plug-ins' `vite`,
+  `world_error`, `whitelist` (an operator's change on the status page), `model_settings` (an
+  operator's change or test of the model settings on the status page), and the plug-ins' `vite`,
   `drupal`, `vmdir`, `node`, `mcp`, `nemesiis` and `down` (vite and node). The bullets below give their fields. Events from
   a world inside the maze carry its `world` ID. `request` carries the client's User-Agent (`ua`, cut at 512 bytes),
   its fingerprint (`fp`), `delay_ms`, and `module`, the plug-in and module that answered
@@ -755,6 +903,15 @@ fuzz targets (`go test -fuzz`).
   (`vite`, `node`, `mcp`, `vmdir`) have none: their adversary's `adversary_new` has the AS of its
   first address. The status page's adversaries have `asn`, `as_name` and `country` of their first
   address too. No address is looked up online.
+- **Model calls.** Each call to the [model fallback](#the-model-fallback) logs `model` with `unit`
+  (the command, script or call asked about), `tokens`, `accepted` (the answer passed the checks) and
+  `err` (no answer: a timeout, an HTTP error, a refusal or a reply cut at its token limit). A
+  dropped Windows program's run or an assembly call
+  also has `kind` (`program` or `assembly`), and its `unit` is `program: ` or `assembly: ` and the
+  facts as JSON. An answer that makes files has `created` (their count) and `files` (the files it
+  writes, without folders). The `uncovered` lists of the shell events (`webshell`, `nemesiis`,
+  `winrm_command` and the others) show units the same way: no unit is logged with the NUL
+  character that marks it inside La Brea, which JSON stores such as PostgreSQL jsonb refuse.
 - **Canaries.** `cred_issued` of a canary's secret has `canary`, the canary's name. `lure_used` of a
   canary has `canary: true` and `lure`, the canary's name, and is logged once per owner and secret.
   It has `used_by` when another session used the secret before its owner did; when the owner used
@@ -949,7 +1106,13 @@ fuzz targets (`go test -fuzz`).
   runs to the end of a body cut short (`body_truncated`) is a part of one: it has `truncated: true`
   and is no file IOC, nor is a raw program body cut so; the addresses in its strings still are. In `body` the base64 of
   a program shows as `[program sha256:<hash>]`, and a body that is only that base64 has no `body`.
-  At most 4 MiB is read. The bytes are never logged or kept. `loads`
+  At most the site's `maxRequestLength` is read (its web.config's, 4096 KB when it sets none, 10 MiB
+  at most). A longer body gets ASP.NET's 500, with `error` `Maximum request length exceeded.`, and
+  nothing the code did is kept. A body declared over 30000000 bytes gets IIS's 404.13 first (the
+  not-found page, `error` `404.13`, the declared length only): nothing is read and no code runs.
+  `form_skipped` (`over_limit`, `read_cap` or `cut`) says an urlencoded
+  body did not fill `Request.Form`. `error` (a failed build, the limit above, or the message of an
+  exception the code did not catch) keeps 4 KiB. The bytes are never logged or kept. `loads`
   lists the code's `Assembly.Load` calls: `source` (`body` or `code`), `size`, `sha256`, `kind`,
   `dotnet`, `ok`, and `cache` (the `HttpRuntime.Cache` key) for bytes an earlier request stored.
   The commands the code runs give `cloud` records for their domain and cloud calls, and
@@ -960,7 +1123,11 @@ fuzz targets (`go test -fuzz`).
   request value the code read (`header:x-k`, `query:c`, `form:d`, `cookie:k`, or `param:x` when
   `Request("x")` found it nowhere) to its value, cleaned and cut at 512 bytes, in clear. `invokes`
   lists the calls the code made on a loaded assembly or on what it made (`call`, `sha256`); none of
-  them runs. `recycled: true` says the session's app pool had recycled before the request.
+  them runs. `recycled: true` says the session's app pool had recycled before the request; it is on
+  the request's first event only, the `nemesiis` event (a 404 too) or an `engine_error`. A request
+  lists at most 64 distinct `uncovered` units (128 KiB in all, each cut at 4 KiB), 256 distinct
+  `targets` (each cut at 256 bytes), 256 process events (`edr`, 512 KiB of text) and 64 program
+  runs; `dropped` counts what it left out.
 - **Export.** `-export-url` sends every event to a collector as batched NDJSON, with the bearer token
   in `LABREA_EXPORT_TOKEN`.
 - **Webhook.** `-webhook-url` posts selected events (`-webhook-events`, default `adversary_detected`)
@@ -1025,7 +1192,9 @@ fuzz targets (`go test -fuzz`).
   operator addresses and the saved state; each adversary has `cluster_id`, `cluster_size`,
   `cluster_rules` and `operator`),
   `GET /api/world` the map's places, and `POST /api/whitelist` with
-  `{"entry": "198.51.100.7", "on": true}` edits the whitelist. It is plain HTTP: keep it on loopback
+  `{"entry": "198.51.100.7", "on": true}` edits the whitelist. The **Model fallback** section sets
+  the model's provider URL, model, API, auth method and key while La Brea runs (The model fallback,
+  On the status page), also as `GET` and `POST /api/model`. It is plain HTTP: keep it on loopback
   or a management address. La Brea refuses an admin IP that a tarpit listener is bound to. It only
   warns when the listeners or the admin page listen on every address.
 
@@ -1371,7 +1540,8 @@ What `compose.yaml` sets up:
   shells' `kubectl` and `curl` the cluster's.
 - **The `state` volume** at `/var/lib/labrea` holds the deployment seed (`deploy_seed`), the SSH host
   key seed (`ssh_host_seed`), the DNS registry (`dns-hosts`), the threat intelligence feed's store
-  (`iocs.json`), the tracked adversaries (`tracker.jsonl`), the telemetry spool (`spool/`) and crash inputs (`crashes/`). Keep it: it is what makes this deployment the same company after a
+  (`iocs.json`), the tracked adversaries (`tracker.jsonl`), the model settings saved on the status
+  page with their key (`model.json`), the telemetry spool (`spool/`) and crash inputs (`crashes/`). Keep it: it is what makes this deployment the same company after a
   restart. In Docker, requests from the Docker host come from the bridge gateway, which the default
   `-operator-nets=own` does not hold: add it to `-operator-nets` to tag them as the operator's.
 - **Confinement.** Read-only root filesystem, all capabilities dropped, `no-new-privileges`, 512
@@ -1499,6 +1669,45 @@ and installs La Brea; runbook in [deploy/ec2.md](deploy/ec2.md). In short:
 - **Upgrading to the TLS front.** No flag, port or `labrea.conf` change. Each RDP host's certificate
   now comes from the seed: it changes once at the upgrade, then stays the same after each restart and
   renews about every six months.
+- **Upgrading to the Messages API and NemesIIS fixes.** No port change and no flag to add; the
+  `nftables.conf` change is a comment (deploy/ec2.md, Upgrade). What an operator sees change:
+  - Flags: new `-model-api` (`chat` or `messages`; unset, `LABREA_MODEL_API`) and
+    `-model-key-header bearer`. A `-model-key-header` that is not a header name now stops the start.
+  - `-model-body`: a number for `max_tokens` or `max_completion_tokens` now only raises a call's
+    token limit or renames the field; it no longer cuts a call below its own limit.
+  - Start log: `shell model fallback on: M at URL (chat API, key in Authorization: Bearer)`, where
+    it was `M at URL`. The status page's Model row adds the API (`host (M, chat API)`), and its JSON
+    `model` gets `api`.
+  - Model cost: each unit is asked once a session (twice if the first call gets no answer; on
+    Windows once for each account that runs it), and a Windows PowerShell script, dropped program or
+    assembly call may take 2000 output tokens (600 before, and still for a command). A request makes
+    at most 3 calls for its own units and 3 more for the pages a shell's fetch gets.
+  - `model` events: `files` lists the files an answer wrote; a dropped program's run or an assembly
+    call has `kind`, and its `unit` is `program: ` or `assembly: ` and the facts as JSON; a refused
+    or cut reply has an `err`, and so does a chat reply with no text. A chat reply's reasoning
+    blocks at its start (`<reasoning>`, `<think>`) are removed before the checks.
+  - `nemesiis` events: new `form_skipped` and `dropped` (what a request's caps left out); `error`
+    `Maximum request length exceeded.` for a body over the site's limit; `recycled` is now on the
+    request's first event only (the `nemesiis` event, a 404 too, or an `engine_error`).
+  - Vite: a cut deflate stream in a target gives no `payload_decoded` (api `uri`), so fewer of them.
+  - NemesIIS: a body over the site's `maxRequestLength` (4, 5, 8 or 10 MiB by the seed's upload
+    size) gets ASP.NET's 500 page; before, 4 MiB was read and the code ran. A body declared over
+    30000000 bytes gets IIS's 404.13 (`error` `404.13`) and is not read. `SERVER_PORT` is the port
+    of the listener that took the request, not the Host header's.
+  - Windows shells: with no model, `Start-Process` makes its redirect files and sends an unknown
+    parameter, `-WhatIf` or `-Confirm` to the AMSI block; `netstat` shows ESTABLISHED rows and
+    `netstat -r` the route table; a PowerShell script that goes to the model is undone first, and
+    the programs it wrote are still logged as `payload_drop`; a file name over 255 characters or
+    with a control character is refused, a file with NUL or another control character (not
+    backspace, tab, LF, FF or CR) keeps only its size and hash, and a text file's bytes that are not
+    UTF-8 read back as U+FFFD; VB nested over 64 deep is logged as unparsed.
+  - `-crash-dir` keeps at most 1000 files of 256 KiB; a string over 4 KiB in a longer input is
+    replaced by its length and sha256.
+  - Status page: a Model fallback section (also `GET` and `POST /api/model`) sets the model while
+    La Brea runs. It saves to `model.json` beside `-seed-file` (mode 0600, the key in clear), which
+    takes the place of the model flags until Use the start flags. New event `model_settings`. New
+    start log lines `..., as saved on the admin page (PATH)`, `shell model fallback off: turned off on
+    the admin page (PATH)` and `model flags not in use: ...`.
 
 ### DNS for a real domain
 
@@ -1678,9 +1887,10 @@ All flags, from `labrea -h`:
 | | `-feed-tlp TLP` | `white` (default; `clear` is the same), `green`, `amber`, `amber+strict` or `red` |
 | | `-feed-export FILE` | Write the feed as one STIX 2.1 bundle from the store beside `-seed-file`, and exit |
 | | `-feed-push-url URL` | Push new and changed feed objects to a TAXII 2.1 collection every minute |
-| Model fallback | `-model-url URL` | OpenAI-compatible base URL. Empty turns the fallback off |
+| Model fallback | `-model-url URL` | Base URL of the model API. Empty turns the fallback off. Settings saved on the status page (`model.json` beside `-seed-file`) take the place of the model flags |
+| | `-model-api API` | `chat` (OpenAI-compatible, the default, also on Amazon Bedrock) or `messages` (Anthropic's Messages API, also Claude on Bedrock); unset, `LABREA_MODEL_API` |
 | | `-model NAME` | Model name |
-| | `-model-key-header NAME` | Send the key in this header instead of `Authorization: Bearer` |
+| | `-model-key-header NAME` | Send the key in this header, as is; `bearer` sends it as `Authorization: Bearer`. Empty: `Authorization: Bearer` (chat), `x-api-key` (messages) |
 | | `-model-body JSON` | Request fields to add or override, e.g. `{"reasoning_effort":"low"}`; `null` removes one (falls back to `LABREA_MODEL_BODY`) |
 | Lures | `-lure NAME` | Write a lure kit and exit |
 | | `-lure-host NAME` | For `-lure`: the DNS name pointed at this deployment |
@@ -1707,6 +1917,7 @@ Environment variables. Secrets are read only from the environment, never from fl
 | `LABREA_DOMAIN_TLD` | labrea, install.sh | Used when `-domain-tld` is unset |
 | `LABREA_DNS_ZONE` | labrea, install.sh | Used when `-dns-zone` is unset |
 | `LABREA_MODEL_BODY` | labrea | Used when `-model-body` is unset |
+| `LABREA_MODEL_API` | labrea | Used when `-model-api` is unset |
 | `LABREA_PUBLIC_IP`, `LABREA_ADMIN_IP` | compose.yaml, install.sh | The tarpit's and the management interface's addresses |
 | `LABREA_SSH` | install.sh | `1` lets the public plan serve SSH on the tarpit address |
 | `LABREA_DNS_ADDR` | install.sh | The public address DNS gives the DC; with a public one the plan may serve DNS |
@@ -2077,7 +2288,8 @@ whole target (16 KiB at most). It is logged after the hold, with `delay_ms`, `ua
 bytes), `fp`, `hdr_fp`, `hdr_order` and `ua_mismatch` (as `request` events write them), `bytes` (the request body's length) and, on a 500
 reply, `err`: the first 200 characters of the error's message. For a request that went as far as an exploit, the target is read
 percent-decoded: its URLs and addresses become IOCs, and a layer it carries encoded (base64 or hex,
-also deflated) that no call of the request read is logged (`payload_decoded`, api `uri`). When the
+also deflated) that no call of the request read is logged (`payload_decoded`, api `uri`). A deflated
+layer must be a whole stream there: one cut short is a chunk of an upload, and gives nothing. When the
 chunks of an upload join to the base64 of a whole deflate, zlib or gzip stream of text, the text is
 inflated (nothing runs it) and logged once a session (`payload_decoded`, api `chunks`) with its
 IOCs. A POST with a body to a path that ends in `/_sw_rpc` (the hook a payload's implant installs)
@@ -2096,14 +2308,16 @@ and so `deploy/ec2.sh` do). Enabling one means some of its replies are not lab r
 attacker may tell it from the real product:
 
 - `iis-nemesiis`: its replies are hand-made. It reads a request body of any method (also one sent
-  with `Expect: 100-continue`) up to 4 MiB, hashes it and inspects it in the sandbox. A program in
+  with `Expect: 100-continue`) up to the site's `maxRequestLength` (10 MiB at most; a longer body
+  gets ASP.NET's 500, and one declared over 30000000 bytes IIS's 404.13), hashes it and inspects it in the sandbox. A program in
   it gives a `file` IOC and the addresses in its strings. Text gives the addresses in it and in the
   layers it carries encoded. The injected code reads the body through `HttpContext.Current`,
   `Items`, `Request.BinaryRead`, `InputStream`, `ContentLength` and `TotalBytes`. `Assembly.Load` of
   the body, or of bytes the code decoded, answers as .NET does: a .NET assembly loads and its code
   does not run; anything else raises `BadImageFormatException` (the 500 page). The load is logged
   whatever members follow it: a call on what `CreateInstance` made is logged in `invokes` and gives
-  `Nothing`. Such a request fires
+  `Nothing` unless the model answers it ([model answers on Windows](#dropped-payloads): the
+  model's string, or a throw that gives the 500 page). Such a request fires
   `nemesiis.loader` (stage 2, T1190 and T1620). When the code also runs a command, the command's
   trigger fires instead, and the loads are still logged. Each session has its own app domain on the
   site, kept in memory: `HttpRuntime.Cache` (and `HttpContext.Current.Cache`) keeps strings, bytes
@@ -2117,7 +2331,9 @@ attacker may tell it from the real product:
   restart of La Brea is an app pool restart. VB's `Shell` gives the new process ID at once (0 with
   `Wait` set) and the program shows in `tasklist` until it would have ended. A session's process
   table keeps at most 64 started programs; past that a `Shell` program runs and is logged, but does
-  not show.
+  not show. The VB reader reads expressions nested at most 64 deep (call arguments, parentheses and
+  the parts of a concatenation); a statement nested deeper is logged as unparsed, where .NET
+  compiles it.
 - `drupal-newsroom`: pages are recordings, but filtered JSON:API documents are composed from
   recorded objects. It answers on its vhost, `ssh -L` to port 80 of its host, or `-plugin-listen cms=ADDR`.
 - `vcenter-vmdir`: the SRP exchange replays lab recordings; the HTTPS and VAMI replies are not

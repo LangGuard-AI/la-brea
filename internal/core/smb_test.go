@@ -7,6 +7,7 @@ import (
 	"encoding/asn1"
 	"encoding/binary"
 	"encoding/hex"
+	"fmt"
 	"io"
 	"net"
 	"os"
@@ -398,6 +399,20 @@ func TestSMBExec(t *testing.T) {
 	}
 	if st, r := k.rt(proto.SMBRead, proto.SMB2Read(main, 1024, 0)); st != 0 || len(r) < 64+16+8 {
 		t.Fatalf("RemCom exit: %#x", st)
+	}
+	// netstat run through it lists the SMB connection itself: the client's address and port to 445, held by the System process
+	copy(msg, "netstat -ano")
+	le.PutUint32(msg[4360:], 4243)
+	k.rt(proto.SMBWrite, proto.SMB2Write(main, 0, msg))
+	for _, p := range []string{"RemCom_stdout", "RemCom_stderr"} {
+		if st, _ := k.open(p+"KALI4243", 0x12019f, 1, 0); st != 0 {
+			t.Fatalf("%s: %#x", p, st)
+		}
+	}
+	_, out = k.open("RemCom_stdoutKALI4243", 0x12019f, 1, 0)
+	row := fmt.Sprintf("  TCP    %-23s%-23sESTABLISHED     4\r\n", wh.Addr+":445", k.c.LocalAddr().String())
+	if st, r := k.rt(proto.SMBRead, proto.SMB2Read(out, 65536, 0)); st != 0 || !bytes.Contains(r, []byte(row)) {
+		t.Fatalf("netstat through RemCom has no row %q: %#x\n%s", row, st, r)
 	}
 }
 

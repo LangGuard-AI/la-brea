@@ -90,9 +90,19 @@ func TestAdminStatusPage(t *testing.T) {
 	if err := json.Unmarshal([]byte(body), &st); err != nil {
 		t.Fatal(err)
 	}
-	if st.Persona != p.Name || len(st.Listeners) != 1 || len(st.Adversaries) != 3 || st.Counts["adversary_detected"] != 1 || st.Model["host"] != "models.example.net" {
+	if st.Persona != p.Name || len(st.Listeners) != 1 || len(st.Adversaries) != 3 || st.Counts["adversary_detected"] != 1 || st.Model["host"] != "models.example.net" ||
+		st.Model["name"] != "m1" || st.Model["api"] != "chat" {
 		t.Fatalf("status %s", body)
 	}
+	// the page shows the model's API beside its host and name
+	if js := do("GET", "/app.js", "", nil).Body.String(); !strings.Contains(js, `s.model.name + ", " + s.model.api + " API)"`) {
+		t.Fatal("app.js does not show the model's API")
+	}
+	s.Model.API = model.Messages
+	if r := do("GET", "/api/status", "", map[string]string{"Cookie": c[0].Name + "=" + c[0].Value}); !strings.Contains(r.Body.String(), `"api":"messages"`) {
+		t.Fatalf("status %s", r.Body.String())
+	}
+	s.Model.API = ""
 	byFirst := func(st []AdversaryView, first string) AdversaryView {
 		for _, x := range st {
 			if x.First == first {

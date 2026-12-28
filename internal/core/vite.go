@@ -161,12 +161,12 @@ func (b *globalBudget) settle(vs *viteState, held, took, now int) int {
 	return now
 }
 
-// lateRequest is a sandbox request that is made when it is encoded. Pool.Call encodes a request
-// only once it has a free worker, so what the function takes (budget room) is not held while the
-// request waits in the queue.
+// lateRequest is a sandbox request (sandbox.Late) that is made only once Pool.Call has a free
+// worker, so what the function takes (budget room) is not held while the request waits in the
+// queue. Call sizes the value before it builds the line, as for any request.
 type lateRequest func() any
 
-func (f lateRequest) MarshalJSON() ([]byte, error) { return json.Marshal(f()) }
+func (f lateRequest) Value() any { return f() }
 
 // viteDown is how long a crashed dev server stays down before its developer notices and restarts it.
 // shortcut: a fixed time, while a real one waits for a person; make it a working-hours clock if that shows.
@@ -719,7 +719,9 @@ const uriLayers = 16
 // reads it (a malformed escape stays): its addresses, and those of the layers it carries encoded,
 // go to the IOC feed. A layer that a call of the request has as its argument (a Function body, an
 // inflated text) was read there with its own layers; the others are logged (payload_decoded, api
-// "uri"): what the payload carries but did not run.
+// "uri"): what the payload carries but did not run. Nothing cuts a target, so a deflate stream cut
+// short in it is a chunk of an upload not yet whole: it gives no layer and no IOCs (a URL cut at the
+// chunk's end would be a false one), as chunkTexts reads only whole streams.
 func (s *Server) uriIntel(a *Adversary, service, target string, calls []vite.Call) {
 	text := formEscape.ReplaceAllStringFunc(target, func(e string) string {
 		b, _ := hex.DecodeString(e[1:])
@@ -745,11 +747,11 @@ func (s *Server) uriIntel(a *Adversary, service, target string, calls []vite.Cal
 	}
 	var fresh []string
 	budget := shell.NewLayerBudget() // one for the request's every layer
-	for _, l := range shell.DecodeLayersIn(text, 1, budget) {
+	for _, l := range shell.DecodeLayersIn(text, 1, budget, true) {
 		if read(l) {
 			continue
 		}
-		for _, x := range append([]string{l}, shell.DecodeLayersIn(l, 2, budget)...) {
+		for _, x := range append([]string{l}, shell.DecodeLayersIn(l, 2, budget, true)...) {
 			if len(fresh) < uriLayers && !slices.Contains(fresh, x) {
 				fresh = append(fresh, x)
 				s.textIOCs(a, service, x)

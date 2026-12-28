@@ -2,11 +2,15 @@
 # Requests are matched on TrustedSec's signs (three-dot segments, WinSxS aspnet_webadmin, encoded
 # Unicode quotes or line separators). The sandboxed engine reads the injected VB.NET and emulates
 # its effects: headers, Response.Write, commands through the Windows shell emulator, file writes
-# into the session overlay. Nothing is compiled or run. A request body (any method, 4 MiB at most)
-# is hashed and inspected in the sandbox; Assembly.Load of it answers as .NET does (a .NET assembly
+# into the session overlay. Nothing is compiled or run. A request body (any method, up to the
+# site's maxRequestLength, 10 MiB at most; a longer one gets the 500 page) is hashed and inspected
+# in the sandbox; Assembly.Load of it answers as .NET does (a .NET assembly
 # loads and its code does not run, anything else fails with the 500 page): nemesiis.loader.
 # GATED: replies are hand-made, not lab recordings (plan: "not enabled until responses are recorded
-# from a lab install"). Do not add this plug-in to a persona until they are.
+# from a lab install"). With the model fallback on, a dropped program's run and a call into a loaded
+# assembly get replies the model writes, which are not recordings either. Do not add this plug-in
+# to a persona until they are. Note that deploy/install.sh (and so deploy/ec2.sh) runs with
+# -enable-plugins=all, which turns gated plug-ins on, this one too.
 name: iis-nemesiis
 category: web-service
 delay:

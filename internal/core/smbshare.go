@@ -47,6 +47,7 @@ type smbState struct {
 	fwd     string // the maze host an SSH forward reached, for tree paths by address
 	a       *Adversary
 	ip      string
+	peer    string // the client's address:port, for netstat (shellConn); "" through an SSH forward
 	srv     *proto.SMBServer
 	sessID  uint64
 	ch      [8]byte
@@ -752,7 +753,7 @@ func (s *Server) svcStart(st *smbState, host string, v *svc) winshell.Out {
 	if m := svcCmd.FindStringSubmatch(line); m != nil {
 		line = m[1] // cmd.exe parses the rest itself: one round of carets, not two
 	}
-	out := s.sysExec(s.T.Root(st.a), host, line, "", `C:\Windows\System32\services.exe`)
+	out := s.sysExec(s.T.Root(st.a), host, line, "", `C:\Windows\System32\services.exe`, s.shellConn(host, 445, st.peer))
 	for _, t := range st.trees {
 		if !t.ipc {
 			s.smbRefresh(st, t)
@@ -762,7 +763,8 @@ func (s *Server) svcStart(st *smbState, host string, v *svc) winshell.Out {
 }
 
 // sysExec runs a command line on a host as SYSTEM, from cwd if one is given, and keeps what it did.
-func (s *Server) sysExec(a *Adversary, host, line, cwd, parent string) winshell.Out {
+// conn is the connection the command came in on, for netstat; nil if none.
+func (s *Server) sysExec(a *Adversary, host, line, cwd, parent string, conn *winshell.Conn) winshell.Out {
 	var res winshell.Response
 	if s.Pool == nil {
 		return res.Out
@@ -771,6 +773,7 @@ func (s *Server) sysExec(a *Adversary, host, line, cwd, parent string) winshell.
 	if cwd != "" {
 		v.Cwd = cwd
 	}
+	v.Conn, v.Answers = conn, s.winAnswers(a, host, v.Users[0].Name) // SYSTEM's own answers, not the app pool's
 	if err := s.Pool.Call("winexec", winshell.ExecRequest{Host: v, Line: line, Tools: s.tools(), Parent: parent}, &res); err != nil {
 		s.Tel.Log("engine_error", map[string]any{"adversary": a.ID, "engine": "winexec", "err": err.Error()})
 		return res.Out

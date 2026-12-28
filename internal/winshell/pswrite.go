@@ -159,8 +159,11 @@ func (r *run) psFile(c *call, st string) (done, ok bool) {
 		return true, true
 	}
 	if len(st) >= 2 && (st[0] == '\'' || st[0] == '"') && st[len(st)-1] == st[0] && len(psPlus(st)) == 1 { // a string alone prints itself
-		c.out.WriteString(psFormatValue(r.psString(st)))
-		return true, true
+		v, ok := r.psWord(c, st) // a variable or $(...) with no value here leaves it to the model (psecho.go)
+		if ok {
+			c.out.WriteString(psFormatValue(v))
+		}
+		return true, ok
 	}
 	return false, false
 }
@@ -267,7 +270,7 @@ func (r *run) psLines(v any, formatted bool) ([]string, bool) {
 				}
 			}
 			return true
-		case map[string]any:
+		case map[string]any, psNet:
 			if formatted {
 				for _, l := range strings.Split(strings.TrimSuffix(psFormatValue(x), "\n"), "\n") {
 					if !add(l) {
@@ -592,6 +595,8 @@ func psWriteErr(c *call, cmdlet, st, p, e string) {
 		switch exc {
 		case "DirectoryNotFoundException":
 			cat, id = "ObjectNotFound", "GetContentWriterDirectoryNotFoundError"
+		case "PathTooLongException":
+			cat, id = "InvalidArgument", "GetContentWriterPathTooLongError"
 		case "IOException":
 			cat, id = "WriteError", "GetContentWriterIOError"
 		}
@@ -623,6 +628,10 @@ func psIOError(e, p string) (msg, exc string) {
 		return "Access to the path '" + p + "' is denied.", "UnauthorizedAccessException"
 	case errDiskFull:
 		return "There is not enough space on the disk.", "IOException"
+	case errNameLong:
+		return msgPathLong, "PathTooLongException"
+	case errBadName:
+		return msgBadPath, "ArgumentException"
 	}
 	return "The process cannot access the file '" + p + "' because it is being used by another process.", "IOException"
 }

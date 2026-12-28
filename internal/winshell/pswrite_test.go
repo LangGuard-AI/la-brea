@@ -256,6 +256,11 @@ func TestPSValueCaps(t *testing.T) {
 	// (a number a line, or as they are), a Get-Content array of 16 Ki lines, and a list past psListMax
 	bytes := double(`$a = "$a$a"`, 9) + "\n$b = [Text.Encoding]::UTF8.GetBytes($a)"
 	lines := double(`$a = "$a$a"`, 4) + "\n$b = [Text.Encoding]::UTF8.GetBytes($a)\n$b | Set-Content C:\\ProgramData\\l.txt\n$t = Get-Content C:\\ProgramData\\l.txt"
+	// the array is there: 16 Ki lines of "65" (a script that goes to the model is undone, so this is
+	// checked on the lines alone)
+	if h := testHost(t); len(Run(h, psEnc(lines), nil).Uncovered) != 0 || len(h.Changes[`C:\ProgramData\l.txt`].Data) != 4*(16<<10) {
+		t.Errorf("lines: l.txt holds %d bytes", len(h.Changes[`C:\ProgramData\l.txt`].Data))
+	}
 	for name, script := range map[string]string{
 		"bytes":     bytes + "\nSet-Content C:\\ProgramData\\x " + strings.Repeat("$b,", 99) + "$b",
 		"byte enc":  bytes + "\nSet-Content C:\\ProgramData\\x -Encoding Byte -Value " + strings.Repeat("$b,", 199) + "$b",
@@ -268,9 +273,6 @@ func TestPSValueCaps(t *testing.T) {
 		n := allocMiB(func() { o = Run(h, psEnc(script+"; whoami"), nil) })
 		if _, wrote := h.Changes[`C:\ProgramData\x`]; n > 64 || wrote || len(o.Uncovered) != 1 || !strings.Contains(o.Stderr, "malicious content") {
 			t.Errorf("%s: allocated %d MiB, wrote %v, uncovered %d\n%.200s", name, n, wrote, len(o.Uncovered), o.Stderr)
-		}
-		if c := h.Changes[`C:\ProgramData\l.txt`]; name == "lines" && len(c.Data) != 4*(16<<10) { // the array is there: 16 Ki lines of "65"
-			t.Errorf("lines: l.txt holds %d bytes", len(c.Data))
 		}
 	}
 	// under the caps the same lists write
