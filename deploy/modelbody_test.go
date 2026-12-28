@@ -64,6 +64,22 @@ func TestModelTokenLimitsDocumented(t *testing.T) {
 	}
 }
 
+// ec2.md's Upgrade section points to README's upgrade note for this version, and the note names the
+// flag, event, cap and cost changes an upgrading operator sees.
+func TestUpgradeNote(t *testing.T) {
+	const name = "Upgrading to the Messages API and NemesIIS fixes"
+	if up := between(t, readDoc(t, "ec2.md"), "## Upgrade\n", "\n## "); !strings.Contains(strings.ReplaceAll(up, "\n", " "), name) {
+		t.Errorf("ec2.md, Upgrade does not point to README's %q", name)
+	}
+	note := between(t, readDoc(t, "../README.md"), "- **"+name+".**", "\n\n")
+	for _, s := range []string{"`-model-api`", "`-model-key-header bearer`", "`form_skipped`", "`recycled`", "`maxRequestLength`",
+		"`Start-Process`", "`-crash-dir`", strconv.Itoa(winshell.ReplyTokens("powershell: x")) + " output tokens", "`files`"} {
+		if !strings.Contains(strings.ReplaceAll(note, "\n    ", " "), s) {
+			t.Errorf("README's upgrade note does not name %s", s)
+		}
+	}
+}
+
 // ec2.md step 1 does not say the client cannot speak bedrock-runtime (it serves the same Messages
 // API), and marks the model's Region availability on bedrock-mantle as a Verify step: the AWS model
 // cards and the Claude docs disagree on it.

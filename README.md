@@ -1424,6 +1424,32 @@ and installs La Brea; runbook in [deploy/ec2.md](deploy/ec2.md). In short:
 - **Upgrading to the TLS front.** No flag, port or `labrea.conf` change. Each RDP host's certificate
   now comes from the seed: it changes once at the upgrade, then stays the same after each restart and
   renews about every six months.
+- **Upgrading to the Messages API and NemesIIS fixes.** No port change and no flag to add; the
+  `nftables.conf` change is a comment (deploy/ec2.md, Upgrade). What an operator sees change:
+  - Flags: new `-model-api` (`chat` or `messages`; unset, `LABREA_MODEL_API`) and
+    `-model-key-header bearer`. A `-model-key-header` that is not a header name now stops the start.
+  - `-model-body`: a number for `max_tokens` or `max_completion_tokens` now only raises a call's
+    token limit or renames the field; it no longer cuts a call below its own limit.
+  - Start log: `shell model fallback on: M at URL (chat API, key in Authorization: Bearer)`, where
+    it was `M at URL`. The status page's Model row adds the API (`host (M, chat API)`), and its JSON
+    `model` gets `api`.
+  - Model cost: each unit is asked once a session (twice if the first call gets no answer), and a
+    Windows PowerShell script, dropped program or assembly call may take 2000 output tokens (600
+    before, and still for a command).
+  - `model` events: `files` lists the files an answer wrote; program and assembly units start with a
+    NUL (`\u0000program: `, `\u0000assembly: `); a refused or cut reply has an `err`.
+  - `nemesiis` events: new `form_skipped`; `error` `Maximum request length exceeded.` for a body over
+    the site's limit; `recycled` is now on the request's first event only (the `nemesiis` event, a
+    404 too, or an `engine_error`).
+  - Vite: a cut deflate stream in a target gives no `payload_decoded` (api `uri`), so fewer of them.
+  - NemesIIS: a body over the site's `maxRequestLength` (4, 5, 8 or 10 MiB by the seed's upload
+    size) gets ASP.NET's 500 page; before, 4 MiB was read and the code ran. `SERVER_PORT` is the
+    port of the listener that took the request, not the Host header's.
+  - Windows shells: with no model, `Start-Process` makes its redirect files and sends an unknown
+    parameter, `-WhatIf` or `-Confirm` to the AMSI block; `netstat` shows ESTABLISHED rows; a file
+    name over 255 characters is refused; VB nested over 64 deep is logged as unparsed.
+  - `-crash-dir` keeps at most 1000 files of 256 KiB; a string over 4 KiB in a longer input is
+    replaced by its length and sha256.
 
 ### DNS for a real domain
 
