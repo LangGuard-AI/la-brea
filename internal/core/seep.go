@@ -1,0 +1,358 @@
+package core
+
+import (
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/hmac"
+	"crypto/rand"
+	"crypto/sha256"
+	"crypto/tls"
+	"crypto/x509"
+	"crypto/x509/pkix"
+	"encoding/base64"
+	"encoding/json"
+	"encoding/pem"
+	"errors"
+	"fmt"
+	"io/fs"
+	"math/big"
+	"net"
+	"net/http"
+	"net/netip"
+	"os"
+	"path/filepath"
+	"slices"
+	"strconv"
+	"strings"
+	"time"
+)
+
+// A seep site is a customer web app whose route misses a package relays to La Brea over the private
+// seep listener (docs/node-lure-design.md). The app signs each relay with K_site, a key derived from
+// $LABREA_SEEP_KEY, and La Brea takes the client address it attests only from the site's own egress
+// addresses.
+
+// SeepKeyMin is the shortest $LABREA_SEEP_KEY accepted.
+const SeepKeyMin = 32
+
+const (
+	seepHealthPath = "/.seep/health"
+	seepSkew       = 30 // seconds a Seep-Auth ts may be off La Brea's clock, either way
+)
+
+// seepSite is one NAME@GEN line of -seep-sites.
+type seepSite struct {
+	name    string
+	gen     int
+	profile string
+	nets    []netip.Prefix
+	domains []string
+	key     []byte // K_site
+}
+
+// SeepSites is one load of -seep-sites. It never changes: a reload builds a new one.
+type SeepSites struct {
+	list []*seepSite
+	byID map[string]*seepSite // by NAME@GEN
+}
+
+// seepSiteKey is K_site, the key site@gen signs with: lureRand's derivation under its own label.
+func seepSiteKey(root []byte, site string, gen int) []byte {
+	m := hmac.New(sha256.New, root)
+	m.Write([]byte("labrea-seep"))
+	for _, p := range []string{site, strconv.Itoa(gen)} {
+		m.Write([]byte{0})
+		m.Write([]byte(p))
+	}
+	return m.Sum(nil)
+}
+
+// seepDecimal parses s, a decimal with no sign and no leading zero.
+func seepDecimal(s string) (int, bool) {
+	n, err := strconv.Atoi(s)
+	return n, err == nil && n >= 0 && strconv.Itoa(n) == s
+}
+
+// seepID splits a site ID, NAME@GEN.
+func seepID(id string) (string, int, bool) {
+	name, g, _ := strings.Cut(id, "@")
+	gen, ok := seepDecimal(g)
+	return name, gen, ok && LureName.MatchString(name)
+}
+
+// netsOverlap says whether any of a overlaps any of b.
+func netsOverlap(a, b []netip.Prefix) bool {
+	return slices.ContainsFunc(a, func(p netip.Prefix) bool { return slices.ContainsFunc(b, p.Overlaps) })
+}
+
+// LoadSeepSites reads -seep-sites: one site per line, "NAME@GEN PROFILE ADDR[,ADDR] DOMAIN[,DOMAIN]
+// [dedicated]", for example "acme-www@3 quiet 198.51.100.7 acme.example.com". An address is one host
+// unless the line ends in dedicated. Two generations of a site may share addresses; sites of other
+// names may not, nor may a site share one with ops, the operator's nets.
+func LoadSeepSites(path string, root []byte, ops []netip.Prefix) (*SeepSites, error) {
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return nil, err
+	}
+	return parseSeepSites(string(b), root, ops)
+}
+
+func parseSeepSites(text string, root []byte, ops []netip.Prefix) (*SeepSites, error) {
+	g := &SeepSites{byID: map[string]*seepSite{}}
+	for i, line := range strings.Split(text, "\n") {
+		f := strings.Fields(line)
+		if len(f) == 0 || strings.HasPrefix(f[0], "#") {
+			continue
+		}
+		bad := func(format string, a ...any) (*SeepSites, error) {
+			return nil, fmt.Errorf("-seep-sites line %d: %s", i+1, fmt.Sprintf(format, a...))
+		}
+		name, gen, ok := seepID(f[0])
+		switch {
+		case len(f) < 4 || len(f) > 5 || len(f) == 5 && f[4] != "dedicated":
+			return bad("give NAME@GEN PROFILE ADDR[,ADDR] DOMAIN[,DOMAIN] [dedicated]")
+		case !ok:
+			return bad("%q: give NAME@GEN, a name of lowercase letters, digits and - and a generation number", f[0])
+		case g.byID[f[0]] != nil:
+			return bad("%s is listed twice", f[0])
+		case f[1] != "quiet":
+			return bad("profile %q: only quiet is served", f[1])
+		}
+		nets, names, err := hostList(strings.Split(f[2], ","))
+		if err != nil || len(names) > 0 || len(nets) == 0 {
+			return bad("%q: give addresses", f[2])
+		}
+		for _, p := range nets {
+			if p.Bits() < p.Addr().BitLen() && len(f) < 5 {
+				return bad("%s: one address (/32 or /128) only, unless the line ends in dedicated", p)
+			}
+		}
+		dnets, domains, err := hostList(strings.Split(f[3], ","))
+		if err != nil || len(dnets) > 0 || len(domains) == 0 {
+			return bad("%q: give domains", f[3])
+		}
+		for _, o := range g.list {
+			if o.name != name && netsOverlap(nets, o.nets) {
+				return bad("%s's addresses overlap %s@%d's", f[0], o.name, o.gen)
+			}
+		}
+		if netsOverlap(nets, ops) {
+			return bad("%s's addresses overlap -operator-nets", f[0])
+		}
+		s := &seepSite{name: name, gen: gen, profile: f[1], nets: nets, domains: domains, key: seepSiteKey(root, name, gen)}
+		g.list = append(g.list, s)
+		g.byID[f[0]] = s
+	}
+	return g, nil
+}
+
+// has says whether a is one of s's addresses.
+func (s *seepSite) has(a netip.Addr) bool { return inAny(a.Unmap(), s.nets) }
+
+// peerSite is the name of the site whose addresses hold a, "" when none does. Sites of other names
+// never share an address, so there is at most one.
+func (g *SeepSites) peerSite(a netip.Addr) string {
+	for _, s := range g.list {
+		if s.has(a) {
+			return s.name
+		}
+	}
+	return ""
+}
+
+// seepAuth is a verified Seep-Auth header.
+type seepAuth struct {
+	site *seepSite
+	rid  string
+	ip   netip.Addr // the attested client; not valid on a health request
+	bs   string
+	raw  string // the raw target the app got, "" when it is the target sent
+}
+
+// seepCanonical is the string a Seep-Auth sig signs. v holds the header's site, gen, ts, rid, ip,
+// bs and raw, as sent.
+func seepCanonical(v []string, method, target string) string {
+	return "seep-v1\n" + strings.Join(v, "\n") + "\n" + method + "\n" + target
+}
+
+func seepMAC(key []byte, canonical string) []byte {
+	m := hmac.New(sha256.New, key)
+	m.Write([]byte(canonical))
+	return m.Sum(nil)
+}
+
+// seepASCII says whether s is a target as the app sends one: bytes 0x21-0x7E only.
+func seepASCII(s string) bool {
+	return s != "" && strings.IndexFunc(s, func(r rune) bool { return r < 0x21 || r > 0x7e }) < 0
+}
+
+// seepIP parses an attested address: the canonical text (no IPv4-mapped form, no zone) of a global
+// address.
+func seepIP(s string) (netip.Addr, bool) {
+	a, err := netip.ParseAddr(s)
+	return a, err == nil && a.String() == s && !a.Is4In6() && a.Zone() == "" &&
+		a.IsGlobalUnicast() && !a.IsPrivate() && !inAny(a, specialNets)
+}
+
+// verify checks r's Seep-Auth header from peer, the TCP peer, at now. When the check fails it
+// returns the seep_reject reason: auth, peer, skew, sig or ip.
+func (g *SeepSites) verify(r *http.Request, peer netip.Addr, now time.Time) (*seepAuth, string) {
+	hs := r.Header.Values("Seep-Auth")
+	if len(hs) != 1 || !seepASCII(r.RequestURI) {
+		return nil, "auth"
+	}
+	f := strings.Split(hs[0], ";")
+	keys := [...]string{"v1", "site", "gen", "ts", "rid", "ip", "bs", "raw", "sig"}
+	if len(f) != len(keys) || f[0] != keys[0] {
+		return nil, "auth"
+	}
+	for i := 1; i < len(f); i++ {
+		k, v, ok := strings.Cut(f[i], "=")
+		if !ok || k != keys[i] {
+			return nil, "auth"
+		}
+		f[i] = v
+	}
+	s := g.byID[f[1]+"@"+f[2]] // a name never holds @, and byID's generations are canonical
+	ts, tsOK := seepDecimal(f[3])
+	rid, ridErr := base64.RawURLEncoding.DecodeString(f[4])
+	sig, sigErr := base64.RawURLEncoding.DecodeString(f[8])
+	a := &seepAuth{site: s, rid: f[4], bs: f[6]}
+	if f[7] != "-" {
+		b, err := base64.RawURLEncoding.DecodeString(f[7])
+		if err != nil || !seepASCII(string(b)) {
+			return nil, "auth"
+		}
+		a.raw = string(b)
+	}
+	health := r.Method == http.MethodGet && r.RequestURI == seepHealthPath
+	switch {
+	case s == nil || !tsOK || ridErr != nil || len(rid) != 16 || sigErr != nil || len(sig) != sha256.Size ||
+		a.bs != "raw" && a.bs != "rebuilt" && a.bs != "none" || health && (f[5] != "-" || f[7] != "-"):
+		return nil, "auth"
+	case !s.has(peer):
+		return nil, "peer"
+	case now.Unix()-int64(ts) > seepSkew || int64(ts)-now.Unix() > seepSkew:
+		return nil, "skew"
+	case !hmac.Equal(sig, seepMAC(s.key, seepCanonical(f[1:8], r.Method, r.RequestURI))):
+		return nil, "sig"
+	case health:
+		return a, ""
+	}
+	var ok bool
+	if a.ip, ok = seepIP(f[5]); !ok || g.peerSite(a.ip) != "" {
+		return nil, "ip"
+	}
+	return a, ""
+}
+
+// seepFP is the Resolve key of the client a attests at site: its IPv4 address or IPv6 /64. The
+// last | field is no socket address, so the key never meets a direct client's.
+func seepFP(site string, a netip.Addr) string {
+	if a.Is6() {
+		a = netip.PrefixFrom(a, 64).Masked().Addr()
+	}
+	return "seep|" + site + "/" + a.String()
+}
+
+// seepPrefixFP keys a site's budget of new adversaries in a's /24 (IPv6 /48), and is the Resolve
+// key new addresses there share once it is spent.
+func seepPrefixFP(site string, a netip.Addr) string {
+	bits := 24
+	if a.Is6() {
+		bits = 48
+	}
+	return "seep|" + site + "/" + netip.PrefixFrom(a, bits).Masked().String()
+}
+
+// seepFiles are the paths of site id's (NAME@GEN) certificate, key and site file in dir.
+func seepFiles(dir, id string) (crt, key, site string) {
+	b := filepath.Join(dir, "seep-"+id)
+	return b + ".crt", b + ".key", b + ".json"
+}
+
+// seepPin is the pin the app checks: base64 of the SHA-256 of the certificate's public key info.
+func seepPin(c *x509.Certificate) string {
+	h := sha256.Sum256(c.RawSubjectPublicKeyInfo)
+	return base64.StdEncoding.EncodeToString(h[:])
+}
+
+// SeepKit writes site id's (NAME@GEN) kit into dir: the seep listener's certificate and key for it,
+// made once and then kept, and the site file the customer app is set up from (K_site, the
+// certificate, its pin and the endpoint, an IP:PORT). It returns the site file's path.
+func SeepKit(root []byte, id, endpoint, dir string) (string, error) {
+	name, gen, ok := seepID(id)
+	if !ok {
+		return "", fmt.Errorf("-seep-kit %q: give NAME@GEN, such as acme-www@1", id)
+	}
+	ep, err := netip.ParseAddrPort(endpoint)
+	if err != nil || ep.Port() == 0 || ep.Addr().Zone() != "" {
+		return "", fmt.Errorf("-seep-endpoint %q: give the IP:PORT the app connects to", endpoint)
+	}
+	ip := ep.Addr().Unmap()
+	crt, key, site := seepFiles(dir, id)
+	var leaf *x509.Certificate
+	if c, err := tls.LoadX509KeyPair(crt, key); err == nil {
+		if leaf, err = x509.ParseCertificate(c.Certificate[0]); err != nil {
+			return "", err
+		}
+		if len(leaf.IPAddresses) != 1 || !leaf.IPAddresses[0].Equal(ip.AsSlice()) {
+			return "", fmt.Errorf("%s is for another endpoint: make a new generation", crt)
+		}
+	} else if !errors.Is(err, fs.ErrNotExist) {
+		return "", err
+	} else if leaf, err = seepCert(crt, key, id, ip); err != nil {
+		return "", err
+	}
+	type endpointJSON struct {
+		Host string `json:"host"`
+		Port uint16 `json:"port"`
+	}
+	b, err := json.MarshalIndent(struct {
+		Site     string       `json:"site"`
+		Gen      int          `json:"gen"`
+		Key      string       `json:"key"`
+		Endpoint endpointJSON `json:"endpoint"`
+		CA       string       `json:"ca"`
+		Pin      string       `json:"pin"`
+	}{name, gen, base64.RawURLEncoding.EncodeToString(seepSiteKey(root, name, gen)), endpointJSON{ip.String(), ep.Port()},
+		string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: leaf.Raw})), seepPin(leaf)}, "", "  ")
+	if err != nil {
+		return "", err
+	}
+	return site, os.WriteFile(site, append(b, '\n'), 0o600)
+}
+
+// seepCert makes site id's certificate: a self-signed ECDSA P-256 leaf for ip. CA:FALSE and a CN of
+// its own per NAME@GEN let every TLS stack take it, and old and new generations side by side, as
+// trust anchors.
+func seepCert(crt, key, id string, ip netip.Addr) (*x509.Certificate, error) {
+	k, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		return nil, err
+	}
+	serial, err := rand.Int(rand.Reader, new(big.Int).Lsh(big.NewInt(1), 127))
+	if err != nil {
+		return nil, err
+	}
+	now := time.Now().UTC().Truncate(time.Second)
+	tmpl := &x509.Certificate{SerialNumber: serial, Subject: pkix.Name{CommonName: id},
+		NotBefore: now.Add(-time.Hour), NotAfter: now.AddDate(10, 0, 0), // an hour back for the app host's clock
+		BasicConstraintsValid: true, KeyUsage: x509.KeyUsageDigitalSignature,
+		ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth}, IPAddresses: []net.IP{ip.AsSlice()}}
+	der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, &k.PublicKey, k)
+	if err != nil {
+		return nil, err
+	}
+	kder, err := x509.MarshalPKCS8PrivateKey(k)
+	if err != nil {
+		return nil, err
+	}
+	if err := os.WriteFile(key, pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: kder}), 0o600); err != nil {
+		return nil, err
+	}
+	if err := os.WriteFile(crt, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}), 0o600); err != nil {
+		return nil, err
+	}
+	return x509.ParseCertificate(der)
+}
