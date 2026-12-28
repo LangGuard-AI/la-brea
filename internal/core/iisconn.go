@@ -2,6 +2,7 @@ package core
 
 import (
 	"bytes"
+	"context"
 	"crypto/tls"
 	"encoding/hex"
 	"errors"
@@ -21,12 +22,20 @@ import (
 // Go's URL parser rejects with a 400 before any handler runs, so HTTP/1.x request lines are
 // rewritten to UTF-8 percent-escapes first, and the replies net/http makes itself become HTTP.sys's
 // (httpsys.go). With cfg, the TLS front does the handshake (TLSListener): HTTP/2 connections go to
-// srv untouched (its own h2 server), HTTP/1.x ones through the rewriter.
+// srv untouched (its own h2 server), HTTP/1.x ones through the rewriter. The rewriter also keeps each
+// request's header names in wire order for its handler (takeHdr): srv's ConnContext gets that part.
 func (s *Server) ServeIIS(ln net.Listener, srv *http.Server, cfg *tls.Config) error {
 	if cfg != nil {
 		cfg = cfg.Clone()
 		cfg.NextProtos = []string{"h2", "http/1.1"}
 		ln = s.TLSListener(ln, cfg, "web", false)
+	}
+	cc := srv.ConnContext
+	srv.ConnContext = func(ctx context.Context, c net.Conn) context.Context {
+		if cc != nil {
+			ctx = cc(ctx, c)
+		}
+		return hdrContext(ctx, c)
 	}
 	return srv.Serve(iisListener{ln, s})
 }
@@ -90,7 +99,8 @@ func (l *chanListener) Close() error {
 // writes them (Go's server sorts them), follows Content-Length and chunked bodies, and turns
 // net/http's own error replies into HTTP.sys's. With a server (s), a request whose first byte
 // cannot start a method ends the connection at once, and headers past HTTP.sys's size limits get
-// its Request Too Long page, as HTTP.sys refuses them.
+// its Request Too Long page, as HTTP.sys refuses them. It keeps each request's header names in wire
+// order for the request's handler (takeHdr); the bytes pass unchanged.
 type iisConn struct {
 	net.Conn
 	s       *Server
@@ -111,6 +121,9 @@ type iisConn struct {
 	line      []byte   // the last request line read, decoded, at most 256 bytes: for the bad_request event
 	simple    bool     // that line has fewer than three fields (HTTP/0.9, garbage)
 	badHeader bool     // a header line of that request has a name that is not a token
+
+	hdrs hdrQueue // heads of requests framed, for their handlers (hdrfp.go)
+	hcur *hdrHead // the head of the request being framed, until its blank line
 }
 
 const (
@@ -261,6 +274,7 @@ func (c *iisConn) frame() bool {
 		c.state, c.length, c.chunked, c.headN = 1, 0, false, 0
 		m, _, _ := bytes.Cut(line, []byte(" "))
 		dec = bytes.TrimRight(dec, "\r\n")
+		c.hcur = &hdrHead{line: string(dec[:min(len(dec), hdrLineMax)])}
 		c.wmu.Lock()
 		c.methods = append(c.methods, string(m))
 		c.line = append(c.line[:0], dec[:min(len(dec), 256)]...)
@@ -279,8 +293,15 @@ func (c *iisConn) frame() bool {
 		c.badHeader = true // net/http's 400 for it becomes HTTP.sys's Invalid Header
 		c.wmu.Unlock()
 	}
+	if c.hcur != nil && colon && line[0] != ' ' && line[0] != '\t' && httpToken(k) {
+		c.hcur.names = addHdrName(c.hcur.names, string(k))
+	}
 	switch {
 	case len(bytes.TrimSpace(line)) == 0:
+		if c.hcur != nil {
+			c.hdrs.push(c.hcur)
+			c.hcur = nil
+		}
 		switch {
 		case c.chunked:
 			c.state = 4

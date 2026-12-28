@@ -393,6 +393,7 @@ func (s *Server) viteConn(c net.Conn, a *Adversary, ip, from string, m *Module) 
 		a = s.T.Root(a)
 		ua, _ := r.Get("User-Agent")
 		s.T.See("ua", ua, m.Match.Listener, a.ID, from, "", "")
+		s.hdrSignal(a, ip, from, m.Match.Listener, viteHdr(r))
 		var out vite.ShellResult
 		failed := false
 		vs.Lock()
@@ -787,11 +788,13 @@ const viteErrLog = 200
 // A request no middleware answered (Vite's 404) adds its body (unmatched). tpl is its payload
 // template (tplSignal), "" for none. It is logged after the hold, as request events are: delay_ms
 // is the hold, bytes the request body's length, ua and fp the client's (fp as request events
-// write it), and a 500 reply adds err, the start of its error's message.
+// write it), hdr_fp, hdr_order and ua_mismatch its header order (hdrfp.go), and a 500 reply adds
+// err, the start of its error's message.
 func (s *Server) viteLog(a *Adversary, ip, service string, r *vite.HTTPRequest, rep vite.Reply, trigger string, tech []string, out vite.ShellResult, tpl string, tm viteTiming) {
 	ua, fp := s.viteFP(r, tm.addr)
 	ev := map[string]any{"adversary": a.ID, "ip": ip, "method": r.Method, "uri": truncate(r.Target, viteURILog), "trigger": trigger,
 		"ua": ua, "fp": fp, "bytes": len(r.Body), "delay_ms": tm.delay.Milliseconds()}
+	viteHdr(r).fields(ev)
 	if len(tech) > 0 {
 		ev["attack"] = tech
 	}
