@@ -509,12 +509,9 @@ func (s *Server) vbinject(m *Module, a *Adversary, r *http.Request, out outFn) *
 // HTTP_* headers: the site's folder, the server, the request line and both ends of the connection.
 // shortcut: written from documentation, not recorded; a name not here is logged as unparsed.
 func (s *Server) iisVars(r *http.Request, root string) map[string]string {
-	host, port, err := net.SplitHostPort(r.Host)
+	host, _, err := net.SplitHostPort(r.Host)
 	if err != nil {
-		host, port = r.Host, "80"
-		if r.TLS != nil {
-			port = "443"
-		}
+		host = r.Host
 	}
 	https, remote, rport := "off", r.RemoteAddr, ""
 	if r.TLS != nil {
@@ -525,7 +522,7 @@ func (s *Server) iisVars(r *http.Request, root string) map[string]string {
 	}
 	v := map[string]string{"SERVER_SOFTWARE": "Microsoft-IIS/10.0", "SERVER_PROTOCOL": r.Proto, "REQUEST_METHOD": r.Method,
 		"URL": r.URL.Path, "PATH_INFO": r.URL.Path, "SCRIPT_NAME": r.URL.Path, "QUERY_STRING": r.URL.RawQuery,
-		"REMOTE_ADDR": remote, "REMOTE_HOST": remote, "SERVER_NAME": host, "SERVER_PORT": port, "HTTPS": https}
+		"REMOTE_ADDR": remote, "REMOTE_HOST": remote, "SERVER_NAME": host, "SERVER_PORT": sitePort(r), "HTTPS": https}
 	if rport != "" {
 		v["REMOTE_PORT"] = rport
 	}
@@ -536,6 +533,20 @@ func (s *Server) iisVars(r *http.Request, root string) map[string]string {
 		v["LOCAL_ADDR"] = h.Addr
 	}
 	return v
+}
+
+// sitePort is the site's port that took r, as IIS's SERVER_PORT gives it: the listener's port when
+// it is one of the site's (80, 443), else 80, or 443 over TLS. La Brea's own port (8080 behind
+// compose's port map, a forward's none) maps to the site's. Never the Host header's port: the
+// client sets it.
+func sitePort(r *http.Request) string {
+	if a, ok := r.Context().Value(http.LocalAddrContextKey).(*net.TCPAddr); ok && (a.Port == 80 || a.Port == 443) {
+		return strconv.Itoa(a.Port)
+	}
+	if r.TLS != nil {
+		return "443"
+	}
+	return "80"
 }
 
 // vbIntel reads what NemesIIS code sent and ran: the code and the query and form values give the

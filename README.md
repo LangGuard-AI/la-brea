@@ -176,7 +176,8 @@ what runs on them (`internal/world/vary.go`):
   world host's set opens (the service sends nothing and closes); a left-out service's port, or any
   port with nothing on it, is refused at once, as a closed port is. An internal `nc -z` scan shows
   what `ss` on that host shows. On the web host, `netstat` also shows two kinds of ESTABLISHED
-  connection: the one the shell came in on, a web shell's or injected code's HTTP request or a
+  connection: the one the shell came in on, a web shell's or injected code's HTTP request (on port
+  80, or 443 over TLS, as IIS's `SERVER_PORT` gives it; never the port a Host header names) or a
   WinRM or SMB session (the client's address and port, held by the System process, PID 4), and the
   IIS worker's connection to each world host its site's
   `web.config` names as a database server, if that host listens on the port (w3wp.exe's PID, a
