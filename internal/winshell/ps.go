@@ -111,7 +111,10 @@ func (r *run) psSnapshot() (undo func()) {
 	for k, m := range remote {
 		remote[k] = maps.Clone(m) // keep adds to the inner maps
 	}
-	nUnc, nFetch, nAzure, sleep := len(o.Uncovered), len(o.Fetch), len(o.Azure), o.Sleep
+	// The caps check the units first (Out.bound), so the undo cuts the list where they have checked it
+	// and they do not look past its end. A unit the undone statements left out stays in Dropped.
+	o.bound()
+	nUnc, kept, nFetch, nAzure, sleep := len(o.Uncovered), o.kept, len(o.Fetch), len(o.Azure), o.Sleep
 	return func() {
 		psPutBack(&h.Files, files)
 		psPutBack(&h.Info, info)
@@ -126,6 +129,7 @@ func (r *run) psSnapshot() (undo func()) {
 		}
 		o.Remote = remote
 		o.Uncovered, o.Fetch, o.Azure, o.Sleep = o.Uncovered[:nUnc], o.Fetch[:nFetch], o.Azure[:nAzure], sleep
+		o.kept.units, o.kept.unitBytes = kept.units, kept.unitBytes
 	}
 }
 

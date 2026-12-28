@@ -761,7 +761,8 @@ package has Go fuzz targets (`go test -fuzz`).
   names, passwords and secrets never go into the threat intelligence feed (STIX/TAXII).
 - **Model calls.** Each call to the [model fallback](#the-model-fallback) logs `model` with `unit`
   (the command, script or call asked about), `tokens`, `accepted` (the answer passed the checks) and
-  `err` (no reply: a timeout or an HTTP error). A dropped Windows program's run or an assembly call
+  `err` (no answer: a timeout, an HTTP error, a refusal or a reply cut at its token limit). A
+  dropped Windows program's run or an assembly call
   also has `kind` (`program` or `assembly`), and its `unit` is `program: ` or `assembly: ` and the
   facts as JSON. An answer that makes files has `created` (their count) and `files` (the files it
   writes, without folders). The `uncovered` lists of the shell events (`webshell`, `nemesiis`,
@@ -1484,21 +1485,26 @@ and installs La Brea; runbook in [deploy/ec2.md](deploy/ec2.md). In short:
   - Start log: `shell model fallback on: M at URL (chat API, key in Authorization: Bearer)`, where
     it was `M at URL`. The status page's Model row adds the API (`host (M, chat API)`), and its JSON
     `model` gets `api`.
-  - Model cost: each unit is asked once a session (twice if the first call gets no answer), and a
-    Windows PowerShell script, dropped program or assembly call may take 2000 output tokens (600
-    before, and still for a command).
-  - `model` events: `files` lists the files an answer wrote; program and assembly units start with a
-    NUL (`\u0000program: `, `\u0000assembly: `); a refused or cut reply has an `err`.
-  - `nemesiis` events: new `form_skipped`; `error` `Maximum request length exceeded.` for a body over
-    the site's limit; `recycled` is now on the request's first event only (the `nemesiis` event, a
-    404 too, or an `engine_error`).
+  - Model cost: each unit is asked once a session (twice if the first call gets no answer; on
+    Windows once for each account that runs it), and a Windows PowerShell script, dropped program or
+    assembly call may take 2000 output tokens (600 before, and still for a command). A request makes
+    at most 3 calls for its own units and 3 more for the pages a shell's fetch gets.
+  - `model` events: `files` lists the files an answer wrote; a dropped program's run or an assembly
+    call has `kind`, and its `unit` is `program: ` or `assembly: ` and the facts as JSON; a refused
+    or cut reply has an `err`.
+  - `nemesiis` events: new `form_skipped` and `dropped` (what a request's caps left out); `error`
+    `Maximum request length exceeded.` for a body over the site's limit; `recycled` is now on the
+    request's first event only (the `nemesiis` event, a 404 too, or an `engine_error`).
   - Vite: a cut deflate stream in a target gives no `payload_decoded` (api `uri`), so fewer of them.
   - NemesIIS: a body over the site's `maxRequestLength` (4, 5, 8 or 10 MiB by the seed's upload
-    size) gets ASP.NET's 500 page; before, 4 MiB was read and the code ran. `SERVER_PORT` is the
-    port of the listener that took the request, not the Host header's.
+    size) gets ASP.NET's 500 page; before, 4 MiB was read and the code ran. A body declared over
+    30000000 bytes gets IIS's 404.13 (`error` `404.13`) and is not read. `SERVER_PORT` is the port
+    of the listener that took the request, not the Host header's.
   - Windows shells: with no model, `Start-Process` makes its redirect files and sends an unknown
-    parameter, `-WhatIf` or `-Confirm` to the AMSI block; `netstat` shows ESTABLISHED rows; a file
-    name over 255 characters is refused; VB nested over 64 deep is logged as unparsed.
+    parameter, `-WhatIf` or `-Confirm` to the AMSI block; `netstat` shows ESTABLISHED rows and
+    `netstat -r` the route table; a PowerShell script that goes to the model is undone first; a file
+    name over 255 characters or with a control character is refused, and a file whose bytes are not
+    plain text keeps only its size and hash; VB nested over 64 deep is logged as unparsed.
   - `-crash-dir` keeps at most 1000 files of 256 KiB; a string over 4 KiB in a longer input is
     replaced by its length and sha256.
 

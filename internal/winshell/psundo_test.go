@@ -60,3 +60,20 @@ func TestPSFallbackUndo(t *testing.T) {
 		t.Errorf("covered script: %+v %q", o, slices.Sorted(maps.Keys(v.Changes)))
 	}
 }
+
+// Units that statements added, and that the run's caps already checked (each statement's spent
+// does), go with the undo too: the run lists only the script's unit, once, and does not panic.
+func TestPSFallbackUndoBounded(t *testing.T) {
+	h := testHost(t)
+	script := "wevtutil qe Application /q:1\nwevtutil qe Application /q:2\nwevtutil qe Application /q:3\nWrite-Output ($wc.Foo())"
+	for _, line := range []string{psEnc(script), psEnc(script) + " & " + psEnc(script) + " & wevtutil qe Application /q:9"} {
+		o := Run(h.Clone(), line, tools)
+		want := []string{"powershell: " + script}
+		if strings.Contains(line, "/q:9") {
+			want = append(want, "wevtutil qe Application /q:9")
+		}
+		if !slices.Equal(o.Uncovered, want) || o.Dropped != 0 {
+			t.Errorf("units %q, dropped %d", o.Uncovered, o.Dropped)
+		}
+	}
+}
