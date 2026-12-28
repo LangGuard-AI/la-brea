@@ -469,7 +469,7 @@ func (r *run) line(line, stdin string) (string, string) {
 // program or assembly unit (model.go).
 func (r *run) uncovered(unit string) (string, string) {
 	unit = strings.ReplaceAll(unit, "\x00", "")
-	if a, ok := r.h.Answers[unit]; ok {
+	if a, ok := r.h.answer(unit); ok {
 		r.last = a.Exit
 		return a.Stdout, ""
 	}

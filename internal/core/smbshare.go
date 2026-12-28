@@ -773,7 +773,7 @@ func (s *Server) sysExec(a *Adversary, host, line, cwd, parent string, conn *win
 	if cwd != "" {
 		v.Cwd = cwd
 	}
-	v.Conn = conn
+	v.Conn, v.Answers = conn, s.winAnswers(a, host, v.Users[0].Name) // SYSTEM's own answers, not the app pool's
 	if err := s.Pool.Call("winexec", winshell.ExecRequest{Host: v, Line: line, Tools: s.tools(), Parent: parent}, &res); err != nil {
 		s.Tel.Log("engine_error", map[string]any{"adversary": a.ID, "engine": "winexec", "err": err.Error()})
 		return res.Out

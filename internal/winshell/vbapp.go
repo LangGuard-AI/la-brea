@@ -821,7 +821,7 @@ func (e *vbEval) instanceCall(o vbObj, call string, args []string) (vbObj, bool)
 		}
 	}
 	unit := u.text(unitAssembly)
-	if a, ok := e.h.Answers[unit]; ok {
+	if a, ok := e.h.answer(unit); ok {
 		e.h.answerWrites(a) // the files the call wrote, also when it then threw
 		switch {
 		case a.Exit != 0:
