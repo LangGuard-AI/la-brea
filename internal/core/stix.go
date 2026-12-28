@@ -275,7 +275,9 @@ var (
 
 // clientFPs are the client fingerprints the feed reports as a custom property of software (STIX
 // 2.1, 11.1): STIX 2.1 has no SSH, TLS fingerprint, RDP or header-order object, and what each value marks is the
-// client's software, as an SSH client's identification string (software:name) does.
+// client's software, as an SSH client's identification string (software:name) does. The SSH keys
+// attackers plant are reported the same way: STIX 2.1 has no SSH key object, and the key marks the
+// attacker's tooling.
 var clientFPs = map[string]struct {
 	prop, name, what string
 	conf             int
@@ -288,6 +290,10 @@ var clientFPs = map[string]struct {
 	"hdr_fp": {"x_labrea_hdr_fp", "Unusual HTTP header order ", "HTTP header-order fingerprint (La Brea's hf1 format: method, header count, Cookie and Referer flags, " +
 		"and the SHA-256 of the header names in wire order) of a client at a La Brea sensor whose User-Agent claims a browser that cannot send those headers, " +
 		"and whose order is not an HTTP library's default", 30},
+	"ssh_key": {"x_labrea_ssh_key", "Planted SSH key ", "SHA-256 fingerprint (as ssh-keygen -l prints it) of an SSH public key an attacker wrote to an account's " +
+		"authorized_keys on a La Brea sensor's emulated host, for persistence", 80},
+	"ssh_key_comment": {"x_labrea_ssh_key_comment", "Planted SSH key comment ", "Comment of an SSH public key an attacker wrote to an account's " +
+		"authorized_keys on a La Brea sensor's emulated host, for persistence; attacker-written, as the key's tool or owner set it", 40},
 }
 
 // rdpCookieCut is the length mstsc cuts the user name in its cookie to.
@@ -480,6 +486,15 @@ func (c *IOCs) reportable(o *Observable, stage int, why []string, onlyHostile bo
 		}
 		f := clientFPs[o.Kind]
 		ind := indicator{name: f.name + strconv.Quote(short), types: []string{"anomalous-activity"}, conf: f.conf, ttl: durableTTL}
+		ind.desc = f.what + "; written as a custom property of software (" + f.prop + "), as STIX 2.1 has no object for it." + seen
+		ind.pattern = "[software:" + f.prop + " = " + quote(v) + "]"
+		return ind, true
+	case "ssh_key", "ssh_key_comment": // keys written to authorized_keys (plantKeys)
+		if o.Kind == "ssh_key" && !sshFPForm.MatchString(v) || o.Kind == "ssh_key_comment" && (v == "" || len(v) > keyCommentMax || c.namesWorld(v)) {
+			return indicator{}, false
+		}
+		f := clientFPs[o.Kind]
+		ind := indicator{name: f.name + strconv.Quote(short), types: []string{"malicious-activity"}, conf: f.conf, ttl: durableTTL}
 		ind.desc = f.what + "; written as a custom property of software (" + f.prop + "), as STIX 2.1 has no object for it." + seen
 		ind.pattern = "[software:" + f.prop + " = " + quote(v) + "]"
 		return ind, true

@@ -472,6 +472,9 @@ func (s *Server) fileInfo(a *Adversary, name string, data []byte) shell.Change {
 }
 
 func (s *Server) payloads(a *Adversary, host, os string, files map[string]shell.Change, runs []shell.ProgRun) {
+	if os == "linux" {
+		s.persistWrites(a, host, files)
+	}
 	s.scriptDrops(a, host, os, files)
 	for p, c := range files {
 		if c.Gone || c.Exe == nil && !archive(p, c) {

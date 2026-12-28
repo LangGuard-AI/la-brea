@@ -226,6 +226,7 @@ beside it every 2 minutes and at shutdown, and loads them at start. The file hol
   and the canary uses that `lure_used` already logged;
 - the clusters and their signals, and the model use of each address;
 - the guessed passwords pinned for each cluster in the last 72 hours;
+- the SSH keys planted in the last 72 hours (see Credentials);
 - the name of each canary that a saved session holds a secret of. It holds no sealing key: the
   canaries are registered again at each start.
 
@@ -268,6 +269,8 @@ these (the rule name is in brackets):
   (see the `request` event under Telemetry) and its exact User-Agent, hashed together. HTTP
   libraries share header orders, so a request with no User-Agent, and an HTTP/2 request, which has no
   `hdr_fp`, record nothing (`hdr`);
+- a logon with an SSH key that another adversary planted, within 72 hours of the planting, from any
+  network (`sshkey`, see Credentials);
 - one secret: a link (`cred`).
 
 The AS comes from the `-asn-db` table (see Threat intelligence feed). Without the table, or for an
@@ -317,6 +320,21 @@ door then takes it as no guess when the account has an SSH login there (root, or
 and the shell's checks (`sudo`, `su`) take it in each session that logged on with it. A guessed
 password the account had stops working; issued passwords keep working. Adversaries in other
 clusters do not get it. Its `pin` line has `"set": true`.
+
+An SSH key that a session writes to an account's `~/.ssh/authorized_keys` or `authorized_keys2` on a
+Linux host (by any shell write: a redirect, `tee`, `sed -i`, `cp`, a database's `COPY ... TO
+PROGRAM`, a remote command) logs on to that account on that host, for 72 hours after the latest
+write that held it, for whoever holds its private key. The account must be one of the host's own
+with a login shell. The key must not be in the world's own copy of the file. At most 16 keys in the
+first 64 KiB of the file are read, and lines that are not keys are skipped. The key is pinned to the
+session's adversary: a live pin keeps its first planter, and another adversary that writes the same
+public key does not take it over. A later write that removes the key line does not remove the pin.
+At most 4096 key pins are kept, and 64 for one adversary. A logon with the key is checked as sshd
+checks it (the client must sign with the private key). It links to the planter from any address: the
+connection joins the planter's cluster (`sshkey`), also after the planter was forgotten, and merges
+into the planter while the planter is live, so it sees the planter's files. Other keys are refused
+as before. `tracker.jsonl` keeps these pins (`kpin` lines: the fingerprint, comment, type, account
+and planter, never key material).
 
 A web login reached inside the network (`curl` from a shell, an `ssh -L` tunnel) is the same site
 as from the internet. It takes a guess in the same way, and the pin is the same.
@@ -669,7 +687,7 @@ fuzz targets (`go test -fuzz`).
 - **Events.** One JSON object per line, to `-telemetry` (default stdout). Events include
   `adversary_new`, `adversary_detected`, `stage`, `link`, `request`, `cred_tried`, `cred_issued`,
   `cred_set`, `lure_used`, `ssh_cmd`, `ssh_forward`, `sql`, `webshell`, `upload`, `payload_drop`, `payload_run`,
-  `script_drop`, `maze`, `listener`, `dns_query`, `dns_limit`, `accept_error`, `ioc`, `ioc_dropped`, `attack`, `cluster_link`,
+  `script_drop`, `key_planted`, `maze`, `listener`, `dns_query`, `dns_limit`, `accept_error`, `ioc`, `ioc_dropped`, `attack`, `cluster_link`,
   `cluster_shared`, `tracker_load`, `model`, `world_load`, `world_evict`, `world_enter`,
   `world_error`, `whitelist` (an operator's change on the status page), and the plug-ins' `vite`,
   `drupal`, `vmdir`, `node`, `mcp`, `nemesiis` and `down` (vite and node). The bullets below give their fields. Events from
@@ -731,10 +749,26 @@ fuzz targets (`go test -fuzz`).
   sweep), and `operator: true` for an operator session's use. A secret is issued when the session is shown it: a page, a command's output, a file read
   over SMB or WinRM, a Vite payload's reply. Secrets that a session only uses are issued then, with
   `via: use`.
+- **Planted keys and persistence.** `key_planted` is logged when a shell write puts an SSH key in
+  an account's `authorized_keys` (see Credentials): `adversary`, `host`, `user` (the account the
+  file is for; none when no account's home holds it), `path`, `key` (the SHA-256 fingerprint, as
+  `ssh-keygen -l` prints it), `key_type`, `key_comment` (cut at 256 bytes; none when empty) and
+  `pinned` (whether the key now logs on). It is logged once per pin: when the planter writes the
+  same key again, the pin's time moves and nothing is logged. A write of a Linux file that
+  persistence uses records its ATT&CK technique (an `attack` event with trigger `persist.write`,
+  plugin `core` and service `shell`): T1098.004 for `.ssh/authorized_keys` and
+  `.ssh/authorized_keys2`; T1543.002 for a `.service` file under `/etc/systemd`, `/lib/systemd` or
+  `/usr/lib/systemd` (`system` or `user`), or under `~/.config/systemd/user`; T1546.004 for
+  `.bashrc`, `.bash_profile`, `.bash_login`, `.bash_logout`, `.profile`, `.zshrc`, `.zprofile`,
+  `.zshenv`, `/etc/profile`, `/etc/bash.bashrc`, `/etc/zshrc`, `/etc/zsh/zshrc` and
+  `/etc/profile.d/*`; T1053.003 for `/etc/crontab`, the files in `/etc/cron.d` and
+  `/etc/cron.hourly` (daily, weekly, monthly), and `/var/spool/cron`. A read or a removal records
+  none.
 - **Feed records.** What the threat intelligence feed records is logged too. `ioc` is logged the
   first time an observable is recorded for an adversary: `adversary`, `kind` (`ip`, `ua`, `ssh`,
   `hassh`, `file`, `url`, `domain`, `addr`, `wallet`, the cluster kinds `payload_sha256`,
-  `rdp_cookie` and `ja4`, `hdr_fp`, and `targets`, described below), `value` (cut at 512 bytes), `service`, and `feed`, whether the
+  `rdp_cookie` and `ja4`, `hdr_fp`, the planted key kinds `ssh_key` and `ssh_key_comment`, and
+  `targets`, described below), `value` (cut at 512 bytes), `service`, and `feed`, whether the
   feed reports it at that time, with the stage and the logins, lures and payloads its adversaries
   have so far. An adversary's first request is often a page view: its address shows `feed: false`,
   and the feed reports it later, when the adversary goes past recon (no new `ioc` event is logged
@@ -745,7 +779,7 @@ fuzz targets (`go test -fuzz`).
   `ioc` too: a value is recorded, and logged, for its first 32 adversaries only, and a client network
   (a /24, an IPv6 /48) adds at most 256 new addresses, 32 User-Agents, 64 attack request hashes,
   and 16 each of SSH client strings, HASSH values, RDP cookies, JA4s and header fingerprints; past these, nothing more is
-  logged for them. `ioc_dropped` counts the new values a full share
+  logged for them. One adversary adds at most 16 planted key fingerprints and 16 key comments. `ioc_dropped` counts the new values a full share
   left out: `adversary`, `kind`, `src` (the client network, or the adversary for what a payload
   holds), `service` and `dropped`, logged at the 1st, 2nd, 4th, 8th... drop of that kind and source.
   A payload's text, or a `#!` script, with more than 3 bare IPv4 addresses (no port), more than 3 of
@@ -857,8 +891,12 @@ fuzz targets (`go test -fuzz`).
   keys refused) or `timeout`. `stage` is the last step the client reached: `connect`, `version`,
   `kexinit`, `newkeys` or `auth`. `hassh` is the client's HASSH: the MD5 of the key exchange, cipher,
   MAC and compression lists of its KEXINIT, client to server. `hassh_algorithms` is that string. For
-  SSH, `cred_tried` also has `client` and `hassh`, the `publickey` result has `client` and `hassh`,
-  and the `ok` result has `hassh`. These events (the `failed` result too) have
+  SSH, `cred_tried` also has `client` and `hassh`, the `publickey` result (a key offered, with its
+  fingerprint in `key`) has `client` and `hassh`, and the `ok` result has `hassh`. The `ok` result of
+  a logon with a planted key (see Credentials) also has `method: publickey`, `key` (its SHA-256
+  fingerprint), `key_type`, `key_comment` (when not empty) and `key_planted: true`; it is logged once,
+  after the client signed with the key, with the planter's adversary ID while the planter is live.
+  These events (the `failed` result too) have
   `version_mismatch: true` when the client claims OpenSSH 8.5 or later but offers no sntrup761 or
   mlkem768 key exchange, or offers a CBC or arcfour cipher: a tool that gives a false version. `cred_tried` has `honeypot_check: true` for a honeypot check: a
   refused try from an address that logged on in the last 60 s, with a made-up account (`hk` and 10
@@ -881,7 +919,7 @@ fuzz targets (`go test -fuzz`).
   `operator: true`. A `request` (and a `vite` or `node` request) that made a payload template
   carries it as `tpl` (32 hex characters). `cluster_link` is logged when two clusters join:
   `adversary` (whose signal or link caused it), `cluster_id` (the cluster that stays), `merged_cluster`
-  (the one that joined it), `rule` (`ip`, `fp`, `ja4`, `tpl`, `payload`, `ssh`, `rdp`, `hdr` or `cred`) and `size`. `cluster_shared`
+  (the one that joined it), `rule` (`ip`, `fp`, `ja4`, `tpl`, `payload`, `ssh`, `rdp`, `hdr`, `sshkey` or `cred`) and `size`. `cluster_shared`
   is logged when a value stops joining: `adversary`, `rule`, `key` (the address for `ip`, a hash for
   the others), `links` and, for `ip`, `ja4s`. `tracker_load` is logged at start: `path`,
   `adversaries`, `clusters`, `signals`, `expired`, `skipped`, `truncated`, `bytes`, `saved` and
@@ -1051,6 +1089,12 @@ listener, used a lure or dropped a payload):
   default HASSH, a common cookie, a cookie that names the world (a host, the domain, or an account
   name, whole or cut to 9 characters as mstsc cuts it) and a header fingerprint not in the `hf1`
   form are not reported.
+- **Planted SSH keys**: the SHA-256 fingerprint of a key an attacker wrote to an account's
+  `authorized_keys` (`ssh_key`, confidence 80), and its comment when not empty (`ssh_key_comment`,
+  confidence 40, not when it names the world or holds an issued secret), both
+  `malicious-activity`, as custom properties of `software` in the same way:
+  `[software:x_labrea_ssh_key = 'SHA256:...']`, `[software:x_labrea_ssh_key_comment = '...']`. No
+  key material goes into the feed.
 
 Each is an indicator with a sighting (first seen, last seen, count, this sensor). Indicators expire:
 addresses 30 days after they were last seen, hashes and client strings a year. Each cluster of

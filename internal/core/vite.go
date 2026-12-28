@@ -599,6 +599,7 @@ func (s *Server) viteResults(a *Adversary, v *ViteSpec, res *vite.Response, out 
 // writes), and says how far they went: class, or discover or lateral. The cloud events go through co.
 func (s *Server) shellResults(a *Adversary, host string, files map[string]shell.Change, outs []shell.Out, class string, co cloudOut) string {
 	s.ov(a).PutFiles(host, files)
+	s.persistWrites(a, host, files)
 	for _, o := range outs {
 		for _, w := range o.PGWrites {
 			if strings.EqualFold(w.Host, s.P.world.DB.Host) {
