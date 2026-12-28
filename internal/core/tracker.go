@@ -1419,6 +1419,9 @@ func secretFor(cl *k8s.Cluster, seed salt.S, realm, user string) string {
 	case "xai":
 		return "xai-" + randFrom(alnum, 80)
 	}
+	if s, ok := providerSecret(realm, user); ok {
+		return s
+	}
 	return randPassword(seed, realm, user)
 }
 

@@ -1820,11 +1820,47 @@ attacker can find.
    and site paths), `plugins`, `vars` and the `server` section.
 3. Rewrite `world.yaml`: hosts, database, AD, cluster, tenant, DNS and the maze. Keep the
    `${issued:...}` placeholders for every secret. `-build-world` turns a captured environment into a
-   world with its secrets replaced by placeholders.
+   world with its secrets replaced by placeholders (see [secrets in a captured world](#secrets-in-a-captured-world)).
 4. Adjust `choices.yaml`, `layouts/` and `pages/`. The first alternative of each choice is the
    persona as written.
 5. Run it with `-persona personas/<name>/persona.yaml`, check `-identity`, and make sure every
    plug-in still passes its tests at start.
+
+### Secrets in a captured world
+
+`-build-world` looks for secrets in every key, value and comment, also inside base64 text. It
+removes private keys and password hashes. Passwords in connection strings and prose, values of
+secret-named keys, AWS key pairs, JWTs and service-account tokens become `${issued:...}`
+placeholders. It prints each secret it replaced as rule, path and the first 12 hex of the secret's
+SHA-256, never the secret.
+
+After these rules, bare provider tokens are found by their fixed prefix, alphabet and
+length. A token must be a whole run of `[A-Za-z0-9_-]` (and its own `.` or `/` separators), so a
+longer word that starts like one stays. Each token becomes the placeholder of a kind that mints the
+same format for each session (`HASH` is the first 12 hex of the token's SHA-256):
+
+| Token | Rule | Placeholder |
+|---|---|---|
+| `ghp_`, `gho_`, `ghu_`, `ghs_`, `ghr_` + 36 base62 | `github_token` | `${issued:github:ghp.HASH}`: 30 random base62 characters and their CRC32 in 6 base62 digits |
+| `glpat-` + 20 | `gitlab_token` | `${issued:gitlab:HASH}` |
+| `xoxb-` + 2 ids + 24, `xoxp-` + 3 ids + 32 hex | `slack_token` | `${issued:slack:xoxb.HASH}` |
+| `https://hooks.slack.com/services/T…/B…/` + 24 | `slack_webhook` | `${issued:slack:webhook.HASH}` |
+| `sk_live_`, `rk_live_`, `sk_test_`, `rk_test_` + 24 or 99 | `stripe_key` | `${issued:stripe:sk_live.HASH}`: the 24-character form |
+| `AIza` + 35 | `google_api_key` | `${issued:google:api.HASH}` |
+| `GOCSPX-` + 28 | `google_oauth_secret` | `${issued:google:oauth.HASH}` |
+| `hf_` + 34 letters | `huggingface_token` | `${issued:huggingface:HASH}` |
+| `dop_v1_`, `doo_v1_`, `dor_v1_` + 64 hex | `digitalocean_token` | `${issued:digitalocean:dop.HASH}` |
+| `SG.` + 22 + `.` + 43 | `sendgrid_key` | `${issued:sendgrid:HASH}` |
+| `sk-proj-` + 74 + `T3BlbkFJ` + 74, `sk-` + 20 + `T3BlbkFJ` + 20 | `openai_key` | `${issued:openai:HASH}`: the `sk-proj-` form |
+| `sk-ant-api03-` + 93 + `AA` | `anthropic_key` | `${issued:anthropic:HASH}` |
+| `sk-or-v1-` + 64 hex | `openrouter_key` | `${issued:openrouter:HASH}` |
+| `xai-` + 80 | `xai_key` | `${issued:xai:HASH}` |
+| `github_pat_` + 82, `npm_` + 36, `pypi-AgEIcHlwaS5vcmc` + 50 or more | `github_fine_grained_token`, `npm_token`, `pypi_token` | `${issued:secret:HASH}`, a password: no kind mints their check parts |
+
+The user part's first word picks the token type (`ghs`, `xoxp`, `webhook`, `rk_live`, `oauth`,
+`dor`). A hand-written placeholder without one, such as `${issued:github:ci}`, gets the first type
+of its row. A token under a secret's name (`GITHUB_TOKEN=...`, `api_token:`) keeps the keyword
+rule's `${issued:secret:...}`.
 
 ## Shipped plug-ins
 
