@@ -96,7 +96,7 @@ func (s *Server) settingsAPI(mux *http.ServeMux, authed func(*http.Request) bool
 		}
 		view(w)
 	})
-	// POST {"settings": {"floor": "1s", ...}}: every setting that is to differ from labrea.conf's at the next start.
+	// POST {"settings": {"floor": "1s", ...}}: every setting that is to differ from the command line's at the next start.
 	mux.HandleFunc("POST /api/settings", func(w http.ResponseWriter, r *http.Request) {
 		var req struct {
 			Settings map[string]string `json:"settings"`
@@ -126,7 +126,7 @@ func (s *Server) settingsAPI(mux *http.ServeMux, authed func(*http.Request) bool
 			return
 		}
 		if s.Lure == nil {
-			http.Error(w, "lure kits need $LABREA_LURE_KEY (secrets.env) and -seed-file", http.StatusServiceUnavailable)
+			http.Error(w, "lure kits need $LABREA_LURE_KEY (secrets.env, compose.yaml's environment:) and -seed-file", http.StatusServiceUnavailable)
 			return
 		}
 		k, err := s.Lure(req.Name, req.Host)

@@ -147,7 +147,7 @@ func TestAdminSettings(t *testing.T) {
 	if r := do("POST", "/api/settings", "application/x-www-form-urlencoded", "settings=x"); r.Code != 400 {
 		t.Fatalf("form post: %d", r.Code)
 	}
-	if r := do("POST", "/api/settings", "application/json", `{"settings":{"listen":":22"}}`); r.Code != 400 || !strings.Contains(r.Body.String(), "labrea.conf") {
+	if r := do("POST", "/api/settings", "application/json", `{"settings":{"listen":":22"}}`); r.Code != 400 || !strings.Contains(r.Body.String(), "command line") {
 		t.Fatalf("listener saved: %d %s", r.Code, r.Body)
 	}
 	r = do("POST", "/api/settings", "application/json", `{"settings":{"feed-tlp":"green","lures":"shop"}}`)

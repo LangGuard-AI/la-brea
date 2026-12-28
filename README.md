@@ -1065,7 +1065,8 @@ package has Go fuzz targets (`go test -fuzz`).
 
 #### Status page settings
 
-The status page's Settings view changes these flags without editing labrea.conf: `-floor`,
+The status page's Settings view changes these flags without editing `labrea.conf` or
+`compose.yaml`: `-floor`,
 `-worlds-max`, `-enable-plugins`, `-ssh-host`, `-phone`, `-domain-tld`, `-dns-zone`, `-feed-tlp`,
 `-feed-ignore`, `-operator-nets`, `-webhook-events`, `-webhook-format`, `-model`, `-model-api`,
 `-model-body`, `-model-key-header` and `-lures`. A change is saved in `settings.json` beside
@@ -1081,6 +1082,12 @@ Listener addresses, TLS files, paths (`-persona`, `-plugins`, `-telemetry` and t
 outbound URLs (`-export-url`, `-webhook-url`, `-model-url`, `-feed-push-url`) change only on the
 command line: they open ports, write files, or would send the tokens of `secrets.env` to another
 host. The view lists their values. Delete `settings.json` to go back to the command line's flags.
+
+Under Docker, `settings.json` is on the `state` volume (`/var/lib/labrea`, beside `deploy_seed`), so
+it outlasts a restart, `docker compose up -d` with a changed `compose.yaml`, and `down` then `up`;
+`down -v` deletes it with the seed. A saved setting still wins over a value you later change in
+`command:`; press Use it on the setting, or delete the file, to go back to `command:`. A
+failed start's reason is in `docker compose logs labrea`.
 
 The view also makes a lure kit and downloads it as a zip, the same kit `-lure` writes, for the
 flags La Brea runs with now (see [the lure kit](#the-lure-kit)). It needs `LABREA_LURE_KEY` and
