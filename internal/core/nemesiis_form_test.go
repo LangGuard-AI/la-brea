@@ -95,6 +95,17 @@ func TestNemesIISLargestFormLine(t *testing.T) {
 	}
 }
 
+// A response header's value keeps 4 KiB in the engine and 1 KiB is sent, as IMPROVEMENTS says.
+func TestNemesIISHeaderSent(t *testing.T) {
+	n := newNemTest(t)
+	val := strings.Repeat("a", 3000)
+	code := []string{`Response.AddHeader("X-A", Request.Form("d"))`, `Response.Write("ok")`}
+	rec := n.send("POST", "header-long", []byte("d="+val), false, code, "Content-Type", "application/x-www-form-urlencoded")
+	if h := rec.Header().Get("X-A"); rec.Code != 200 || h != val[:1024] {
+		t.Errorf("%d, header of %d bytes", rec.Code, len(h))
+	}
+}
+
 // A file of control characters a request writes (8 MiB, the session's whole overlay) keeps its size
 // and hash, not its bytes, and a run view carries a file's text once: four run views built at once
 // stay small, and the parent's live heap stays bounded.

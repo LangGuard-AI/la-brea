@@ -1,6 +1,7 @@
 package sandbox
 
 import (
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -225,6 +226,16 @@ func TestCrashInputBounded(t *testing.T) {
 	}
 	if got.Engine != "panic" || got.Req["keep"] != in["keep"] || !strings.HasPrefix(got.Req["form"], "[") || !strings.Contains(got.Req["form"], " bytes, sha256 ") {
 		t.Errorf("%+v", got)
+	}
+	// the whole sha256, as README says, of the string as the line has it
+	full, _ := Line("panic", in)
+	esc, _ := json.Marshal(in["form"])
+	if !strings.Contains(string(full), string(esc[1:len(esc)-1])) {
+		t.Fatal("the line escapes the form differently")
+	}
+	sum := sha256.Sum256(esc[1 : len(esc)-1])
+	if want := fmt.Sprintf("[%d bytes, sha256 %x]", len(esc)-2, sum); got.Req["form"] != want {
+		t.Errorf("note %q, want %q", got.Req["form"], want)
 	}
 	// many short strings: cut, still bounded
 	many := make([]string, 0, 1<<16)
