@@ -229,6 +229,17 @@ func (r *run) startProcess(c *call, st string) bool {
 	if prog == "" || strings.Contains(prog, `"`) || rso != "" && strings.EqualFold(r.h.abs(rso), r.h.abs(rse)) {
 		return false
 	}
+	fail := func(msg string) bool {
+		c.errorf("Start-Process : This command cannot be run due to the error: %s\nAt line:1 char:1\n+ %s\n+ %s\n    + CategoryInfo          : InvalidOperation: (:) [Start-Process], InvalidOperationException\n    + FullyQualifiedErrorId : InvalidOperationException,Microsoft.PowerShell.Commands.StartProcessCommand\n \n",
+			msg, firstLine(st), strings.Repeat("~", min(len(firstLine(st)), 60)))
+		r.last = 1
+		return true
+	}
+	// CreateProcess refuses a command line of cmdLineMax characters or more (vb.go command), so a
+	// long value from a variable starts nothing; it is checked before the line is built.
+	if len(prog)+1+len(args) >= cmdLineMax && chars(cmdLineMax, prog, args)+1 >= cmdLineMax {
+		return fail("The filename or extension is too long.")
+	}
 	// Start-Process hands the program its command line with no cmd.exe between: the emulator's cmd
 	// parse must not read &, |, < or > in it, so they go quoted or escaped. cmd.exe reads its own.
 	line := quoteArg(prog)
@@ -245,12 +256,6 @@ func (r *run) startProcess(c *call, st string) bool {
 	r.bg = !wait
 	o, e := r.line(line, "")
 	r.bg = bg
-	fail := func(msg string) bool {
-		c.errorf("Start-Process : This command cannot be run due to the error: %s\nAt line:1 char:1\n+ %s\n+ %s\n    + CategoryInfo          : InvalidOperation: (:) [Start-Process], InvalidOperationException\n    + FullyQualifiedErrorId : InvalidOperationException,Microsoft.PowerShell.Commands.StartProcessCommand\n \n",
-			msg, firstLine(st), strings.Repeat("~", min(len(firstLine(st)), 60)))
-		r.last = 1
-		return true
-	}
 	msg := nativeFailure(e)
 	if strings.Contains(e, "is not recognized as an internal or external command") {
 		msg = "The system cannot find the file specified."

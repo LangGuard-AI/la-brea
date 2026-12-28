@@ -879,7 +879,9 @@ func (e *vbEval) argValue(a string, depth int) string {
 	if e.exc != exc {
 		e.exc, e.excType, ok = exc, typ, false
 	}
-	if !ok {
+	// itemOf copies a value to inspect and hash it: past unitArgMax the copy counts against vbBuilt,
+	// and once that is spent the argument is its source text.
+	if !ok || len(v) > unitArgMax && !strings.Contains(v, bodyMark) && !e.grow(len(v)) {
 		return strings.TrimSpace(a)
 	}
 	c, item := e.itemOf(v)
