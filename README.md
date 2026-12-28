@@ -307,6 +307,13 @@ vSphere Client, the APIs, the MOB and the vmdir LDAPS simple bind). A guess logs
 On the back office, a row whose password or user name the session changed with SQL, or a row it
 added, takes the password stored in it and no guess.
 
+A password an adversary sets in a Linux shell (`chpasswd`, `passwd`) replaces the account's pin for
+its session and for its cluster, for 72 hours, also when it is a common password. The SSH front
+door then takes it as no guess when the account has an SSH login there (root, or an issued login),
+and the shell's checks (`sudo`, `su`) take it in each session that logged on with it. A guessed
+password the account had stops working; issued passwords keep working. Adversaries in other
+clusters do not get it. Its `pin` line has `"set": true`.
+
 A web login reached inside the network (`curl` from a shell, an `ssh -L` tunnel) is the same site
 as from the internet. It takes a guess in the same way, and the pin is the same.
 
@@ -436,6 +443,14 @@ still capped at Dmax. Each adversary gets at most 2 requests served at once. Pas
   its `-exec` commands when its output is full (4 MiB) or the run is out of steps or time. A `stat`
   or `printf` field width or precision above 4096 is cut to 4096. An installed coreutils
   program the shell does not emulate gives coreutils' usage error, never `Permission denied`.
+  Root is refused no installed program: one the model has not answered exits 0 with no output
+  when it is an account or owner tool given arguments (`useradd`, `usermod`, `userdel`,
+  `groupadd`, `groupdel`, `groupmod`, `chown`, `chgrp`, `chattr`), and is otherwise not found.
+  `chpasswd` (`-c`, `-e`, `-m`, `-s`) and `passwd` (no option, or one account) read the new
+  passwords from stdin, a pipe or the terminal, with the messages and exit statuses of Ubuntu's
+  shadow-utils and PAM. As root they write a new hash (yescrypt, or the `-c` method) into the
+  session's `/etc/shadow`. A user who is not root can change only its own password with `passwd`
+  (the current password is checked against the one it logged on with) and none with `chpasswd`.
 - **Windows web shell.** A `cmd.exe` parser with about 40 programs and basic PowerShell. It reads an
   uploaded handler to find what it does (run a command, put, read or fetch a file). A domain engine
   answers `net use`, `winrs`, `nltest`, `ntdsutil`, mimikatz, Rubeus and Certify. As on a stock
@@ -633,7 +648,7 @@ fuzz targets (`go test -fuzz`).
 
 - **Events.** One JSON object per line, to `-telemetry` (default stdout). Events include
   `adversary_new`, `adversary_detected`, `stage`, `link`, `request`, `cred_tried`, `cred_issued`,
-  `lure_used`, `ssh_cmd`, `ssh_forward`, `sql`, `webshell`, `upload`, `payload_drop`, `payload_run`,
+  `cred_set`, `lure_used`, `ssh_cmd`, `ssh_forward`, `sql`, `webshell`, `upload`, `payload_drop`, `payload_run`,
   `maze`, `listener`, `dns_query`, `dns_limit`, `accept_error`, `ioc`, `ioc_dropped`, `attack`, `cluster_link`,
   `cluster_shared`, `tracker_load`, `model`, `world_load`, `world_evict`, `world_enter`,
   `world_error`, `whitelist` (an operator's change on the status page), and the plug-ins' `vite`,
@@ -654,8 +669,10 @@ fuzz targets (`go test -fuzz`).
   in plaintext, in `cred_tried` and the protocol events (`vcenter_logon`, `listener`), as
   `user` and `password`, cleaned of control characters and cut at 256 bytes. A logon that a guess
   passed has `guessed: true`. An NT hash an attacker passes is logged as `nt_hash`. All passwords
-  are logged in clear: guesses, the fake secrets La Brea issued (`cred_issued`, `secret`) and lure
-  kit passwords (`lure_used`, `secret`, and `cred_tried`). This helps you make IOCs. These user
+  are logged in clear: guesses, the fake secrets La Brea issued (`cred_issued`, `secret`), lure
+  kit passwords (`lure_used`, `secret`, and `cred_tried`) and the passwords an attacker sets in a
+  Linux shell (`cred_set`: `user`, `password`, `method` (`chpasswd` or `passwd`) and `host`; a
+  `chpasswd -e` line gives `hash` in place of `password`). This helps you make IOCs. These user
   names, passwords and secrets never go into the threat intelligence feed (STIX/TAXII).
 - **Canaries.** `cred_issued` of a canary's secret has `canary`, the canary's name. `lure_used` of a
   canary has `canary: true` and `lure`, the canary's name, and is logged once per owner and secret.

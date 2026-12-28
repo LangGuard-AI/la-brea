@@ -382,6 +382,11 @@ func (s *Server) shellLoop(ch ssh.Channel, in *bufio.Reader, a *Adversary, host,
 				prompt()
 				continue
 			}
+			if code, ok := s.sshPasswd(ch, in, a, host, user, sess, cmd, pty); ok {
+				last, sess.Last = code, code
+				prompt()
+				continue
+			}
 			res, ok := s.sshRun(a, host, user, sess, cmd)
 			if !ok {
 				return 255
@@ -794,6 +799,11 @@ func (s *Server) sshHop(ch ssh.Channel, in *bufio.Reader, a *Adversary, from, fr
 // sshRun runs one line on host as user through the sandboxed shell: fetches from the tarpit's
 // own site and model answers run it again, its effects are kept, and the reply waits for the core's delay.
 func (s *Server) sshRun(a *Adversary, host, user string, sess *shell.Session, line string) (shell.ExecResult, bool) {
+	return s.sshRunIn(a, host, user, sess, line, "")
+}
+
+// sshRunIn is sshRun with stdin as the line's input.
+func (s *Server) sshRunIn(a *Adversary, host, user string, sess *shell.Session, line, stdin string) (shell.ExecResult, bool) {
 	a = s.T.Root(a)
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel()
@@ -811,7 +821,7 @@ func (s *Server) sshRun(a *Adversary, host, user string, sess *shell.Session, li
 			return res, false
 		}
 		// with no session the line is ssh's command, not one typed at the prompt
-		if err := s.Pool.Call("sh", shell.ExecRequest{Host: view(), Line: line, Sess: sess, Command: sess == nil}, &res); err != nil {
+		if err := s.Pool.Call("sh", shell.ExecRequest{Host: view(), Line: line, Sess: sess, Command: sess == nil, Stdin: stdin}, &res); err != nil {
 			s.Tel.Log("engine_error", map[string]any{"adversary": a.ID, "engine": "sh", "err": err.Error()})
 			return res, false
 		}
