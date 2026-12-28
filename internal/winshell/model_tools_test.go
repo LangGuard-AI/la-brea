@@ -208,9 +208,13 @@ func TestModelStartProcessRedirect(t *testing.T) {
 	if _, u, _ := parseBin(o.Uncovered[0]); !strings.HasSuffix(u.Args, "(hostname)") || strings.Contains(u.Args, "$env") {
 		t.Errorf("unread value unit %q", o.Uncovered[0])
 	}
-	// -WhatIf starts nothing: the form is not emulated, so the script goes to the model.
-	if o = Run(h.Clone(), `powershell -c "Start-Process C:\Users\Public\b.exe -WhatIf"`, tools); unitCount(o.Uncovered, unitPS) != 1 || unitCount(o.Uncovered, unitProgram) != 0 {
-		t.Errorf("whatif: %+v", o)
+	// -WhatIf, a set -Confirm and an unknown parameter start nothing: the form is not emulated, so
+	// the script goes to the model, and with no answer it gets the AMSI block.
+	for _, p := range []string{"-WhatIf", "-Confirm", "-Bogus 1"} {
+		o = Run(h.Clone(), `powershell -c "Start-Process C:\Users\Public\b.exe `+p+`"`, tools)
+		if unitCount(o.Uncovered, unitPS) != 1 || unitCount(o.Uncovered, unitProgram) != 0 || !strings.Contains(o.Stderr, "malicious content") {
+			t.Errorf("%s: %+v", p, o)
+		}
 	}
 }
 

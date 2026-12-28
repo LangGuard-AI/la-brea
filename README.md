@@ -600,7 +600,12 @@ records the ELF or PE architecture, interpreter, needed libraries and indicators
   a PowerShell script may also write up to 4 text files of 4 KiB in folders the account can write,
   checked as output is. The cached answer keeps them, and each run that uses it writes them again,
   so a file deleted since is back. With no answer, the implant behaviour above applies and a call
-  gives Nothing.
+  gives Nothing. `Start-Process` makes its `-RedirectStandardOutput` and `-RedirectStandardError`
+  files also with no model, empty when no answer gives the output, as PowerShell makes them. A form
+  it does not emulate (a parameter it does not know, `-WhatIf`, or `-Confirm` set) sends the script
+  to the model; with no answer the script gets PowerShell's antivirus (AMSI) block, as every
+  uncovered script does. This is a fidelity change: Start-Process used to ignore those parameters
+  and make no redirect file.
 - **Real errors.** A wrong-architecture ELF, a missing library, a bad interpreter or a Windows
   program on Linux fails with the error the real system prints.
 - **Tool profiles.** Known tools are recognised by hash, a marker string or name, and answered
