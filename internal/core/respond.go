@@ -256,33 +256,68 @@ func (s *Server) sql(m *Module, a *Adversary, r *http.Request, out outFn) *Respo
 	return resp
 }
 
-// fallback asks the model for each uncovered unit within the session's budget and caches the
-// answers it accepts. It reports whether any answer was added. With no model configured it does nothing.
+// fallback asks the model for uncovered units within the session's budget, at most fallbackCalls a
+// request, and caches the answers it accepts. A unit that got a reply is asked once a session,
+// whether its answer was kept or not: a poller that repeats a call costs nothing more. A call that
+// got no reply (a timeout, a dropped connection, an HTTP error) may be asked once more by a later
+// request, within the budget; after a second such call the unit is not asked again. It reports
+// whether any answer was added. With no model configured it does nothing.
 func (s *Server) fallback(ctx context.Context, a *Adversary, host string, units []string, m hostModel) bool {
 	if s.Model == nil {
 		return false
 	}
-	added := false
-	for _, unit := range units[:min(len(units), 3)] {
-		system, user, ok := m.prompt(unit)
-		if !ok || !s.T.ModelCall(a) {
+	ov, key := s.ov(a), askedKey(host)
+	added, calls := false, 0
+	for _, unit := range units {
+		if calls == fallbackCalls {
+			break
+		}
+		// The unit is marked asked before the call, in one step, so a request running at the same time
+		// (the attacker sends several at once) does not ask it too. The marks kept are at most the
+		// session's model calls (ModelCalls), each within shell.MaxUnit.
+		if !ov.MarkAnswer(key, unit) {
 			continue
 		}
+		system, user, ok := m.prompt(unit)
+		if !ok {
+			ov.DropAnswer(key, unit)
+			continue
+		}
+		if !s.T.ModelCall(a) {
+			ov.DropAnswer(key, unit)
+			break // a budget is spent: no later unit gets a call either
+		}
+		calls++
 		cctx, cancel := context.WithTimeout(ctx, 20*time.Second)
-		reply, tokens, err := s.Model.Complete(cctx, system, user, 600)
+		reply, tokens, err := s.Model.Complete(cctx, system, user, m.replyTokens(unit))
 		cancel()
 		s.T.ModelTokens(a, tokens)
 		ev := map[string]any{"adversary": a.ID, "unit": unit, "tokens": tokens}
 		ans, good := shell.Answer{}, false
 		if err != nil {
 			ev["err"] = err.Error()
+			// The first call with no reply leaves a mark under failedKey and frees the unit for a later
+			// request; the second keeps it asked. The marks are at most the session's model calls.
+			if ov.MarkAnswer(failedKey(host), unit) {
+				ov.DropAnswer(key, unit)
+			}
 		} else if ans, good = m.parse(unit, reply); good {
 			if len(ans.Files) > 0 {
-				s.ov(a).PutFiles(host, ans.Files)
+				ov.PutFiles(host, ans.Files)
 				ev["created"] = len(ans.Files)
+				var files []string // the files it wrote, not the folders whose time changed
+				for p, c := range ans.Files {
+					if !c.Dir && !c.Gone {
+						files = append(files, p)
+					}
+				}
+				if len(files) > 0 {
+					slices.Sort(files)
+					ev["files"] = files
+				}
 			}
 			ans.Files = nil
-			s.ov(a).PutAnswer(host, unit, ans)
+			ov.PutAnswer(host, unit, ans)
 			added = true
 		}
 		ev["accepted"] = good
@@ -290,6 +325,16 @@ func (s *Server) fallback(ctx context.Context, a *Adversary, host string, units 
 	}
 	return added
 }
+
+// fallbackCalls is the model calls one request makes at most.
+const fallbackCalls = 3
+
+// askedKey is where a session's overlay keeps the units it asked the model about on host, answered
+// or not: a key no host has.
+func askedKey(host string) string { return "\x00asked\x00" + host }
+
+// failedKey is where it keeps the units whose model call got no reply once.
+func failedKey(host string) string { return "\x00failed\x00" + host }
 
 type fetchKey struct{}
 
@@ -362,6 +407,15 @@ func (s *Server) fetch(ctx context.Context, a *Adversary, host, addr string, uni
 type hostModel struct {
 	prompt func(unit string) (system, user string, ok bool)
 	parse  func(unit, reply string) (shell.Answer, bool)
+	tokens func(unit string) int // the reply's output tokens at most; nil for 600
+}
+
+// replyTokens is the most output tokens the reply for unit may take.
+func (m hostModel) replyTokens(unit string) int {
+	if m.tokens == nil {
+		return 600
+	}
+	return m.tokens(unit)
 }
 
 func (s *Server) linuxModel(a *Adversary, host string) hostModel {
