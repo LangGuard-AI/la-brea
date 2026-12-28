@@ -25,7 +25,8 @@ import (
 // the feed's store, whose loss would send wrong withdrawals.
 //
 // It holds issued fake secrets (canary secrets too), lure passwords used, canary uses already
-// logged, pinned attacker passwords and auth tokens in clear, as the journal does. It is written
+// logged, pinned attacker passwords and auth tokens in clear, as the journal does, and the pins of
+// the SSH keys attackers planted (fingerprints and comments, no key material). It is written
 // 0600; it never goes into the feed.
 //
 // Not kept: each adversary's overlay (its changes to the world: files, shell state, pods, Azure
@@ -211,6 +212,8 @@ type trackerSnap struct {
 	cans  []*canRec // sorted by realm and user
 	advs  []*advRec // newest first
 	pins  []*pinRec // shell lane: cluster pins (pins.go), newest first
+	// planted SSH keys' pins (pins.go), newest first
+	kpins []*keyPinRec
 }
 
 // Save writes the tracker to the file (a new file renamed over the old), unless nothing changed
@@ -348,13 +351,15 @@ func (t *Tracker) saveSnapLocked(now time.Time) *trackerSnap {
 		snap.ipm = snap.ipm[:min(len(snap.ipm), trackerIPMMax)]
 	}
 	snap.pins = t.pinRecsLocked(now) // shell lane
+	snap.kpins = t.keyPinRecsLocked(now)
 	return snap
 }
 
 // write writes snap to a temporary file in the folder and renames it over the file: the header,
 // then the clusters and signals (newest first, up to trackerSigBytes or a quarter of
 // trackerFileMax), the canaries, the model spend, the cluster pins (newest first, up to
-// trackerPinBytes or a sixteenth of trackerFileMax) and the adversaries (those past recon first,
+// trackerPinBytes or a sixteenth of trackerFileMax), the key pins (newest first, up to a quarter
+// of that) and the adversaries (those past recon first,
 // newest first in each), then the trailer. The file never passes trackerFileMax: a line that does not fit
 // is left out, and the next one tried. Load reads every line before it uses any, so the order is free.
 func (s *TrackerStore) write(snap *trackerSnap) (advs int, size int64, skipped int, truncated bool, err error) {
@@ -447,6 +452,17 @@ func (s *TrackerStore) write(snap *trackerSnap) (advs int, size int64, skipped i
 			n++
 		}
 	}
+	kpinB := 0
+	for _, r := range snap.kpins { // the key pins, newest first, up to a quarter of the pins' budget
+		b := mustJSON(r)
+		if kpinB += len(b) + 1; kpinB > pinMaxB/4 {
+			break
+		}
+		if fits(b) {
+			put(b)
+			n++
+		}
+	}
 	// those past recon first, as eviction keeps them longer: a flood of new sources must not push
 	// out the adversaries that matter; newest first in each
 	slices.SortStableFunc(snap.advs, func(x, y *advRec) int { return cmp.Compare(min(y.Stage, 1), min(x.Stage, 1)) })
@@ -491,6 +507,7 @@ type trackerRead struct {
 	cans  []canRec
 	advs  []advRec
 	pins  []pinRec // shell lane
+	kpins []keyPinRec
 	ended bool
 }
 
@@ -543,6 +560,11 @@ func readTracker(r io.Reader) (out trackerRead, skipped int, truncated, ok bool)
 			var x pinRec
 			if err = json.Unmarshal(line, &x); err == nil && len(out.pins) < clusterPinMax {
 				out.pins = append(out.pins, x)
+			}
+		case "kpin": // planted SSH keys' pins (pins.go)
+			var x keyPinRec
+			if err = json.Unmarshal(line, &x); err == nil && len(out.kpins) < keyPinMax {
+				out.kpins = append(out.kpins, x)
 			}
 		case "end":
 			out.ended = true
@@ -818,6 +840,7 @@ func (t *Tracker) loadLocked(rd *trackerRead, now time.Time, st *TrackerLoadStat
 		}
 	}
 	t.loadPinsLocked(rd.pins, now, st) // shell lane
+	t.loadKeyPinsLocked(rd.kpins, now, st)
 	t.rebuildAnnLocked()
 	return acts
 }
