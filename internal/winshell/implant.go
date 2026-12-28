@@ -44,7 +44,7 @@ func (r *run) implant(p string, inf shell.Change, c *call) int {
 	name := path.Base(strings.ReplaceAll(p, `\`, "/"))
 	dial := map[string]float64{"timeout": 21, "refused": 2, "dns": 2}[r.profile()] // Windows gives up a dropped SYN after 21 s
 	unit := programUnit(p, inf, c.raw)
-	if a, ok := r.h.Answers[unit]; ok {
+	if a, ok := r.h.answer(unit); ok {
 		r.ran(p, inf, c, 0, exe.Endpoints())
 		r.h.answerWrites(a)
 		c.out.WriteString(a.Stdout)

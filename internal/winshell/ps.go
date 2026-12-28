@@ -65,7 +65,7 @@ func (r *run) powershell(c *call) int {
 		unit := "powershell: " + strings.TrimSpace(script)
 		// The model's answer: what the script printed, and the files it wrote (a redirect file, an
 		// Out-File target), written each time.
-		if a, cached := r.h.Answers[unit]; cached {
+		if a, cached := r.h.answer(unit); cached {
 			r.h.answerWrites(a)
 			c.out.WriteString(a.Stdout)
 			return a.Exit
