@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"maps"
+	"net/netip"
 	"regexp"
 	"slices"
 	"sort"
@@ -273,6 +274,16 @@ func Prompt(h *Host, unit string) (system, user string, ok bool) {
 	for _, s := range h.Listen {
 		fmt.Fprintf(&b, " %s %s", s.Proto, s.Local)
 	}
+	// The connections netstat shows ESTABLISHED, so the model's netstat or Get-NetTCPConnection
+	// agrees with the emulator's (at most 1 + workersMax × connStringsMax rows).
+	var conns []string
+	for _, c := range (&run{h: h}).established() {
+		conns = append(conns, fmt.Sprintf("%s to %s (PID %d)", c.local, c.foreign, c.pid))
+	}
+	if len(conns) == 0 {
+		conns = []string{"none"}
+	}
+	fmt.Fprintf(&b, "\nEstablished TCP connections (no others): %s", strings.Join(conns, ", "))
 	var peers []string
 	for n, a := range h.Peers {
 		peers = append(peers, n+" "+a)
@@ -437,6 +448,9 @@ func ParseAnswer(h *Host, unit, reply string) (shell.Answer, bool) {
 			return shell.Answer{}, false
 		}
 	}
+	if !h.connsKnown(a.Stdout) {
+		return shell.Answer{}, false
+	}
 	kind, _, bin := parseBin(unit)
 	if !bin && !strings.HasPrefix(unit, unitPS) {
 		return a, true
@@ -490,6 +504,39 @@ func ParseAnswer(h *Host, unit, reply string) (shell.Answer, bool) {
 		}
 	}
 	return a, true
+}
+
+var (
+	estWord  = regexp.MustCompile(`(?i)\bestablished\b`)
+	addrWord = regexp.MustCompile(`\b(\d{1,3}(?:\.\d{1,3}){3})(?::(\d{1,5}))?\b`)
+)
+
+// connsKnown reports whether every connection row in out (a line with the word "established" and
+// two or more IPv4 addresses, as netstat and Get-NetTCPConnection print them) is one of the host's
+// own (established): an address on it is this host's or the remote end of one of them, and an
+// address:port is one of their ends. The address check alone lets the model add a connection to a
+// world host it knows; this does not.
+// shortcut: a list (State on one line, RemoteAddress on another) is not checked.
+func (h *Host) connsKnown(out string) bool {
+	ends, remotes := map[string]bool{}, map[string]bool{}
+	for _, c := range (&run{h: h}).established() {
+		ends[c.local], ends[c.foreign] = true, true
+		if ap, err := netip.ParseAddrPort(c.foreign); err == nil {
+			remotes[ap.Addr().String()] = true
+		}
+	}
+	for _, l := range strings.Split(out, "\n") {
+		m := addrWord.FindAllStringSubmatch(l, -1)
+		if len(m) < 2 || !estWord.MatchString(l) {
+			continue
+		}
+		for _, w := range m {
+			if w[2] != "" && !ends[w[1]+":"+w[2]] || w[2] == "" && w[1] != h.Addr && !remotes[w[1]] {
+				return false
+			}
+		}
+	}
+	return true
 }
 
 // answerWrites writes the files a cached answer says its unit wrote, through write and its checks,

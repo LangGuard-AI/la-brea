@@ -5,7 +5,10 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
+	"fmt"
 	"maps"
+	"net/netip"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -331,6 +334,59 @@ func TestModelAnswerWrites(t *testing.T) {
 	h.remove(`C:\Users\Public\system.txt`)
 	if r = s.send(InjectRequest{}, code...); r.Error == "" || r.Changes[`C:\Users\Public\system.txt`].Data != "token ok\r\n" {
 		t.Errorf("assembly: %+v", r)
+	}
+}
+
+// The model's records list the connections netstat shows ESTABLISHED, so a reply that shows them
+// (netstat's rows, or Get-NetTCPConnection's table) is kept; a row the host does not have, also one
+// to a world host the records name, drops the reply.
+func TestModelConnections(t *testing.T) {
+	h := testHost(t)
+	h.Procs = append(h.Procs, Proc{PID: 4872, Name: "w3wp.exe", User: `IIS APPPOOL\bwpay`, MemK: 214388})
+	h.Files[`C:\inetpub\bwpay\web.config`] = `<configuration><connectionStrings><add name="db" connectionString="Host=bwp-db01;Port=5432" providerName="Npgsql" /></connectionStrings></configuration>`
+	h.Conn = HTTPConn(map[string]string{"LOCAL_ADDR": "10.20.2.10", "SERVER_PORT": "80", "REMOTE_ADDR": "203.0.113.7", "REMOTE_PORT": "51234"})
+	ns := Run(h.Clone(), "netstat -ano", nil).Stdout
+	rows := regexp.MustCompile(`(?m)^  TCP +(\S+) +(\S+) +ESTABLISHED +(\d+)\r$`).FindAllStringSubmatch(ns, -1)
+	if len(rows) != 2 {
+		t.Fatalf("netstat:\n%s", ns)
+	}
+	unit := "powershell: Get-NetTCPConnection -State Established"
+	_, user, _ := Prompt(h, unit)
+	table := "LocalAddress LocalPort RemoteAddress RemotePort State       AppliedSetting OwningProcess\n"
+	for _, r := range rows {
+		if !strings.Contains(user, fmt.Sprintf("%s to %s (PID %s)", r[1], r[2], r[3])) {
+			t.Errorf("row %v not in the records:\n%s", r[1:], user)
+		}
+		l, f := netip.MustParseAddrPort(r[1]), netip.MustParseAddrPort(r[2])
+		table += fmt.Sprintf("%s %d %s %d Established Internet %s\n", l.Addr(), l.Port(), f.Addr(), f.Port(), r[3])
+	}
+	reply := func(out string) string {
+		b, _ := json.Marshal(map[string]any{"stdout": out, "exit": 0})
+		return string(b)
+	}
+	for _, out := range []string{strings.ReplaceAll(ns, "\r\n", "\n"), table} {
+		if _, ok := ParseAnswer(h, unit, reply(out)); !ok {
+			t.Errorf("refused:\n%s", out)
+		}
+	}
+	for _, bad := range []string{
+		"  TCP    10.20.2.10:49700       10.20.1.10:445         ESTABLISHED     4\n",    // a world host: no such connection
+		"  TCP    10.20.2.10:49700       10.20.3.15:5432        ESTABLISHED     4872\n", // the database from another port
+		"  TCP    10.20.2.10:80          203.0.113.7:51999      ESTABLISHED     4\n",    // the client from another port
+		"10.20.2.10 49700 10.20.1.10 445 Established Internet 4\n",
+		"  TCP    10.20.2.10:49700       198.51.100.9:443       ESTABLISHED     4\n",
+	} {
+		if _, ok := ParseAnswer(h, unit, reply(table+bad)); ok {
+			t.Errorf("accepted %q", bad)
+		}
+	}
+	// With no request and no worker the records say none, and the client's row is refused.
+	h.Conn, h.Procs = nil, h.Procs[:len(h.Procs)-1]
+	if _, user, _ := Prompt(h, unit); !strings.Contains(user, "\nEstablished TCP connections (no others): none\n") {
+		t.Errorf("no connections:\n%s", user)
+	}
+	if _, ok := ParseAnswer(h, unit, reply("10.20.2.10 80 203.0.113.7 51234 Established Internet 4\n")); ok {
+		t.Error("accepted the client's row with no connection")
 	}
 }
 

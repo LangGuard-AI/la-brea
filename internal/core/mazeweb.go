@@ -96,7 +96,7 @@ func (s *Server) mazeWeb(a *Adversary, name string, r *http.Request) *Response {
 			res = again
 		}
 	}
-	if len(res.Uncovered) > 0 && s.fallback(r.Context(), a, name, res.Uncovered, s.winModel(a, name)) {
+	if len(res.Uncovered) > 0 && s.fallback(r.Context(), a, name, res.Uncovered, s.winModel(a, name, nil)) { // its run has no Conn either
 		if again, ok := run(); ok {
 			res = again
 		}
