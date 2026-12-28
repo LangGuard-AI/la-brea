@@ -1,6 +1,7 @@
 package winshell
 
 import (
+	"slices"
 	"strings"
 	"testing"
 )
@@ -126,5 +127,68 @@ func TestPSKnownBound(t *testing.T) {
 	}
 	if o := Run(testHost(t), psEnc("Write-Output ("+e+")"), nil); len(o.Uncovered) == 0 || o.Stdout != "" {
 		t.Errorf("deep nest: %q uncovered %d", o.Stdout, len(o.Uncovered))
+	}
+}
+
+// A | inside quotes is text, not a pipeline stage break: Start-Process passes it to the program and
+// Write-Output prints it. A | outside quotes still feeds the next stage.
+func TestPSPipeQuoted(t *testing.T) {
+	h := testHost(t)
+	put(t, h, `C:\Users\Public\b.exe`, mkPE(0x8664, ""))
+	o := Run(h.Clone(), psEnc(`Start-Process C:\Users\Public\b.exe -ArgumentList '-p','a|b'`), tools)
+	if len(o.Uncovered) != 1 || o.Stderr != "" {
+		t.Fatalf("Start-Process: %+v", o)
+	}
+	if _, u, _ := parseBin(o.Uncovered[0]); u.Args != "-p a|b" {
+		t.Errorf("Start-Process args %q", u.Args)
+	}
+	for _, tc := range [][2]string{
+		{`Write-Output 'a|b' "c | d"`, "a|b\nc | d\n"},
+		{`Write-Output 'x | findstr y'`, "x | findstr y\n"},
+		{`Write-Output 'a|b' c | findstr a`, "a|b\n"},
+		{`Write-Output a b | findstr b`, "b\n"},
+	} {
+		o := Run(testHost(t), psEnc(tc[0]), nil)
+		if got := strings.ReplaceAll(o.Stdout, "\r\n", "\n"); got != tc[1] || o.Stderr != "" || len(o.Uncovered) > 0 {
+			t.Errorf("%s:\n got %q\nwant %q\nstderr %q uncovered %q", tc[0], got, tc[1], o.Stderr, o.Uncovered)
+		}
+	}
+	// a pipeline in parentheses is not unwrapped: its later stages would be lost
+	for _, script := range []string{`(Get-Process | findstr nomatch)`, `(Get-ChildItem C:\ | Select-Object -First 1) | Out-String`} {
+		if o := Run(testHost(t), psEnc(script), nil); len(o.Uncovered) == 0 || o.Stdout != "" {
+			t.Errorf("%s: %.200q uncovered %q", script, o.Stdout, o.Uncovered)
+		}
+	}
+}
+
+// A <# ... #> block comment (across lines too) is a blank, so the statements after its #> run; a
+// # or <# inside quotes is text, and a backtick escapes the next character.
+func TestPSComments(t *testing.T) {
+	out := func(script string) Out { return Run(testHost(t), psEnc(script), nil) }
+	want := out("whoami").Stdout + out("hostname").Stdout
+	if o := out("whoami <# c #>; hostname"); o.Stdout != want || o.Stderr != "" || len(o.Uncovered) > 0 {
+		t.Errorf("whoami <# c #>; hostname: %q %q uncovered %q, want %q", o.Stdout, o.Stderr, o.Uncovered, want)
+	}
+	for _, tc := range [][2]string{
+		{"Write-Output a <# c #>; Write-Output b", "a\nb\n"},
+		{"<# head #>Write-Output a <# x #> b", "a\nb\n"},
+		{"Write-Output a <# one\ntwo; Write-Output no\n#> ; Write-Output b", "a\nb\n"},
+		{"Write-Output a\r\n<#\r\n Write-Output no\r\n#>\r\nWrite-Output b", "a\nb\n"},
+		{"Write-Output 'a # b' \"c <# d #> e\"; Write-Output f # g", "a # b\nc <# d #> e\nf\n"},
+		{"Write-Output a `\n b", "a\nb\n"},
+	} {
+		o := out(tc[0])
+		if got := strings.ReplaceAll(o.Stdout, "\r\n", "\n"); got != tc[1] || o.Stderr != "" || len(o.Uncovered) > 0 {
+			t.Errorf("%q:\n got %q\nwant %q\nstderr %q uncovered %q", tc[0], got, tc[1], o.Stderr, o.Uncovered)
+		}
+	}
+	for in, want := range map[string][]string{
+		"Write-Output \"x`\"; y\" 'p`'; hostname": {"Write-Output \"x`\"; y\" 'p`'", "hostname"},
+		"echo `#x; echo `; hostname":              {"echo `#x", "echo `; hostname"},
+		"echo a <# c":                             {"echo a"},
+	} {
+		if got := statements(in); !slices.Equal(got, want) {
+			t.Errorf("statements(%q) = %q, want %q", in, got, want)
+		}
 	}
 }

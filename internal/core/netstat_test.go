@@ -2,8 +2,12 @@ package core
 
 import (
 	"bytes"
+	"context"
+	"crypto/tls"
 	"fmt"
 	"mime/multipart"
+	"net"
+	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"regexp"
@@ -84,6 +88,50 @@ func TestNetstatEstablished(t *testing.T) {
 			t.Errorf("tasklist: %d\n%s", rec.Code, b)
 		case c != "tasklist" && (!strings.Contains(b, fmt.Sprintf("  TCP    %-23s%-23sESTABLISHED     4\r\n", web.Addr+":80", run.RemoteAddr)) || !db.MatchString(b)):
 			t.Errorf("web shell: %d\n%s", rec.Code, b)
+		}
+	}
+}
+
+// SERVER_PORT and the local port of netstat's row for the request are the site's port that took
+// it: 80, or 443 over TLS, and La Brea's own listener port (8080 behind a port map) maps to the
+// site's. A port the Host header names (the client sets it) is not used.
+func TestServerPortNotHost(t *testing.T) {
+	q := func(v string) string { return "\u201c" + v + "\u201d" }
+	n := newNemTest(t)
+	web := n.s.P.world.WinHost(n.s.P.world.Web.Host)
+	code := nemPath("Dim p As New Diagnostics.Process()", "p.StartInfo.FileName = "+q("cmd.exe"),
+		"p.StartInfo.Arguments = "+q("/c netstat -ano"), "p.StartInfo.UseShellExecute = False",
+		"p.StartInfo.RedirectStandardOutput = True", "p.Start()", "Response.Write(p.StandardOutput.ReadToEnd())",
+		"Response.Write(Request.ServerVariables("+q("SERVER_PORT")+"))")
+	for i, tc := range []struct {
+		host  string
+		tls   bool
+		local int // La Brea's listener port; 0 for none (a forward)
+		want  string
+	}{
+		{"example.com:445", false, 0, "80"},
+		{"example.com:3389", true, 0, "443"},
+		{"192.0.2.10:3389", false, 8080, "80"},
+		{"example.com:445", true, 8443, "443"},
+		{"example.com:3389", false, 443, "443"},
+	} {
+		req := httptest.NewRequest("GET", code, nil)
+		req.Host = tc.host
+		req.Header.Set("User-Agent", fmt.Sprintf("port-test-%d", i))
+		if tc.tls {
+			req.TLS = &tls.ConnectionState{}
+		}
+		if tc.local != 0 {
+			req = req.WithContext(context.WithValue(req.Context(), http.LocalAddrContextKey, &net.TCPAddr{IP: net.IPv4(192, 0, 2, 10), Port: tc.local}))
+		}
+		rec := httptest.NewRecorder()
+		n.s.handle(rec, req)
+		b := rec.Body.String()
+		own := fmt.Sprintf("  TCP    %-23s%-23sESTABLISHED     4\r\n", web.Addr+":"+tc.want, req.RemoteAddr)
+		_, hostPort, _ := strings.Cut(tc.host, ":")
+		wrong := regexp.MustCompile(`(?m)^  TCP    ` + regexp.QuoteMeta(web.Addr+":"+hostPort) + ` +[\d.:]+ +ESTABLISHED`)
+		if rec.Code != 200 || !strings.Contains(b, own) || wrong.MatchString(b) || !strings.HasSuffix(b, "\r\n"+tc.want) {
+			t.Errorf("Host %s, TLS %v, listener %d: %d, want SERVER_PORT %s\n%s", tc.host, tc.tls, tc.local, rec.Code, tc.want, b)
 		}
 	}
 }
