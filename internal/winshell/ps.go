@@ -145,21 +145,43 @@ func decodeUTF16(b64 string) string {
 	return string(utf16.Decode(u))
 }
 
-// statements splits on ; and newlines outside quotes and braces. A # that starts a word outside
-// quotes starts a comment, which runs to the end of the line and is dropped.
+// statements splits on ; and newlines outside quotes, braces and comments. Outside quotes, <# ... #>
+// is a block comment (across lines too) and counts as a blank, and a # that starts a word starts a
+// comment to the end of the line; both are dropped. A backtick outside single quotes escapes the
+// next character; before a line end it joins the lines.
+// shortcut: PowerShell refuses a whole script whose block comment has no #>; here the rest of the
+// script is the comment.
 func statements(s string) []string {
 	var out []string
 	var b strings.Builder
 	var q byte
 	depth := 0
+	prev := byte(' ') // the last character kept; a comment is a blank
 	for i := 0; i < len(s); i++ {
 		ch := s[i]
 		switch {
+		case ch == '`' && q != '\'' && i+1 < len(s):
+			if q == 0 && (s[i+1] == '\n' || s[i+1] == '\r' && i+2 < len(s) && s[i+2] == '\n') {
+				i = strings.IndexByte(s[i:], '\n') + i
+				ch = ' '
+				break
+			}
+			b.WriteByte(ch)
+			i++
+			ch = s[i]
 		case q != 0:
 			if ch == q {
 				q = 0
 			}
-		case ch == '#' && (i == 0 || strings.IndexByte(" \t\r\n;", s[i-1]) >= 0):
+		case ch == '<' && i+1 < len(s) && s[i+1] == '#':
+			j := strings.Index(s[i+2:], "#>")
+			if j < 0 {
+				i = len(s)
+				continue
+			}
+			i += j + 3 // the '>'
+			ch = ' '
+		case ch == '#' && strings.IndexByte(" \t\r\n;", prev) >= 0:
 			j := strings.IndexByte(s[i:], '\n')
 			if j < 0 {
 				j = len(s) - i
@@ -177,9 +199,11 @@ func statements(s string) []string {
 				out = append(out, t)
 			}
 			b.Reset()
+			prev = ch
 			continue
 		}
 		b.WriteByte(ch)
+		prev = ch
 	}
 	if t := strings.TrimSpace(b.String()); t != "" {
 		out = append(out, t)
@@ -287,7 +311,7 @@ func (r *run) psStatement(c *call, st string) bool {
 	if done, ok := r.psFile(c, st); done {
 		return ok
 	}
-	parts := strings.Split(st, "|")
+	parts := psSplit(st, '|') // a | inside quotes, brackets or a script block is not a stage break
 	if r.psObjects(c, parts) {
 		return true
 	}
@@ -320,8 +344,8 @@ func (r *run) psStatement(c *call, st string) bool {
 		c.printf("%s\n", r.h.Cwd)
 		return true
 	}
-	if len(st) > 1 && st[0] == '(' && psClose(st, 0) == len(st)-1 && len(statements(st[1:len(st)-1])) == 1 {
-		st = strings.TrimSpace(st[1 : len(st)-1]) // (expr) prints its value as expr does
+	if len(st) > 1 && st[0] == '(' && psClose(st, 0) == len(st)-1 && len(statements(st[1:len(st)-1])) == 1 && len(psSplit(st[1:len(st)-1], '|')) == 1 {
+		st = strings.TrimSpace(st[1 : len(st)-1]) // (expr) prints its value as expr does; a pipeline in it is left to the model
 	}
 	before := c.out.Len()
 	defer func() {
