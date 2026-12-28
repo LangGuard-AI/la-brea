@@ -12,6 +12,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"labrea/internal/shell"
@@ -261,15 +262,23 @@ func (s *Server) sql(m *Module, a *Adversary, r *http.Request, out outFn) *Respo
 // whether its answer was kept or not: a poller that repeats a call costs nothing more. A call that
 // got no reply (a timeout, a dropped connection, an HTTP error) may be asked once more by a later
 // request, within the budget; after a second such call the unit is not asked again. It reports
-// whether any answer was added. With no model configured it does nothing.
+// whether any answer was added. With no model configured it does nothing. The pages one fetch
+// serves (fetch) share one count of fallbackCalls, so a request makes at most twice fallbackCalls:
+// its own and its fetched pages'. Windows answers and asked marks are the account's (m.account):
+// the prompt names the account and its rights, so another account's run asks again.
 func (s *Server) fallback(ctx context.Context, a *Adversary, host string, units []string, m hostModel) bool {
 	if s.Model == nil {
 		return false
 	}
-	ov, key := s.ov(a), askedKey(host)
-	added, calls := false, 0
+	calls, _ := ctx.Value(callsKey{}).(*atomic.Int32)
+	if calls == nil {
+		calls = new(atomic.Int32)
+	}
+	akey := answerKey(host, m.account)
+	ov, key := s.ov(a), askedKey(akey)
+	added := false
 	for _, unit := range units {
-		if calls == fallbackCalls {
+		if calls.Load() >= fallbackCalls {
 			break
 		}
 		// The unit is marked asked before the call, in one step, so a request running at the same time
@@ -287,18 +296,21 @@ func (s *Server) fallback(ctx context.Context, a *Adversary, host string, units 
 			ov.DropAnswer(key, unit)
 			break // a budget is spent: no later unit gets a call either
 		}
-		calls++
+		calls.Add(1)
 		cctx, cancel := context.WithTimeout(ctx, 20*time.Second)
 		reply, tokens, err := s.Model.Complete(cctx, system, user, m.replyTokens(unit))
 		cancel()
 		s.T.ModelTokens(a, tokens)
-		ev := map[string]any{"adversary": a.ID, "unit": unit, "tokens": tokens}
+		ev := map[string]any{"adversary": a.ID, "unit": logUnit(unit), "tokens": tokens}
+		if k := unitKind(unit); k != "" {
+			ev["kind"] = k
+		}
 		ans, good := shell.Answer{}, false
 		if err != nil {
 			ev["err"] = err.Error()
 			// The first call with no reply leaves a mark under failedKey and frees the unit for a later
 			// request; the second keeps it asked. The marks are at most the session's model calls.
-			if ov.MarkAnswer(failedKey(host), unit) {
+			if ov.MarkAnswer(failedKey(akey), unit) {
 				ov.DropAnswer(key, unit)
 			}
 		} else if ans, good = m.parse(unit, reply); good {
@@ -322,7 +334,7 @@ func (s *Server) fallback(ctx context.Context, a *Adversary, host string, units 
 				}
 			}
 			ans.Files = nil
-			ov.PutAnswer(host, unit, ans)
+			ov.PutAnswer(akey, unit, ans)
 			added = true
 		}
 		ev["accepted"] = good
@@ -341,7 +353,59 @@ func askedKey(host string) string { return "\x00asked\x00" + host }
 // failedKey is where it keeps the units whose model call got no reply once.
 func failedKey(host string) string { return "\x00failed\x00" + host }
 
+// unitKind is "program" or "assembly" for a Windows program or assembly unit, else "".
+func unitKind(unit string) string {
+	for _, k := range []string{"program", "assembly"} {
+		if strings.HasPrefix(unit, "\x00"+k+": ") {
+			return k
+		}
+	}
+	return ""
+}
+
+// logUnit is a unit as telemetry shows it: a program or assembly unit without its NUL mark
+// ("program: {...}"), as JSON stores such as PostgreSQL jsonb refuse \u0000.
+func logUnit(unit string) string {
+	if unitKind(unit) != "" {
+		return unit[1:]
+	}
+	return unit
+}
+
+// logUnits is logUnit of each unit.
+func logUnits(units []string) []string {
+	if !slices.ContainsFunc(units, func(u string) bool { return unitKind(u) != "" }) {
+		return units
+	}
+	out := make([]string, len(units))
+	for i, u := range units {
+		out[i] = logUnit(u)
+	}
+	return out
+}
+
+// answerKey is where a session's overlay keeps the model answers for host run as account: the host
+// itself when account is "" (Linux), else a key no host has.
+func answerKey(host, account string) string {
+	if account == "" {
+		return host
+	}
+	return host + "\x00" + strings.ToLower(account)
+}
+
+// winAnswers are the cached answers a Windows run on host as account sees: the host's own (the
+// pages its fetches got) and the account's model answers.
+func (s *Server) winAnswers(a *Adversary, host, account string) map[string]shell.Answer {
+	out := s.ov(a).Answers(host) // a copy
+	maps.Copy(out, s.ov(a).Answers(answerKey(host, account)))
+	return out
+}
+
 type fetchKey struct{}
+
+// callsKey holds the model calls (*atomic.Int32) the pages of one fetch made, so they share
+// fallbackCalls.
+type callsKey struct{}
 
 // fetch serves requests a shell made to the tarpit's own site, as the same adversary, and caches
 // each page as that host's answer so the shell prints it when the command runs again.
@@ -351,6 +415,7 @@ func (s *Server) fetch(ctx context.Context, a *Adversary, host, addr string, uni
 		return false
 	}
 	ctx = context.WithValue(context.WithValue(ctx, fetchKey{}, true), listenerKey{}, "") // the web site, not the listener the shell came in on
+	ctx = context.WithValue(ctx, callsKey{}, new(atomic.Int32))
 	added := false
 	for _, unit := range units[:min(len(units), 3)] {
 		f := strings.SplitN(strings.TrimPrefix(unit, "fetch "), " ", 3)
@@ -413,6 +478,8 @@ type hostModel struct {
 	prompt func(unit string) (system, user string, ok bool)
 	parse  func(unit, reply string) (shell.Answer, bool)
 	tokens func(unit string) int // the reply's output tokens at most; nil for 600
+	// account is the Windows account the units run as; its answers are its own. "" on Linux.
+	account string
 }
 
 // replyTokens is the most output tokens the reply for unit may take.

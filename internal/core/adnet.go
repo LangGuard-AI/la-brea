@@ -1883,7 +1883,8 @@ func (s *Server) winrmExec(r *http.Request, a *Adversary, sess *winrmSess, line,
 		if _, isDir, ok := v.Stat(cwd); ok && isDir {
 			v.Cwd = cwd
 		}
-		v.Conn = s.shellConn(host, port, peer) // netstat lists the WinRM connection itself
+		v.Conn = s.shellConn(host, port, peer)             // netstat lists the WinRM connection itself
+		v.Answers = s.winAnswers(a, host, v.Users[0].Name) // the logged-on account's model answers, not the app pool's
 		view = v
 		if err := s.Pool.Call("winexec", winshell.ExecRequest{Host: v, Line: exec, Tools: s.tools()}, &res); err != nil {
 			s.Tel.Log("engine_error", map[string]any{"adversary": a.ID, "engine": "winexec", "err": err.Error()})
@@ -1909,7 +1910,7 @@ func (s *Server) winrmExec(r *http.Request, a *Adversary, sess *winrmSess, line,
 	s.payloads(a, host, "windows", res.Changes, res.Runs)
 	s.winResultsHTTP(r, a, host, &res.Out)
 	s.Tel.Log("winrm_command", map[string]any{"adversary": a.ID, "host": strings.ToLower(host), "user": sess.user.Name, "cmdline": truncate(line, 4096), "exit": res.Exit,
-		"targets": res.Targets, "uncovered": res.Uncovered, "class": res.Class, "files_written": slices.Sorted(maps.Keys(res.Changes)), "out_bytes": len(res.Stdout) + len(res.Stderr)})
+		"targets": res.Targets, "uncovered": logUnits(res.Uncovered), "class": res.Class, "files_written": slices.Sorted(maps.Keys(res.Changes)), "out_bytes": len(res.Stdout) + len(res.Stderr)})
 	for _, e := range res.Events {
 		s.Tel.Log("edr", map[string]any{"adversary": a.ID, "host": host, "kind": e.Kind, "image": e.Image, "parent": e.Parent,
 			"cmdline": truncate(e.Cmdline, 4096), "threat": e.Threat, "path": e.Path})
