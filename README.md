@@ -1982,7 +1982,9 @@ attacker may tell it from the real product:
   restart of La Brea is an app pool restart. VB's `Shell` gives the new process ID at once (0 with
   `Wait` set) and the program shows in `tasklist` until it would have ended. A session's process
   table keeps at most 64 started programs; past that a `Shell` program runs and is logged, but does
-  not show.
+  not show. The VB reader reads expressions nested at most 64 deep (call arguments, parentheses and
+  the parts of a concatenation); a statement nested deeper is logged as unparsed, where .NET
+  compiles it.
 - `drupal-newsroom`: pages are recordings, but filtered JSON:API documents are composed from
   recorded objects. It answers on its vhost, `ssh -L` to port 80 of its host, or `-plugin-listen cms=ADDR`.
 - `vcenter-vmdir`: the SRP exchange replays lab recordings; the HTTPS and VAMI replies are not
