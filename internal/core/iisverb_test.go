@@ -54,6 +54,9 @@ func TestIISVerbs(t *testing.T) {
 		}
 		return s.P.pages[path]
 	}
+	// a page's __VIEWSTATE and __EVENTVALIDATION are sealed under the session's machine key
+	// (viewstate.go): pages are compared with their values left out
+	unsealed := func(b []byte) string { return stateField.ReplaceAllString(string(b), `id="$1" value=""`) }
 	var pages, files int
 	for i, path := range paths {
 		from := fmt.Sprintf("192.0.2.%d", 20+i) // a new client per path: its first request is a PUT
@@ -79,14 +82,18 @@ func TestIISVerbs(t *testing.T) {
 			h.Get("Content-Type") != "" || h.Get("Content-Length") != "0" || h.Get("Server") != "Microsoft-IIS/10.0" || h.Get("Set-Cookie") != "" {
 			t.Errorf("OPTIONS %s: %d %v", path, rec.Code, rec.Header())
 		}
+		size := "" // the GET's length: a page's state is sealed for the session, so its size is the session's
 		for _, verb := range []string{"GET", "HEAD"} {
 			rec := iisGet(s, verb, path, from)
-			if rec.Code != 200 || rec.Header().Get("Allow") != "" || rec.Header().Get("Content-Length") != strconv.Itoa(len(file(path))) || verb == "GET" && rec.Body.String() != string(file(path)) {
+			if verb == "GET" {
+				size = strconv.Itoa(rec.Body.Len())
+			}
+			if rec.Code != 200 || rec.Header().Get("Allow") != "" || rec.Header().Get("Content-Length") != size || verb == "GET" && unsealed(rec.Body.Bytes()) != unsealed(file(path)) {
 				t.Errorf("%s %s: %d %v", verb, path, rec.Code, rec.Header())
 			}
 		}
 		if page {
-			if rec := iisGet(s, "POST", path, from); rec.Code != 200 || rec.Body.String() != string(file(path)) {
+			if rec := iisGet(s, "POST", path, from); rec.Code != 200 || unsealed(rec.Body.Bytes()) != unsealed(file(path)) {
 				t.Errorf("POST %s: %d", path, rec.Code)
 			}
 		}
