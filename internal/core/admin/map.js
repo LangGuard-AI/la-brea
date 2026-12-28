@@ -276,8 +276,9 @@ function labels(cols) {
   return out;
 }
 
-// drawNode draws one place. o.counts: adversaries here now (overview); o.badge: the order it first reached
-// the place (path); o.ring: the place it is now; o.seen: places it reached, the rest dim (path).
+// drawNode draws one place. o.counts: adversaries here now (overview), a click on a place with some picks
+// it (o.picked); o.badge: the order it first reached the place (path); o.ring: the place it is now;
+// o.seen: places it reached, the rest dim (path).
 function drawNode(n, x, y, o) {
   const cnt = (o.counts && o.counts.get(n.id)) || 0;
   const c = cnt ? compact(cnt) : "";
@@ -285,8 +286,10 @@ function drawNode(n, x, y, o) {
   const now = o.ring === n.id;
   let cls = n.kind === "pub" ? "node pub" : "node"; // pub: open to the internet
   if (o.path) cls += o.seen.has(n.id) ? " seen" : o.live.has(n.id) ? "" : " dim";
+  if (cnt) cls += o.picked === n.id ? " hit picked" : " hit"; // the buttons under the map do the same from the keyboard
   const g = svg("g", {}, cls);
-  g.append(svg("title", {}, undefined, n.title + (now ? ". The open adversary is here now." : "")));
+  if (cnt) g.onclick = () => pickPlace(n.id);
+  g.append(svg("title", {}, undefined, n.title + (now ? ". The adversary last opened is here now." : "")));
   g.append(svg("rect", { x, y, width: NW, height: NH, rx: 4 }, "box"));
   let tx = x + 6;
   if (b) { // the order number, inside the node so it never covers a neighbour
@@ -393,7 +396,7 @@ function renderWorldSelect(shown) {
   sel.value = state.mapWorld;
 }
 // renderMap counts the table's adversaries (shown, after its filters) on the places of the company in
-// view, and rings where the open adversary is. It redraws only on a change, as renderDetail does, so
+// view, and rings where the adversary last opened is. It redraws only on a change, as the adversary page does, so
 // the 5 s poll keeps the scroll position and the focus on the selector.
 function renderMap(shown, advs) {
   renderWorldSelect(shown);
@@ -407,25 +410,71 @@ function renderMap(shown, advs) {
     if (!v && w && !MAP.byId.has(w)) { vw.strange.add(w); return "world:" + w; }
     return "";
   };
-  const counts = new Map();
-  for (const a of shown) { const id = where(a); if (id) counts.set(id, (counts.get(id) || 0) + 1); }
+  const counts = new Map(), who = new Map();
+  for (const a of shown) {
+    const id = where(a);
+    if (!id) continue;
+    counts.set(id, (counts.get(id) || 0) + 1);
+    if (!who.has(id)) who.set(id, []);
+    who.get(id).push(a);
+  }
   const open = state.sel && advs.find((x) => x.id === state.sel);
   const ring = open ? where(open) : "";
   // sorted: the table's order follows recency, and two adversaries swapping places in it change nothing here
   const byKey = (x, y) => (x[0] < y[0] ? -1 : x[0] > y[0] ? 1 : 0);
   const sig = JSON.stringify([v, MAP.v, [...counts].sort(byKey), ring, [...vw.otherEdge.keys()].sort(), [...vw.otherNet.keys()].sort(),
-    [...vw.strange].sort(), vw.moreNet, vw.roles.map((r) => r.role).sort(), Object.keys((state.s && state.s.worlds) || {}).sort(), rootName()]);
-  if (sig === renderMap.sig) return;
-  renderMap.sig = sig;
+    [...vw.strange].sort(), vw.moreNet, vw.roles.map((r) => r.role).sort(), Object.keys((state.s && state.s.worlds) || {}).sort(), rootName(), state.place]);
+  if (sig !== renderMap.sig) {
+    renderMap.sig = sig;
+    drawMap(vw, v, counts, ring);
+  }
+  renderHere(who, renderMap.names);
+}
+function drawMap(vw, v, counts, ring) {
   const cols = columns(vw);
-  const d = drawCols(cols, { counts, ring });
+  const d = drawCols(cols, { counts, ring, picked: state.place });
   $("map-g").replaceChildren(...d.parts);
   size($("map"), d.w, 0, d.h);
   const names = labels(cols);
+  renderMap.names = names;
   const here = [...counts].filter(([id]) => names.has(id)).sort((x, y) => y[1] - x[1]).map(([id, c]) => names.get(id) + " " + c);
   $("map-t").textContent = "Map of " + worldName(v) + " as an attacker meets it";
   $("map-d").textContent = (here.length ? "Adversaries in the table here now: " + here.join(", ") + "." : "None of the adversaries in the table is here now.") +
-    (ring && names.has(ring) ? " The open adversary is at " + names.get(ring) + "." : "");
+    (ring && names.has(ring) ? " The adversary last opened is at " + names.get(ring) + "." : "");
+}
+function pickPlace(id) { state.place = state.place === id ? null : id; render(state.s); }
+// renderHere lists the places with adversaries now as buttons, and who is at the one picked.
+function renderHere(who, names) {
+  const places = [...who].filter(([id]) => names && names.has(id)).sort((x, y) => y[1].length - x[1].length || names.get(x[0]).localeCompare(names.get(y[0])));
+  if (state.place && !places.some(([id]) => id === state.place)) state.place = null; // everyone left it
+  const at = state.place ? who.get(state.place) : [];
+  fill($("here"), [places.map(([id, as]) => [id, names.get(id), as.length]), state.place, at.map((a) => [a.id, a.ips[0], a.stage, a.last_seen])], () => {
+    if (!places.length) return null;
+    const nav = el("div", undefined, "crumbs");
+    nav.setAttribute("role", "group");
+    nav.setAttribute("aria-label", "Places with adversaries now");
+    nav.append(el("span", "Who is where:", "muted"));
+    for (const [id, as] of places) {
+      const b = el("button", names.get(id) + " · " + as.length);
+      b.type = "button";
+      b.dataset.k = id;
+      b.setAttribute("aria-pressed", String(id === state.place));
+      b.onclick = () => pickPlace(id);
+      nav.append(b);
+    }
+    if (!state.place) return nav;
+    const h = el("h4", "At " + names.get(state.place) + ": " + at.length + (at.length === 1 ? " adversary" : " adversaries"));
+    const ul = el("ul", undefined, "acts");
+    for (const a of at) {
+      const li = el("li");
+      const l = el("a", a.id, "mono");
+      l.href = "#adv/" + encodeURIComponent(a.id);
+      l.dataset.k = "adv " + a.id;
+      li.append(l, el("span", " · " + a.ips[0] + " · stage " + stageText(a.stage) + " · last seen " + when(a.last_seen), "muted"));
+      ul.append(li);
+    }
+    return [nav, h, ul];
+  });
 }
 
 // ---- the Path tab: where one adversary has been ----
@@ -607,7 +656,7 @@ function pathTab(a) {
       }
       const b = el("button", worldName(w));
       b.type = "button";
-      b.dataset.world = w;
+      b.dataset.k = w;
       b.setAttribute("aria-pressed", String(w === v));
       b.onclick = () => { state.pathWorld = w; render(state.s); };
       nav.append(b);

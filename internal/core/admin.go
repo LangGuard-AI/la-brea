@@ -159,6 +159,20 @@ func (s *Server) Admin(token, feedToken string, listeners *[]Listening) http.Han
 				}
 				st["path"] = map[string]any{"id": id, "hops": ph, "dropped": dropped}
 			}
+			st["creds"] = s.Tel.Creds(id) // passwords in clear: they are IOCs
+		}
+		if s.T.IOC != nil && s.T.IOC.ASN != nil { // -asn-db: each listed address's network, for the Networks view
+			asn := map[string]any{}
+			for _, v := range advs {
+				for _, ip := range v.IPs {
+					if a, err := netip.ParseAddr(ip); err == nil {
+						if as, name, cc, ok := s.T.IOC.ASN.Lookup(a); ok {
+							asn[ip] = map[string]any{"as": as, "name": name, "country": cc}
+						}
+					}
+				}
+			}
+			st["asn"] = asn
 		}
 		if s.P.world != nil && len(s.P.world.Gateways()) > 0 {
 			st["worlds"] = s.worlds.Loaded() // the worlds inside the maze loaded now, and their pins

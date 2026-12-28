@@ -10,20 +10,37 @@
 <script src="app.js" defer></script>
 </head>
 <body>
-<header>
-  <h1>La Brea <span id="persona"></span></h1>
+<header class="top">
+  <h1><span class="mark" aria-hidden="true"></span>La Brea <span id="persona"></span></h1>
   <p id="health" class="status" role="status"></p>
+  <button id="theme" type="button" aria-label="Theme">Theme</button>
   <form id="logout" method="post" action="/logout" hidden><button>Sign out</button></form>
 </header>
+<div class="shell">
+<nav id="nav" aria-label="Views" hidden>
+  <a href="#overview">Overview</a>
+  <a href="#map">Map</a>
+  <a id="nav-adv" hidden></a>
+  <a href="#networks">Networks</a>
+  <a href="#system">System</a>
+  <dl class="foot">
+    <dt>Uptime</dt><dd id="t-uptime"></dd>
+    <dt>Reply floor</dt><dd id="t-floor"></dd>
+  </dl>
+</nav>
 <main>
-  <form id="login" method="post" action="/login" hidden>
+  <form id="login" class="card" method="post" action="/login" hidden>
+    <h2>Sign in</h2>
     <label for="token">Admin token</label>
     <input id="token" name="token" type="password" autocomplete="current-password" required>
     <button>Sign in</button>
     <p id="bad" class="status critical" hidden><span aria-hidden="true">✕</span> Wrong token</p>
   </form>
   <div id="status" hidden>
-    <section class="tiles" aria-label="Summary">
+
+  <section data-view="overview" aria-labelledby="headline">
+    <h2 id="headline" class="headline"></h2>
+    <div class="tiles" role="group" aria-label="Summary">
       <div class="tile"><div class="label">Active adversaries</div><div class="value" id="t-active"></div></div>
       <div class="tile"><div class="label">Tracked adversaries</div><div class="value" id="t-adv"></div></div>
       <div class="tile"><div class="label">Clusters</div><div class="value" id="t-clusters"></div></div>
@@ -31,20 +48,28 @@
       <div class="tile"><div class="label">Events logged</div><div class="value" id="t-events"></div></div>
       <div class="tile"><div class="label">Model calls</div><div class="value" id="t-model"></div></div>
       <div class="tile"><div class="label">Time slowed</div><div class="value" id="t-slowed"></div></div>
-      <div class="tile"><div class="label">Reply floor</div><div class="value" id="t-floor"></div></div>
-      <div class="tile"><div class="label">Uptime</div><div class="value" id="t-uptime"></div></div>
-    </section>
-    <section id="map-sec" aria-labelledby="map-h">
-      <div class="mhead">
-        <h2 id="map-h">Map</h2>
-        <span id="map-wl" hidden><label for="map-world">Company</label> <select id="map-world"></select></span>
-      </div>
-      <p class="note">The company as an attacker meets it, from the internet inward: its services, its own servers by subnet, the maze's generated hosts by role and tier (1 ordinary to 4 child domain controllers) and the other companies inside the maze. It is La Brea's own world, not geography. In Public services, a coloured place is open to the internet (a tarpit listener serves it); a plain one is reached only from inside, through the SSH listener's tunnels or the shells' tools. A place's tooltip says which. The number on a place is how many of the adversaries in the table below are there now; the table's filters apply. A ring and the word now mark where the open adversary is.</p>
-      <div class="scroll"><svg id="map" class="map" role="img" aria-labelledby="map-t map-d" width="0" height="0"><title id="map-t">Map</title><desc id="map-d"></desc><g id="map-g"></g></svg></div>
-    </section>
-    <section>
-      <h2>Adversaries</h2>
-      <p class="note">Stage is how far along an attack an adversary got, not a place: 0 recon, 1 attack attempts, 2 code execution, 3 credentials and discovery, 4 lateral movement, 5 domain and high-value data. It never goes down. Where is the host or service it last touched (the map above shows the same places), and Last command what it last ran. Slowed is how long La Brea's delays made it wait. Active means seen in the last 15 minutes. One address can be several adversaries: each client it uses (User-Agent, TLS, protocol) starts as its own until they share a cookie or a secret. Related adversaries share a cluster: the same address within a day, the same exploit payload, the same TLS client and User-Agent from one network, or a shared secret. A cluster groups them. It does not merge them. Operator traffic (-operator-nets) shows only when Hide operator is off. In this table and the others below, click a column header to sort by it, and click it again to reverse the order.</p>
+    </div>
+    <div id="slot-overview"></div>
+    <div class="cols">
+      <section class="card" aria-labelledby="stages-h">
+        <h3 id="stages-h">How far they got</h3>
+        <p class="note">The adversaries in the table below, by the furthest stage each reached.</p>
+        <ul id="stages" class="bars"></ul>
+      </section>
+      <section class="card" aria-labelledby="counts-h">
+        <h3 id="counts-h">Events by type</h3>
+        <div class="scroll short"><table data-sort="counts">
+          <thead><tr>
+            <th data-col="event"><button type="button" class="sort">Event<span class="arrow" aria-hidden="true"></span></button></th>
+            <th data-col="count" class="num"><button type="button" class="sort">Count<span class="arrow" aria-hidden="true"></span></button></th>
+          </tr></thead>
+          <tbody id="counts"></tbody>
+        </table></div>
+      </section>
+    </div>
+    <section class="card" aria-labelledby="adv-h">
+      <h3 id="adv-h">Adversaries</h3>
+      <p class="note">Stage is how far along an attack an adversary got, not a place: 0 recon, 1 attack attempts, 2 code execution, 3 credentials and discovery, 4 lateral movement, 5 domain and high-value data. It never goes down. Where is the host or service it last touched (the map shows the same places), and Last command what it last ran. Slowed is how long La Brea's delays made it wait. Active means seen in the last 15 minutes. One address can be several adversaries: each client it uses (User-Agent, TLS, protocol) starts as its own until they share a cookie or a secret. Related adversaries share a cluster: the same address within a day, the same exploit payload, the same TLS client and User-Agent from one network, or a shared secret. A cluster groups them. It does not merge them. Operator traffic (-operator-nets) shows only when Hide operator is off. In this table and the others, click a column header to sort by it, and click it again to reverse the order.</p>
       <div class="filters">
         <label><input type="checkbox" id="f-cluster" checked> Group by cluster</label>
         <label><input type="checkbox" id="f-group"> Group by address</label>
@@ -62,102 +87,16 @@
           <th data-col="cmd"><button type="button" class="sort">Last command<span class="arrow" aria-hidden="true"></span></button></th>
           <th data-col="seen"><button type="button" class="sort">Last seen<span class="arrow" aria-hidden="true"></span></button></th>
           <th data-col="slowed" class="num"><button type="button" class="sort">Slowed<span class="arrow" aria-hidden="true"></span></button></th>
-          <th data-col="steps" class="num"><button type="button" class="sort">Steps<span class="arrow" aria-hidden="true"></span></button></th>
-          <th data-col="issued" class="num"><button type="button" class="sort">Issued secrets<span class="arrow" aria-hidden="true"></span></button></th>
-          <th data-col="model" class="num"><button type="button" class="sort">Model calls<span class="arrow" aria-hidden="true"></span></button></th>
+          <th data-col="steps" class="num wide"><button type="button" class="sort">Steps<span class="arrow" aria-hidden="true"></span></button></th>
+          <th data-col="issued" class="num wide"><button type="button" class="sort">Issued secrets<span class="arrow" aria-hidden="true"></span></button></th>
+          <th data-col="model" class="num wide"><button type="button" class="sort">Model calls<span class="arrow" aria-hidden="true"></span></button></th>
           <th><span class="sr">Whitelist</span></th>
         </tr></thead>
         <tbody id="adv"></tbody>
       </table></div>
     </section>
-    <section id="detail" hidden>
-      <div class="dhead">
-        <h2 id="d-title"></h2>
-        <label for="d-ip">Address</label> <select id="d-ip"></select>
-        <button id="d-close" type="button">Close</button>
-      </div>
-      <div role="tablist" id="tabs" aria-labelledby="d-title">
-        <button role="tab" type="button" data-tab="overview">Overview</button>
-        <button role="tab" type="button" data-tab="path">Path</button>
-        <button role="tab" type="button" data-tab="whois">WHOIS</button>
-        <button role="tab" type="button" data-tab="ipinfo">IPinfo</button>
-        <button role="tab" type="button" data-tab="shodan">Shodan InternetDB</button>
-        <button role="tab" type="button" data-tab="isc">SANS ISC</button>
-        <button role="tab" type="button" data-tab="otx">AlienVault OTX</button>
-        <button role="tab" type="button" data-tab="vt">VirusTotal</button>
-        <button role="tab" type="button" data-tab="greynoise">GreyNoise</button>
-        <button role="tab" type="button" data-tab="abuseipdb">AbuseIPDB</button>
-      </div>
-      <div role="tabpanel" id="panel" tabindex="0"></div>
-    </section>
-    <div class="cols">
-      <section>
-        <h2>Whitelist</h2>
-        <p class="note">The threat intelligence feed never reports a whitelisted address, and withdraws what it reported from one. The tarpit still serves it as before, and its events are still logged.</p>
-        <form id="wl-form" class="inline">
-          <label for="wl-entry">IP address or CIDR</label>
-          <input id="wl-entry" required autocomplete="off" spellcheck="false">
-          <button>Whitelist</button>
-          <span id="wl-err" class="status critical" role="alert"></span>
-        </form>
-        <table data-sort="wl">
-          <thead><tr>
-            <th data-col="entry"><button type="button" class="sort">Address or CIDR<span class="arrow" aria-hidden="true"></span></button></th>
-            <th><span class="sr">Remove</span></th>
-          </tr></thead>
-          <tbody id="wl"></tbody>
-        </table>
-      </section>
-      <section>
-        <h2>Lookup keys</h2>
-        <p class="note">Optional. The lookups in an adversary's tabs run in this browser, straight to each service; La Brea never makes them. Keys stay in this browser and go only to their own service. Reverse DNS goes to Cloudflare's resolver and WHOIS to the address's registry over RDAP. GreyNoise and AbuseIPDB do not answer lookups from other web pages, so their tabs only link to them.</p>
-        <form id="keys" class="keys">
-          <label for="k-ipinfo">IPinfo token</label><input id="k-ipinfo" type="password" autocomplete="off" spellcheck="false">
-          <label for="k-otx">AlienVault OTX key</label><input id="k-otx" type="password" autocomplete="off" spellcheck="false">
-          <label for="k-vt">VirusTotal key</label><input id="k-vt" type="password" autocomplete="off" spellcheck="false">
-        </form>
-      </section>
-    </div>
-    <div class="cols">
-      <section>
-        <h2>Listeners</h2>
-        <table data-sort="listeners">
-          <thead><tr>
-            <th data-col="name"><button type="button" class="sort">Service<span class="arrow" aria-hidden="true"></span></button></th>
-            <th data-col="addr"><button type="button" class="sort">Address<span class="arrow" aria-hidden="true"></span></button></th>
-          </tr></thead>
-          <tbody id="listeners"></tbody>
-        </table>
-        <h2>Plug-ins serving</h2>
-        <p id="plugins"></p>
-        <h2>Saved state</h2>
-        <p id="store"></p>
-        <h2>Outbound</h2>
-        <table data-sort="sinks">
-          <thead><tr>
-            <th data-col="sink"><button type="button" class="sort">Sink<span class="arrow" aria-hidden="true"></span></button></th>
-            <th data-col="host"><button type="button" class="sort">Host<span class="arrow" aria-hidden="true"></span></button></th>
-            <th data-col="status"><button type="button" class="sort">Status<span class="arrow" aria-hidden="true"></span></button></th>
-            <th data-col="queued" class="num"><button type="button" class="sort">Queued<span class="arrow" aria-hidden="true"></span></button></th>
-            <th data-col="dropped" class="num"><button type="button" class="sort">Dropped<span class="arrow" aria-hidden="true"></span></button></th>
-            <th data-col="spooled" class="num"><button type="button" class="sort">Spooled<span class="arrow" aria-hidden="true"></span></button></th>
-          </tr></thead>
-          <tbody id="sinks"></tbody>
-        </table>
-      </section>
-      <section>
-        <h2>Events by type</h2>
-        <table data-sort="counts">
-          <thead><tr>
-            <th data-col="event"><button type="button" class="sort">Event<span class="arrow" aria-hidden="true"></span></button></th>
-            <th data-col="count" class="num"><button type="button" class="sort">Count<span class="arrow" aria-hidden="true"></span></button></th>
-          </tr></thead>
-          <tbody id="counts"></tbody>
-        </table>
-      </section>
-    </div>
-    <section>
-      <h2>Recent events</h2>
+    <section class="card" aria-labelledby="events-h">
+      <h3 id="events-h">Recent events</h3>
       <div class="scroll tall"><table data-sort="events">
         <thead><tr>
           <th data-col="time"><button type="button" class="sort">Time<span class="arrow" aria-hidden="true"></span></button></th>
@@ -168,7 +107,169 @@
         <tbody id="events"></tbody>
       </table></div>
     </section>
+  </section>
+
+  <section data-view="map" aria-label="Map" hidden>
+    <div id="slot-map"></div>
+  </section>
+
+  <section id="map-sec" class="card" aria-labelledby="map-h">
+    <div class="mhead">
+      <h3 id="map-h">Map</h3>
+      <span id="map-wl" hidden><label for="map-world">Company</label> <select id="map-world"></select></span>
+    </div>
+    <p class="note">The company as an attacker meets it, from the internet inward: its services, its own servers by subnet, the maze's generated hosts by role and tier (1 ordinary to 4 child domain controllers) and the other companies inside the maze. It is La Brea's own world, not geography. In Public services, a coloured place is open to the internet (a tarpit listener serves it); a plain one is reached only from inside, through the SSH listener's tunnels or the shells' tools. A place's tooltip says which. The number on a place is how many of the adversaries in the Overview's table are there now; the table's filters apply. Click a place with a number to see who is there. A ring and the word now mark where the adversary last opened is.</p>
+    <div class="scroll"><svg id="map" class="map" role="img" aria-labelledby="map-t map-d" width="0" height="0"><title id="map-t">Map</title><desc id="map-d"></desc><g id="map-g"></g></svg></div>
+    <div id="here" aria-live="polite"></div>
+  </section>
+
+  <section data-view="adv" aria-labelledby="d-title" hidden>
+    <div class="dhead">
+      <a href="#overview">‹ All adversaries</a>
+      <h2 id="d-title" class="headline"></h2>
+      <span id="d-pick"><label for="d-ip">Address</label> <select id="d-ip"></select></span>
+      <span id="d-wl"></span>
+    </div>
+    <p id="d-gone" class="note" hidden>This adversary is not in the table any more: the idle sweep dropped it, or the link names none.</p>
+    <div id="d-body">
+      <p id="d-head" class="lede"></p>
+      <div class="cols">
+        <section class="card" aria-labelledby="d-facts-h">
+          <h3 id="d-facts-h">Facts</h3>
+          <div id="d-facts"></div>
+        </section>
+        <div>
+          <section class="card" aria-labelledby="d-acts-h">
+            <h3 id="d-acts-h">Last 5 actions</h3>
+            <div id="d-acts"></div>
+          </section>
+          <section class="card" aria-labelledby="creds-h">
+            <h3 id="creds-h">Credentials tried</h3>
+            <p class="note">In clear on purpose: a tried password is an IOC. The latest 64 kept, each counted once per service, user and secret.</p>
+            <div class="scroll"><table data-sort="creds">
+              <thead><tr>
+                <th data-col="realm"><button type="button" class="sort">Service<span class="arrow" aria-hidden="true"></span></button></th>
+                <th data-col="user"><button type="button" class="sort">User<span class="arrow" aria-hidden="true"></span></button></th>
+                <th data-col="secret"><button type="button" class="sort">Password<span class="arrow" aria-hidden="true"></span></button></th>
+                <th data-col="result"><button type="button" class="sort">Result<span class="arrow" aria-hidden="true"></span></button></th>
+                <th data-col="tries" class="num"><button type="button" class="sort">Tries<span class="arrow" aria-hidden="true"></span></button></th>
+                <th data-col="last"><button type="button" class="sort">Last<span class="arrow" aria-hidden="true"></span></button></th>
+              </tr></thead>
+              <tbody id="creds"></tbody>
+            </table></div>
+          </section>
+        </div>
+      </div>
+      <section class="card" aria-labelledby="d-path-h">
+        <h3 id="d-path-h">Path</h3>
+        <div id="d-path"></div>
+      </section>
+      <section class="card" aria-labelledby="look-h">
+        <h3 id="look-h">Lookups</h3>
+        <p class="note">Each runs in this browser, straight to the service, when you pick its tab; La Brea never makes them.</p>
+        <div role="tablist" id="tabs" aria-labelledby="look-h">
+          <button role="tab" type="button" data-tab="whois">WHOIS</button>
+          <button role="tab" type="button" data-tab="ipinfo">IPinfo</button>
+          <button role="tab" type="button" data-tab="shodan">Shodan InternetDB</button>
+          <button role="tab" type="button" data-tab="isc">SANS ISC</button>
+          <button role="tab" type="button" data-tab="otx">AlienVault OTX</button>
+          <button role="tab" type="button" data-tab="vt">VirusTotal</button>
+          <button role="tab" type="button" data-tab="greynoise">GreyNoise</button>
+          <button role="tab" type="button" data-tab="abuseipdb">AbuseIPDB</button>
+        </div>
+        <div role="tabpanel" id="panel" tabindex="0"></div>
+      </section>
+    </div>
+  </section>
+
+  <section data-view="networks" aria-labelledby="net-h" hidden>
+    <h2 id="net-h" class="headline">Networks</h2>
+    <section class="card" aria-labelledby="asn-h">
+      <h3 id="asn-h">By AS</h3>
+      <p class="note">The networks the adversaries in the Overview's table come from (its filters apply), from the AS table that -asn-db loads. An adversary with addresses in two networks counts in both.</p>
+      <p id="asn-none" class="status warning" hidden><span aria-hidden="true">!</span> No AS table loaded: start La Brea with -asn-db to name the networks.</p>
+      <div class="scroll"><table data-sort="asn">
+        <thead><tr>
+          <th data-col="as"><button type="button" class="sort">AS<span class="arrow" aria-hidden="true"></span></button></th>
+          <th data-col="name"><button type="button" class="sort">Network<span class="arrow" aria-hidden="true"></span></button></th>
+          <th data-col="country"><button type="button" class="sort">Country<span class="arrow" aria-hidden="true"></span></button></th>
+          <th data-col="advs" class="num"><button type="button" class="sort">Adversaries<span class="arrow" aria-hidden="true"></span></button></th>
+          <th data-col="addrs" class="num"><button type="button" class="sort">Addresses<span class="arrow" aria-hidden="true"></span></button></th>
+          <th data-col="stage"><button type="button" class="sort">Furthest stage<span class="arrow" aria-hidden="true"></span></button></th>
+          <th data-col="seen"><button type="button" class="sort">Last seen<span class="arrow" aria-hidden="true"></span></button></th>
+        </tr></thead>
+        <tbody id="asn"></tbody>
+      </table></div>
+    </section>
+  </section>
+
+  <section data-view="system" aria-labelledby="sys-h" hidden>
+    <h2 id="sys-h" class="headline">System</h2>
+    <div class="cols">
+      <div>
+        <section class="card" aria-labelledby="ls-h">
+          <h3 id="ls-h">Listeners</h3>
+          <p class="note">The services open to the internet. The map shows the services reached only from inside.</p>
+          <table data-sort="listeners">
+            <thead><tr>
+              <th data-col="name"><button type="button" class="sort">Service<span class="arrow" aria-hidden="true"></span></button></th>
+              <th data-col="addr"><button type="button" class="sort">Address<span class="arrow" aria-hidden="true"></span></button></th>
+            </tr></thead>
+            <tbody id="listeners"></tbody>
+          </table>
+          <h3>Plug-ins serving</h3>
+          <p id="plugins"></p>
+          <h3>Saved state</h3>
+          <p id="store"></p>
+        </section>
+        <section class="card" aria-labelledby="out-h">
+          <h3 id="out-h">Outbound</h3>
+          <div class="scroll"><table data-sort="sinks">
+            <thead><tr>
+              <th data-col="sink"><button type="button" class="sort">Sink<span class="arrow" aria-hidden="true"></span></button></th>
+              <th data-col="host"><button type="button" class="sort">Host<span class="arrow" aria-hidden="true"></span></button></th>
+              <th data-col="status"><button type="button" class="sort">Status<span class="arrow" aria-hidden="true"></span></button></th>
+              <th data-col="queued" class="num"><button type="button" class="sort">Queued<span class="arrow" aria-hidden="true"></span></button></th>
+              <th data-col="dropped" class="num"><button type="button" class="sort">Dropped<span class="arrow" aria-hidden="true"></span></button></th>
+              <th data-col="spooled" class="num"><button type="button" class="sort">Spooled<span class="arrow" aria-hidden="true"></span></button></th>
+            </tr></thead>
+            <tbody id="sinks"></tbody>
+          </table></div>
+        </section>
+      </div>
+      <div>
+        <section class="card" aria-labelledby="wl-h">
+          <h3 id="wl-h">Whitelist</h3>
+          <p class="note">The threat intelligence feed never reports a whitelisted address, and withdraws what it reported from one. The tarpit still serves it as before, and its events are still logged.</p>
+          <form id="wl-form" class="inline">
+            <label for="wl-entry">IP address or CIDR</label>
+            <input id="wl-entry" required autocomplete="off" spellcheck="false">
+            <button>Whitelist</button>
+            <span id="wl-err" class="status critical" role="alert"></span>
+          </form>
+          <table data-sort="wl">
+            <thead><tr>
+              <th data-col="entry"><button type="button" class="sort">Address or CIDR<span class="arrow" aria-hidden="true"></span></button></th>
+              <th><span class="sr">Remove</span></th>
+            </tr></thead>
+            <tbody id="wl"></tbody>
+          </table>
+        </section>
+        <section class="card" aria-labelledby="keys-h">
+          <h3 id="keys-h">Lookup keys</h3>
+          <p class="note">Optional. The lookups on an adversary's page run in this browser, straight to each service; La Brea never makes them. Keys stay in this browser and go only to their own service. Reverse DNS goes to Cloudflare's resolver and WHOIS to the address's registry over RDAP. GreyNoise and AbuseIPDB do not answer lookups from other web pages, so their tabs only link to them.</p>
+          <form id="keys" class="keys">
+            <label for="k-ipinfo">IPinfo token</label><input id="k-ipinfo" type="password" autocomplete="off" spellcheck="false">
+            <label for="k-otx">AlienVault OTX key</label><input id="k-otx" type="password" autocomplete="off" spellcheck="false">
+            <label for="k-vt">VirusTotal key</label><input id="k-vt" type="password" autocomplete="off" spellcheck="false">
+          </form>
+        </section>
+      </div>
+    </div>
+  </section>
+
   </div>
 </main>
+</div>
 </body>
 </html>
