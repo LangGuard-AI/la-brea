@@ -294,17 +294,29 @@ through the internet gateway. The host firewall lets only the `labrea` user reac
 on port 443. The host still makes no DNS queries.
 
 The facts here were checked against the Claude and AWS documentation on 2026-12-27. Steps marked
-**Verify** are not covered by those documents: check them at the first setup.
+**Verify** are not covered by those documents, or the documents disagree: check them at the first
+setup.
 
 ### 1. Choose the model
 
 Model IDs on `bedrock-mantle` start with `anthropic.`, as in the table below. Claude Opus 5.6,
-Claude Sonnet 5.6 and Claude Fable 5.2 are not served on `bedrock-mantle` (only on `bedrock-runtime`,
-which this client does not speak). Claude Haiku 4.5, Claude Sonnet 5 and Claude Opus 4.8, among others, are open to every
-Bedrock account; for the others, see Model access in the Bedrock console.
+Claude Sonnet 5.6 and Claude Fable 5.2 are not served on `bedrock-mantle`, only on `bedrock-runtime`.
+`bedrock-runtime` also serves the Messages API, at `/anthropic/v1/messages` with a Bedrock API key in
+`x-api-key` (model IDs with a `us.` or `global.` prefix), so `-model-api=messages` can speak to it.
+This guide covers `bedrock-mantle` only: the endpoint service, the IAM actions and the key policy
+differ for `bedrock-runtime`. Claude Haiku 4.5, Claude Sonnet 5 and Claude Opus 4.8, among others,
+are open to every Bedrock account; for the others, see Model access in the Bedrock console.
 
-Each answer gets 600 tokens, thinking included. Give the model its `LABREA_MODEL_BODY` line from
-this table (step 4):
+**Verify** that the model is served on `bedrock-mantle` in your Region before step 2. The Claude
+documentation lists `us-east-1` (Global, US and In-region) for all three models below, but the AWS
+model card for Claude Haiku 5.5 lists `bedrock-mantle` in `us-gov-west-1` only. The check in step 3
+calls the public `bedrock-mantle` URL from your machine and answers it: do step 3 first, so the
+endpoint of step 2, which bills by the hour, is made only for a model that answers.
+
+Each answer gets 600 tokens, thinking included, and 2000 for a Windows PowerShell script, a dropped
+program or an assembly call, whose answer may also write files. A `max_tokens` in
+`LABREA_MODEL_BODY` can raise these limits, never lower them. Give the model its
+`LABREA_MODEL_BODY` line from this table (step 4):
 
 | Model | `-model` | `LABREA_MODEL_BODY` |
 | --- | --- | --- |
@@ -312,7 +324,7 @@ this table (step 4):
 | Claude Sonnet 5.5 | `anthropic.claude-sonnet-5-5` | `LABREA_MODEL_BODY='{"thinking":{"type":"between_tools"}}'` |
 | Claude Opus 5.5 | `anthropic.claude-opus-5-5` | `LABREA_MODEL_BODY='{"output_config":{"effort":"low"}}'` |
 
-Claude Haiku 5.5 turns thinking off with `disabled`, so all 600 tokens go to the answer. Claude
+Claude Haiku 5.5 turns thinking off with `disabled`, so all the tokens go to the answer. Claude
 Sonnet 5.5 refuses `disabled` (HTTP 400) and turns thinking off with `between_tools` instead; with no
 tools in the request, the reply is text only. Both work only at `high` effort or lower (HTTP 400 at
 `xhigh` or `max`), so do not add a higher effort to the body. Claude Opus 5.5 always thinks and
@@ -510,8 +522,9 @@ messages API)`.
 
 Each call logs a `model` event: `journalctl -u labrea -o cat | grep '"event":"model"'`. An answer
 the checks accept has `"accepted":true`. `"err"` names a failure: for example `model: HTTP 403: ...`
-for a key without access to the model, or a timeout when the firewall rule, a security group rule or
-the `/etc/hosts` line is missing.
+for a key without access to the model, a timeout when the firewall rule, a security group rule or
+the `/etc/hosts` line is missing, or `model: reply stopped (stop_reason "refusal")` for a reply the
+model refused (`"max_tokens"`: one cut at its token limit).
 
 To turn the fallback off, remove the four flags and `LABREA_MODEL_BODY`, then restart.
 

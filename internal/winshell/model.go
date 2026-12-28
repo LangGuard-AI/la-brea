@@ -46,7 +46,7 @@ const (
 
 // ReplyTokens is the most output tokens a reply for unit may take. A script, program or assembly
 // reply may carry files besides its output (the prompt asks for 4000 characters in all), so it gets
-// more room than a command's: a reply cut short fails to parse and is not asked again.
+// more room than a command's: a reply cut short gives no answer.
 func ReplyTokens(unit string) int {
 	if strings.HasPrefix(unit, unitPS) || strings.HasPrefix(unit, unitProgram) || strings.HasPrefix(unit, unitAssembly) {
 		return 2000

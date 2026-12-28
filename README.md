@@ -625,28 +625,38 @@ is off unless `-model-url` is set. The key comes from `LABREA_MODEL_KEY`, and th
 only the configured host. `-model-api` (unset: `LABREA_MODEL_API`) chooses the API:
 
 - `chat`, the default: the OpenAI-compatible `/chat/completions` API, so most providers, gateways
-  and local servers work. The request carries `max_completion_tokens` (600, hidden reasoning
-  included). The key goes as `Authorization: Bearer`.
+  and local servers work. The request carries `max_completion_tokens` (hidden reasoning included).
+  A reply cut at that limit (`finish_reason` `length`) or filtered (`content_filter`) gives no
+  answer, but its tokens count. The key goes as `Authorization: Bearer`.
 - `messages`: Anthropic's Messages API (`/messages` under the base URL, `anthropic-version:
   2023-06-01`), for Anthropic (`-model-url https://api.anthropic.com/v1`) and for Claude on Amazon
   Bedrock's `bedrock-mantle` endpoint with a Bedrock API key
   ([deploy/ec2.md, Model fallback on Bedrock](deploy/ec2.md#model-fallback-on-bedrock-optional)). The
-  system text goes in `system`, the request carries `max_tokens` (600, thinking included), and the
+  system text goes in `system`, the request carries `max_tokens` (thinking included), and the
   reply's text blocks are the answer. The tokens counted are the input, output and cached input
-  tokens. A reply with no text (thinking that used all 600 tokens, or a refusal) gives no answer, but
-  its tokens count. The key goes as `x-api-key`.
+  tokens. A reply with no text (thinking that used all the tokens), a refusal (`stop_reason`
+  `refusal`, also one with some text) or a reply cut short (`max_tokens`,
+  `model_context_window_exceeded`) gives no answer, but its tokens count. The key goes as
+  `x-api-key`.
 
-`-model-key-header NAME` sends the key in another header, as is (Azure OpenAI's `api-key`).
-`-model-key-header bearer` sends it as `Authorization: Bearer` in either API, which is how Bedrock
-API keys are sent. Neither request carries `temperature`, since current models reject any but their
-default. `-model-body` adds or overrides fields, as a JSON object, and `null` removes one:
+The token limit is 600 for a command and 2000 for a Windows PowerShell script, a dropped program or
+an assembly call, whose answer may also write files. A call that gives no answer for one of the
+reasons above may be asked once more by a later request, as after a timeout.
 
-- `{"reasoning_effort":"low"}` keeps a reasoning model's hidden reasoning inside the 600 tokens.
+`-model-key-header NAME` sends the key in another header, as is (Azure OpenAI's `api-key`); a NAME
+that is not a header name stops the start. `-model-key-header bearer` sends it as
+`Authorization: Bearer` in either API, which is how Bedrock API keys are sent. Neither request
+carries `temperature`, since current models reject any but their default. `-model-body` adds or
+overrides fields, as a JSON object, and `null` removes one:
+
+- `{"reasoning_effort":"low"}` keeps a reasoning model's hidden reasoning inside the token limit.
 - `{"temperature":0}` for a model that still accepts it.
 - `{"max_completion_tokens":null,"max_tokens":600}` for a server that knows only `max_tokens` and
-  rejects unknown fields.
+  rejects unknown fields. A number for `max_tokens` or `max_completion_tokens` is the least a call
+  sends, not a cap: a call whose own limit is larger sends its own, so a Windows script still gets
+  2000. A larger number raises the limit of every call.
 - `{"thinking":{"type":"disabled"}}` (messages) turns thinking off on a Claude model that allows it,
-  such as Claude Haiku 5.5, so all 600 tokens go to the answer. Claude Sonnet 5.5 refuses `disabled`
+  such as Claude Haiku 5.5, so all the tokens go to the answer. Claude Sonnet 5.5 refuses `disabled`
   and takes `{"thinking":{"type":"between_tools"}}` instead. Both work only at `high` effort or
   lower. A model that always thinks, such as Claude Opus 5.5, refuses both: give it
   `{"output_config":{"effort":"low"}}`. The table in
