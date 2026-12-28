@@ -85,6 +85,25 @@ func TestVBReplyBounded(t *testing.T) {
 	for i := range 32 {
 		control = append(control, fmt.Sprintf(`IO.File.WriteAllText(k & "%d.txt", Request.Form("k"))`, i))
 	}
+	// a loop of 20000 uncovered lines of 750 bytes; and 1000 runs in one statement, each starting a
+	// dropped program 8 times with other arguments
+	form["w"] = `for /L %a in (1,1,1000) do @for /L %b in (1,1,1000) do @wevtutil qe Application /q:%a-%b ` + strings.Repeat("j", 700)
+	var progs []string
+	for _, a := range "abcdefgh" {
+		progs = append(progs, `C:\Windows\Temp\x.exe `+string(a))
+	}
+	form["x"] = "cmd /c " + strings.Join(progs, " & ")
+	var calls []string
+	for i := range 1000 {
+		calls = append(calls, fmt.Sprintf(`Shell(x & "%d")`, i))
+	}
+	bounded := func(r InjectResponse) bool {
+		n := 0
+		for _, u := range r.Uncovered {
+			n += len(u)
+		}
+		return len(r.Uncovered) <= unitsMax && n <= unitsBytes && len(r.Events) <= eventsMax && len(r.Targets) <= targetsMax && r.Dropped > 0
+	}
 	rep := func(n int, st ...string) []string {
 		var out []string
 		for range n {
@@ -134,6 +153,13 @@ func TestVBReplyBounded(t *testing.T) {
 			}
 			return len(r.Unparsed) == 0 && r.Error == ""
 		}},
+		// the uncovered units, events and targets of a request stay within their caps (outcap.go)
+		{"loop", []string{`Shell(Request.Form("w"))`}, func(r InjectResponse) bool {
+			return bounded(r) && len(r.Uncovered) == unitsMax && r.Error == ""
+		}},
+		{"programs", []string{`Dim x=Request.Form("x")`, `Response.Write(` + strings.Join(calls, " & ") + `)`}, func(r InjectResponse) bool {
+			return bounded(r) && unitCount(r.Uncovered, unitProgram) > binUnitsMax && procs(r) > 100 && r.Error == "" && len(r.Unparsed) == 0
+		}},
 		// a write longer than a writer holds is lost, with no copy
 		{"writer", append([]string{`Dim w As New IO.StringWriter`, `Console.SetOut(w)`},
 			rep(124, `w.WriteLine(Request.Form("d"))`, `Console.WriteLine(Request.Form("d"))`)...), func(r InjectResponse) bool {
@@ -171,7 +197,9 @@ func TestVBReplyBounded(t *testing.T) {
 					strings.HasPrefix(r.Body, r.Error+"|") && len(r.Unparsed) == 0
 			}},
 	} {
-		req := InjectRequest{Host: testHost(t), Path: "/(S(ab12cd34ef56gh78))/x\u201c\u2028" + strings.Join(c.code, "\u2028") + "\u2028'" + webadminPath,
+		h := testHost(t)
+		put(t, h, `C:\Windows\Temp\x.exe`, mkPE(0x8664, "\x00made-up program\x00"))
+		req := InjectRequest{Host: h, Path: "/(S(ab12cd34ef56gh78))/x\u201c\u2028" + strings.Join(c.code, "\u2028") + "\u2028'" + webadminPath,
 			Tools: tools, Form: form}
 		var m0, m1 runtime.MemStats
 		runtime.GC()
@@ -187,8 +215,13 @@ func TestVBReplyBounded(t *testing.T) {
 			t.Errorf("%s: %d processes, %d unparsed, error %.200q, %d headers, body %.200q", c.name, procs(r), len(r.Unparsed), r.Error, len(r.Headers), r.Body)
 		}
 		// measured: 6 MiB of reply for the headers (1 MiB of values, escaped), 3 MiB for the commands;
-		// at most 54 MB allocated
-		if err != nil || len(b) > 8<<20 || alloc > 128<<20 {
+		// at most 54 MB allocated. The loop's 20000 lines of 750 bytes allocate about 230 MB as cmd
+		// parses them, none of it kept: maxLines bounds that work, not this test.
+		limit := uint64(128 << 20)
+		if c.name == "loop" {
+			limit = 512 << 20
+		}
+		if err != nil || len(b) > 8<<20 || alloc > limit {
 			t.Errorf("%s: reply %d bytes, %d bytes allocated, %v", c.name, len(b), alloc, err)
 		}
 	}

@@ -2,6 +2,7 @@ package winshell
 
 import (
 	"encoding/json"
+	"slices"
 	"strings"
 	"testing"
 
@@ -62,6 +63,39 @@ func TestNameQuota(t *testing.T) {
 	h.Quota = 100
 	if e := h.mkdir(`C:\Users\Public\` + long); e != errDiskFull || len(h.Changes) != 0 {
 		t.Errorf("folder: %q %v", e, h.Changes)
+	}
+}
+
+// A run's uncovered units, events, targets and program runs stay within their caps however long a
+// loop runs; what is left out is counted, and a unit or target seen before is not listed again.
+func TestOutBound(t *testing.T) {
+	h := testHost(t)
+	put(t, h, `C:\Users\Public\b.exe`, mkPE(0x8664, "\x00made-up program\x00"))
+	long := strings.Repeat("j", 3000)
+	o := Run(h, `for /L %i in (1,1,500) do @wevtutil qe Application /q:%i `+long+` & wevtutil qe Application /q:same`, tools)
+	n := 0
+	for _, u := range o.Uncovered {
+		n += len(u)
+		if len(u) > unitCut {
+			t.Errorf("unit of %d bytes", len(u))
+		}
+	}
+	if len(o.Uncovered) > unitsMax || n > unitsBytes || o.Dropped == 0 || !slices.Contains(o.Uncovered, "wevtutil qe Application /q:1 "+long) {
+		t.Errorf("%d units of %d bytes, %d dropped", len(o.Uncovered), n, o.Dropped)
+	}
+	o = Run(h, `for /L %i in (1,1,400) do @C:\Users\Public\b.exe %i`, tools)
+	if len(o.Events) > eventsMax || len(o.Runs) > runsMax || o.Dropped == 0 {
+		t.Errorf("%d events, %d runs, %d dropped", len(o.Events), len(o.Runs), o.Dropped)
+	}
+	var out Out
+	out.Targets = []string{"198.51.100.7:445", "198.51.100.7:445", strings.Repeat("a", 1000) + ":80"}
+	out.Uncovered = []string{"x", "x", "y"}
+	out.bound()
+	if len(out.Targets) != 2 || len(out.Targets[1]) != targetMax || !slices.Equal(out.Uncovered, []string{"x", "y"}) || out.Dropped != 0 {
+		t.Errorf("%q %q %d", out.Targets, out.Uncovered, out.Dropped)
+	}
+	if cut("aé", 2) != "a" {
+		t.Errorf("cut inside a character: %q", cut("aé", 2))
 	}
 }
 

@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
+	"encoding/json"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -92,6 +93,23 @@ func TestNemesIISLargestFormLine(t *testing.T) {
 		Body: &winshell.InjectBody{Length: int64(len(val) + 2), Read: len(val) + 2, Text: val[:nemesiisText]}, Host: n.s.winRunView(a, n.s.P.world.Web.Host)}
 	if line, err := sandbox.Line("vbinject", req); err != nil || len(line) > sandbox.MaxLine-2<<20 { // room for the headers (64 KiB, a few copies, escaped)
 		t.Errorf("line %d bytes of %d: %v", len(line), sandbox.MaxLine, err)
+	}
+}
+
+// A loop of 20000 uncovered command lines logs at most the engine's 64 units, and the count it left
+// out, not one line per round.
+func TestNemesIISUncoveredCapped(t *testing.T) {
+	n := newNemTest(t)
+	loop := `for /L %a in (1,1,1000) do @for /L %b in (1,1,1000) do @wevtutil qe Application /q:%a-%b ` + strings.Repeat("j", 700)
+	rec := n.send("POST", "uncovered-loop", []byte("w="+url.QueryEscape(loop)), false, []string{`Shell(Request.Form("w"))`},
+		"Content-Type", "application/x-www-form-urlencoded")
+	ev := n.last("nemesiis", "uncovered-loop")
+	units, _ := ev["uncovered"].([]any)
+	if rec.Code != 200 || len(units) == 0 || len(units) > 64 || ev["dropped"] == nil || len(n.events("engine_error")) > 0 {
+		t.Errorf("%d: %d units, dropped %v, engine errors %.200v", rec.Code, len(units), ev["dropped"], n.events("engine_error"))
+	}
+	if b, _ := json.Marshal(ev); len(b) > 256<<10 {
+		t.Errorf("event of %d bytes", len(b))
 	}
 }
 
