@@ -303,7 +303,12 @@ func (s *Server) fallback(ctx context.Context, a *Adversary, host string, units 
 			}
 		} else if ans, good = m.parse(unit, reply); good {
 			if len(ans.Files) > 0 {
-				ov.PutFiles(host, ans.Files)
+				// A Windows answer keeps its files (Writes), and the run that uses it writes them, so a
+				// file appears when its unit runs and is back after a del. A Linux answer's empty files
+				// land now.
+				if len(ans.Writes) == 0 {
+					ov.PutFiles(host, ans.Files)
+				}
 				ev["created"] = len(ans.Files)
 				var files []string // the files it wrote, not the folders whose time changed
 				for p, c := range ans.Files {

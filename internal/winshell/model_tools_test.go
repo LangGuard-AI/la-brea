@@ -4,6 +4,8 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
+	"encoding/json"
+	"maps"
 	"slices"
 	"strings"
 	"testing"
@@ -277,6 +279,58 @@ func TestModelScriptFiles(t *testing.T) {
 	}
 	if ReplyTokens(unit) != 2000 || ReplyTokens(`powershell: x`) != 2000 || ReplyTokens("dir") != 600 {
 		t.Error("reply tokens")
+	}
+}
+
+// A cached answer's files are written each time the run uses it: deleted, a file is back when the
+// program, the script or the assembly call runs again. The answer keeps them through the JSON the
+// sandbox child reads.
+func TestModelAnswerWrites(t *testing.T) {
+	h := testHost(t)
+	put(t, h, `C:\Users\Public\b.exe`, mkPE(0x8664, "\x00https://203.0.113.9:8443/api\x00"))
+	if e := h.write(`C:\Users\Public\system.txt`, "token ok\r\n", noInfo); e != "" {
+		t.Fatal(e)
+	}
+	files := `"files": [{"path": "C:\\Users\\Public\\system.txt", "content": "token ok\n"}]`
+	want := map[string]string{`C:\Users\Public\system.txt`: "token ok\r\n"}
+	answer := func(unit, reply string) shell.Answer {
+		t.Helper()
+		a, ok := ParseAnswer(h, unit, reply)
+		if !ok || !maps.Equal(a.Writes, want) {
+			t.Fatalf("%q: %v %+v", unit, ok, a)
+		}
+		b, _ := json.Marshal(a)
+		var back shell.Answer
+		if json.Unmarshal(b, &back); !maps.Equal(back.Writes, want) {
+			t.Fatalf("JSON: %s", b)
+		}
+		return back
+	}
+	for _, line := range []string{`C:\Users\Public\b.exe -s`, `powershell -c "Invoke-Nope -All"`} {
+		o := Run(h.Clone(), line, tools)
+		if len(o.Uncovered) != 1 {
+			t.Fatalf("%s: %+v", line, o)
+		}
+		h.Answers = map[string]shell.Answer{o.Uncovered[0]: answer(o.Uncovered[0], `{"stdout": "[*] done\n", "exit": 0, `+files+`}`)}
+		o = Run(h.Clone(), `del C:\Users\Public\system.txt & `+line+` & type C:\Users\Public\system.txt`, tools)
+		if o.Stdout != "[*] done\r\ntoken ok\r\n" || o.Stderr != "" {
+			t.Errorf("%s: %+v", line, o)
+		}
+	}
+	s := &vbSession{h: h}
+	asm := dotnetPE(0x8664, "lab-writes")
+	s.send(InjectRequest{Form: map[string]string{"d": base64.StdEncoding.EncodeToString(asm)}},
+		`HttpRuntime.Cache("wx")=Convert.FromBase64String(HttpContext.Current.Request.Form("d"))`)
+	code := []string{`HttpContext.Current.Response.Write(CallByName(CallByName(Reflection.Assembly.Load(HttpRuntime.Cache("wx")),"CreateInstance",1,"W"),"Run",1))`}
+	h.Answers = nil
+	r := s.send(InjectRequest{}, code...)
+	if len(r.Uncovered) != 1 {
+		t.Fatalf("assembly: %+v", r)
+	}
+	h.Answers = map[string]shell.Answer{r.Uncovered[0]: answer(r.Uncovered[0], `{"stdout": "", "exit": 1, `+files+`}`)}
+	h.remove(`C:\Users\Public\system.txt`)
+	if r = s.send(InjectRequest{}, code...); r.Error == "" || r.Changes[`C:\Users\Public\system.txt`].Data != "token ok\r\n" {
+		t.Errorf("assembly: %+v", r)
 	}
 }
 
