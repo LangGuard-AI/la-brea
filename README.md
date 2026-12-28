@@ -697,9 +697,9 @@ request that uses it. Windows answers are kept per account: the prompt names the
 rights, so a unit the app pool's run got an answer for is asked again when an administrator runs it
 over WinRM, and SYSTEM (PsExec) sees neither. The model's text never becomes shared world data, a
 process or an account change: in a session it can only become the content of the files a Windows
-answer writes. One request makes at most 3 model calls: a page a shell fetches from the site
-(`curl`, `Invoke-WebRequest`) asks none, and its uncovered commands are not answered. Each
-session gets 40 calls and 80k tokens. Past that, or with the fallback off, an uncovered command
+answer writes. One request makes at most 3 model calls for its own commands, and the pages a
+shell's fetch gets from a site (`curl`, `Invoke-WebRequest` to a web shell or a maze host's tool)
+at most 3 more between them. Each session gets 40 calls and 80k tokens. Past that, or with the fallback off, an uncovered command
 prints `sh: 1: X: not found`.
 
 ### The sandbox
