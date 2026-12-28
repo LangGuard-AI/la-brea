@@ -412,11 +412,13 @@ func chars(most int, ss ...string) int {
 // (a\..\ many times) is too long here.
 func longPath(p string) bool { return len(p) >= pathMax && chars(pathMax, p) >= pathMax }
 
-// pathOK raises the PathTooLongException a file call gives for a path longer than it takes (its
-// message is written from documentation, not recorded).
+// msgPathLong is PathTooLongException's message (written from documentation, not recorded).
+const msgPathLong = "The specified path, file name, or both are too long. The fully qualified file name must be less than 260 characters, and the directory name must be less than 248 characters."
+
+// pathOK raises the PathTooLongException a file call gives for a path longer than it takes.
 func (e *vbEval) pathOK(p string) bool {
 	if longPath(p) {
-		e.raise("PathTooLongException", "The specified path, file name, or both are too long. The fully qualified file name must be less than 260 characters, and the directory name must be less than 248 characters.")
+		e.raise("PathTooLongException", msgPathLong)
 		return false
 	}
 	return true
@@ -496,6 +498,7 @@ type vbEval struct {
 	steps  int             // statements the request has run, the bodies of single-line Ifs included
 	rdepth int             // object expressions read inside one another (reflect)
 	adepth int             // assembly call arguments evaluated inside one another (argText)
+	edepth int             // expressions evaluated inside one another (eval)
 	failed map[string]bool // the object expressions of the statement being read that failed
 	built  int             // bytes of strings the request built (grow)
 	cmds   int             // bytes of the command lines the request ran (command)
@@ -503,6 +506,12 @@ type vbEval struct {
 
 // ifDepthMax bounds single-line Ifs nested in one another; a deeper one is not read.
 const ifDepthMax = 8
+
+// evalDepthMax bounds the expressions eval reads inside one another: call arguments, parentheses
+// and the parts of a concatenation. Each level reads its whole text again, so the work grows with
+// the square of the depth (calls 8000 deep took 10 s); with the bound a statement costs at most 64
+// readings of its length. A real payload rarely nests 64 deep. A deeper statement is unparsed.
+const evalDepthMax = 64
 
 // vbObj is an object injected code holds: the response or request ("response", "request"),
 // HttpContext.Current ("context"), a ProcessStartInfo ("psi"), a process that has run ("proc"), or a Process object ("process"),
@@ -892,6 +901,8 @@ func (e *vbEval) throw(err, p string) {
 		e.raise("UnauthorizedAccessException", "Access to the path '"+p+"' is denied.")
 	case errDiskFull:
 		e.raise("IOException", errDiskFull+"\r\n") // the system message, as .NET Framework passes it on
+	case errNameLong: // a name longer than NTFS takes: .NET's path check refuses it
+		e.raise("PathTooLongException", msgPathLong)
 	default:
 		e.raise("IOException", "The process cannot access the file '"+p+"' because it is being used by another process.")
 	}
@@ -981,6 +992,11 @@ func (e *vbEval) value(s string) (string, bool) {
 }
 
 func (e *vbEval) eval(s string) (string, bool) {
+	if e.edepth >= evalDepthMax {
+		return "", false
+	}
+	e.edepth++
+	defer func() { e.edepth-- }()
 	parts := splitConcat(strings.TrimSpace(s))
 	if len(parts) > 1 {
 		vals, n := make([]string, len(parts)), 0

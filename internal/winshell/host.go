@@ -325,7 +325,26 @@ const (
 	errSharing    = "The process cannot access the file because it is being used by another process."
 	errBadSyntax  = "The syntax of the command is incorrect."
 	errFileExists = "A subdirectory or file %s already exists."
+	errNameLong   = "The filename or extension is too long." // ERROR_FILENAME_EXCED_RANGE
 )
+
+// nameMax is the most UTF-16 characters NTFS takes in one name of a path. A write or a new folder
+// with a longer name fails (errNameLong) and stores nothing, so no name in a session's changes is
+// longer.
+const nameMax = 255
+
+// longName reports whether a name in the full path p is longer than nameMax.
+func longName(p string) bool {
+	if len(p) <= nameMax {
+		return false
+	}
+	for c := range strings.SplitSeq(p, `\`) {
+		if len(c) > nameMax && chars(nameMax+1, c) > nameMax {
+			return true
+		}
+	}
+	return false
+}
 
 // ReadFile reads a file as the service identity. Binary files the session uploaded keep only
 // their size and hash, so reading one fails like a file locked by antivirus.
@@ -367,6 +386,9 @@ func (h *Host) readFile(p string) (string, string) {
 // write stores a file as the service identity. info carries size, hash and tool for uploads.
 func (h *Host) write(p, data string, info shell.Change) string {
 	p = h.abs(p)
+	if longName(p) {
+		return errNameLong
+	}
 	canon, dir, ok := h.find(p)
 	if ok && dir {
 		return errDenied
@@ -428,6 +450,9 @@ func (h *Host) dirTouched(d string) {
 
 func (h *Host) mkdir(p string) string {
 	p = h.abs(p)
+	if longName(p) {
+		return errNameLong
+	}
 	if _, _, ok := h.find(p); ok {
 		return fmt.Sprintf(errFileExists, base(p))
 	}

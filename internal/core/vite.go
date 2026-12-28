@@ -717,7 +717,9 @@ const uriLayers = 16
 // reads it (a malformed escape stays): its addresses, and those of the layers it carries encoded,
 // go to the IOC feed. A layer that a call of the request has as its argument (a Function body, an
 // inflated text) was read there with its own layers; the others are logged (payload_decoded, api
-// "uri"): what the payload carries but did not run.
+// "uri"): what the payload carries but did not run. Nothing cuts a target, so a deflate stream cut
+// short in it is a chunk of an upload not yet whole: it gives no layer and no IOCs (a URL cut at the
+// chunk's end would be a false one), as chunkTexts reads only whole streams.
 func (s *Server) uriIntel(a *Adversary, service, target string, calls []vite.Call) {
 	text := formEscape.ReplaceAllStringFunc(target, func(e string) string {
 		b, _ := hex.DecodeString(e[1:])
@@ -743,11 +745,11 @@ func (s *Server) uriIntel(a *Adversary, service, target string, calls []vite.Cal
 	}
 	var fresh []string
 	budget := shell.NewLayerBudget() // one for the request's every layer
-	for _, l := range shell.DecodeLayersIn(text, 1, budget) {
+	for _, l := range shell.DecodeLayersIn(text, 1, budget, true) {
 		if read(l) {
 			continue
 		}
-		for _, x := range append([]string{l}, shell.DecodeLayersIn(l, 2, budget)...) {
+		for _, x := range append([]string{l}, shell.DecodeLayersIn(l, 2, budget, true)...) {
 			if len(fresh) < uriLayers && !slices.Contains(fresh, x) {
 				fresh = append(fresh, x)
 				s.textIOCs(a, service, x)

@@ -14,6 +14,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"labrea/internal/shell"
 )
 
 // viteBreakout is a request that breaks out of Vite's browser-external stub and runs code in
@@ -204,6 +206,64 @@ func TestViteChunkRunLong(t *testing.T) {
 	}
 	if !slices.Equal(apis, []string{"Function"}) {
 		t.Errorf("the long stage is logged by %q, want once by Function", apis)
+	}
+}
+
+// The first chunk of an upload is a deflate stream cut short: the request that only stores it logs
+// no layer of it (api uri) and no IOC from it; the request that joins and runs the chunks logs the
+// text once, as the Function body, with its IOC. The chunk ends on a 4-character boundary, so its
+// base64 decodes whatever bytes the Go version's compressor makes.
+func TestViteChunkCutNoLayer(t *testing.T) {
+	p, err := LoadPersona("../../personas/brindlewood/persona.yaml", "../../plugins")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var log intelLog
+	s := NewServer(p, NewTelemetry(&log))
+	s.Pool, s.NoDelay = pool, true
+	s.T.IOC, _ = LoadIOCs("", p)
+	start := `var u="http://198.51.100.90:8443/k.js";`
+	var b strings.Builder
+	b.WriteString(start)
+	for i := range 300 {
+		fmt.Fprintf(&b, "var v%d=%d;", i, i*7919%10007)
+	}
+	b.WriteString(`return "ok"`)
+	z := base64.RawURLEncoding.EncodeToString(rawDeflate([]byte(b.String())))
+	half := len(z) / 2 &^ 3
+	if l := shell.DecodeLayers(z[:half], 1); len(l) != 1 || !strings.HasPrefix(l[0], start) {
+		t.Fatalf("the first chunk does not inflate to the start of the text: %.60q", l)
+	}
+	put := func(js string) string {
+		return viteBreakout("import.meta.glob('/*',{[Function`" + js + "```]:1})")
+	}
+	run := `globalThis._r[1]="` + z[half:] + `";return Function(process.getBuiltinModule("zlib").inflateRawSync(Buffer.from(globalThis._r.join(""),"base64url")).toString())()`
+	evs := viteEvents(t, s, &log, put(`globalThis._r=[];globalThis._r[0]="`+z[:half]+`";return"C0"`), put(run))
+	served := 0 // events logged before the first vite event are the first request's
+	var apis [3][]string
+	var iocs [3]bool
+	for _, ev := range evs {
+		switch ev["event"] {
+		case "vite":
+			if served == 0 && ev["trigger"] == "vite.probe" {
+				t.Error("the first chunk is a probe: its target is not read")
+			}
+			served++
+		case "payload_decoded":
+			for _, l := range ev["layers"].([]any) {
+				if strings.HasPrefix(l.(string), start) {
+					apis[served] = append(apis[served], ev["api"].(string))
+				}
+			}
+		case "ioc":
+			iocs[served] = iocs[served] || ev["value"] == "http://198.51.100.90:8443/"
+		}
+	}
+	if len(apis[0]) > 0 || iocs[0] {
+		t.Errorf("the request that stores the first chunk logs the cut text by %q, IOC %v", apis[0], iocs[0])
+	}
+	if !slices.Equal(apis[1], []string{"Function"}) || !iocs[1] {
+		t.Errorf("the request that runs the chunks logs the text by %q, IOC %v; want once by Function, with its IOC", apis[1], iocs[1])
 	}
 }
 
