@@ -533,7 +533,8 @@ func (p *Pool) Call(engine string, req, res any) error {
 
 // A saved crash input is at most crashMax bytes, so CrashDir holds at most MaxCrashFiles × crashMax
 // (1000 × 256 KiB = 250 MiB). In a longer line each JSON string over crashString bytes is replaced
-// by its length and sha256, and what is still too long is cut.
+// by its length and sha256 (of the string as the line has it, escaped), and what is still too long
+// is cut.
 const (
 	crashMax    = 256 << 10
 	crashString = 4 << 10
@@ -573,7 +574,7 @@ func crashInput(line []byte) []byte {
 		}
 		if s := line[i+1 : end]; len(s) > crashString {
 			sum := sha256.Sum256(s)
-			out = fmt.Appendf(out, `"[%d bytes, sha256 %x]"`, len(s), sum[:8])
+			out = fmt.Appendf(out, `"[%d bytes, sha256 %x]"`, len(s), sum)
 		} else {
 			out = append(out, line[i:min(end+1, len(line))]...)
 		}
