@@ -3,6 +3,7 @@ package main
 
 import (
 	"crypto/tls"
+	"errors"
 	"flag"
 	"fmt"
 	"io"
@@ -97,6 +98,23 @@ func main() {
 	flag.Var(&floor, "floor", fmt.Sprintf("no reply, error, reset or close on a tarpit listener comes sooner than this, with up to %g%% jitter on top: a Go duration above 0s and at most %v, e.g. 750ms or 1s", core.DefaultLimits.Jitter*100, core.FloorMax))
 	sandbox.MaybeChild() // a parser sandbox child never gets past this line
 	flag.Parse()
+	if *tld == "" { // containers and services pass these by environment
+		*tld = os.Getenv("LABREA_DOMAIN_TLD")
+	}
+	if *dnsZone == "" {
+		*dnsZone = os.Getenv("LABREA_DNS_ZONE")
+	}
+	// the status page's settings, over these flags. Only the service start tries the ones saved since
+	// the last start. shortcut: a new offline mode must join this list, or its runs would mark them tried.
+	offline := *buildIn != "" || *replay != "" || *dnsRecords || *showIdentity || *lure != "" || *feedExport != "" || *publicPlan || *publicPorts
+	settingsDir := ""
+	if *seedFile != "" {
+		settingsDir = filepath.Dir(*seedFile)
+	}
+	settings, err := core.LoadSettings(flag.CommandLine, settingsDir, !offline)
+	if err != nil {
+		log.Fatal(err)
+	}
 	if *buildIn != "" {
 		found, err := content.Build(*buildIn, *buildMap, *buildOut)
 		if err != nil {
@@ -184,12 +202,6 @@ func main() {
 			log.Printf("warning: no -seed-file: this start is a new company; a returning attacker will notice")
 		}
 	}
-	if *tld == "" { // containers and services pass these by environment
-		*tld = os.Getenv("LABREA_DOMAIN_TLD")
-	}
-	if *dnsZone == "" {
-		*dnsZone = os.Getenv("LABREA_DNS_ZONE")
-	}
 	world.PublicTLD = strings.TrimPrefix(*tld, ".")
 	world.DNSZone = *dnsZone
 	world.Phone = *phone
@@ -269,55 +281,62 @@ func main() {
 		}
 		return
 	}
-	var lureKey []byte
-	if *lure != "" || *lures != "" {
-		if lureKey = []byte(os.Getenv("LABREA_LURE_KEY")); len(lureKey) < core.LureKeyMin {
-			log.Fatalf("lures need $LABREA_LURE_KEY, at least %d characters", core.LureKeyMin)
-		}
+	lureKey := []byte(os.Getenv("LABREA_LURE_KEY")) // the status page makes kits whenever it is set
+	if (*lure != "" || *lures != "") && len(lureKey) < core.LureKeyMin {
+		log.Fatalf("lures need $LABREA_LURE_KEY, at least %d characters", core.LureKeyMin)
 	}
 	if *lures != "" && *seedFile == "" {
 		log.Fatal("-lures needs the -seed-file the kits were made with: they name its accounts")
 	}
-	if *lure != "" {
-		if !core.LureName.MatchString(*lure) {
-			log.Fatalf("-lure %q: use lowercase letters, digits and -", *lure)
+	// makeLure makes lure kit name for host, for -lure and the status page
+	makeLure := func(name, host string) (*core.LureKit, error) {
+		if !core.LureName.MatchString(name) {
+			return nil, fmt.Errorf("lure %q: use lowercase letters, digits and -", name)
 		}
 		if *seedFile == "" {
-			log.Fatal("-lure needs the -seed-file this deployment runs with: the kit names its company")
+			return nil, errors.New("a lure needs the -seed-file this deployment runs with: the kit names its company")
 		}
-		if err := core.LureHost(*lureHost); err != nil {
-			log.Fatal(err)
+		if err := core.LureHost(host); err != nil {
+			return nil, err
 		}
 		sh, port := "", ""
 		if *sshL != "" {
 			if sh = *sshHost; sh == "" {
 				sh = p.DBHost()
 			}
+			var err error
 			if _, port, err = net.SplitHostPort(*sshL); err != nil {
-				log.Fatal(err)
+				return nil, err
 			}
 		}
 		svcL, err := core.ParsePairs(*pluginL)
 		if err != nil {
-			log.Fatalf("-plugin-listen: %v", err)
+			return nil, fmt.Errorf("-plugin-listen: %v", err)
 		}
 		svcTLS, err := core.ParsePairs(*pluginTLS)
 		if err != nil {
-			log.Fatalf("-plugin-tls: %v", err)
+			return nil, fmt.Errorf("-plugin-tls: %v", err)
 		}
-		urls, err := core.LureURLs(svcL, svcTLS, *lureHost) // each service's address as the lure host serves it: the planned port
+		urls, err := core.LureURLs(svcL, svcTLS, host) // each service's address as the lure host serves it: the planned port
 		if err != nil {
-			log.Fatal(err)
+			return nil, err
 		}
-		k, err := p.Lure(lureKey, *lure, *lureHost, sh, port, urls)
+		k, err := p.Lure(lureKey, name, host, sh, port, urls)
 		if err != nil {
-			log.Fatal(err)
+			return nil, err
 		}
 		// the back office is on the site's public port: tcp 80 in the plan (an installed host's -listen,
 		// compose's 80 port line), 443 when the site serves TLS (-tls-cert). shortcut: a TLS site is
 		// taken to be on 443; -listen's port is not read, as compose maps host 80 to the container's 8080.
 		if *cert != "" {
-			k.SiteAt("https://" + *lureHost)
+			k.SiteAt("https://" + host)
+		}
+		return k, nil
+	}
+	if *lure != "" {
+		k, err := makeLure(*lure, *lureHost)
+		if err != nil {
+			log.Fatal(err)
 		}
 		dir := *lureOut
 		if dir == "" {
@@ -475,6 +494,13 @@ func main() {
 		if _, s.SSHPort, err = net.SplitHostPort(*sshL); err != nil {
 			log.Fatalf("-ssh-listen: %v", err)
 		}
+	}
+	s.Settings, s.Flags = settings, flag.CommandLine
+	if len(lureKey) >= core.LureKeyMin && *seedFile != "" {
+		s.Lure = makeLure
+	}
+	if os.Getenv("INVOCATION_ID") != "" || exists("/.dockerenv") || exists("/run/.containerenv") { // systemd or a container starts it again
+		s.Restart = func() { syscall.Kill(os.Getpid(), syscall.SIGTERM) } // the SIGTERM handler saves state first
 	}
 	if *lures != "" {
 		s.T.LureKey, s.T.Lures = lureKey, strings.Split(*lures, ",")
@@ -703,6 +729,9 @@ func main() {
 	} else {
 		log.Printf("public services: %s", core.PublicLine(served))
 	}
+	if err := settings.Started(); err != nil { // every tarpit listener is up
+		log.Printf("settings: %v", err)
+	}
 	if *adminL != "" {
 		tok := os.Getenv("LABREA_ADMIN_TOKEN")
 		if len(tok) < 16 {
@@ -734,3 +763,5 @@ func main() {
 	}
 	log.Fatal(s.ServeIIS(s.Floor(s.Steady("web", ln)), srv, webTLS))
 }
+
+func exists(path string) bool { _, err := os.Stat(path); return err == nil }

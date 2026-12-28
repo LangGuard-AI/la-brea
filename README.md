@@ -985,12 +985,14 @@ package has Go fuzz targets (`go test -fuzz`).
 - **Spool.** `-telemetry-spool DIR` keeps batches the receiver refused and resends them every 30 s.
   Queues never hold up a reply.
 - **Status page.** `-admin-listen ADDR` with `LABREA_ADMIN_TOKEN` (16 characters or more) serves the
-  operator's page in five views, picked from the menu or the address's hash: Overview (`#overview`:
+  operator's page in six views, picked from the menu or the address's hash: Overview (`#overview`:
   the summary, the map, how far the adversaries got by stage, the adversary table, event counts and
   the last 200 events), Map (`#map`), an adversary's page (`#adv/ID`), Networks (`#networks`) and
-  System (`#system`: listeners, plug-ins, saved state, the outbound sinks with the feed push, the
-  whitelist and the lookup keys). It follows the system's light or dark theme; the Theme button picks
-  one, and the browser keeps it. The page loads nothing from anywhere else: no fonts, scripts or
+  System (`#system`: listeners, every plug-in in `-plugins` with whether it serves, is off or was
+  refused at start, saved state, the outbound sinks with the feed push, the
+  whitelist and the lookup keys) and Settings (`#settings`, see
+  [status page settings](#status-page-settings)). It follows the system's light or dark theme; the
+  Theme button picks one, and the browser keeps it. The page loads nothing from anywhere else: no fonts, scripts or
   map tiles. The map shows the company as an attacker meets it, from the internet inward: the company's services (coloured
   where a tarpit listener opens them to the internet, plain where they are reached only from inside),
   its own servers by subnet (with the cluster and the Azure tenant), the maze's generated hosts by role
@@ -1046,15 +1048,44 @@ package has Go fuzz targets (`go test -fuzz`).
   CIDR) takes addresses out of the threat intelligence feed, which withdraws what it reported from
   them. It is kept in `iocs.json` beside `-seed-file`. The tarpit still serves and logs
   whitelisted addresses as before. `GET /api/status` with
-  `Authorization: Bearer` gives the page's data as JSON (`?adv=ID` adds that adversary's `path` and
+  `Authorization: Bearer` gives the page's data as JSON (`shipped` lists the plug-ins in `-plugins`
+  with `name`, `about` and `state`: `serving`, `refused` with `why`, or `off`; `?adv=ID` adds that adversary's `path` and
   `creds`; with `-asn-db`, `asn` gives each listed address's `as`, `name` and `country`;
   `operator_counts`, `operator_nets` and `tracker_store` give the operator's event counts, the
   operator addresses and the saved state; each adversary has `cluster_id`, `cluster_size`,
   `cluster_rules` and `operator`),
   `GET /api/world` the map's places, and `POST /api/whitelist` with
-  `{"entry": "198.51.100.7", "on": true}` edits the whitelist. It is plain HTTP: keep it on loopback
+  `{"entry": "198.51.100.7", "on": true}` edits the whitelist. Settings has `GET /api/settings`,
+  `POST /api/settings` with `{"settings": {"floor": "1s"}}` (every setting that is to differ from
+  the command line's at the next start), `POST /api/lure` with
+  `{"name": "shop", "host": "backoffice.example.com"}` (the kit as a zip) and `POST /api/restart`
+  with `{}`. Every POST takes JSON only. It is plain HTTP: keep it on loopback
   or a management address. La Brea refuses an admin IP that a tarpit listener is bound to. It only
   warns when the listeners or the admin page listen on every address.
+
+#### Status page settings
+
+The status page's Settings view changes these flags without editing labrea.conf: `-floor`,
+`-worlds-max`, `-enable-plugins`, `-ssh-host`, `-phone`, `-domain-tld`, `-dns-zone`, `-feed-tlp`,
+`-feed-ignore`, `-operator-nets`, `-webhook-events`, `-webhook-format`, `-model`, `-model-api`,
+`-model-body`, `-model-key-header` and `-lures`. A change is saved in `settings.json` beside
+`-seed-file` (without `-seed-file` nothing is saved) and takes effect at the next start, over the
+command line's value; the start log lists each one. The page's Restart button ends La Brea, which
+saves its state as on SIGTERM; systemd (`install.sh`) or Docker (`restart: unless-stopped`) starts
+it again. Run another way, the page has no Restart button. A restart drops the connections La Brea
+holds. If a start with a change does not finish, the start after drops the change, runs with the
+settings before it and says so on the page. The offline modes (`-lure`, `-identity`,
+`-public-plan` and the others) use the settings in effect, never those waiting for a restart.
+
+Listener addresses, TLS files, paths (`-persona`, `-plugins`, `-telemetry` and the others) and the
+outbound URLs (`-export-url`, `-webhook-url`, `-model-url`, `-feed-push-url`) change only on the
+command line: they open ports, write files, or would send the tokens of `secrets.env` to another
+host. The view lists their values. Delete `settings.json` to go back to the command line's flags.
+
+The view also makes a lure kit and downloads it as a zip, the same kit `-lure` writes, for the
+flags La Brea runs with now (see [the lure kit](#the-lure-kit)). It needs `LABREA_LURE_KEY` and
+`-seed-file`. Accept its credentials, checked by default, adds the kit to `-lures` for the next
+start.
 
 ### Threat intelligence feed (STIX 2.1 / TAXII 2.1)
 
@@ -1594,7 +1625,9 @@ to different hosts.
 1. Choose a `LABREA_LURE_KEY` of 16 characters or more and keep it. `install.sh` makes one. The kit's
    passwords are derived from it, so changing it retires every kit.
 2. Make a kit with the same `-seed-file`, `-persona`, `-plugins`, `-ssh-listen` and `-ssh-host` as the
-   running deployment. `-lure-host` is the DNS name you point at La Brea's public address:
+   running deployment. The status page's Settings view makes one with the running flags and
+   downloads it (see [status page settings](#status-page-settings)); on the command line, `-lure-host` is the DNS name you
+   point at La Brea's public address:
 
    ```
    LABREA_LURE_KEY=... labrea -seed-file deploy_seed -ssh-listen :22 -lure shop -lure-host backoffice.example.com
@@ -1630,7 +1663,8 @@ to different hosts.
    `http://` on tcp 80, the site's planned port (an installed host's `-listen`, compose's port 80
    line), or `https://` when La Brea runs with `-tls-cert` (then keep a certificate for that name).
    Do not add another `-listen`.
-4. Run La Brea with `-lures shop` (names separated by commas) and the same key and seed.
+4. Run La Brea with `-lures shop` (names separated by commas) and the same key and seed, or add the
+   name under Lures in the status page's Settings and restart.
 5. Add the snippet and the robots line to your site. Tell your own scanners and bug bounty programme
    about the paths.
 

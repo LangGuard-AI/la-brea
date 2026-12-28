@@ -7,6 +7,7 @@ import (
 	"crypto/tls"
 	"encoding/hex"
 	"errors"
+	"flag"
 	"fmt"
 	"io"
 	"labrea/internal/model"
@@ -43,7 +44,14 @@ type Server struct {
 	// track lane
 	Store *TrackerStore // the tracker's state across restarts (tracker.jsonl); nil: off
 
+	// the status page's Settings view
+	Settings *Settings                                 // the saved settings; nil: the view has none
+	Flags    *flag.FlagSet                             // the flags they set, for their help text
+	Lure     func(name, host string) (*LureKit, error) // makes a lure kit for this deployment; nil: off
+	Restart  func()                                    // ends the process for its supervisor to start again; nil: none
+
 	enabled  []*Plugin
+	refused  []Refusal // the plug-ins SelfTest refused
 	inflight atomic.Int64
 	fps      sync.Map     // remote addr -> TLS client fingerprint
 	httpN    atomic.Int64 // HTTP connections open on every listener
