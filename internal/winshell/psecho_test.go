@@ -153,6 +153,12 @@ func TestPSPipeQuoted(t *testing.T) {
 			t.Errorf("%s:\n got %q\nwant %q\nstderr %q uncovered %q", tc[0], got, tc[1], o.Stderr, o.Uncovered)
 		}
 	}
+	// a pipeline in parentheses is not unwrapped: its later stages would be lost
+	for _, script := range []string{`(Get-Process | findstr nomatch)`, `(Get-ChildItem C:\ | Select-Object -First 1) | Out-String`} {
+		if o := Run(testHost(t), psEnc(script), nil); len(o.Uncovered) == 0 || o.Stdout != "" {
+			t.Errorf("%s: %.200q uncovered %q", script, o.Stdout, o.Uncovered)
+		}
+	}
 }
 
 // A <# ... #> block comment (across lines too) is a blank, so the statements after its #> run; a
