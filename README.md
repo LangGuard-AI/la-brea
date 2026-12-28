@@ -637,8 +637,9 @@ records the ELF or PE architecture, interpreter, needed libraries and indicators
 ### The model fallback
 
 The shells cover most commands. For the rest, an optional model fallback asks a language model. It
-is off unless `-model-url` is set. The key comes from `LABREA_MODEL_KEY`, and the client can reach
-only the configured host. `-model-api` (unset: `LABREA_MODEL_API`) chooses the API:
+is off unless `-model-url` is set or the status page turns it on (On the status page, below). The
+key comes from `LABREA_MODEL_KEY` (or the status page), and the client can reach only the configured
+host. `-model-api` (unset: `LABREA_MODEL_API`) chooses the API:
 
 - `chat`, the default: the OpenAI-compatible `/chat/completions` API, so most providers, gateways
   and local servers work. Amazon Bedrock serves it too:
@@ -692,6 +693,36 @@ the JSON's own among them.
 The start log names the model, the URL, the API and where the key goes, never the key:
 `shell model fallback on: M at URL (chat API, key in Authorization: Bearer)`. The status page
 shows the model's host, name and API.
+
+**On the status page.** The Model fallback card (Settings view) sets the same settings while La Brea runs:
+the provider URL, the model, the API, the auth method (Bearer token, the `x-api-key` header, the
+`api-key` header, another header, or no key), the API key, and the extra request fields (the JSON
+of `-model-body`). Save and use puts them in use at once, for every request after it, in place of
+the model flags. With `-seed-file`, La Brea keeps them in `model.json` beside the seed file, mode
+0600, the key in clear (as `LABREA_MODEL_KEY` is in `/etc/labrea/secrets.env`), so they stay after
+a restart and an upgrade. The start log then says
+`shell model fallback on: M at URL (chat API, key in Authorization: Bearer), as saved on the admin page (PATH)`,
+or `shell model fallback off: turned off on the admin page (PATH)`. With the model flags set too,
+it first says `model flags not in use: M at URL (...); the settings saved on the admin page apply`.
+Without `-seed-file` they stay until the next restart, and the page says so. A `model.json` that
+La Brea cannot read gives a warning in the start log, and the flags apply.
+
+The page never shows the key again: leave the key field empty to keep the key in use. It is kept
+only for the same scheme, host and port, so a key never goes to a server it was not entered for,
+nor over plain HTTP when it was entered for HTTPS. Test makes one call
+with the settings in the form and shows the reply or the error. It changes nothing, and it is not
+counted in an adversary's budget. Turn off stops the fallback, also after a restart. Use the start
+flags removes `model.json`, and the flags apply again. The firewall must still let La Brea reach
+the URL's host (`deploy/nftables.conf`). Each change and test logs a `model_settings` event with
+its `action`. Save and test add `host`, `model`, `api` and `key_in` (where the key goes, never the
+key), and test adds `ok`, `tokens` and `err`. A request the page refuses logs nothing.
+
+`GET /api/model` with the admin token gives the settings without the key (`key_set` says if one is
+set). `POST /api/model` with JSON changes them: `{"action":"save", "url": ..., "model": ...,
+"api": "chat", "key_header": "bearer", "key": ..., "body": "{\"reasoning_effort\":\"none\"}"}`
+(`body` is the JSON object as a string, as `-model-body` takes it; an empty `key` keeps the key in
+use for the same scheme, host and port, and `"no_key": true` sends none), `{"action":"test", ...}`
+with the same fields, `{"action":"off"}` and `{"action":"flags"}`.
 
 The model runs outside the sandbox. The engine reports the commands it did not cover, the core asks
 the model, checks the answer, caches it in the session and runs the request again. An answer is
@@ -752,7 +783,8 @@ package has Go fuzz targets (`go test -fuzz`).
   `lure_used`, `ssh_cmd`, `ssh_forward`, `sql`, `webshell`, `upload`, `payload_drop`, `payload_run`,
   `maze`, `listener`, `dns_query`, `dns_limit`, `accept_error`, `ioc`, `ioc_dropped`, `attack`, `cluster_link`,
   `cluster_shared`, `tracker_load`, `model`, `world_load`, `world_evict`, `world_enter`,
-  `world_error`, `whitelist` (an operator's change on the status page), and the plug-ins' `vite`,
+  `world_error`, `whitelist` (an operator's change on the status page), `model_settings` (an
+  operator's change or test of the model settings on the status page), and the plug-ins' `vite`,
   `drupal`, `vmdir`, `node`, `mcp`, `nemesiis` and `down` (vite and node). The bullets below give their fields. Events from
   a world inside the maze carry its `world` ID. `request` carries the client's User-Agent (`ua`, cut at 512 bytes),
   its fingerprint (`fp`), `delay_ms`, and `module`, the plug-in and module that answered
@@ -1059,7 +1091,9 @@ package has Go fuzz targets (`go test -fuzz`).
   `POST /api/settings` with `{"settings": {"floor": "1s"}}` (every setting that is to differ from
   the command line's at the next start), `POST /api/lure` with
   `{"name": "shop", "host": "backoffice.example.com"}` (the kit as a zip) and `POST /api/restart`
-  with `{}`. Every POST takes JSON only. It is plain HTTP: keep it on loopback
+  with `{}`. Its **Model fallback** card sets the model's provider URL, model, API, auth method and
+  key while La Brea runs (The model fallback, On the status page), also as `GET` and
+  `POST /api/model`. Every POST takes JSON only. It is plain HTTP: keep it on loopback
   or a management address. La Brea refuses an admin IP that a tarpit listener is bound to. It only
   warns when the listeners or the admin page listen on every address.
 
@@ -1068,8 +1102,8 @@ package has Go fuzz targets (`go test -fuzz`).
 The status page's Settings view changes these flags without editing `labrea.conf` or
 `compose.yaml`: `-floor`,
 `-worlds-max`, `-enable-plugins`, `-ssh-host`, `-phone`, `-domain-tld`, `-dns-zone`, `-feed-tlp`,
-`-feed-ignore`, `-operator-nets`, `-webhook-events`, `-webhook-format`, `-model`, `-model-api`,
-`-model-body`, `-model-key-header` and `-lures`. A change is saved in `settings.json` beside
+`-feed-ignore`, `-operator-nets`, `-webhook-events`, `-webhook-format` and `-lures`; its Model
+fallback card sets the model, at once (see [the model fallback](#the-model-fallback)). A change is saved in `settings.json` beside
 `-seed-file` (without `-seed-file` nothing is saved) and takes effect at the next start, over the
 command line's value; the start log lists each one. The page's Restart button ends La Brea, which
 saves its state as on SIGTERM; systemd (`install.sh`) or Docker (`restart: unless-stopped`) starts
@@ -1420,7 +1454,8 @@ What `compose.yaml` sets up:
   shells' `kubectl` and `curl` the cluster's.
 - **The `state` volume** at `/var/lib/labrea` holds the deployment seed (`deploy_seed`), the SSH host
   key seed (`ssh_host_seed`), the DNS registry (`dns-hosts`), the threat intelligence feed's store
-  (`iocs.json`), the tracked adversaries (`tracker.jsonl`), the telemetry spool (`spool/`) and crash inputs (`crashes/`). Keep it: it is what makes this deployment the same company after a
+  (`iocs.json`), the tracked adversaries (`tracker.jsonl`), the model settings saved on the status
+  page with their key (`model.json`), the telemetry spool (`spool/`) and crash inputs (`crashes/`). Keep it: it is what makes this deployment the same company after a
   restart. In Docker, requests from the Docker host come from the bridge gateway, which the default
   `-operator-nets=own` does not hold: add it to `-operator-nets` to tag them as the operator's.
 - **Confinement.** Read-only root filesystem, all capabilities dropped, `no-new-privileges`, 512
@@ -1574,6 +1609,11 @@ and installs La Brea; runbook in [deploy/ec2.md](deploy/ec2.md). In short:
     UTF-8 read back as U+FFFD; VB nested over 64 deep is logged as unparsed.
   - `-crash-dir` keeps at most 1000 files of 256 KiB; a string over 4 KiB in a longer input is
     replaced by its length and sha256.
+  - Status page: a Model fallback section (also `GET` and `POST /api/model`) sets the model while
+    La Brea runs. It saves to `model.json` beside `-seed-file` (mode 0600, the key in clear), which
+    takes the place of the model flags until Use the start flags. New event `model_settings`. New
+    start log lines `..., as saved on the admin page (PATH)`, `shell model fallback off: turned off on
+    the admin page (PATH)` and `model flags not in use: ...`.
 
 ### DNS for a real domain
 
@@ -1755,7 +1795,7 @@ All flags, from `labrea -h`:
 | | `-feed-tlp TLP` | `white` (default; `clear` is the same), `green`, `amber`, `amber+strict` or `red` |
 | | `-feed-export FILE` | Write the feed as one STIX 2.1 bundle from the store beside `-seed-file`, and exit |
 | | `-feed-push-url URL` | Push new and changed feed objects to a TAXII 2.1 collection every minute |
-| Model fallback | `-model-url URL` | Base URL of the model API. Empty turns the fallback off |
+| Model fallback | `-model-url URL` | Base URL of the model API. Empty turns the fallback off. Settings saved on the status page (`model.json` beside `-seed-file`) take the place of the model flags |
 | | `-model-api API` | `chat` (OpenAI-compatible, the default, also on Amazon Bedrock) or `messages` (Anthropic's Messages API, also Claude on Bedrock); unset, `LABREA_MODEL_API` |
 | | `-model NAME` | Model name |
 | | `-model-key-header NAME` | Send the key in this header, as is; `bearer` sends it as `Authorization: Bearer`. Empty: `Authorization: Bearer` (chat), `x-api-key` (messages) |
