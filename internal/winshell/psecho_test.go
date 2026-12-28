@@ -47,6 +47,9 @@ func TestPSWriteOutput(t *testing.T) {
 		{"echo a#b\n# a whole line; echo no\nWrite-Host c #d", "a#b\nc\n"},
 		// redirections of the error stream change nothing: these cmdlets write none
 		{`Write-Output 'x' 2>&1; Write-Output y 2>$null; Write-Host z 2> $null`, "x\ny\nz\n"},
+		// a variable with a path glued on is one expandable string
+		{`echo $env:COMPUTERNAME\$env:USERNAME`, "BWP-WEB01\\BWP-WEB01$\n"},
+		{`Write-Output $env:USERPROFILE\Desktop ${env:TEMP}/x.txt`, "C:\\Windows\\system32\\config\\systemprofile\\Desktop\nC:\\Windows\\TEMP/x.txt\n"},
 	} {
 		o := Run(testHost(t), psEnc(tc[0]), nil)
 		if got := strings.ReplaceAll(o.Stdout, "\r\n", "\n"); got != tc[1] || o.Stderr != "" || len(o.Uncovered) > 0 {
@@ -74,6 +77,8 @@ func TestPSWriteOutput(t *testing.T) {
 		`echo 1kb`, `echo 1e3`, `echo 1d`, `echo +5`, `echo .5`, // numbers in forms not emulated
 		`echo -- x`,
 		`echo x 3>&1`,
+		`echo $nope\x`,
+		`echo $env:TEMP\a[1]`,
 	} {
 		o := Run(testHost(t), psEnc(script), nil)
 		if len(o.Uncovered) == 0 || o.Stdout != "" {
