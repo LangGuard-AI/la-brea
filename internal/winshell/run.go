@@ -30,7 +30,10 @@ type Out struct {
 	Cwd       string                             `json:"cwd,omitempty"`       // a remote shell's folder after the run
 	Reached   []string                           `json:"reached,omitempty"`   // other hosts the run connected to, lower-case
 	Runs      []shell.ProgRun                    `json:"runs,omitempty"`      // dropped programs the run started, for payload_run
+	Dropped   int                                `json:"dropped,omitempty"`   // units, events, targets and runs past their caps (outcap.go)
+	Undone    map[string]map[string]shell.Change `json:"undone,omitempty"`    // programs undone PowerShell statements wrote, for payload_drop only: lower-case host -> path (outcap.go)
 	lines     int                                // command lines run, on every host (spent)
+	kept      outKept                            // what bound has checked
 }
 
 // Event is one endpoint-detection record: a process start or an antivirus detection.
@@ -78,6 +81,7 @@ func Run(h *Host, line string, tools []Tool) Out {
 	stdout, stderr := r.line(line, "")
 	out.Stdout, out.Stderr = shell.Clip(crlf(stdout), crlf(stderr)) // the Linux shell's caps: the same sandbox reply
 	out.Exit = r.last
+	out.bound()
 	return *out
 }
 
@@ -102,7 +106,8 @@ type redir struct {
 type simple struct {
 	words  []string // quotes removed
 	spans  [][2]int // where each word is in the line
-	raw    string   // the arguments as typed, for echo and for programs that parse their own command line
+	raw    string   // the arguments as typed, for programs that parse their own command line
+	text   string   // what follows the command name up to the operator that ends it, redirections cut, blanks kept: echo prints it
 	redirs []redir
 	block  string // a (block) in place of a command: its commands share the redirections
 }
@@ -224,20 +229,20 @@ func tokens(line string) ([]token, bool) {
 			w.WriteByte(c)
 		case '&', '|':
 			flush(i)
-			op := string(c)
+			op, s := string(c), i
 			if i+1 < len(line) && line[i+1] == c {
 				op += op
 				i++
 			}
-			toks = append(toks, token{op: op, start: i, end: i + 1})
+			toks = append(toks, token{op: op, start: s, end: i + 1})
 		case '<', '>':
-			fd := 1
+			fd, s := 1, i
 			if c == '<' {
 				fd = 0
 			}
 			// "2>" and "1>": a lone digit word just before the operator is its handle.
 			if in && w.Len() == 1 && (w.String() == "1" || w.String() == "2") && start == i-1 {
-				fd = int(w.String()[0] - '0')
+				fd, s = int(w.String()[0]-'0'), i-1
 				w.Reset()
 				in = false
 			}
@@ -248,11 +253,11 @@ func tokens(line string) ([]token, bool) {
 				i++
 			}
 			if c == '>' && i+2 < len(line) && line[i+1] == '&' && (line[i+2] == '1' || line[i+2] == '2') {
-				toks = append(toks, token{op: ">&", fd: fd, s: string(line[i+2]), start: i, end: i + 3})
+				toks = append(toks, token{op: ">&", fd: fd, s: string(line[i+2]), start: s, end: i + 3})
 				i += 2
 				continue
 			}
-			toks = append(toks, token{op: op, fd: fd, start: i, end: i + 1})
+			toks = append(toks, token{op: op, fd: fd, start: s, end: i + 1})
 		default:
 			if !in {
 				in, start = true, i
@@ -304,6 +309,25 @@ func uncaret(s string) string {
 	return b.String()
 }
 
+// cutOut is line[from:to] without the redirections in cuts (in line order); the blanks around them
+// stay, as cmd gives a command its arguments: "echo a > f b" prints "a  b".
+func cutOut(line string, from, to int, cuts [][2]int) string {
+	var b strings.Builder
+	for _, c := range cuts {
+		if c[1] <= from || c[0] >= to {
+			continue
+		}
+		if c[0] > from {
+			b.WriteString(line[from:c[0]])
+		}
+		from = c[1]
+	}
+	if from < to {
+		b.WriteString(line[from:to])
+	}
+	return b.String()
+}
+
 // parse splits a line into pipelines. ok is false for constructs it does not emulate
 // (blocks, for, if, call), which then go to the model as one unit.
 func parse(line string) (items []item, ok bool) {
@@ -313,13 +337,17 @@ func parse(line string) (items []item, ok bool) {
 	}
 	var cur simple
 	var pipe []simple
+	var cuts [][2]int // the command's redirections with their targets, where they are in the line
 	op := ""
-	end := func() {
+	end := func(stop int) { // stop: where the operator that ends the command starts
+		if len(cur.spans) > 0 {
+			cur.text = uncaret(cutOut(line, cur.spans[0][1], stop, cuts))
+		}
 		if n := len(cur.spans); n > 1 {
-			cur.raw = uncaret(line[cur.spans[1][0]:cur.spans[n-1][1]])
+			cur.raw = uncaret(cutOut(line, cur.spans[1][0], cur.spans[n-1][1], cuts))
 		}
 		pipe = append(pipe, cur)
-		cur = simple{}
+		cur, cuts = simple{}, nil
 	}
 	for i := 0; i < len(toks); i++ {
 		t := toks[i]
@@ -345,24 +373,26 @@ func parse(line string) (items []item, ok bool) {
 			if len(cur.words) == 0 && cur.block == "" {
 				return nil, false
 			}
-			end()
+			end(t.start)
 			if t.op != "|" {
 				items = append(items, item{pipe: pipe, op: op})
 				pipe, op = nil, t.op
 			}
 		case ">&":
 			cur.redirs = append(cur.redirs, redir{fd: t.fd, op: ">&", target: t.s})
+			cuts = append(cuts, [2]int{t.start, t.end})
 		default:
 			if i+1 >= len(toks) || toks[i+1].op != "" {
 				return nil, false
 			}
 			cur.redirs = append(cur.redirs, redir{fd: t.fd, op: t.op, target: toks[i+1].s})
+			cuts = append(cuts, [2]int{t.start, toks[i+1].end})
 			i++
 		}
 	}
 	switch {
 	case len(cur.words) > 0 || cur.block != "":
-		end()
+		end(len(line))
 	case len(cur.redirs) > 0 || len(pipe) > 0:
 		return nil, false
 	}
@@ -384,7 +414,9 @@ const (
 
 // spent counts a command line and reports whether the run is out of lines or time. Each 2 KB read
 // from files counts a line too (findstr scans slower than grep), so a loop re-reading a big file stops soon.
+// It also bounds what the lines so far reported (Out.bound), so a loop does not grow them first.
 func (r *run) spent() bool {
+	r.out.bound()
 	r.out.lines++
 	return r.out.lines+r.h.readB>>11 > maxLines || r.late()
 }
@@ -433,9 +465,12 @@ func (r *run) line(line, stdin string) (string, string) {
 	return out.String(), errs.String()
 }
 
-// uncovered gives a cached model answer for the unit, or records it for the model.
+// uncovered gives a cached model answer for the unit, or records it for the model. A command line
+// holds no NUL (Windows ends it at one); dropping them keeps a line from carrying the mark of a
+// program or assembly unit (model.go).
 func (r *run) uncovered(unit string) (string, string) {
-	if a, ok := r.h.Answers[unit]; ok {
+	unit = strings.ReplaceAll(unit, "\x00", "")
+	if a, ok := r.h.answer(unit); ok {
 		r.last = a.Exit
 		return a.Stdout, ""
 	}
@@ -475,41 +510,75 @@ func (r *run) simple(c simple, stdin string) (string, string) {
 	} else {
 		out, errs = r.dispatch(c, stdin)
 	}
-	for _, rd := range c.redirs {
+	return r.redirect(c.redirs, out, errs)
+}
+
+// Where a stream goes after its redirections: the console's stdout (or the pipe), the console's
+// stderr, NUL, or else an index into the command's output files.
+const (
+	toOut = -1
+	toErr = -2
+	toNul = -3
+)
+
+// redirect sends a command's stdout and stderr where its redirections say. cmd.exe binds them left
+// to right: in "> f 2>&1" stderr goes where stdout goes by then (f), in "2>&1 > f" to the console's
+// stdout. Each output file is written, empty when nothing goes to it, as cmd opens it before the
+// command runs. When both streams go to one file, stdout comes first.
+// shortcut: the command runs before its files are opened, so one that cannot be opened (Access is
+// denied) does not keep it from running, as it would in cmd.
+func (r *run) redirect(redirs []redir, out, errs string) (string, string) {
+	fd := [3]int{0, toOut, toErr}
+	var files []redir
+	for _, rd := range redirs {
 		switch {
-		case rd.op == ">&" && rd.fd == 2:
-			out, errs = out+errs, ""
-		case rd.op == ">&":
-		case rd.op == ">" || rd.op == ">>":
-			data := &out
-			if rd.fd == 2 {
-				data = &errs
-			}
-			if strings.EqualFold(rd.target, "nul") {
-				*data = ""
+		case rd.op == ">&" && (rd.fd == 1 || rd.fd == 2):
+			fd[rd.fd] = fd[rd.target[0]-'0'] // tokens gives 1 or 2
+		case (rd.op == ">" || rd.op == ">>") && (rd.fd == 1 || rd.fd == 2):
+			if psNul(rd.target) { // the NUL device, in any folder and with any extension
+				fd[rd.fd] = toNul
 				continue
 			}
-			content := *data
-			fh, file, err := r.fileAt(rd.target)
-			if err == "" && rd.op == ">>" {
-				if old, err := fh.ReadFile(file); err == "" {
-					content = old + content
-				}
-			}
-			if err == "" {
-				err = fh.write(file, crlf(content), noInfo)
-			}
-			if err == "" && fh != r.h {
-				r.keep(fh)
-			}
-			if err != "" {
-				r.last = 1
-				return "", errs + err + "\n"
-			}
-			*data = ""
+			files = append(files, rd)
+			fd[rd.fd] = len(files) - 1
 		}
 	}
-	return out, errs
+	data := make([]strings.Builder, len(files))
+	var conOut, conErr strings.Builder
+	for _, s := range [2]struct {
+		to   int
+		text string
+	}{{fd[1], out}, {fd[2], errs}} {
+		switch s.to {
+		case toOut:
+			conOut.WriteString(s.text)
+		case toErr:
+			conErr.WriteString(s.text)
+		case toNul:
+		default:
+			data[s.to].WriteString(s.text)
+		}
+	}
+	for i, rd := range files {
+		content := data[i].String()
+		fh, file, err := r.fileAt(rd.target)
+		if err == "" && rd.op == ">>" {
+			if old, err := fh.ReadFile(file); err == "" {
+				content = old + content
+			}
+		}
+		if err == "" {
+			err = fh.write(file, crlf(content), noInfo)
+		}
+		if err == "" && fh != r.h {
+			r.keep(fh)
+		}
+		if err != "" {
+			r.last = 1
+			return "", conErr.String() + err + "\n"
+		}
+	}
+	return conOut.String(), conErr.String()
 }
 
 // fileAt is the host and path a redirection's file is on: here, or a share's host for a UNC path,
@@ -555,12 +624,8 @@ func (r *run) dispatch(c simple, stdin string) (string, string) {
 	name := c.words[0]
 	// "echo." and "cd.." are builtins with the argument glued on.
 	if l := strings.ToLower(name); strings.HasPrefix(l, "echo") && len(l) > 4 && strings.ContainsAny(l[4:5], ".:/") {
-		text := name[5:]
-		if c.raw != "" {
-			text += " " + c.raw
-		}
 		r.last = 0
-		return text + "\n", ""
+		return name[5:] + c.text + "\n", "" // "echo. > f" writes a blank and the line end
 	} else if strings.HasPrefix(l, "cd") && len(l) > 2 && (l[2] == '.' || l[2] == '\\') {
 		c.words = append([]string{"cd", name[2:]}, c.words[1:]...)
 		name = "cd"
@@ -578,6 +643,9 @@ func (r *run) dispatch(c simple, stdin string) (string, string) {
 		return r.switchDrive(name)
 	}
 	if lower := strings.ToLower(name); builtins[lower] && !strings.ContainsAny(name, `\/.`) {
+		if lower == "echo" { // echo prints the blanks before a redirection or an operator: "echo X > f" writes "X "
+			return r.builtin(lower, strings.TrimLeft(c.text, " \t"), c, stdin)
+		}
 		return r.builtin(lower, c.raw, c, stdin)
 	}
 	path, ok := r.lookPath(name)

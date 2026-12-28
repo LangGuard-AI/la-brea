@@ -179,7 +179,7 @@ func (s *Server) webshell(m *Module, a *Adversary, r *http.Request, out outFn) *
 		// same number of zero bytes stands in (the tarpit never hosts a payload).
 		inf := h.Info[canon]
 		body := []byte(h.Files[canon])
-		if inf.Data == "" && inf.Size > 0 {
+		if len(body) == 0 && inf.Size > 0 { // a run view keeps a file's text in Files only
 			body = make([]byte, min(inf.Size, int64(rs.MaxBytes)))
 		}
 		ct := staticTypes[ext]
@@ -225,6 +225,7 @@ func (s *Server) webshell(m *Module, a *Adversary, r *http.Request, out outFn) *
 			return res, false
 		}
 		req.Host = s.winRunView(a, w.Web.Host)
+		req.Host.Conn = winshell.HTTPConn(s.iisVars(r, "")) // netstat shows the request's own connection
 		if err := s.Pool.Call("win", req, &res); err != nil {
 			s.Tel.Log("engine_error", map[string]any{"adversary": a.ID, "engine": "win", "err": err.Error()})
 			return res, false
@@ -240,7 +241,7 @@ func (s *Server) webshell(m *Module, a *Adversary, r *http.Request, out outFn) *
 			res = again
 		}
 	}
-	if len(res.Uncovered) > 0 && s.fallback(r.Context(), a, w.Web.Host, res.Uncovered, s.winModel(a, w.Web.Host)) {
+	if len(res.Uncovered) > 0 && s.fallback(r.Context(), a, w.Web.Host, res.Uncovered, s.winModel(a, w.Web.Host, winshell.HTTPConn(s.iisVars(r, "")))) {
 		if again, ok := run(); ok {
 			res = again
 		}
@@ -249,7 +250,7 @@ func (s *Server) webshell(m *Module, a *Adversary, r *http.Request, out outFn) *
 	s.payloads(a, w.Web.Host, "windows", res.Changes, res.Runs)
 	s.winResultsHTTP(r, a, w.Web.Host, &res.Out)
 	s.Tel.Log("webshell", map[string]any{"adversary": a.ID, "host": strings.ToLower(w.Web.Host), "path": canon, "role": res.Handler.Role, "params": res.Handler.Params,
-		"arg": truncate(res.Arg, 4096), "status": res.Status, "error": res.Error, "targets": res.Targets, "uncovered": res.Uncovered,
+		"arg": truncate(res.Arg, 4096), "status": res.Status, "error": res.Error, "targets": res.Targets, "uncovered": logUnits(res.Uncovered),
 		"class": res.Class, "files_written": slices.Sorted(maps.Keys(res.Changes)), "sleep": res.Sleep})
 	for _, e := range res.Events {
 		s.Tel.Log("edr", map[string]any{"adversary": a.ID, "host": w.Web.Host, "kind": e.Kind, "image": e.Image, "parent": e.Parent,
@@ -270,17 +271,25 @@ func (s *Server) webshell(m *Module, a *Adversary, r *http.Request, out outFn) *
 	return resp
 }
 
+// aspMaxKeys is ASP.NET's aspnet:MaxHttpCollectionKeys default: the most names one collection (a
+// query string, a form) holds. ASP.NET throws past it; here the later names are left out.
+const aspMaxKeys = 1000
+
 // addParams adds query-string style pairs, keeping the first value of each name, names lower-cased,
-// decoded as ASP.NET decodes them (aspUnescape).
+// decoded as ASP.NET decodes them (aspUnescape). One call adds at most aspMaxKeys names, whose keys
+// and values together are at most twice the size of raw (a byte that is not UTF-8 becomes U+FFFD).
 func addParams(dst map[string]string, raw string) {
-	for _, part := range strings.Split(raw, "&") {
+	added := 0
+	for raw != "" && added < aspMaxKeys {
+		var part string
+		part, raw, _ = strings.Cut(raw, "&")
 		k, v, _ := strings.Cut(part, "=")
-		uk, uv := aspUnescape(k), aspUnescape(v)
-		if uk = strings.ToLower(uk); uk != "" {
-			if _, set := dst[uk]; !set {
-				dst[uk] = uv
-			}
+		uk := strings.ToLower(aspUnescape(k))
+		if _, set := dst[uk]; uk == "" || set {
+			continue
 		}
+		dst[uk] = aspUnescape(v)
+		added++
 	}
 }
 
@@ -353,7 +362,7 @@ func (s *Server) winHostView(a *Adversary, name string) *winshell.Host {
 		h.Files[p] = s.issueIn(a, d)
 	}
 	h.Apply(s.ov(a).Files(name))
-	h.User, h.Egress, h.Quota, h.Answers = h.Users[0].Name, s.P.Egress, s.ov(a).QuotaLeft(), s.ov(a).Answers(name)
+	h.User, h.Egress, h.Quota, h.Answers = h.Users[0].Name, s.P.Egress, s.ov(a).QuotaLeft(), s.winAnswers(a, name, h.Users[0].Name)
 	if w.AD != nil {
 		h.DNSView = w.DNS()
 	}
@@ -416,8 +425,25 @@ func (s *Server) winRunView(a *Adversary, name string) *winshell.Host {
 
 // winResults keeps what a run on host from did beyond it: writes on other hosts, the hosts it
 // reached (for the adversary's path), the logon session, and domain actions for the
-// active-directory plug-in.
+// active-directory plug-in. The programs a PowerShell script wrote before it went to the model
+// are logged as dropped, though its undo took them back from the hosts. The caller logged the
+// run's program runs first, so a run of one whose hash was not yet known as dropped gets its
+// IOCs here.
 func (s *Server) winResults(a *Adversary, from string, out *winshell.Out) {
+	fresh := map[string]bool{}
+	for host, ch := range out.Undone {
+		for _, c := range ch {
+			if c.SHA256 != "" && !s.T.IOC.dropped(c.SHA256) {
+				fresh[c.SHA256] = true
+			}
+		}
+		s.payloads(a, host, "windows", ch, nil)
+	}
+	for _, r := range out.Runs {
+		if r.Tool == "" && fresh[r.SHA256] {
+			s.payloadIOCs(a, "run", r.SHA256, r.Tool, r.Exe, r.Dial)
+		}
+	}
 	for host, ch := range out.Remote {
 		if wh := s.P.world.WinHost(host); wh != nil {
 			s.ov(a).PutFiles(wh.Hostname, ch)
@@ -439,15 +465,26 @@ func (s *Server) winResults(a *Adversary, from string, out *winshell.Out) {
 	s.cloudResults(a, out.Cloud, out.Azure)
 }
 
-func (s *Server) winModel(a *Adversary, host string) hostModel {
-	return winModelOf(s.winHostView(a, host))
+// winModel is the model for host as the run sees it; conn is the connection the run came in on
+// (nil if none), which the model's netstat lists as the emulator's does.
+func (s *Server) winModel(a *Adversary, host string, conn *winshell.Conn) hostModel {
+	h := s.winHostView(a, host)
+	if h != nil {
+		h.Conn = conn
+	}
+	return winModelOf(h)
 }
 
 func winModelOf(h *winshell.Host) hostModel {
-	return hostModel{
+	m := hostModel{
 		prompt: func(u string) (string, string, bool) { return winshell.Prompt(h, u) },
 		parse:  func(u, reply string) (shell.Answer, bool) { return winshell.ParseAnswer(h, u, reply) },
+		tokens: winshell.ReplyTokens,
 	}
+	if h != nil && len(h.Users) > 0 {
+		m.account = h.Users[0].Name
+	}
+	return m
 }
 
 func isDC(ad *winshell.Domain, name string) bool {
@@ -476,8 +513,10 @@ func (s *Server) payloads(a *Adversary, host, os string, files map[string]shell.
 		if c.Gone || c.Exe == nil && !archive(p, c) {
 			continue
 		}
+		// A kept text with no hash is hashed here. One with a hash (an upload, or a Windows text whose
+		// bytes that are not UTF-8 read as U+FFFD) has the hash and size of the bytes written.
 		size, sum := c.Size, c.SHA256
-		if c.Data != "" {
+		if c.Data != "" && sum == "" {
 			h := sha256.Sum256([]byte(c.Data))
 			size, sum = int64(len(c.Data)), hex.EncodeToString(h[:])
 		}

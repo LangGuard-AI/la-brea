@@ -2,9 +2,11 @@ package core
 
 import (
 	"encoding/json"
+	"fmt"
 	"maps"
 	"net/http/httptest"
 	"net/url"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -143,5 +145,36 @@ func TestAddParamsASPNET(t *testing.T) {
 	want := map[string]string{"c": "dir %TEMP%", "u": "whoami", "x": "a b%2", "y": "%zzA"}
 	if !maps.Equal(got, want) {
 		t.Errorf("%q, want %q", got, want)
+	}
+}
+
+// A collection takes at most aspnet:MaxHttpCollectionKeys (1000) names, the first ones; a repeated
+// name keeps its first value; a body of separators makes no entry and no slice per separator.
+func TestAddParamsKeyCap(t *testing.T) {
+	var b strings.Builder
+	for i := range aspMaxKeys + 1 {
+		fmt.Fprintf(&b, "k%d=v%d&k0=again&", i, i)
+	}
+	got := map[string]string{}
+	addParams(got, b.String())
+	if len(got) != aspMaxKeys || got["k0"] != "v0" || got["k999"] != "v999" {
+		t.Errorf("%d names, k0 %q, k999 %q", len(got), got["k0"], got["k999"])
+	}
+	if _, ok := got["k1000"]; ok {
+		t.Error("the 1001st name was kept")
+	}
+	// a second collection in the same map (a webshell's query, then its form) has its own 1000
+	addParams(got, "k5=x&q=1")
+	if got["k5"] != "v5" || got["q"] != "1" {
+		t.Errorf("second collection: k5 %q q %q", got["k5"], got["q"])
+	}
+	amps := strings.Repeat("&", 1<<20)
+	empty := map[string]string{}
+	var m0, m1 runtime.MemStats
+	runtime.ReadMemStats(&m0)
+	addParams(empty, amps)
+	runtime.ReadMemStats(&m1)
+	if d := m1.TotalAlloc - m0.TotalAlloc; d > 1<<20 || len(empty) != 0 { // strings.Split made 16 MiB of slice
+		t.Errorf("1 MiB of '&': %d bytes allocated, %d names", d, len(empty))
 	}
 }

@@ -131,7 +131,7 @@ func TestDecodeLayersTries(t *testing.T) {
 	b := NewLayerBudget()
 	n := tries(func() {
 		for range 3 {
-			DecodeLayersIn(strings.Repeat(bad+".", 1000), 2, b)
+			DecodeLayersIn(strings.Repeat(bad+".", 1000), 2, b, false)
 		}
 	})
 	if n != inflateBudget/inflateTry || *b > 0 {

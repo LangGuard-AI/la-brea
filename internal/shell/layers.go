@@ -41,11 +41,13 @@ func NewLayerBudget() *LayerBudget {
 // zlib.inflateRawSync reads it). Results that are not text (hashes, keys) are dropped. At most
 // layersMax layers of layerMax bytes each, with a budget of its own.
 func DecodeLayers(text string, depth int) []string {
-	return DecodeLayersIn(text, depth, NewLayerBudget())
+	return DecodeLayersIn(text, depth, NewLayerBudget(), false)
 }
 
-// DecodeLayersIn is DecodeLayers with the inflates charged to budget.
-func DecodeLayersIn(text string, depth int, budget *LayerBudget) []string {
+// DecodeLayersIn is DecodeLayers with the inflates charged to budget. With whole, a stream cut
+// short gives no layer, as Node's zlib refuses it: in a text nothing cut, such a stream is a chunk
+// of an upload not yet whole.
+func DecodeLayersIn(text string, depth int, budget *LayerBudget, whole bool) []string {
 	var out []string
 	var walk func(s string, d int)
 	walk = func(s string, d int) {
@@ -53,7 +55,7 @@ func DecodeLayersIn(text string, depth int, budget *LayerBudget) []string {
 			if len(out) >= layersMax {
 				return
 			}
-			dec, ok := decodeRun(run, budget)
+			dec, ok := decodeRun(run, budget, whole)
 			if !ok || slices.Contains(out, dec) {
 				continue
 			}
@@ -98,8 +100,9 @@ func encodedRuns(s string) []string {
 }
 
 // decodeRun decodes a run as hex (hex digits are base64 digits too), else as base64: text, UTF-16LE
-// text, or a raw deflate, zlib or gzip stream of text. budget is what inflates may still cost.
-func decodeRun(run string, budget *LayerBudget) (string, bool) {
+// text, or a raw deflate, zlib or gzip stream of text (a whole one only, with whole). budget is what
+// inflates may still cost.
+func decodeRun(run string, budget *LayerBudget, whole bool) (string, bool) {
 	body := strings.TrimRight(run, "=")
 	if len(body)%2 == 0 && strings.Trim(body, "0123456789abcdefABCDEF") == "" {
 		if b, err := hex.DecodeString(body); err == nil && text(b) {
@@ -124,7 +127,7 @@ func decodeRun(run string, budget *LayerBudget) (string, bool) {
 		return "", false
 	}
 	inflateTries.Add(1)
-	s, ok, n := inflatedText(b, min(layerMax, int(*budget)), false)
+	s, ok, n := inflatedText(b, min(layerMax, int(*budget)), whole)
 	*budget -= LayerBudget(max(n, inflateTry))
 	return s, ok
 }

