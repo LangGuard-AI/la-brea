@@ -426,10 +426,23 @@ func (s *Server) winRunView(a *Adversary, name string) *winshell.Host {
 // winResults keeps what a run on host from did beyond it: writes on other hosts, the hosts it
 // reached (for the adversary's path), the logon session, and domain actions for the
 // active-directory plug-in. The programs a PowerShell script wrote before it went to the model
-// are logged as dropped, though its undo took them back from the hosts.
+// are logged as dropped, though its undo took them back from the hosts. The caller logged the
+// run's program runs first, so a run of one whose hash was not yet known as dropped gets its
+// IOCs here.
 func (s *Server) winResults(a *Adversary, from string, out *winshell.Out) {
+	fresh := map[string]bool{}
 	for host, ch := range out.Undone {
+		for _, c := range ch {
+			if c.SHA256 != "" && !s.T.IOC.dropped(c.SHA256) {
+				fresh[c.SHA256] = true
+			}
+		}
 		s.payloads(a, host, "windows", ch, nil)
+	}
+	for _, r := range out.Runs {
+		if r.Tool == "" && fresh[r.SHA256] {
+			s.payloadIOCs(a, "run", r.SHA256, r.Tool, r.Exe, r.Dial)
+		}
 	}
 	for host, ch := range out.Remote {
 		if wh := s.P.world.WinHost(host); wh != nil {

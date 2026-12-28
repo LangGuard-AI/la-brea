@@ -73,7 +73,7 @@ func TestPSUndoPayloadDrop(t *testing.T) {
 	if m == nil {
 		t.Fatalf("upload to %q: %d, no shell named", page, rec.Code)
 	}
-	check("web shell", "undo-shell", "https://198.51.100.9:8443/api", func(cmd string) string {
+	webShell := func(cmd string) string {
 		req := httptest.NewRequest("POST", m[1], strings.NewReader(url.Values{"c": {cmd}}.Encode()))
 		req.RemoteAddr = "192.0.2.98:40001"
 		req.Header.Set("User-Agent", "undo-shell")
@@ -81,5 +81,20 @@ func TestPSUndoPayloadDrop(t *testing.T) {
 		rec := httptest.NewRecorder()
 		n.s.handle(rec, req)
 		return rec.Body.String()
-	})
+	}
+	check("web shell", "undo-shell", "https://198.51.100.9:8443/api", webShell)
+
+	// A run of an undone program is the run of a dropped one: its hash gets the run sighting, though
+	// the caller logs the run before the drop.
+	pe := nemPE(0x8664, false, "\x00https://203.0.113.10:8443/api\x00")
+	sum := sha256.Sum256(pe)
+	script := "echo " + base64.StdEncoding.EncodeToString(pe) + ` > C:\Windows\Tasks\r.txt; certutil -decode C:\Windows\Tasks\r.txt C:\Windows\Tasks\r.exe` +
+		`; Start-Process C:\Windows\Tasks\r.exe; Invoke-Frobnicate`
+	webShell("powershell -nop -enc " + base64.StdEncoding.EncodeToString(utf16le(script)))
+	if !slices.ContainsFunc(n.events("payload_run"), func(ev map[string]any) bool { return ev["path"] == `C:\Windows\Tasks\r.exe` }) {
+		t.Errorf("no payload_run: %v", n.events("payload_run"))
+	}
+	if o := n.s.T.IOC.obs["file\x00"+hex.EncodeToString(sum[:])]; o == nil || !slices.Contains(o.Services, "drop") || !slices.Contains(o.Services, "run") {
+		t.Errorf("file IOC of the undone program run: %+v", o)
+	}
 }
