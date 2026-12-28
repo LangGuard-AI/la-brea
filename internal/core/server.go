@@ -311,6 +311,9 @@ func (s *Server) handle(w http.ResponseWriter, r *http.Request) *Adversary {
 	if resp.unmatched || resp.api {
 		s.unmatched(a, svc, r.URL.RawQuery, body, r.ContentLength, cut, ev)
 	}
+	if lis == "" {
+		s.postedState(a, r, body, cut, ev)
+	}
 	s.Tel.Log("request", ev)
 	s.T.See("ip", ip, svc, a.ID, ip, "", "")
 	s.T.See("ua", r.UserAgent(), svc, a.ID, ip, "", "")
@@ -427,7 +430,7 @@ func (s *Server) route(a *Adversary, r *http.Request) *Response {
 	for _, pl := range s.enabled {
 		for _, m := range pl.Modules {
 			if m.Match.Listener == lis && m.matches(r.Method, path) {
-				return s.respond(m, a, r)
+				return s.signState(a, r, s.respond(m, a, r))
 			}
 		}
 	}
@@ -449,7 +452,7 @@ func (s *Server) route(a *Adversary, r *http.Request) *Response {
 			}
 			return &Response{Status: 200, Header: s.staticHeader(ctype, s.P.static[strings.ToLower(path)]), Body: b, own: true, unmatched: post}
 		}
-		return &Response{Status: 200, Header: http.Header{"Content-Type": {"text/html; charset=utf-8"}}, Body: b, unmatched: post}
+		return s.signState(a, r, &Response{Status: 200, Header: http.Header{"Content-Type": {"text/html; charset=utf-8"}}, Body: b, unmatched: post})
 	}
 	if resp := s.folder(a, r, path); resp != nil { // a folder the site has (iissite.go)
 		return resp

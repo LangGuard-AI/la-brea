@@ -433,7 +433,12 @@ still capped at Dmax. Each adversary gets at most 2 requests served at once. Pas
   in the company's domain; else the web server's name), then the nightly export job's database
   login (`DB_*`, for `psql` through the SSH login), mail login (`MAIL_*`) and the world's made-up
   AWS key (`AWS_*`). No SMTP or AWS endpoint answers, so a use of those two is not seen.
-  `/.aws/credentials` stays a 404.
+  `/.aws/credentials` stays a 404. The pages' `__VIEWSTATE` and `__EVENTVALIDATION` are what
+  ASP.NET 4.5 writes (the site's `web.config` sets `httpRuntime targetFramework="4.8"`): encrypted
+  with AES and signed with HMACSHA256, under keys derived for the field and the page from the
+  `<machineKey>` that the session's `web.config` shows. A session that reads `web.config` can
+  decrypt, check and forge the state, as on a real server. The keys stay pending (no `cred_issued`)
+  until a reply shows `web.config`.
 - **Linux shell.** A `sh -c` parser over an Ubuntu 22.04 base and over 100 commands, answered from
   the host's records. File writes, permissions and umask are kept per session. `/proc` has a
   directory for each process `ps` shows (`cmdline`, `comm`, `cwd`, `environ`, `exe`, `root`,
@@ -701,7 +706,12 @@ fuzz targets (`go test -fuzz`).
   events are logged after the reply's hold, with `ua`, `fp`, `hdr_fp`, `hdr_order`, `ua_mismatch`
   (as `request` events have them) and `delay_ms`; `node` and `mcp` events
   also have `dropped: true` when the hold gave up and no reply went out. The URLs and addresses in the query and the body
-  become IOCs, also those of every POST to the MCP server. The stage does not change. Credentials an attacker tries are logged
+  become IOCs, also those of every POST to the MCP server. The stage does not change. A request to
+  the IIS site that posts back `__VIEWSTATE` (in a POST's urlencoded form, a multipart form the page
+  reads, or a GET's query, as ASP.NET reads a postback) carries `viewstate`: `len`, the value's
+  length, and `mac_valid`, whether its MAC is good for that page under the session's machine key.
+  The value is never decrypted or read. A value that runs past the part of the body read (8 KiB of
+  a POST to a page) has `cut: true` and no `mac_valid`. Credentials an attacker tries are logged
   in plaintext, in `cred_tried` and the protocol events (`vcenter_logon`, `listener`), as
   `user` and `password`, cleaned of control characters and cut at 256 bytes. A logon that a guess
   passed has `guessed: true`. An NT hash an attacker passes is logged as `nt_hash`. All passwords

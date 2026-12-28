@@ -59,12 +59,14 @@ func TestChoices(t *testing.T) {
 	if len(seen) < 2 {
 		t.Error("seeds did not change the choice")
 	}
+	// page state comes serialized, with no MAC: the server protects it for each session
 	vs, err := viewstate(salt.For(""), "login", "")
 	b, _ := base64.StdEncoding.DecodeString(vs)
-	if err != nil || !strings.HasPrefix(vs, "/wEPDwU") || !bytes.Contains(b, []byte("dd")) || len(b) < 40 {
+	if err != nil || !strings.HasPrefix(vs, "/wEPDwU") || !bytes.HasSuffix(b, []byte("dd")) || len(b) != 6+int(b[5])+2 {
 		t.Errorf("viewstate %q %v", vs, err)
 	}
-	if ev := evalidation(salt.For(""), "login", 4); !strings.HasPrefix(ev, "/wEdAA") {
+	ev := evalidation(salt.For(""), "login", 4)
+	if b, _ := base64.StdEncoding.DecodeString(ev); !strings.HasPrefix(ev, "/wEdAA") || len(b) != 5+4*16 {
 		t.Errorf("eventvalidation %q", ev)
 	}
 }
