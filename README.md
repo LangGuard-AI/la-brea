@@ -601,8 +601,14 @@ records the ELF or PE architecture, interpreter, needed libraries and indicators
   program prints (to the console, a cmd redirect or a `Start-Process -RedirectStandardOutput`
   file) or what the call returns, or a throw (the page's 500). The answer for a program, a call or
   a PowerShell script may also write up to 4 text files of 4 KiB in folders the account can write,
-  checked as output is. With no answer, the implant behaviour above applies and a call gives
-  Nothing.
+  checked as output is. The cached answer keeps them, and each run that uses it writes them again,
+  so a file deleted since is back. With no answer, the implant behaviour above applies and a call
+  gives Nothing. `Start-Process` makes its `-RedirectStandardOutput` and `-RedirectStandardError`
+  files also with no model, empty when no answer gives the output, as PowerShell makes them. A form
+  it does not emulate (a parameter it does not know, `-WhatIf`, or `-Confirm` set) sends the script
+  to the model; with no answer the script gets PowerShell's antivirus (AMSI) block, as every
+  uncovered script does. This is a fidelity change: Start-Process used to ignore those parameters
+  and make no redirect file.
 - **Real errors.** A wrong-architecture ELF, a missing library, a bad interpreter or a Windows
   program on Linux fails with the error the real system prints.
 - **Tool profiles.** Known tools are recognised by hash, a marker string or name, and answered
@@ -655,8 +661,9 @@ the model, checks the answer, caches it in the session and runs the request agai
 dropped if it is not the JSON asked for, or if it contradicts the world: an IPv4 address, host name,
 account, home folder, persona path, process name, file owner or `key=value` file line the world does
 not hold. Addresses every host prints (loopback, link-local, multicast, netmasks) and version numbers
-such as `WALinuxAgent-2.11.1.12` are not taken for world addresses. The model's text never becomes
-world data. Each session gets 40 calls and 80k tokens. Past that, or with the fallback off, an
+such as `WALinuxAgent-2.11.1.12` are not taken for world addresses. On Windows the model is also
+told the host's ESTABLISHED connections, the ones `netstat` shows, and an answer that shows another
+connection (even to a world host) is dropped. The model's text never becomes world data. Each session gets 40 calls and 80k tokens. Past that, or with the fallback off, an
 uncovered command prints `sh: 1: X: not found`.
 
 ### The sandbox

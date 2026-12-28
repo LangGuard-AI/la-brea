@@ -241,7 +241,7 @@ func (s *Server) webshell(m *Module, a *Adversary, r *http.Request, out outFn) *
 			res = again
 		}
 	}
-	if len(res.Uncovered) > 0 && s.fallback(r.Context(), a, w.Web.Host, res.Uncovered, s.winModel(a, w.Web.Host)) {
+	if len(res.Uncovered) > 0 && s.fallback(r.Context(), a, w.Web.Host, res.Uncovered, s.winModel(a, w.Web.Host, winshell.HTTPConn(s.iisVars(r, "")))) {
 		if again, ok := run(); ok {
 			res = again
 		}
@@ -448,8 +448,14 @@ func (s *Server) winResults(a *Adversary, from string, out *winshell.Out) {
 	s.cloudResults(a, out.Cloud, out.Azure)
 }
 
-func (s *Server) winModel(a *Adversary, host string) hostModel {
-	return winModelOf(s.winHostView(a, host))
+// winModel is the model for host as the run sees it; conn is the connection the run came in on
+// (nil if none), which the model's netstat lists as the emulator's does.
+func (s *Server) winModel(a *Adversary, host string, conn *winshell.Conn) hostModel {
+	h := s.winHostView(a, host)
+	if h != nil {
+		h.Conn = conn
+	}
+	return winModelOf(h)
 }
 
 func winModelOf(h *winshell.Host) hostModel {

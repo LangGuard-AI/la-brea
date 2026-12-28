@@ -63,9 +63,10 @@ func (r *run) powershell(c *call) int {
 		c.out.Reset()
 		c.err.Reset()
 		unit := "powershell: " + strings.TrimSpace(script)
-		// The model's answer: what the script printed; the files it wrote (a redirect file, an Out-File
-		// target) are already in the session's changes.
+		// The model's answer: what the script printed, and the files it wrote (a redirect file, an
+		// Out-File target), written each time.
 		if a, cached := r.h.Answers[unit]; cached {
+			r.h.answerWrites(a)
 			c.out.WriteString(a.Stdout)
 			return a.Exit
 		}

@@ -803,8 +803,21 @@ func (o *Overlay) PutAnswer(host, cmd string, a shell.Answer) {
 	if o.answers[host] == nil {
 		o.answers[host] = map[string]shell.Answer{}
 	}
+	if old, ok := o.answers[host][cmd]; ok {
+		o.grow(-answerSize(cmd, old))
+	}
 	o.answers[host][cmd] = a
-	o.grow(len(cmd) + len(a.Stdout))
+	o.grow(answerSize(cmd, a))
+}
+
+// answerSize is what a cached answer counts against the overlay cap: the command, the output and
+// the files it writes (a Windows answer: at most 4 of 4 KiB).
+func answerSize(cmd string, a shell.Answer) int {
+	n := len(cmd) + len(a.Stdout)
+	for p, d := range a.Writes {
+		n += len(p) + len(d)
+	}
+	return n
 }
 
 // MarkAnswer caches an empty answer for cmd unless one is there, in one step: false if one was.
@@ -831,7 +844,7 @@ func (o *Overlay) DropAnswer(host, cmd string) {
 	defer o.mu.Unlock()
 	if a, ok := o.answers[host][cmd]; ok {
 		delete(o.answers[host], cmd)
-		o.grow(-len(cmd) - len(a.Stdout))
+		o.grow(-answerSize(cmd, a))
 	}
 }
 

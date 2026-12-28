@@ -801,7 +801,8 @@ func init() {
 // instanceCall answers a call into an uploaded assembly: a late-bound call on an object it made, or
 // a method's Invoke and a type's InvokeMember. Its code never runs: the model's answer for the call,
 // cached in the session, is the return value as a string (Nothing for none), or says the call threw
-// (TargetInvocationException, which the page does not catch gives the error page). With no answer
+// (TargetInvocationException, which the page does not catch gives the error page), and the files
+// the call wrote, written each time. With no answer
 // the call gives Nothing, as before, and goes to the model as an uncovered unit that names the
 // assembly's facts and the call with its arguments (source text), evaluated.
 func (e *vbEval) instanceCall(o vbObj, call string, args []string) (vbObj, bool) {
@@ -821,6 +822,7 @@ func (e *vbEval) instanceCall(o vbObj, call string, args []string) (vbObj, bool)
 	}
 	unit := u.text(unitAssembly)
 	if a, ok := e.h.Answers[unit]; ok {
+		e.h.answerWrites(a) // the files the call wrote, also when it then threw
 		switch {
 		case a.Exit != 0:
 			e.raise("TargetInvocationException", "Exception has been thrown by the target of an invocation.")
