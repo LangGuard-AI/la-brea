@@ -311,7 +311,7 @@ func (r *run) psStatement(c *call, st string) bool {
 	if done, ok := r.psFile(c, st); done {
 		return ok
 	}
-	parts := strings.Split(st, "|")
+	parts := psSplit(st, '|') // a | inside quotes, brackets or a script block is not a stage break
 	if r.psObjects(c, parts) {
 		return true
 	}

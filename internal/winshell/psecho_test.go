@@ -130,6 +130,31 @@ func TestPSKnownBound(t *testing.T) {
 	}
 }
 
+// A | inside quotes is text, not a pipeline stage break: Start-Process passes it to the program and
+// Write-Output prints it. A | outside quotes still feeds the next stage.
+func TestPSPipeQuoted(t *testing.T) {
+	h := testHost(t)
+	put(t, h, `C:\Users\Public\b.exe`, mkPE(0x8664, ""))
+	o := Run(h.Clone(), psEnc(`Start-Process C:\Users\Public\b.exe -ArgumentList '-p','a|b'`), tools)
+	if len(o.Uncovered) != 1 || o.Stderr != "" {
+		t.Fatalf("Start-Process: %+v", o)
+	}
+	if _, u, _ := parseBin(o.Uncovered[0]); u.Args != "-p a|b" {
+		t.Errorf("Start-Process args %q", u.Args)
+	}
+	for _, tc := range [][2]string{
+		{`Write-Output 'a|b' "c | d"`, "a|b\nc | d\n"},
+		{`Write-Output 'x | findstr y'`, "x | findstr y\n"},
+		{`Write-Output 'a|b' c | findstr a`, "a|b\n"},
+		{`Write-Output a b | findstr b`, "b\n"},
+	} {
+		o := Run(testHost(t), psEnc(tc[0]), nil)
+		if got := strings.ReplaceAll(o.Stdout, "\r\n", "\n"); got != tc[1] || o.Stderr != "" || len(o.Uncovered) > 0 {
+			t.Errorf("%s:\n got %q\nwant %q\nstderr %q uncovered %q", tc[0], got, tc[1], o.Stderr, o.Uncovered)
+		}
+	}
+}
+
 // A <# ... #> block comment (across lines too) is a blank, so the statements after its #> run; a
 // # or <# inside quotes is text, and a backtick escapes the next character.
 func TestPSComments(t *testing.T) {
