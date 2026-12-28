@@ -38,6 +38,7 @@ const (
 	nemesiisRead    = 10 << 20 // body bytes read at most: the largest maxRequestLength a persona sets (10240 KB)
 	nemesiisText    = 64 << 10 // body text given to the engine and to text intel
 	aspMaxRequestKB = 4096     // ASP.NET's httpRuntime maxRequestLength when web.config sets none
+	iisMaxContent   = 30000000 // IIS request filtering's maxAllowedContentLength when web.config sets none
 )
 
 // readNemesiisBody reads up to max bytes of a request's body, whatever its method and type, never
@@ -320,6 +321,15 @@ func (s *Server) vbinject(m *Module, a *Adversary, r *http.Request, out outFn) *
 	addParams(req.Query, r.URL.RawQuery)
 	if s.P.Identity != nil {
 		req.Root = s.P.Identity.WebRoot
+	}
+	// IIS request filtering refuses a body declared longer than maxAllowedContentLength before any
+	// page or ASP.NET sees it: 404.13 with IIS's not-found page, no byte read, no engine run, and the
+	// app domain untouched (a recycle is told by the next request). An unsized body is not checked.
+	// shortcut: IIS's default limit only; a web.config requestLimits is not read (no persona sets one).
+	if r.ContentLength > iisMaxContent {
+		s.Tel.Log("nemesiis", map[string]any{"adversary": a.ID, "path": truncate(r.URL.Path, 4096), "error": "404.13",
+			"body_len": map[string]int64{"declared": r.ContentLength}})
+		return out(404, "probe", s.P.notFound, "text/html")
 	}
 	// ASP.NET refuses a body over the site's maxRequestLength: HttpException "Maximum request
 	// length exceeded." and the runtime error page. A body within it fills Request.Form whole.

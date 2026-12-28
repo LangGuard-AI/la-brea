@@ -226,6 +226,32 @@ func TestNemesIISLoaderEmptyBody(t *testing.T) {
 	}
 }
 
+// A body declared over IIS's maxAllowedContentLength (30000000 bytes) gets IIS's 404.13 before any
+// page runs: the not-found page, nothing read, no engine run. A body over maxRequestLength but within
+// that still gets ASP.NET's 500.
+func TestNemesIISContentLengthFilter(t *testing.T) {
+	n := newNemTest(t)
+	req := httptest.NewRequest("POST", nemPath(`Response.Write("ran")`), strings.NewReader("d=short"))
+	req.Header.Set("User-Agent", "filter-404")
+	req.ContentLength = iisMaxContent + 1
+	rec := httptest.NewRecorder()
+	n.s.handle(rec, req)
+	if rec.Code != 404 || rec.Body.String() != string(n.s.P.notFound) {
+		t.Errorf("over 30000000: %d %.200q", rec.Code, rec.Body.String())
+	}
+	ev := n.last("nemesiis", "filter-404")
+	if d, _ := nemBodyLen(ev); ev["error"] != "404.13" || d != iisMaxContent+1 || ev["code"] != nil || len(n.events("engine_error")) > 0 {
+		t.Errorf("event %v", ev)
+	}
+	if r := n.last("request", "filter-404"); r["status"] != 404.0 {
+		t.Errorf("request %v", r)
+	}
+	rec = n.send("POST", "filter-500", bytes.Repeat([]byte("a"), 5<<20), false, []string{`Response.Write("ran")`})
+	if rec.Code != 500 || !strings.Contains(rec.Body.String(), "Runtime Error") {
+		t.Errorf("5 MiB: %d %.200q", rec.Code, rec.Body.String())
+	}
+}
+
 // A body over the site's maxRequestLength (4096 KB in the test persona) gets ASP.NET's 500; its
 // first 4 MiB are still read and hashed, sized or unsized, and the rest is left. Within the limit
 // the whole body is read, and TotalBytes is what was read.
