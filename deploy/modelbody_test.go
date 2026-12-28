@@ -73,7 +73,8 @@ func TestUpgradeNote(t *testing.T) {
 	}
 	note := between(t, readDoc(t, "../README.md"), "- **"+name+".**", "\n\n")
 	for _, s := range []string{"`-model-api`", "`-model-key-header bearer`", "`form_skipped`", "`recycled`", "`maxRequestLength`",
-		"`Start-Process`", "`-crash-dir`", strconv.Itoa(winshell.ReplyTokens("powershell: x")) + " output tokens", "`files`"} {
+		"`Start-Process`", "`-crash-dir`", strconv.Itoa(winshell.ReplyTokens("powershell: x")) + " output tokens", "`files`",
+		"`model_settings`", "`model.json`", "`POST /api/model`"} {
 		if !strings.Contains(strings.ReplaceAll(note, "\n    ", " "), s) {
 			t.Errorf("README's upgrade note does not name %s", s)
 		}

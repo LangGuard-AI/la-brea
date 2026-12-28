@@ -118,6 +118,53 @@ func Setup(cfg Config, getenv func(string) string) (*Client, error) {
 	return c, nil
 }
 
+// Settings are the model settings as one record, as the admin page sends and saves them: the base
+// URL, the model, the API, the header that carries the key, the request fields to add or override
+// as a JSON object (Extra), and the key.
+type Settings struct {
+	URL       string `json:"url"`
+	Model     string `json:"model"`
+	API       string `json:"api,omitempty"`
+	KeyHeader string `json:"key_header,omitempty"`
+	Body      string `json:"body,omitempty"`
+	Key       string `json:"key,omitempty"`
+}
+
+// Client makes the client st describes, with the checks Setup makes. It reads no environment.
+func (st Settings) Client() (*Client, error) {
+	// a header value with a control character fails every call: refuse it here, as a bad header name
+	if strings.ContainsFunc(st.Key, func(r rune) bool { return r < 0x20 || r == 0x7f }) {
+		return nil, errors.New("the key has a control character")
+	}
+	c, err := New(st.URL, st.Model, st.Key)
+	if err != nil {
+		return nil, err
+	}
+	if !headerName(st.KeyHeader) {
+		return nil, fmt.Errorf("key header %q is not a header name", st.KeyHeader)
+	}
+	c.KeyHeader = st.KeyHeader
+	if c.API, err = CheckAPI(st.API); err != nil {
+		return nil, err
+	}
+	if strings.TrimSpace(st.Body) != "" {
+		if err := json.Unmarshal([]byte(st.Body), &c.Extra); err != nil {
+			return nil, fmt.Errorf("request fields: %w", err)
+		}
+	}
+	return c, nil
+}
+
+// Settings returns the client's settings, its key included: the caller decides what to show.
+func (c *Client) Settings() Settings {
+	st := Settings{URL: c.URL, Model: c.Model, API: c.Kind(), KeyHeader: c.KeyHeader, Key: c.Key}
+	if len(c.Extra) > 0 {
+		b, _ := json.Marshal(c.Extra)
+		st.Body = string(b)
+	}
+	return st
+}
+
 // headerName reports whether h is empty or an HTTP field name: one or more token characters
 // (RFC 9110, section 5.6.2).
 func headerName(h string) bool {

@@ -3,8 +3,10 @@
 // commands) and everything a lookup service returns goes in through textContent, never innerHTML.
 // The lookups (reverse DNS, RDAP, the threat intelligence tabs) run here, in the operator's browser:
 // La Brea itself never contacts those services. admin.go's CSP lists their hosts.
-// map.js (loaded first) draws the map section and the Path tab from /api/world and /api/status?adv=.
+// map.js (loaded first) draws the map and an adversary's path from /api/world and /api/status?adv=.
 // sort.js (loaded before map.js) orders each table's rows by the column picked in its header.
+// The page has five views, picked by the address's hash: #overview (the default), #map, #networks,
+// #system and #adv/ID, an adversary's page (route).
 const $ = (id) => document.getElementById(id);
 const ACTIVE_MS = 15 * 60 * 1000;
 const TAGS = new Set(["ts", "event", "adversary", "persona", "sensor"]);
@@ -40,10 +42,10 @@ function el(tag, text, cls) {
   if (cls) e.className = cls;
   return e;
 }
-function row(tbody, cells) {
+function row(tbody, cells) { // tbody null: the row is only returned
   const tr = el("tr");
   for (const c of cells) tr.append(c instanceof Node ? c : el("td", String(c)));
-  tbody.append(tr);
+  if (tbody) tbody.append(tr);
   return tr;
 }
 function td(text, cls) { return el("td", text, cls); }
@@ -311,53 +313,58 @@ function wlButton(a) {
   return b;
 }
 
-// ---- detail panel ----
-// path is the open adversary's path from /api/status?adv=, pathWorld the company its Path tab shows
-// (null: the one it is in now), mapWorld the company the map section shows ("" the root).
-const state = { s: null, sel: null, ip: null, tab: "overview", path: null, pathWorld: null, mapWorld: "" };
-function openDetail(id) {
-  if (state.sel !== id) { state.path = null; state.pathWorld = null; }
-  state.sel = id;
-  state.ip = null;
-  render(state.s);
-  $("detail").hidden = false;
-  $("detail").scrollIntoView({ block: "nearest" });
-  refresh().catch(() => {}); // its path now, not at the next poll
+// ---- the adversary page ----
+// view is the view shown (route); sel the adversary last opened, which stays picked on the other views
+// (the map rings it); path and creds its path and the credentials it tried, from /api/status?adv=;
+// pathWorld the company its path shows (null: the one it is in now); tab its lookup tab (null: none
+// picked, so nothing is looked up until the operator asks); mapWorld the company the map shows ("" the
+// root); place the map place picked, whose adversaries are listed under the map.
+const state = { s: null, view: "overview", sel: null, ip: null, tab: null, path: null, creds: null, pathWorld: null, mapWorld: "", place: null };
+// KNOWN are the adversary fields the page shows in its own words; facts lists any other as it came, so
+// a field a newer server sends shows without a change here.
+const KNOWN = new Set(["id", "stage", "steps", "first", "created", "last_seen", "held", "issued", "model_calls", "model_tokens", "lures", "depth",
+  "ips", "n_ips", "slowed_ms", "held_ms", "holds", "last", "at", "whitelisted", "scanner", "cluster_id", "cluster_size", "cluster_rules", "operator"]);
+// asText is an address's network from the AS table (-asn-db), or "" without one.
+function asText(ip) {
+  const x = state.s && state.s.asn && state.s.asn[ip];
+  return x ? "AS" + x.as + " " + x.name + (x.country ? " (" + x.country + ")" : "") : "";
+}
+function facts(a, ip) {
+  const r = lookup("rdns", ip, rdns);
+  if (!a.scanner) lookup("isc", ip, isc); // SANS ISC knows scanners that have no reverse DNS of their own
+  const names = r.state === "ok" ? (r.data.length ? r.data.map((n) => n.name + (n.confirmed ? "" : " (does not resolve back)")) : ["None"]) : [r.state === "error" ? r.error.message : "Looking up…"];
+  const l = a.last || {};
+  const cmd = l.cmd ? el("pre", l.cmd, "cmd") : "None yet";
+  const sc = scannerOf(a);
+  const engaged = Math.max(0, new Date(a.last_seen) - new Date(a.created)) || 0;
+  return kv([
+    ["Stage", stageText(a.stage) + " (the furthest it got; it never goes down)"],
+    ["Where", whereText(l) ? whereText(l) + (a.at && a.at.node ? " · " + zoneText(a.at, l.world) : "") : "Not seen past first contact"],
+    ["Last command", cmd],
+    ["Ran", l.cmd ? l.cmd_via + (l.cmd_on ? " on " + l.cmd_on : "") + ", " + new Date(l.cmd_at).toLocaleString() : ""],
+    ["Reverse DNS", names],
+    ["Network", asText(ip)],
+    ["Scanner", sc && scannerChip(sc)],
+    ["Whitelisted", a.whitelisted ? "Yes" : ""],
+    ["Addresses", a.n_ips > a.ips.length ? a.ips.join(", ") + " and " + (a.n_ips - a.ips.length) + " more" : a.ips.join(", ")],
+    ["First contact", a.lures ? a.first + " via lure " + a.lures.join(", ") : a.first],
+    ["First seen", new Date(a.created).toLocaleString()],
+    ["Last seen", new Date(a.last_seen).toLocaleString()],
+    ["Engaged", dur(engaged) + " from first to last contact, idle time included"],
+    ["Slowed down", slowedText(a, engaged)],
+    ["Held open", a.held_ms != null ? el("span", heldText(a), "held-open") : ""],
+    ["Holds", a.holds != null ? a.holds + (a.holds === 1 ? " request or message held" : " requests and messages held") : ""],
+    ["Steps in this stage", a.steps],
+    ["Requests held now", a.held],
+    ["Issued secrets", a.issued],
+    ["Model calls", a.model_calls ? a.model_calls + " (" + compact(a.model_tokens) + " tokens)" : ""],
+    ["Deepest world", a.depth || ""],
+    ["Cluster", a.cluster_size > 1 ? (a.cluster_id || a.id).slice(0, 8) + " · " + a.cluster_size + " adversaries · linked by " + (a.cluster_rules || []).join(", ") : ""],
+    ["Operator", a.operator ? "Yes: its address is in -operator-nets" : ""],
+    ...Object.entries(a).filter(([k, v]) => !KNOWN.has(k) && v != null).map(([k, v]) => [k, cut(typeof v === "object" ? JSON.stringify(v) : String(v), 300)]),
+  ]);
 }
 const TABS = {
-  overview: (a, ip) => {
-    const r = lookup("rdns", ip, rdns);
-    if (!a.scanner) lookup("isc", ip, isc); // SANS ISC knows scanners that have no reverse DNS of their own
-    const names = r.state === "ok" ? (r.data.length ? r.data.map((n) => n.name + (n.confirmed ? "" : " (does not resolve back)")) : ["None"]) : [r.state === "error" ? r.error.message : "Looking up…"];
-    const l = a.last || {};
-    const cmd = l.cmd ? el("pre", l.cmd, "cmd") : "None yet";
-    const sc = scannerOf(a);
-    const engaged = Math.max(0, new Date(a.last_seen) - new Date(a.created)) || 0;
-    return kv([
-      ["Stage", stageText(a.stage) + " (the furthest it got; it never goes down)"],
-      ["Where", whereText(l) ? whereText(l) + (a.at && a.at.node ? " · " + zoneText(a.at, l.world) : "") : "Not seen past first contact"],
-      ["Last command", cmd],
-      ["Ran", l.cmd ? l.cmd_via + (l.cmd_on ? " on " + l.cmd_on : "") + ", " + new Date(l.cmd_at).toLocaleString() : ""],
-      ["Last 5 actions", actions(l.recent)],
-      ["Reverse DNS", names],
-      ["Scanner", sc && scannerChip(sc)],
-      ["Whitelisted", a.whitelisted ? "Yes" : ""],
-      ["Addresses", a.n_ips > a.ips.length ? a.ips.join(", ") + " and " + (a.n_ips - a.ips.length) + " more" : a.ips.join(", ")],
-      ["First contact", a.lures ? a.first + " via lure " + a.lures.join(", ") : a.first],
-      ["First seen", new Date(a.created).toLocaleString()],
-      ["Last seen", new Date(a.last_seen).toLocaleString()],
-      ["Engaged", dur(engaged) + " from first to last contact, idle time included"],
-      ["Slowed down", slowedText(a, engaged)],
-      ["Held open", a.held_ms != null ? el("span", heldText(a), "held-open") : ""],
-      ["Holds", a.holds != null ? a.holds + (a.holds === 1 ? " request or message held" : " requests and messages held") : ""],
-      ["Steps in this stage", a.steps],
-      ["Requests held now", a.held],
-      ["Issued secrets", a.issued],
-      ["Model calls", a.model_calls ? a.model_calls + " (" + compact(a.model_tokens) + " tokens)" : ""],
-      ["Deepest world", a.depth || ""],
-    ]);
-  },
-  path: (a) => pathTab(a), // map.js; the adversary's, whichever address is picked
   whois: (a, ip) => show(lookup("rdap", ip, (x) => getJSON("https://rdap.org/ip/" + encodeURIComponent(x))), (j) => {
     if (!j) return el("p", "The registry has no record of this address.", "muted");
     const all = [];
@@ -491,10 +498,44 @@ function show(c, fn) {
   if (c.state === "error") return el("p", c.error instanceof LookupError ? c.error.message : "The lookup failed.", "status critical");
   return fn(c.data);
 }
-function renderDetail(advs) {
+// fill redraws box from fn only when sig changed, so the 5 s poll keeps a selection, a scroll and the
+// focus in it: the scroll of its drawing, and the focus on the element with the same data-k.
+const sigs = {};
+function fill(box, sig, fn) {
+  sig = JSON.stringify(sig);
+  if (sigs[box.id] === sig) return;
+  sigs[box.id] = sig;
+  const old = box.querySelector(".scroll");
+  const sx = old ? old.scrollLeft : 0;
+  const f = box.contains(document.activeElement) ? document.activeElement.dataset.k : undefined;
+  box.replaceChildren(...[fn()].flat().filter(Boolean));
+  const nb = box.querySelector(".scroll");
+  if (nb && sx) nb.scrollLeft = sx;
+  if (f !== undefined) for (const b of box.querySelectorAll("[data-k]")) if (b.dataset.k === f) b.focus({ preventScroll: true });
+}
+function credRows() {
+  const cs = state.creds;
+  if (!cs) return row(null, [Object.assign(td("Loading…", "muted"), { colSpan: 6 })]);
+  if (!cs.length) return row(null, [Object.assign(td("None tried yet", "muted"), { colSpan: 6 })]);
+  return sorted("creds", cs).map((c) => {
+    const pw = td("", "mono pw"); // in clear on purpose: a tried password is an IOC
+    if (c.password) pw.textContent = c.password;
+    else if (c.nt_hash) pw.append(el("span", "NT hash ", "muted"), c.nt_hash);
+    else pw.append(el("span", "empty", "muted"));
+    const res = td("");
+    res.append(c.ok ? el("span", "Accepted", "chip ok") : el("span", "Refused", "muted"));
+    const last = td(when(c.last), "time");
+    if (c.first) last.title = "First tried " + new Date(c.first).toLocaleString();
+    return row(null, [td(c.realm, "mono"), td(c.user, "mono"), pw, res, td(c.n, "num"), last]);
+  });
+}
+function renderDetail(advs, now) {
   const a = advs.find((x) => x.id === state.sel);
-  if (!a) { $("detail").hidden = true; state.sel = null; state.path = null; return; }
-  $("d-title").textContent = "Adversary " + a.id;
+  $("d-title").textContent = "Adversary " + state.sel;
+  $("d-gone").hidden = !!a;
+  $("d-body").hidden = !a;
+  $("d-pick").hidden = !a;
+  if (!a) { $("d-wl").replaceChildren(); delete sigs["d-wl"]; return; }
   const sel = $("d-ip");
   if (!a.ips.includes(state.ip)) state.ip = a.ips[0];
   if (sel.dataset.for !== a.id + a.ips.join()) {
@@ -502,35 +543,26 @@ function renderDetail(advs) {
     sel.dataset.for = a.id + a.ips.join();
   }
   sel.value = state.ip;
-  sel.disabled = state.tab === "path"; // the path is the adversary's, not one address's
-  for (const b of $("tabs").children) {
+  fill($("d-wl"), [a.id, a.ips, a.whitelisted, state.s.whitelist], () => wlButton(a));
+  const l = a.last || {};
+  $("d-head").textContent = [stageText(a.stage), whereText(l) ? "last at " + whereText(l) : "not seen past first contact",
+    "seen " + ago(a.last_seen, now), a.n_ips > 1 ? a.n_ips + " addresses" : ""].filter(Boolean).join(" · ");
+  const st = (kinds) => kinds.map((k) => (cache.get(k + " " + state.ip) || {}).state);
+  // held_ms grows on every poll while a hold is open, so its figure is updated in place rather than by a redraw
+  fill($("d-facts"), [{ ...a, held_ms: null }, state.ip, st(["rdns", "isc"]), MAP.v, asText(state.ip)], () => facts(a, state.ip));
+  const ho = $("d-facts").querySelector(".held-open");
+  if (ho && a.held_ms != null && ho.textContent !== heldText(a)) ho.textContent = heldText(a);
+  fill($("d-acts"), [l.recent, MAP.v], () => actions(l.recent) || el("p", "None yet", "muted"));
+  fill($("creds"), [state.creds, sortState.creds], credRows);
+  fill($("d-path"), [a.id, a.at, l.world, a.depth, rootName(), MAP.v, state.path, pathWorld(a), state.s.worlds], () => pathTab(a)); // map.js
+  const tabs = [...$("tabs").children];
+  tabs.forEach((b, i) => {
     const on = b.dataset.tab === state.tab;
     b.setAttribute("aria-selected", String(on));
-    b.tabIndex = on ? 0 : -1;
-  }
-  // redraw only on a change, so that the 5 s poll does not undo a selection or a scroll in the panel.
-  // The lookup tabs show the address's lookups only, the Path tab only what pathTab reads. held_ms
-  // grows on every poll while a hold is open, so the Overview's figure is updated in place rather
-  // than by a redraw.
-  const own = state.tab === "overview" ? { ...a, held_ms: null } : state.tab === "path" ? [a.id, a.at, a.last && a.last.world, a.depth, rootName()] : a.id;
-  const sig = JSON.stringify([state.tab, state.ip, own, ["rdns", "rdap", "ipinfo", "shodan", "otx", "vt", "isc"].map((k) => (cache.get(k + " " + state.ip) || {}).state),
-    ["vt", "ipinfo"].map((k) => !!localStorage.getItem("labrea.key." + k)), MAP.v, state.tab === "path" && [state.path, pathWorld(a), state.s.worlds]]);
-  if (sig === renderDetail.sig) {
-    const ho = $("panel").querySelector(".held-open");
-    if (ho && a.held_ms != null && ho.textContent !== heldText(a)) ho.textContent = heldText(a);
-    return;
-  }
-  renderDetail.sig = sig;
-  // an active adversary's path changes on most polls: keep the drawing's scroll and the breadcrumb's focus
-  const panel = $("panel");
-  const old = panel.querySelector(".scroll");
-  const sx = old ? old.scrollLeft : 0;
-  const f = panel.contains(document.activeElement) ? document.activeElement.dataset.world : undefined;
-  const out = state.tab === "path" ? TABS.path(a) : isIP(state.ip) ? TABS[state.tab](a, state.ip) : el("p", "No address", "muted");
-  panel.replaceChildren(...[out].flat().filter(Boolean));
-  const box = panel.querySelector(".scroll");
-  if (box && sx) box.scrollLeft = sx;
-  if (f !== undefined) for (const b of panel.querySelectorAll("[data-world]")) if (b.dataset.world === f) b.focus({ preventScroll: true });
+    b.tabIndex = on || (!state.tab && i === 0) ? 0 : -1;
+  });
+  fill($("panel"), [state.tab, state.ip, a.id, st(["rdap", "ipinfo", "shodan", "otx", "vt", "isc"]), ["vt", "ipinfo"].map((k) => !!localStorage.getItem("labrea.key." + k))],
+    () => !isIP(state.ip) ? el("p", "No address", "muted") : state.tab ? TABS[state.tab](a, state.ip) : el("p", "Pick a service to look up " + state.ip + ".", "muted"));
 }
 
 // ---- sortable tables (sort.js) ----
@@ -572,7 +604,7 @@ function sorted(table, rows, dflt, ctx) {
 // sinkLevel is an outbound sink's health: 0 OK, 1 backlog, 2 dropping; null when it is not configured.
 function sinkLevel(k) {
   if (!k) return null;
-  return k.dropped ? 2 : k.pending > 1000 || k.spooled ? 1 : 0;
+  return k.dropped ? 2 : k.pending > 1000 || k.spooled || k.error ? 1 : 0; // error: the feed push's last try failed
 }
 
 // ---- the page ----
@@ -592,6 +624,10 @@ function render(s) {
   $("t-model").textContent = s.model ? compact(advs.reduce((a, x) => a + x.model_calls, 0)) : "Off";
   $("t-uptime").textContent = span(now - new Date(s.started));
   $("t-floor").textContent = s.floor_ms ? s.floor_ms + " ms" : "Off"; // no reply on a tarpit listener comes sooner
+  const act = active.filter((a) => !a.operator);
+  const top = act.length ? Math.max(...act.map((a) => a.stage)) : 0;
+  $("headline").textContent = !act.length ? "No adversaries active now" : act.length + (act.length === 1 ? " adversary" : " adversaries") +
+    " active now; the furthest got to stage " + top + ", " + (STAGES[top] || "").toLowerCase();
 
   let shown = (hideOp ? real : advs).filter((a) => a.operator || !($("f-wl").checked && a.whitelisted)); // the operator's nets are whitelisted
   for (const a of shown) for (const ip of a.ips.slice(0, 4)) if (isIP(ip)) lookup("rdns", ip, rdns);
@@ -606,6 +642,18 @@ function render(s) {
   } else if (group) shown = shown.slice().sort((x, y) => x.ips[0].localeCompare(y.ips[0], undefined, { numeric: true }) || new Date(y.last_seen) - new Date(x.last_seen));
   else if (byCluster) shown = shown.slice().sort((x, y) => cid(x).localeCompare(cid(y)) || new Date(y.last_seen) - new Date(x.last_seen));
   $("t-slowed").textContent = dur(shown.reduce((n, a) => n + (Number(a.slowed_ms) || 0), 0));
+  const per = STAGES.map((_, i) => shown.filter((a) => a.stage === i).length);
+  const most = Math.max(1, ...per);
+  $("stages").replaceChildren(...STAGES.map((name, i) => {
+    const li = el("li", undefined, i >= 4 ? "hot" : "");
+    const bar = el("span", undefined, "bar");
+    bar.setAttribute("aria-hidden", "true");
+    const f = el("span");
+    f.style.setProperty("--v", String(Math.round((100 * per[i]) / most))); // CSSOM, which the CSP allows; a style attribute it would not
+    bar.append(f);
+    li.append(el("span", i + " · " + name), bar, el("span", String(per[i]), "num"));
+    return li;
+  }));
   const adv = $("adv");
   adv.replaceChildren();
   let last = null;
@@ -621,10 +669,9 @@ function render(s) {
       row(adv, [Object.assign(td("Cluster " + last.slice(0, 8) + " · " + n + (n === 1 ? " adversary" : " adversaries") + (rules ? " · " + rules : ""), "group mono"), { colSpan: 12 })]);
     }
     const on = active.includes(a);
-    const id = el("button", a.id, "linkish mono");
-    id.type = "button";
+    const id = el("a", a.id, "mono");
+    id.href = "#adv/" + encodeURIComponent(a.id);
     id.setAttribute("aria-label", "Show adversary " + a.id);
-    id.onclick = () => openDetail(a.id);
     const idc = td("");
     idc.append(id);
     if (!byCluster && a.cluster_size > 1) idc.append(el("span", "Cluster " + cid(a).slice(0, 8), "chip cl"));
@@ -632,6 +679,7 @@ function render(s) {
     addr.append(el("div", a.ips[0] + (a.n_ips > 1 ? " +" + (a.n_ips - 1) : "")));
     const r = cache.get("rdns " + a.ips[0]);
     if (r && r.state === "ok" && r.data.length) addr.append(el("div", cut(r.data[0].name, 48), "muted small"));
+    if (asText(a.ips[0])) addr.append(el("div", cut(asText(a.ips[0]), 48), "muted small"));
     const sc = scannerOf(a);
     if (sc) addr.append(scannerChip(sc));
     if (a.operator) addr.append(el("span", "Operator", "chip op"));
@@ -647,12 +695,16 @@ function render(s) {
     wl.append(wlButton(a));
     const slow = td(a.slowed_ms != null ? dur(a.slowed_ms) : "", "num time");
     if (a.held_ms != null) slow.title = "Held open " + dur(a.held_ms) + " over " + (a.holds || 0) + " holds";
-    const tr = row(adv, [idc, addr, st, stage, td(whereText(l), "mono"), cmd, td(ago(a.last_seen, now), "time"), slow, td(a.steps, "num"), td(a.issued, "num"), td(a.model_calls, "num"), wl]);
+    const where = td(whereText(l), "mono");
+    const seen = td(ago(a.last_seen, now), "time");
+    for (const [c, k] of [[stage, "Stage"], [where, "Where"], [cmd, "Last command"], [seen, "Last seen"], [slow, "Slowed"]]) c.dataset.label = k; // the narrow layout's cards
+    const tr = row(adv, [idc, addr, st, stage, where, cmd, seen, slow, td(a.steps, "num wide"), td(a.issued, "num wide"), td(a.model_calls, "num wide"), wl]);
     if (a.id === state.sel) tr.className = "sel";
   }
   if (!shown.length) row(adv, [Object.assign(td(advs.length ? "None match the filters" : "No adversaries yet", "muted"), { colSpan: 12 })]);
   renderMap(shown, hideOp ? real : advs);
-  if (state.sel) renderDetail(advs);
+  if (state.view === "adv") renderDetail(advs, now);
+  renderASN(shown, now);
 
   const wl = $("wl");
   wl.replaceChildren();
@@ -670,7 +722,20 @@ function render(s) {
   const ls = $("listeners");
   ls.replaceChildren();
   for (const l of sorted("listeners", s.listeners || [])) row(ls, [td(l.name), td(l.addr, "mono")]);
-  $("plugins").textContent = (s.plugins || []).join(", ") || "None";
+  const PLUGIN_STATE = { serving: ["good", "✓", "Serving"], refused: ["critical", "✕", "Refused"], off: ["", "–", "Off"] };
+  const pt = $("plugins");
+  pt.replaceChildren();
+  // an older server sends only the serving names
+  const shipped = s.shipped || (s.plugins || []).map((name) => ({ name, state: "serving", about: "" }));
+  for (const p of sorted("plugins", shipped)) {
+    const st = td("");
+    st.append(status(...(PLUGIN_STATE[p.state] || ["", "", p.state])));
+    if (p.why) st.title = p.why;
+    const about = td(p.about);
+    if (p.why) about.append(el("div", p.why, "note"));
+    row(pt, [td(p.name, "mono nowrap"), st, about]);
+  }
+  if (!shipped.length) row(pt, [Object.assign(td("None", "muted"), { colSpan: 3 })]);
   const ts = s.tracker_store;
   const store = $("store");
   if (!ts) store.replaceChildren(el("span", "Not kept (no -seed-file)", "muted"));
@@ -682,13 +747,16 @@ function render(s) {
   const sk = $("sinks");
   sk.replaceChildren();
   const sinks = [["Export", s.export], ["Webhook", s.webhook]];
+  if (s.feed_push) sinks.push(["Feed push", s.feed_push]);
   if (s.model) sinks.push(["Model", { host: s.model.host + " (" + s.model.name + ", " + s.model.api + " API)" }]);
   const worst = Math.max(0, ...sinks.map(([, k]) => sinkLevel(k) || 0));
   for (const [name, k] of sorted("sinks", sinks)) {
     if (!k) { row(sk, [td(name), Object.assign(td("Not configured", "muted"), { colSpan: 5 })]); continue; }
     const c = td("");
     const lv = sinkLevel(k);
-    c.append(lv === 2 ? status("critical", "✕", "Dropping") : lv === 1 ? status("warning", "!", "Backlog") : status("good", "✓", "OK"));
+    c.append(lv === 2 ? status("critical", "✕", "Dropping") : k.error ? status("warning", "!", "Failing") : lv === 1 ? status("warning", "!", "Backlog") : status("good", "✓", "OK"));
+    if (k.error) c.append(el("div", cut(String(k.error), 160), "muted small"));
+    if (k.last_ok && !String(k.last_ok).startsWith("0001")) c.append(el("div", "Last push " + ago(k.last_ok, now), "muted small")); // Go's zero time: never
     row(sk, [td(name), td(k.host, "mono"), c, td(k.pending ?? "–", "num"), td(k.dropped ?? "–", "num"), td(k.spooled ?? "–", "num")]);
   }
 
@@ -706,8 +774,62 @@ function render(s) {
   }
 
   if (worst === 2) setHealth("critical", "✕", "Serving, telemetry is being dropped");
-  else if (worst === 1) setHealth("warning", "!", "Serving, telemetry backlog");
+  else if (worst === 1) setHealth("warning", "!", "Serving, an outbound sink needs attention (System)");
   else setHealth("good", "✓", "Serving · updated " + now.toLocaleTimeString());
+}
+
+// renderASN counts the adversaries shown (the overview's filters apply) by the network of each address.
+function renderASN(shown, now) {
+  const asn = state.s.asn; // address -> {as, name, country}; absent without -asn-db
+  $("asn-none").hidden = !!asn;
+  const by = new Map();
+  for (const a of shown) {
+    for (const ip of a.ips) {
+      const x = asn && asn[ip];
+      const k = x ? x.as : 0;
+      if (!by.has(k)) by.set(k, { as: k, name: x ? x.name : "", country: x ? x.country : "", ips: new Set(), advs: new Set(), stage: 0, seen: a.last_seen });
+      const r = by.get(k);
+      r.ips.add(ip);
+      r.advs.add(a.id);
+      r.stage = Math.max(r.stage, a.stage);
+      if (new Date(a.last_seen) > new Date(r.seen)) r.seen = a.last_seen;
+    }
+  }
+  const t = $("asn");
+  t.replaceChildren();
+  for (const r of sorted("asn", [...by.values()], (rs) => rs.sort((x, y) => y.advs.size - x.advs.size || x.as - y.as))) { // the most adversaries first by default
+    row(t, [td(r.as ? "AS" + r.as : "None", "mono"), td(r.name || (asn ? "Not in the AS table" : "")), td(r.country), td(r.advs.size, "num"),
+      td(r.ips.size, "num"), td(stageText(r.stage)), td(ago(r.seen, now), "time")]);
+  }
+  if (!by.size) row(t, [Object.assign(td("No adversaries match the filters", "muted"), { colSpan: 7 })]);
+}
+
+// route shows the view the address's hash names. Opening another adversary drops what the page held of
+// the last one and asks for its path and credentials now, not at the next poll.
+function route() {
+  const h = decodeURIComponent(location.hash.slice(1));
+  const id = h.startsWith("adv/") ? h.slice(4) : "";
+  if (id && id !== state.sel) {
+    Object.assign(state, { sel: id, ip: null, tab: null, path: null, creds: null, pathWorld: null });
+    const na = $("nav-adv");
+    na.textContent = id.slice(0, 8);
+    na.href = "#adv/" + encodeURIComponent(id);
+    na.setAttribute("aria-label", "Adversary " + id);
+    na.hidden = false;
+    if (state.s) refresh().catch(() => {});
+  }
+  state.view = id ? "adv" : ["map", "networks", "system", "settings"].includes(h) ? h : "overview";
+  if (state.view === "settings" && state.s) loadSettings().catch(() => {});
+  for (const v of document.querySelectorAll("[data-view]")) v.hidden = v.dataset.view !== state.view;
+  for (const a of $("nav").querySelectorAll("a")) {
+    if (a.getAttribute("href") === "#" + (id ? "adv/" + encodeURIComponent(id) : state.view)) a.setAttribute("aria-current", "page");
+    else a.removeAttribute("aria-current");
+  }
+  const slot = $(state.view === "map" ? "slot-map" : "slot-overview"); // one map, shown on the overview and on its own view
+  if ($("map-sec").parentNode !== slot) slot.append($("map-sec"));
+  $("map-sec").hidden = state.view !== "map" && state.view !== "overview";
+  window.scrollTo(0, 0);
+  if (state.s) render(state.s);
 }
 
 async function refresh() {
@@ -715,6 +837,7 @@ async function refresh() {
   const r = await fetch("/api/status" + (adv ? "?adv=" + encodeURIComponent(adv) : ""), { credentials: "same-origin" });
   if (r.status === 401) {
     $("status").hidden = true;
+    $("nav").hidden = true;
     $("logout").hidden = true;
     $("login").hidden = false;
     $("bad").hidden = !location.search.includes("bad=1");
@@ -723,14 +846,102 @@ async function refresh() {
   }
   if (!r.ok) throw new Error(r.status);
   const s = await r.json();
-  // an answer for an adversary closed or changed meanwhile keeps the path already shown
-  if (adv && adv === state.sel) state.path = s.path && s.path.id === adv ? s.path : { id: adv, hops: [], dropped: 0 };
+  // an answer for an adversary changed meanwhile keeps the path already shown
+  if (adv && adv === state.sel) {
+    state.path = s.path && s.path.id === adv ? s.path : { id: adv, hops: [], dropped: 0 };
+    state.creds = Array.isArray(s.creds) ? s.creds : [];
+  }
   render(s);
   $("login").hidden = true;
   $("status").hidden = false;
+  $("nav").hidden = false;
   $("logout").hidden = false;
   checkWorld(s);
+  if (state.view === "settings" && !set.v) loadSettings().catch(() => {});
+  if (!state.modelLoaded) { // the form is filled once, so a poll never overwrites what is being typed
+    state.modelLoaded = true;
+    loadModel().catch(() => { state.modelLoaded = false; });
+  }
 }
+
+// ---- model fallback settings (/api/model) ----
+// The key goes to La Brea once, when saved or tested, and never comes back: the form only says
+// whether one is set.
+const AUTHS = ["bearer", "x-api-key", "api-key"];
+function modelMsg(level, icon, label) {
+  if (level) $("m-msg").replaceChildren(status(level, icon, label)); else $("m-msg").replaceChildren();
+}
+function syncAuth() {
+  const a = $("m-auth").value;
+  $("m-header").hidden = $("m-header").labels[0].hidden = a !== "other";
+  $("m-header").required = a === "other";
+  $("m-key").disabled = a === "none";
+}
+function showModel(v) {
+  state.model = v;
+  const now = $("m-now");
+  if (v.on) now.replaceChildren(status("good", "✓", "In use: " + v.started + (v.source === "admin" ? " · set on this page" + (v.saved ? " " + when(v.saved) : "") : " · from the start flags")));
+  else now.replaceChildren(status("muted", "○", v.source === "admin" ? "Off: turned off on this page" : "Off: no model flags"));
+  if (v.source === "admin" && !v.file) now.append(" ", status("warning", "!", "Kept in memory only (no -seed-file): a restart goes back to the start flags"));
+  $("m-flags").hidden = v.source !== "admin";
+  $("m-flags").textContent = v.flags ? "Use the start flags" : "Use the start flags (off)";
+  $("m-off").disabled = !v.on;
+  $("m-url").value = v.url || "";
+  $("m-model").value = v.model || "";
+  $("m-api").value = v.api || "chat";
+  const h = (v.key_header || "").toLowerCase();
+  $("m-auth").value = v.on && !v.key_set ? "none" : AUTHS.includes(h) ? h : h ? "other" : v.api === "messages" ? "x-api-key" : "bearer";
+  $("m-header").value = $("m-auth").value === "other" ? v.key_header : "";
+  $("m-key").value = "";
+  $("m-key").placeholder = v.key_set ? "Set: leave empty to keep it" : "";
+  $("m-body").value = v.body || "";
+  syncAuth();
+}
+function modelForm(action) {
+  const a = $("m-auth").value;
+  return {
+    action, url: $("m-url").value.trim(), model: $("m-model").value.trim(), api: $("m-api").value,
+    key_header: a === "other" ? $("m-header").value.trim() : a === "none" ? "" : a,
+    key: a === "none" ? "" : $("m-key").value.trim(), no_key: a === "none", body: $("m-body").value.trim(),
+  };
+}
+async function modelPost(body) {
+  const r = await fetch("/api/model", { method: "POST", credentials: "same-origin", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+  const t = await r.text();
+  if (!r.ok) throw new Error(t.trim() || "HTTP " + r.status);
+  return JSON.parse(t);
+}
+async function loadModel() {
+  const r = await fetch("/api/model", { credentials: "same-origin" });
+  if (!r.ok) throw new Error("HTTP " + r.status);
+  showModel(await r.json());
+}
+async function modelAction(body, busy, done) {
+  const buttons = [...$("model-sec").querySelectorAll("button")];
+  buttons.forEach((b) => { b.disabled = true; });
+  modelMsg("muted", "…", busy);
+  try {
+    const v = await modelPost(body);
+    if (body.action === "test") {
+      if (v.ok) modelMsg("good", "✓", "The model replied (" + v.tokens + " tokens): " + cut(v.reply || "", 200));
+      else modelMsg("critical", "✕", "Test failed: " + (v.err || "no reply"));
+    } else {
+      showModel(v);
+      modelMsg("good", "✓", done);
+      refresh().catch(() => {});
+    }
+  } catch (err) {
+    modelMsg("critical", "✕", err.message);
+  } finally {
+    buttons.forEach((b) => { b.disabled = false; });
+    if (state.model) $("m-off").disabled = !state.model.on;
+  }
+}
+$("m-auth").onchange = syncAuth;
+$("m-form").onsubmit = (e) => { e.preventDefault(); modelAction(modelForm("save"), "Saving", "Saved: in use now"); };
+$("m-test").onclick = () => { if ($("m-form").reportValidity()) modelAction(modelForm("test"), "Testing: one call to the model", ""); };
+$("m-off").onclick = () => modelAction({ action: "off" }, "Turning off", "Turned off");
+$("m-flags").onclick = () => modelAction({ action: "flags" }, "Going back to the start flags", "The start flags apply");
 async function poll() {
   try {
     await refresh();
@@ -740,13 +951,164 @@ async function poll() {
   setTimeout(poll, 5000);
 }
 
+// The Settings view (settings.go): flags saved for the next start, the restart that applies them, and
+// lure kits. It is drawn when opened and after each change, not on every poll, so edits stay put.
+const set = { v: null };
+async function postJSON(url, body) {
+  const r = await fetch(url, { method: "POST", credentials: "same-origin", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+  if (!r.ok) throw new Error((await r.text()).trim() || "HTTP " + r.status);
+  return r;
+}
+async function loadSettings() {
+  const r = await fetch("/api/settings", { credentials: "same-origin" });
+  if (!r.ok) throw new Error("HTTP " + r.status);
+  set.v = await r.json();
+  renderSettings();
+}
+const allSettings = () => (set.v.groups || []).flatMap((g) => g.settings);
+// what to save: each setting's value for the next start, changed by change, where it differs from the command line's
+function savedMap(change) {
+  const m = {};
+  for (const x of allSettings()) {
+    const v = x.name in change ? change[x.name] : x.next ?? x.now;
+    if (v !== x.conf) m[x.name] = v;
+  }
+  return m;
+}
+async function saveSettings(m) {
+  set.v = await (await postJSON("/api/settings", { settings: m })).json();
+  renderSettings();
+}
+function field(x, on) {
+  const d = el("div", undefined, "field");
+  const id = "s-" + x.name;
+  const lab = el("label");
+  lab.htmlFor = id;
+  lab.append(el("code", "-" + x.name));
+  let input;
+  if (x.choices) {
+    input = el("select");
+    for (const c of x.choices.includes(x.conf) ? x.choices : [...x.choices, x.conf]) input.append(Object.assign(el("option", c || "(default)"), { value: c }));
+  } else {
+    input = Object.assign(el("input"), { autocomplete: "off", spellcheck: false });
+  }
+  Object.assign(input, { id, disabled: !on });
+  input.dataset.name = x.name;
+  input.value = x.next ?? x.now;
+  const conf = el("p", undefined, "conf");
+  const showConf = () => {
+    conf.hidden = input.value === x.conf;
+    const use = el("button", "Use it");
+    use.type = "button";
+    use.disabled = !on;
+    use.onclick = () => { input.value = x.conf; showConf(); };
+    conf.replaceChildren(document.createTextNode("Command line: " + (x.conf === "" ? "(empty)" : x.conf)), use);
+  };
+  showConf();
+  input.oninput = showConf;
+  d.append(lab, input, conf, el("p", x.usage, "note"));
+  return d;
+}
+function renderSettings() {
+  const v = set.v;
+  const on = !!v.path;
+  $("set-err").textContent = "";
+  $("set-none").hidden = on;
+  const n = allSettings().filter((x) => x.next !== undefined && x.next !== x.now).length;
+  $("set-pending").hidden = !v.pending;
+  $("set-pending-text").textContent = (n === 1 ? "1 change waits" : n + " changes wait") + " for a restart." + (v.restart ? "" : " Restart La Brea yourself: it is not run by systemd or Docker here, so this page cannot.");
+  $("set-restart").hidden = !v.restart;
+  $("set-failed").hidden = !v.failed;
+  if (v.failed) {
+    const now = Object.fromEntries(allSettings().map((x) => [x.name, x.now]));
+    const d = Object.entries(v.dropped || {}).filter(([k, x]) => now[k] !== x).map(([k, x]) => "-" + k + "=" + x).join(" ");
+    $("set-failed").replaceChildren(...status("", "✕", " La Brea did not start with the changes saved here, so the start at " + when(v.failed) + " dropped them" + (d ? ": " + d : "") + ". The service log says why (journalctl -u labrea, or docker compose logs labrea).").childNodes);
+  }
+  $("set-fields").replaceChildren(...(v.groups || []).map((g) => {
+    const f = el("fieldset");
+    f.append(el("legend", g.group), ...g.settings.map((x) => field(x, on)));
+    return f;
+  }));
+  $("set-save").disabled = !on;
+  $("set-fixed").replaceChildren(...(v.fixed || []).flatMap((x) => {
+    const dt = el("dt", undefined);
+    dt.append(el("code", "-" + x.name));
+    dt.title = x.usage;
+    return [dt, el("dd", x.value, "mono")];
+  }));
+  $("lure-off").hidden = v.lure;
+  for (const i of $("lure-form").querySelectorAll("input, button")) i.disabled = !v.lure;
+}
+$("set-form").onsubmit = async (e) => {
+  e.preventDefault();
+  $("set-err").textContent = "";
+  const m = {};
+  for (const x of allSettings()) {
+    const v = $("s-" + x.name).value.trim();
+    if (v !== x.conf) m[x.name] = v;
+  }
+  try { await saveSettings(m); } catch (err) { $("set-err").textContent = " " + err.message; }
+};
+$("set-discard").onclick = async () => {
+  const m = {};
+  for (const x of allSettings()) if (x.now !== x.conf) m[x.name] = x.now;
+  try { await saveSettings(m); } catch (err) { $("set-err").textContent = " " + err.message; }
+};
+$("set-restart").onclick = async () => {
+  if (!confirm("Restart La Brea now? It drops the connections it holds, and is back in a few seconds.")) return;
+  const before = set.v.started;
+  $("set-restart").disabled = true;
+  $("set-pending-text").textContent = "Restarting…";
+  try {
+    await postJSON("/api/restart", {});
+    for (let i = 0; i < 90; i++) { // about 2 minutes
+      await new Promise((ok) => setTimeout(ok, 1500));
+      const r = await fetch("/api/settings", { credentials: "same-origin" }).catch(() => null);
+      if (r && r.ok && (await r.json()).started !== before) {
+        await loadSettings();
+        refresh().catch(() => {});
+        return;
+      }
+    }
+    $("set-pending-text").textContent = "La Brea is not back yet: check the service (journalctl -u labrea, or docker compose ps and docker compose logs labrea).";
+  } catch (err) {
+    $("set-pending-text").textContent = "Restart failed: " + err.message;
+  } finally {
+    $("set-restart").disabled = false;
+  }
+};
+$("lure-host").value = localStorage.getItem("labrea.lureHost") || "";
+$("lure-form").onsubmit = async (e) => {
+  e.preventDefault();
+  const name = $("lure-name").value.trim(), host = $("lure-host").value.trim().toLowerCase();
+  const msg = (t, level) => { $("lure-msg").textContent = t; $("lure-msg").className = "status wrap " + (level || ""); };
+  msg("Making the kit…");
+  try {
+    const r = await postJSON("/api/lure", { name, host });
+    const url = URL.createObjectURL(await r.blob());
+    const a = Object.assign(el("a"), { href: url, download: "lure-" + name + ".zip" });
+    document.body.append(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 60000);
+    localStorage.setItem("labrea.lureHost", host);
+    let t = "Downloaded lure-" + name + ".zip.";
+    const l = allSettings().find((x) => x.name === "lures");
+    const cur = l ? (l.next ?? l.now).split(",").filter(Boolean) : [];
+    if ($("lure-accept").checked && l && !cur.includes(name)) {
+      await saveSettings(savedMap({ lures: [...cur, name].join(",") }));
+      t += " " + name + " is added to Lures: restart to accept its credentials.";
+    }
+    msg(t, "ok");
+  } catch (err) { msg(err.message, "critical"); }
+};
+
 for (const f of ["f-group", "f-cluster", "f-wl", "f-scan", "f-op"]) $(f).onchange = () => {
   if (f === "f-group" && $(f).checked) $("f-cluster").checked = false; // two groupings exclude each other
   if (f === "f-cluster" && $(f).checked) $("f-group").checked = false;
   if (state.s) render(state.s);
 };
 $("map-world").onchange = (e) => { state.mapWorld = e.target.value; if (state.s) render(state.s); };
-$("d-close").onclick = () => { state.sel = null; state.path = null; $("detail").hidden = true; render(state.s); };
 $("d-ip").onchange = (e) => { state.ip = e.target.value; render(state.s); };
 $("tabs").onclick = (e) => {
   const t = e.target.closest("[data-tab]");
@@ -754,7 +1116,7 @@ $("tabs").onclick = (e) => {
 };
 $("tabs").onkeydown = (e) => { // arrow keys move between tabs, as the tabs pattern does
   const tabs = [...$("tabs").children];
-  const i = tabs.findIndex((b) => b.dataset.tab === state.tab);
+  const i = Math.max(0, tabs.findIndex((b) => b.dataset.tab === state.tab));
   const j = e.key === "ArrowRight" ? (i + 1) % tabs.length : e.key === "ArrowLeft" ? (i + tabs.length - 1) % tabs.length : -1;
   if (j < 0) return;
   state.tab = tabs[j].dataset.tab;
@@ -778,5 +1140,21 @@ for (const [id, k] of [["k-ipinfo", "ipinfo"], ["k-otx", "otx"], ["k-vt", "vt"]]
     if (state.s) render(state.s);
   };
 }
+// The theme follows the system's unless the operator picks one here; the pick stays in this browser.
+const THEMES = ["system", "light", "dark"];
+function setTheme(t) {
+  if (t === "light" || t === "dark") document.documentElement.dataset.theme = t;
+  else delete document.documentElement.dataset.theme;
+  $("theme").textContent = "Theme: " + t;
+}
+let theme = THEMES.includes(localStorage.getItem("labrea.theme")) ? localStorage.getItem("labrea.theme") : "system";
+setTheme(theme);
+$("theme").onclick = () => {
+  theme = THEMES[(THEMES.indexOf(theme) + 1) % THEMES.length];
+  localStorage.setItem("labrea.theme", theme);
+  setTheme(theme);
+};
+window.onhashchange = route;
+route();
 initSort();
 poll();
