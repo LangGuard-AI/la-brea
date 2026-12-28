@@ -6,6 +6,7 @@ package sandbox
 
 import (
 	"bufio"
+	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -40,10 +41,39 @@ var (
 )
 
 var (
-	ErrTimeout = errors.New("sandbox: engine timed out")
-	ErrCrashed = errors.New("sandbox: engine process died")
-	ErrBusy    = errors.New("sandbox: no engine process free")
+	ErrTimeout  = errors.New("sandbox: engine timed out")
+	ErrCrashed  = errors.New("sandbox: engine process died")
+	ErrBusy     = errors.New("sandbox: no engine process free")
+	ErrTooLarge = errors.New("sandbox: request too large")
 )
+
+// MaxLine bounds one request line to a child and the child's input buffer. It holds the largest
+// NemesIIS request: a 10 MiB form (the largest maxRequestLength a persona sets) whose bytes each
+// escape to 6 in JSON, its headers (64 KiB a listener) and the shipped persona's host view, 63.5
+// MiB measured. A longer request is refused before it is sent (ErrTooLarge). The child holds at
+// most about twice the line while it reads it.
+// shortcut: reading such a line takes the child about 2.5 s, near the 3 s engine time-out; a form
+// of base64 or text (1 byte each) takes a sixth of that.
+const MaxLine = 64 << 20
+
+// Line is the line Call sends a child: one JSON object and its newline, with no HTML escaping. It
+// fails with ErrTooLarge past MaxLine.
+func Line(engine string, req any) ([]byte, error) {
+	var b bytes.Buffer
+	enc := json.NewEncoder(&b)
+	enc.SetEscapeHTML(false)
+	if err := enc.Encode(struct {
+		Engine string `json:"engine"`
+		Req    any    `json:"req"`
+		Seed   []byte `json:"seed,omitempty"` // the deployment's, so engines derive what the core does
+	}{engine, req, salt.Seed()}); err != nil {
+		return nil, err
+	}
+	if b.Len() > MaxLine {
+		return nil, ErrTooLarge
+	}
+	return b.Bytes(), nil
+}
 
 type request struct {
 	Engine string          `json:"engine"`
@@ -76,12 +106,15 @@ func MaybeChild() {
 		os.Exit(3)
 	}
 	in := bufio.NewScanner(os.Stdin)
-	in.Buffer(make([]byte, 1<<20), 32<<20)
+	in.Buffer(make([]byte, 1<<20), MaxLine)
 	out := bufio.NewWriter(os.Stdout)
 	out.WriteString("{\"ok\":true}\n")
 	out.Flush()
 	for in.Scan() {
 		b, _ := json.Marshal(handle(in.Bytes()))
+		if len(b) >= maxReply { // the parent reads no longer line: an error, not a dead child
+			b, _ = json.Marshal(reply{Err: fmt.Sprintf("reply too large (%d bytes)", len(b))})
+		}
 		out.Write(append(b, '\n'))
 		out.Flush()
 	}
@@ -341,19 +374,18 @@ func (p *Pool) Call(engine string, req, res any) error {
 	case <-time.After(p.timeout):
 		return ErrBusy
 	}
-	raw, err := json.Marshal(req)
+	line, err := Line(engine, req)
 	if err != nil {
 		p.free <- w
 		return err
 	}
-	line, _ := json.Marshal(request{Engine: engine, Req: raw, Seed: salt.Seed()})
 	type result struct {
 		b   []byte
 		err error
 	}
 	ch := make(chan result, 1)
 	go func() {
-		if _, err := w.in.Write(append(line, '\n')); err != nil {
+		if _, err := w.in.Write(line); err != nil {
 			ch <- result{nil, err}
 			return
 		}
@@ -388,6 +420,60 @@ func (p *Pool) Call(engine string, req, res any) error {
 	}
 }
 
+// A saved crash input is at most crashMax bytes, so CrashDir holds at most MaxCrashFiles × crashMax
+// (1000 × 256 KiB = 250 MiB). In a longer line each JSON string over crashString bytes is replaced
+// by its length and sha256, and what is still too long is cut.
+const (
+	crashMax    = 256 << 10
+	crashString = 4 << 10
+)
+
+// crashInput is line as save writes it: whole if it fits crashMax.
+func crashInput(line []byte) []byte {
+	if len(line) <= crashMax {
+		return line
+	}
+	out := make([]byte, 0, crashMax+64)
+	for i := 0; i < len(line) && len(out) <= crashMax; {
+		q := bytes.IndexByte(line[i:], '"')
+		if q < 0 {
+			q = len(line) - i
+		}
+		out = append(out, line[i:i+min(q, crashMax+1-len(out))]...)
+		if i += q; i >= len(line) {
+			break
+		}
+		end := i + 1 // the closing quote: the first not escaped by an odd run of backslashes
+		for {
+			k := bytes.IndexByte(line[end:], '"')
+			if k < 0 {
+				end = len(line)
+				break
+			}
+			end += k
+			n := 0
+			for n < end-i-1 && line[end-1-n] == '\\' {
+				n++
+			}
+			if n%2 == 0 {
+				break
+			}
+			end++
+		}
+		if s := line[i+1 : end]; len(s) > crashString {
+			sum := sha256.Sum256(s)
+			out = fmt.Appendf(out, `"[%d bytes, sha256 %x]"`, len(s), sum[:8])
+		} else {
+			out = append(out, line[i:min(end+1, len(line))]...)
+		}
+		i = end + 1
+	}
+	if len(out) > crashMax { // the note fits in the 64 bytes left
+		out = fmt.Appendf(out[:crashMax-64], "\n[cut at %d of %d bytes]\n", crashMax-64, len(line))
+	}
+	return out
+}
+
 // save writes line under CrashDir; the same input lands in the same file, so repeats don't fill the disk.
 func (p *Pool) save(line []byte) {
 	if p.CrashDir == "" {
@@ -411,7 +497,7 @@ func (p *Pool) save(line []byte) {
 		}
 		return
 	}
-	if err := os.WriteFile(name, append(line, '\n'), 0o600); err != nil {
+	if err := os.WriteFile(name, crashInput(line), 0o600); err != nil { // line ends in its newline
 		log.Print("sandbox: saving crash input: ", err)
 		return
 	}
