@@ -66,7 +66,8 @@ public_port_list() {
 }
 
 # public_write CONF PUB PSSH: writes $public_file from labrea -public-ports for CONF's flags: the
-# public pool's ports they do not serve on PUB, the tarpit address, dropped there. PSSH is
+# public pool's ports they do not serve on PUB, the tarpit address, dropped there, and the TTL of
+# Windows on the replies from the ports whose listener poses as a Windows host. PSSH is
 # -public-ssh when the plan may serve SSH. It sets $ports to -public-ports' output. install.sh runs
 # it, and public-start.sh at each start of the service, so the file follows labrea.conf.
 public_file=/etc/labrea/nftables.d/public.nft
@@ -79,16 +80,20 @@ public_write() {
 		return 0
 	fi
 	ports=$(cd /opt/labrea && runuser -u labrea -- /opt/labrea/bin/labrea $(public_flags "$1") -public-ports -public-addr="$2" $3) || return 1
-	public_nft "$2" "$(public_port_list "$ports" drop-tcp)" "$(public_port_list "$ports" drop-udp)" >"$public_file.new"
+	public_nft "$2" "$(public_port_list "$ports" drop-tcp)" "$(public_port_list "$ports" drop-udp)" \
+		"$(public_port_list "$ports" windows-tcp)" "$(public_port_list "$ports" windows-udp)" >"$public_file.new"
 	mv "$public_file.new" "$public_file"
 }
 
-# public_nft ADDR TCP UDP: the nftables table that drops the ports TCP and UDP (space-separated
-# lists) to ADDR, the tarpit address, with no answer and no reset, as the security group does with
-# every port it does not open. It touches no other address and no outbound traffic.
+# public_nft ADDR TCP UDP [WTCP WUDP]: the nftables table that drops the ports TCP and UDP
+# (space-separated lists) to ADDR, the tarpit address, with no answer and no reset, as the security
+# group does with every port it does not open. The replies from ADDR's ports WTCP and WUDP, whose
+# listeners pose as Windows hosts, leave with Windows' TTL (IPv6 hop limit) of 128, not Linux's 64:
+# an output chain that changes only that and accepts everything, so the egress rules stay as they
+# are. It touches no other address.
 public_nft() {
-	fam=ip
-	case $1 in *:*) fam=ip6 ;; esac
+	fam=ip ttl='ip ttl'
+	case $1 in *:*) fam=ip6 ttl='ip6 hoplimit' ;; esac
 	echo "# Written by install.sh from labrea -public-ports on each run: the public pool's ports this"
 	echo "# deployment does not serve, dropped on the tarpit address $1 only."
 	echo "table inet labrea_public"
@@ -99,5 +104,13 @@ public_nft() {
 	[ -z "$2" ] || echo "    $fam daddr $1 tcp dport { $(printf '%s' "$2" | sed 's/ /, /g') } drop"
 	[ -z "$3" ] || echo "    $fam daddr $1 udp dport { $(printf '%s' "$3" | sed 's/ /, /g') } drop"
 	echo "  }"
+	if [ -n "${4:-}${5:-}" ]; then
+		echo "  chain output {"
+		echo "    # the replies from the ports whose listener poses as a Windows host: Windows' TTL, not Linux's 64"
+		echo "    type filter hook output priority mangle; policy accept;"
+		[ -z "${4:-}" ] || echo "    $fam saddr $1 tcp sport { $(printf '%s' "$4" | sed 's/ /, /g') } $ttl set 128"
+		[ -z "${5:-}" ] || echo "    $fam saddr $1 udp sport { $(printf '%s' "$5" | sed 's/ /, /g') } $ttl set 128"
+		echo "  }"
+	fi
 	echo "}"
 }
