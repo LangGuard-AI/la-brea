@@ -338,15 +338,43 @@ func (r *run) tasklist(c *call) int {
 
 func (r *run) netstat(c *call) int {
 	r.class("discover")
-	opts := strings.ToLower(strings.Join(c.args, ""))
-	all, pid := strings.Contains(opts, "a"), strings.Contains(opts, "o")
+	all, pid, proto := false, false, ""
+	for i := 0; i < len(c.args); i++ {
+		a := strings.ToLower(c.args[i])
+		if len(a) < 2 || a[0] != '-' && a[0] != '/' {
+			continue // shortcut: an interval prints the table once, not again every so many seconds
+		}
+		for _, f := range a[1:] {
+			switch f {
+			case 'a':
+				all = true
+			case 'o':
+				pid = true
+			case 'p': // -p proto, also in a group: -anp tcp
+				if i+1 < len(c.args) {
+					i++
+					proto = strings.ToUpper(c.args[i])
+				}
+			}
+		}
+	}
 	c.printf("\nActive Connections\n\n  Proto  Local Address          Foreign Address        State")
 	if pid {
 		c.printf("           PID")
 	}
 	c.printf("\n")
+	var tcp, udp []nsRow
+	if all {
+		for _, s := range r.h.Listen {
+			if s.Proto == "UDP" {
+				udp = append(udp, nsRow{s.Proto, s.Local, "*:*", "", s.PID})
+			} else {
+				tcp = append(tcp, nsRow{s.Proto, s.Local, "0.0.0.0:0", "LISTENING", s.PID})
+			}
+		}
+	}
+	tcp = append(tcp, r.established()...)
 	// The session's programs: connects the egress firewall drops sit in SYN_SENT until they time out.
-	var syn []string
 	if r.profile() == "timeout" {
 		for _, s := range r.h.Started {
 			if time.Now().Unix() >= s.End {
@@ -354,39 +382,27 @@ func (r *run) netstat(c *call) int {
 			}
 			for i, d := range s.Dial {
 				local := fmt.Sprintf("%s:%d", r.h.Addr, 49152+int(r.h.hash(fmt.Sprint(s.PID, d, i, time.Now().Unix()/21))%16384))
-				if pid {
-					syn = append(syn, fmt.Sprintf("  %-7s%-23s%-23s%-16s%d\n", "TCP", local, d, "SYN_SENT", s.PID))
-				} else {
-					syn = append(syn, fmt.Sprintf("  %-7s%-23s%-23s%s\n", "TCP", local, d, "SYN_SENT"))
-				}
+				tcp = append(tcp, nsRow{"TCP", local, d, "SYN_SENT", s.PID})
 			}
 		}
 	}
-	if !all {
-		for _, l := range syn {
-			c.printf("%s", l)
-		}
-		return 0
+	// shortcut: -p TCPv6 or UDPv6 shows no rows, as the host has no IPv6 socket; an unknown
+	// protocol shows none where netstat prints its usage.
+	var rows []nsRow
+	switch proto {
+	case "":
+		rows = append(nsSort(tcp), nsSort(udp)...)
+	case "TCP":
+		rows = nsSort(tcp)
+	case "UDP":
+		rows = nsSort(udp)
 	}
-	for i, s := range r.h.Listen {
-		if s.Proto == "UDP" && (i == 0 || r.h.Listen[i-1].Proto != "UDP") {
-			for _, l := range syn { // after the TCP sockets, before UDP
-				c.printf("%s", l)
-			}
-			syn = nil
-		}
-		foreign, state := "0.0.0.0:0", "LISTENING"
-		if s.Proto == "UDP" {
-			foreign, state = "*:*", ""
-		}
+	for _, w := range rows {
 		if pid {
-			c.printf("  %-7s%-23s%-23s%-16s%d\n", s.Proto, s.Local, foreign, state, s.PID)
+			c.printf("  %-7s%-23s%-23s%-16s%d\n", w.proto, w.local, w.foreign, w.state, w.pid)
 		} else {
-			c.printf("  %-7s%-23s%-23s%s\n", s.Proto, s.Local, foreign, state)
+			c.printf("  %-7s%-23s%-23s%s\n", w.proto, w.local, w.foreign, w.state)
 		}
-	}
-	for _, l := range syn {
-		c.printf("%s", l)
 	}
 	return 0
 }
