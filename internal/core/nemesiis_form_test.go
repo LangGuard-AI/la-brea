@@ -126,7 +126,7 @@ func TestNemesIISHeaderSent(t *testing.T) {
 
 // A file of control characters a request writes (8 MiB, the session's whole overlay) keeps its size
 // and hash, not its bytes, and a run view carries a file's text once: four run views built at once
-// stay small, and the parent's live heap stays bounded.
+// stay small, and the parent's live heap grows by at most 256 MiB while they are built.
 func TestRunViewLineBounded(t *testing.T) {
 	n := newNemTest(t)
 	nemMaxRequest(t, n, "10240")
@@ -150,6 +150,11 @@ func TestRunViewLineBounded(t *testing.T) {
 	}
 	n.s.ov(a).PutFiles(web, map[string]shell.Change{`C:\Windows\Temp\t.txt`: winshell.FileInfo(nil, "t.txt", []byte("marker text for one copy"))})
 
+	// The heap is measured from after a collection: the request above left garbage (its line), and
+	// in a whole package run the tests before this one hold memory of their own.
+	runtime.GC()
+	var m0 runtime.MemStats
+	runtime.ReadMemStats(&m0)
 	stop := make(chan struct{})
 	peak := make(chan uint64)
 	go func() {
@@ -166,7 +171,6 @@ func TestRunViewLineBounded(t *testing.T) {
 			}
 		}
 	}()
-	runtime.GC()
 	var wg sync.WaitGroup
 	errs := make([]error, 4)
 	sizes := make([]int, 4)
@@ -190,8 +194,8 @@ func TestRunViewLineBounded(t *testing.T) {
 			t.Errorf("line %d: %d bytes, %v", i, sizes[i], errs[i])
 		}
 	}
-	if top > 256<<20 {
-		t.Errorf("live heap peaked at %d MiB", top>>20)
+	if top > m0.HeapAlloc+256<<20 {
+		t.Errorf("live heap peaked at %d MiB, %d MiB before the lines", top>>20, m0.HeapAlloc>>20)
 	}
 }
 
