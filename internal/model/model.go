@@ -33,6 +33,9 @@ const Bearer = "bearer"
 // anthropicVersion is the Messages API version sent: every Claude model accepts it, on Bedrock too.
 const anthropicVersion = "2023-06-01"
 
+// tokenFields are the request fields that carry the reply's token limit, in either API.
+var tokenFields = map[string]bool{"max_tokens": true, "max_completion_tokens": true}
+
 type Client struct {
 	URL   string // base URL, e.g. https://api.openai.com/v1 or http://127.0.0.1:11434/v1; a query (?api-version=...) is kept
 	Model string
@@ -44,7 +47,8 @@ type Client struct {
 	KeyHeader string
 	// Extra holds request fields to add or override, e.g. reasoning_effort or temperature. A nil value
 	// removes one: {"max_completion_tokens": null, "max_tokens": 600} for a server that knows only
-	// max_tokens and rejects unknown fields.
+	// max_tokens and rejects unknown fields. A number for max_tokens or max_completion_tokens is the
+	// least a call sends: a call whose own limit is larger sends its own (tokenFields).
 	Extra map[string]any
 	http  *http.Client
 }
@@ -93,6 +97,11 @@ func Setup(cfg Config, getenv func(string) string) (*Client, error) {
 	if err != nil {
 		return nil, err
 	}
+	// net/http refuses a bad header name only when a call sends it: check it here, so a typo stops
+	// the start instead of failing every call behind a start log that looks right.
+	if !headerName(cfg.KeyHeader) {
+		return nil, fmt.Errorf("-model-key-header: %q is not a header name", cfg.KeyHeader)
+	}
 	c.KeyHeader = cfg.KeyHeader
 	if c.API, err = APIFrom(cfg.API, getenv("LABREA_MODEL_API")); err != nil {
 		return nil, fmt.Errorf("-model-api: %w", err)
@@ -107,6 +116,18 @@ func Setup(cfg Config, getenv func(string) string) (*Client, error) {
 		}
 	}
 	return c, nil
+}
+
+// headerName reports whether h is empty or an HTTP field name: one or more token characters
+// (RFC 9110, section 5.6.2).
+func headerName(h string) bool {
+	for i := 0; i < len(h); i++ {
+		c := h[i]
+		if !('a' <= c && c <= 'z' || 'A' <= c && c <= 'Z' || '0' <= c && c <= '9' || strings.IndexByte("!#$%&'*+-.^_`|~", c) >= 0) {
+			return false
+		}
+	}
+	return true
 }
 
 // Started describes the client for the start log: model, base URL, API and where the key goes, never the key.
@@ -167,7 +188,8 @@ type message struct {
 }
 
 // Complete sends one system and one user message and returns the reply and the tokens it cost.
-// A reply that cost tokens but holds no text gives an error and those tokens, so the budget counts them.
+// A reply that cost tokens but holds no text, or that was refused or cut short, gives an error and
+// those tokens, so the budget counts them.
 func (c *Client) Complete(ctx context.Context, system, user string, maxTokens int) (string, int, error) {
 	var fields map[string]any
 	var url string
@@ -190,9 +212,14 @@ func (c *Client) Complete(ctx context.Context, system, user string, maxTokens in
 	for k, v := range c.Extra {
 		if v == nil {
 			delete(fields, k)
-		} else {
-			fields[k] = v
+			continue
 		}
+		// A token limit in Extra renames the field or raises the limit; it never cuts a unit below
+		// what the caller asks for (a Windows script reply needs 2000 tokens, not 600).
+		if n, ok := v.(float64); ok && tokenFields[k] && n < float64(maxTokens) {
+			v = maxTokens
+		}
+		fields[k] = v
 	}
 	body, _ := json.Marshal(fields)
 	req, err := http.NewRequestWithContext(ctx, "POST", url, bytes.NewReader(body))
@@ -233,7 +260,8 @@ func estimate(system, user, reply string) int {
 func chatReply(raw []byte, system, user string) (string, int, error) {
 	var out struct {
 		Choices []struct {
-			Message message `json:"message"`
+			Message      message `json:"message"`
+			FinishReason string  `json:"finish_reason"`
 		} `json:"choices"`
 		Usage struct {
 			Total  int `json:"total_tokens"`
@@ -250,6 +278,12 @@ func chatReply(raw []byte, system, user string) (string, int, error) {
 	}
 	if tokens == 0 {
 		tokens = estimate(system, user, out.Choices[0].Message.Content)
+	}
+	// A reply cut at the token limit cannot parse, and a filtered one is not the model's answer.
+	// Their tokens still count.
+	switch r := out.Choices[0].FinishReason; r {
+	case "length", "content_filter":
+		return "", tokens, fmt.Errorf("model: reply stopped (finish_reason %.40q)", r)
 	}
 	return out.Choices[0].Message.Content, tokens, nil
 }
@@ -283,7 +317,13 @@ func messagesReply(raw []byte, system, user string) (string, int, error) {
 	if tokens == 0 {
 		tokens = estimate(system, user, text.String())
 	}
-	if text.Len() == 0 { // thinking used up max_tokens, or a refusal with no text
+	// A refusal's text, even partway, is incomplete and must be dropped (Claude docs, Stop reasons);
+	// a reply cut at max_tokens or at the context window cannot parse. Their tokens still count.
+	switch out.StopReason {
+	case "refusal", "max_tokens", "model_context_window_exceeded":
+		return "", tokens, fmt.Errorf("model: reply stopped (stop_reason %.40q)", out.StopReason)
+	}
+	if text.Len() == 0 { // no text, with no stop reason that says why
 		return "", tokens, fmt.Errorf("model: no text in the reply (stop_reason %.40q)", out.StopReason)
 	}
 	return text.String(), tokens, nil
