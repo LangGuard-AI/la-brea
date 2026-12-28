@@ -260,12 +260,13 @@ func (s *Server) sql(m *Module, a *Adversary, r *http.Request, out outFn) *Respo
 // fallback asks the model for uncovered units within the session's budget, at most fallbackCalls a
 // request, and caches the answers it accepts. A unit that got a reply is asked once a session,
 // whether its answer was kept or not: a poller that repeats a call costs nothing more. A call that
-// got no reply (a timeout, a dropped connection, an HTTP error) may be asked once more by a later
-// request, within the budget; after a second such call the unit is not asked again. It reports
-// whether any answer was added. With no model configured it does nothing. The pages one fetch
-// serves (fetch) share one count of fallbackCalls, so a request makes at most twice fallbackCalls:
-// its own and its fetched pages'. Windows answers and asked marks are the account's (m.account):
-// the prompt names the account and its rights, so another account's run asks again.
+// got no reply (a timeout, a dropped connection, an HTTP error, a refusal, or a reply cut at its
+// token limit) may be asked once more by a later request, within the budget; after a second such
+// call the unit is not asked again. It reports whether any answer was added. With no model
+// configured it does nothing. The pages one fetch serves (fetch) share one count of fallbackCalls,
+// so a request makes at most twice fallbackCalls: its own and its fetched pages'. Windows answers
+// and asked marks are the account's (m.account): the prompt names the account and its rights, so
+// another account's run asks again.
 func (s *Server) fallback(ctx context.Context, a *Adversary, host string, units []string, m hostModel) bool {
 	if s.Model == nil {
 		return false

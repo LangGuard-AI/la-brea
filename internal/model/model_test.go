@@ -112,6 +112,69 @@ func TestBody(t *testing.T) {
 	}
 }
 
+// A token limit in Extra, as README's example body gives it, renames the field or raises the limit,
+// but never cuts a call below its own limit: a Windows script unit asks for 2000 tokens and gets
+// them, a command asks for 600 and gets the larger value Extra names.
+func TestExtraTokenLimit(t *testing.T) {
+	srv, got := messagesServer(t, 200, `{"choices":[{"message":{"content":"hi"}}],"usage":{"total_tokens":7}}`)
+	c, err := New(srv.URL+"/v1", "m", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		extra string
+		call  int
+		want  map[string]any // the token fields sent
+	}{
+		{`{"max_completion_tokens":null,"max_tokens":600}`, 2000, map[string]any{"max_tokens": 2000.0}},
+		{`{"max_completion_tokens":null,"max_tokens":600}`, 600, map[string]any{"max_tokens": 600.0}},
+		{`{"max_completion_tokens":null,"max_tokens":300}`, 600, map[string]any{"max_tokens": 600.0}},
+		{`{"max_completion_tokens":4000}`, 600, map[string]any{"max_completion_tokens": 4000.0}},
+		{`{"max_completion_tokens":4000}`, 2000, map[string]any{"max_completion_tokens": 4000.0}},
+		{`{"max_tokens":"x"}`, 600, map[string]any{"max_completion_tokens": 600.0, "max_tokens": "x"}}, // not a number: sent as is
+	} {
+		c.Extra = nil
+		if err := json.Unmarshal([]byte(tc.extra), &c.Extra); err != nil {
+			t.Fatal(err)
+		}
+		if _, _, err := c.Complete(context.Background(), "s", "u", tc.call); err != nil {
+			t.Fatal(err)
+		}
+		b := (<-got).body
+		sent := map[string]any{}
+		for _, k := range []string{"max_tokens", "max_completion_tokens"} {
+			if v, ok := b[k]; ok {
+				sent[k] = v
+			}
+		}
+		if fmt.Sprint(sent) != fmt.Sprint(tc.want) {
+			t.Errorf("%s, call %d: sent %v, want %v", tc.extra, tc.call, sent, tc.want)
+		}
+	}
+}
+
+// Chat mode: a reply cut at the token limit or filtered gives an error and counts its tokens; a
+// finished reply gives its text.
+func TestChatStopped(t *testing.T) {
+	call := func(reply string) (string, int, error) {
+		srv, _ := messagesServer(t, 200, reply)
+		c, err := New(srv.URL+"/v1", "m", "k")
+		if err != nil {
+			t.Fatal(err)
+		}
+		return c.Complete(context.Background(), "sys", "usr", 600)
+	}
+	for _, r := range []string{"length", "content_filter"} {
+		reply, tokens, err := call(`{"choices":[{"message":{"content":"{\"stdout\":\"par"},"finish_reason":"` + r + `"}],"usage":{"total_tokens":700}}`)
+		if reply != "" || tokens != 700 || err == nil || !strings.Contains(err.Error(), `"`+r+`"`) {
+			t.Errorf("%s: %q %d %v", r, reply, tokens, err)
+		}
+	}
+	if reply, tokens, err := call(`{"choices":[{"message":{"content":"hi"},"finish_reason":"stop"}],"usage":{"total_tokens":7}}`); reply != "hi" || tokens != 7 || err != nil {
+		t.Fatal(reply, tokens, err)
+	}
+}
+
 // seen is one request a fake Messages server got.
 type seen struct {
 	path, query string
@@ -187,11 +250,16 @@ func TestMessages(t *testing.T) {
 		t.Fatal(r.hdr, c.KeyIn())
 	}
 
-	// Extra adds, overrides and removes fields as in chat mode
+	// Extra adds, overrides and removes fields as in chat mode; a token limit there only raises the call's
 	c.Extra = map[string]any{"max_tokens": 300.0, "system": nil, "thinking": map[string]any{"type": "disabled"}}
 	c.Complete(context.Background(), "sys", "usr", 600)
 	b = (<-got).body
-	if _, ok := b["system"]; ok || len(b) != 4 || b["max_tokens"] != 300.0 || fmt.Sprint(b["thinking"]) != "map[type:disabled]" {
+	if _, ok := b["system"]; ok || len(b) != 4 || b["max_tokens"] != 600.0 || fmt.Sprint(b["thinking"]) != "map[type:disabled]" {
+		t.Fatal(b)
+	}
+	c.Extra = map[string]any{"max_tokens": 4000.0}
+	c.Complete(context.Background(), "sys", "usr", 2000)
+	if b := (<-got).body; b["max_tokens"] != 4000.0 {
 		t.Fatal(b)
 	}
 	// no system text, no system field
@@ -202,8 +270,9 @@ func TestMessages(t *testing.T) {
 	}
 }
 
-// An error status gives an error and costs nothing; a reply without text gives an error but counts its
-// tokens; a reply without usage is estimated; a reply that is not a Messages reply is an error.
+// An error status gives an error and costs nothing; a reply without text, refused or cut short gives
+// an error but counts its tokens; a reply without usage is estimated; a reply that is not a Messages
+// reply is an error.
 func TestMessagesErrors(t *testing.T) {
 	call := func(status int, reply string) (string, int, error) {
 		srv, _ := messagesServer(t, status, reply)
@@ -224,6 +293,18 @@ func TestMessagesErrors(t *testing.T) {
 	}
 	if reply, tokens, err := call(200, `{"type":"message","content":[{"type":"text","text":"0123456789abcdef"}]}`); err != nil ||
 		reply != "0123456789abcdef" || tokens != (3+3+16)/4 {
+		t.Fatal(reply, tokens, err)
+	}
+	// a refusal partway, or a reply cut short, gives no answer even with text, and counts its tokens
+	for _, stop := range []string{"refusal", "max_tokens", "model_context_window_exceeded"} {
+		reply, tokens, err := call(200, `{"type":"message","stop_reason":"`+stop+`","content":[{"type":"text","text":"{\"stdout\":\"par"}],`+
+			`"usage":{"input_tokens":100,"output_tokens":5}}`)
+		if reply != "" || tokens != 105 || err == nil || !strings.Contains(err.Error(), `"`+stop+`"`) {
+			t.Errorf("%s: %q %d %v", stop, reply, tokens, err)
+		}
+	}
+	if reply, tokens, err := call(200, `{"type":"message","stop_reason":"end_turn","content":[{"type":"text","text":"{\"stdout\":\"ok\"}"}],`+
+		`"usage":{"input_tokens":100,"output_tokens":5}}`); reply != `{"stdout":"ok"}` || tokens != 105 || err != nil {
 		t.Fatal(reply, tokens, err)
 	}
 	if _, tokens, err := call(200, `{"choices":[{"message":{"content":"hi"}}]}`); err == nil || tokens != 0 {
@@ -318,6 +399,14 @@ func TestSetup(t *testing.T) {
 	if err != nil || c.API != Chat || len(c.Extra) != 1 || c.Extra["temperature"] != 0.0 || c.Started() != "m at "+base+" (chat API, key in Authorization: Bearer)" {
 		t.Fatal(c, err)
 	}
+	// header names, and bearer in any case, pass
+	for h, keyIn := range map[string]string{"api-key": "key in api-key", "X-Api_Key.1~": "key in X-Api_Key.1~", "bearer": "key in Authorization: Bearer",
+		"BEARER": "key in Authorization: Bearer", "": "key in Authorization: Bearer"} {
+		c, err = Setup(Config{URL: base, Model: "m", API: "chat", KeyHeader: h}, getenv)
+		if err != nil || c.KeyHeader != h || c.Started() != "m at "+base+" (chat API, "+keyIn+")" {
+			t.Errorf("%q: %v %v", h, c, err)
+		}
+	}
 
 	for _, bad := range []struct {
 		cfg  Config
@@ -330,6 +419,11 @@ func TestSetup(t *testing.T) {
 		{Config{URL: base, Model: "m", Body: `{`}, "", "-model-body"},
 		{Config{URL: base}, "", "model name"},
 		{Config{URL: "ftp://127.0.0.1/v1", Model: "m"}, "", "model: "},
+		// net/http would refuse these at each call, after a start log that looks right
+		{Config{URL: base, Model: "m", KeyHeader: "Authorization: Bearer"}, "", "-model-key-header"},
+		{Config{URL: base, Model: "m", KeyHeader: "x api key"}, "", "-model-key-header"},
+		{Config{URL: base, Model: "m", KeyHeader: "api-key\r\nx: y"}, "", "-model-key-header"},
+		{Config{URL: base, Model: "m", KeyHeader: "Authorization:"}, "", "-model-key-header"},
 	} {
 		env["LABREA_MODEL_API"] = bad.env
 		if c, err := Setup(bad.cfg, getenv); err == nil || c != nil || !strings.Contains(err.Error(), bad.want) {
