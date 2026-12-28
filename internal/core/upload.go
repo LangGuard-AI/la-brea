@@ -250,7 +250,7 @@ func (s *Server) webshell(m *Module, a *Adversary, r *http.Request, out outFn) *
 	s.payloads(a, w.Web.Host, "windows", res.Changes, res.Runs)
 	s.winResultsHTTP(r, a, w.Web.Host, &res.Out)
 	s.Tel.Log("webshell", map[string]any{"adversary": a.ID, "host": strings.ToLower(w.Web.Host), "path": canon, "role": res.Handler.Role, "params": res.Handler.Params,
-		"arg": truncate(res.Arg, 4096), "status": res.Status, "error": res.Error, "targets": res.Targets, "uncovered": res.Uncovered,
+		"arg": truncate(res.Arg, 4096), "status": res.Status, "error": res.Error, "targets": res.Targets, "uncovered": logUnits(res.Uncovered),
 		"class": res.Class, "files_written": slices.Sorted(maps.Keys(res.Changes)), "sleep": res.Sleep})
 	for _, e := range res.Events {
 		s.Tel.Log("edr", map[string]any{"adversary": a.ID, "host": w.Web.Host, "kind": e.Kind, "image": e.Image, "parent": e.Parent,
@@ -362,7 +362,7 @@ func (s *Server) winHostView(a *Adversary, name string) *winshell.Host {
 		h.Files[p] = s.issueIn(a, d)
 	}
 	h.Apply(s.ov(a).Files(name))
-	h.User, h.Egress, h.Quota, h.Answers = h.Users[0].Name, s.P.Egress, s.ov(a).QuotaLeft(), s.ov(a).Answers(name)
+	h.User, h.Egress, h.Quota, h.Answers = h.Users[0].Name, s.P.Egress, s.ov(a).QuotaLeft(), s.winAnswers(a, name, h.Users[0].Name)
 	if w.AD != nil {
 		h.DNSView = w.DNS()
 	}
@@ -459,11 +459,15 @@ func (s *Server) winModel(a *Adversary, host string, conn *winshell.Conn) hostMo
 }
 
 func winModelOf(h *winshell.Host) hostModel {
-	return hostModel{
+	m := hostModel{
 		prompt: func(u string) (string, string, bool) { return winshell.Prompt(h, u) },
 		parse:  func(u, reply string) (shell.Answer, bool) { return winshell.ParseAnswer(h, u, reply) },
 		tokens: winshell.ReplyTokens,
 	}
+	if h != nil && len(h.Users) > 0 {
+		m.account = h.Users[0].Name
+	}
+	return m
 }
 
 func isDC(ad *winshell.Domain, name string) bool {

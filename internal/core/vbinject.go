@@ -464,7 +464,7 @@ func (s *Server) vbinject(m *Module, a *Adversary, r *http.Request, out outFn) *
 	tech := s.nemesiisIntel(a, m.plugin, m.trigger(outcome), service, &req, &res, nb)
 	s.inputIntel(a, service, &req, res.Inputs)
 	ev := map[string]any{"adversary": a.ID, "signs": res.Signs, "injected": true, "code": truncate(res.Code, 4096),
-		"unparsed": res.Unparsed, "targets": res.Targets, "uncovered": res.Uncovered, "class": res.Class, "sleep": res.Sleep,
+		"unparsed": res.Unparsed, "targets": res.Targets, "uncovered": logUnits(res.Uncovered), "class": res.Class, "sleep": res.Sleep,
 		"cached": res.Cached, "error": truncate(res.Error, 4096), "attack": tech}
 	mark(ev)
 	if loads := nb.loads(res.Loads); len(loads) > 0 {
