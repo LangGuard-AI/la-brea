@@ -441,7 +441,10 @@ func (s *Server) route(a *Adversary, r *http.Request) *Response {
 		return &Response{Status: 404, Header: http.Header{"Content-Type": {"text/plain; charset=utf-8"}}, Body: []byte("404 page not found\n"), unmatched: true}
 	}
 	if b, ok := s.P.pages[path]; ok {
-		post := notGet(r) // a page answers any method: it handles no body
+		if resp := s.verbReply(r, !static(path)); resp != nil { // a verb its handler does not take (iisverb.go)
+			return resp
+		}
+		post := notGet(r) // a page reads no form: a POST's body is read for telemetry
 		if static(path) {
 			ctype := "text/css"
 			switch {
