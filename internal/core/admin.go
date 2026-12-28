@@ -163,8 +163,8 @@ func (s *Server) Admin(token, feedToken string, listeners *[]Listening) http.Han
 		if s.P.world != nil && len(s.P.world.Gateways()) > 0 {
 			st["worlds"] = s.worlds.Loaded() // the worlds inside the maze loaded now, and their pins
 		}
-		if s.Model != nil { // host and model name only: never the key
-			st["model"] = map[string]string{"host": outbound.Host(s.Model.URL), "name": s.Model.Model}
+		if s.Model != nil { // host, model name and API only: never the key
+			st["model"] = map[string]string{"host": outbound.Host(s.Model.URL), "name": s.Model.Model, "api": s.Model.Kind()}
 		}
 		w.Header().Set("Content-Type", "application/json")
 		json.NewEncoder(w).Encode(st)

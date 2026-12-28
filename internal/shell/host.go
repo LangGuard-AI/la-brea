@@ -183,6 +183,12 @@ type Answer struct {
 	Exit    int               `json:"exit"`
 	Created []string          `json:"created,omitempty"` // files the model says the command made
 	Files   map[string]Change `json:"-"`                 // what of them the store takes; the caller keeps it
+	// Text files a Windows answer says its unit wrote, path -> content: the run writes them each
+	// time it uses the answer (winshell ParseAnswer: at most 4 of 4 KiB).
+	Writes map[string]string `json:"writes,omitempty"`
+	// Windows: the request's connection its prompt listed, "local remote" (address:port each); a
+	// run that uses the answer puts its own connection there.
+	Conn string `json:"conn,omitempty"`
 }
 
 // Change is one filesystem change a run made: a file's new content, a new directory, or a removal.

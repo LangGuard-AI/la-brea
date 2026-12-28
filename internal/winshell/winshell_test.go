@@ -44,7 +44,7 @@ func TestCmd(t *testing.T) {
 		{"whoami", "iis apppool\\bwpay\r\n", ""},
 		{"whoami /priv", "SeImpersonatePrivilege        Impersonate a client after authentication Enabled", ""},
 		{"hostname", "BWP-WEB01", ""},
-		{"echo hello & echo world", "hello\r\nworld\r\n", ""},
+		{"echo hello & echo world", "hello \r\nworld\r\n", ""}, // echo keeps the blank before &
 		{"cd C:\\inetpub\\bwpay && dir", "web.config", ""},
 		{"dir c:\\INETPUB\\BWPAY\\*.config", " Directory of C:\\inetpub\\bwpay", "Default.aspx"},
 		{"type C:\\inetpub\\bwpay\\web.config | findstr /i password", "Password=x", "configuration"},
@@ -267,7 +267,7 @@ func TestArgv(t *testing.T) {
 			t.Errorf("%s: %s, want %s", in, got, want)
 		}
 	}
-	if o := Run(testHost(t), `echo (x) & echo done`, nil); o.Stdout != "(x)\r\ndone\r\n" {
+	if o := Run(testHost(t), `echo (x) & echo done`, nil); o.Stdout != "(x) \r\ndone\r\n" {
 		t.Errorf("%q", o.Stdout)
 	}
 }
@@ -500,7 +500,7 @@ func TestRenameFolder(t *testing.T) {
 	h := testHost(t)
 	dir := h.Writable[0]
 	o := Run(h, `cd /d `+dir+` & md a\b & echo x> a\b\f.txt & ren a z & type z\b\f.txt & dir /b`, tools)
-	if !strings.Contains(o.Stdout, "x\r\n") || !strings.Contains(o.Stdout, "z\r\n") || strings.Contains(o.Stdout, "a\r\n") || o.Stderr != "" {
+	if !strings.Contains(o.Stdout, "x \r\n") || !strings.Contains(o.Stdout, "z\r\n") || strings.Contains(o.Stdout, "a\r\n") || o.Stderr != "" {
 		t.Fatalf("%q %q", o.Stdout, o.Stderr)
 	}
 	if o := Run(testHost(t), `ren C:\inetpub\bwpay\uploads x`, tools); !strings.Contains(o.Stderr, "Access is denied") {

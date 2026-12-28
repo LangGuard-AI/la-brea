@@ -96,7 +96,7 @@ func (s *Server) mazeWeb(a *Adversary, name string, r *http.Request) *Response {
 			res = again
 		}
 	}
-	if len(res.Uncovered) > 0 && s.fallback(r.Context(), a, name, res.Uncovered, s.winModel(a, name)) {
+	if len(res.Uncovered) > 0 && s.fallback(r.Context(), a, name, res.Uncovered, s.winModel(a, name, nil)) { // its run has no Conn either
 		if again, ok := run(); ok {
 			res = again
 		}
@@ -108,7 +108,7 @@ func (s *Server) mazeWeb(a *Adversary, name string, r *http.Request) *Response {
 		s.Tel.Log("maze", map[string]any{"adversary": a.ID, "host": v.Hostname, "reached": len(s.ov(a).Reached()), "via": "web"})
 	}
 	s.Tel.Log("maze_site", map[string]any{"adversary": a.ID, "host": v.Hostname, "path": site.Path, "arg": truncate(arg, 4096), "exit": res.Exit,
-		"targets": res.Targets, "uncovered": res.Uncovered, "files_written": slices.Sorted(maps.Keys(res.Changes))})
+		"targets": res.Targets, "uncovered": logUnits(res.Uncovered), "files_written": slices.Sorted(maps.Keys(res.Changes))})
 	for _, e := range res.Events {
 		s.Tel.Log("edr", map[string]any{"adversary": a.ID, "host": v.Hostname, "kind": e.Kind, "image": e.Image, "parent": e.Parent,
 			"cmdline": truncate(e.Cmdline, 4096), "threat": e.Threat, "path": e.Path})

@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"unicode/utf8"
 
 	"labrea/internal/shell"
 )
@@ -110,7 +111,7 @@ func has(list []string, v string) bool {
 // Inject reads the VB.NET a NemesIIS request carries and emulates its effects as the app pool account.
 func Inject(req InjectRequest) (resp InjectResponse) {
 	h := req.Host
-	h.Cwd = `C:\Windows\System32\inetsrv`
+	h.Cwd, h.Conn = `C:\Windows\System32\inetsrv`, HTTPConn(req.Vars)
 	resp.Signs = Signs(req.Path)
 	// The page is the path up to its .aspx, without the cookieless token; what follows is path info.
 	page := reToken.ReplaceAllString(req.Path, "")
@@ -163,6 +164,7 @@ func Inject(req InjectRequest) (resp InjectResponse) {
 		e.chg.Inited = []string{id}
 	}
 	e.run(body)
+	resp.Out.bound() // the request's own events and units, with its runs' (outcap.go)
 	resp.Error = e.exc
 	if req.App != nil && !e.chg.empty() {
 		resp.App = e.chg
@@ -324,8 +326,122 @@ func extractVB(path string) string {
 // a request runs no more than it in all (vbEval.steps), the bodies of single-line Ifs included.
 const maxStatements = 256
 
-// vbMax bounds a string value and the reply body, so concatenation and Base64 cannot grow without end.
-const vbMax = 1 << 20
+// Bounds on the strings injected code makes and on what it puts in the reply, so a big form value
+// cannot be copied without end:
+//   - vbMax: one value. It is the core's largest body read (10 MiB), so a form value as big as the
+//     site takes works (a stage posted as base64).
+//   - vbBuilt: the bytes one request builds or copies in all: concatenation, Base64, GetString,
+//     file writes (FileInfo hashes and inspects a copy) and the assembly call arguments read for the
+//     model (argValue inspects a copy). A value the request carries is not copied when it is read,
+//     stored in a variable, the cache or Items, or written to the reply.
+//   - vbReplyMax: the reply body.
+//   - headerMax: a response header value (the core sends 1024 bytes of it).
+//   - cmdLineMax: a command line, CreateProcess's limit in UTF-16 characters with its NUL. A longer
+//     one raises Win32Exception and starts nothing.
+//   - cmdTotal: the command lines one request runs in all. A command past it does not run and its
+//     statement is unparsed. The process events, uncovered units, targets and program runs the
+//     commands give have their own caps for the whole request (outcap.go).
+//   - pathMax: a path a file call takes. A longer one raises PathTooLongException before it is
+//     copied, so a big value used as a path costs no copy.
+//   - excMax: an exception's message (the reply's error and a Catch's ex.Message), which can name a
+//     path or a type from the request.
+//
+// So the reply carries at most vbReplyMax of body, maxStatements × headerMax of headers and excMax
+// of error (six times that as JSON at worst), about 1.2 MiB of events, units, targets and runs
+// (outcap.go), and the text of the files written: plain text only, within the session's quota (8
+// MiB), at most twice that as JSON. The cache has its own bounds. TestVBReplyBounded measures 6 MiB
+// for 250 headers of control characters.
+// shortcut: at worst (8 MiB of quotes in files and 1 MiB each of escaped headers and body) the
+// reply passes the sandbox's 16 MiB, and the request fails as an engine error.
+// The child holds its input line (sandbox.MaxLine, up to one and a half times while its buffer
+// grows), the request decoded from it, vbBuilt and the reply as it is encoded: about 250 MiB at
+// most, near the 256 MiB its garbage collector aims for (its address space is capped at 2 GiB).
+const (
+	vbMax      = 10 << 20
+	vbBuilt    = 3 * vbMax
+	vbReplyMax = 1 << 20
+	headerMax  = 4 << 10
+	cmdLineMax = 32767
+	cmdTotal   = 256 << 10
+	pathMax    = 32767
+	excMax     = 4 << 10
+)
+
+// grow counts n more bytes the request builds; it is false, and counts nothing, past vbMax or vbBuilt.
+func (e *vbEval) grow(n int) bool {
+	if n > vbMax || e.built+n > vbBuilt {
+		return false
+	}
+	e.built += n
+	return true
+}
+
+// command is the command line of file and args, checked before it starts: one over CreateProcess's
+// limit raises Win32Exception, and one past the request's cmdTotal is not run (false with no
+// exception, so its statement is unparsed). Nothing is copied before the check.
+// shortcut: VB's Shell and WScript.Shell raise this Win32Exception too; their own exceptions for
+// it are not checked against Windows.
+func (e *vbEval) command(file, args string) (string, bool) {
+	n := len(file) + 1 + len(args)
+	if n >= cmdLineMax && chars(cmdLineMax, file, args)+1 >= cmdLineMax {
+		e.raise("Win32Exception", "The filename or extension is too long")
+		return "", false
+	}
+	if e.cmds+n > cmdTotal {
+		return "", false
+	}
+	e.cmds += n
+	return strings.TrimSpace(file + " " + args), true
+}
+
+// chars is the length of the strings in UTF-16 characters (utf16Len), counted no further than most.
+func chars(most int, ss ...string) int {
+	n := 0
+	for _, s := range ss {
+		for _, r := range s {
+			if n++; r > 0xffff {
+				n++
+			}
+			if n >= most {
+				return n
+			}
+		}
+	}
+	return n
+}
+
+// longPath reports whether p is too long for a file call: 32767 UTF-16 characters or more (.NET
+// Framework 4.6.2 and later take long paths up to that). It is checked before p is copied.
+// shortcut: the length is that of p as given, not of its full form, so a long p that folds short
+// (a\..\ many times) is too long here.
+func longPath(p string) bool { return len(p) >= pathMax && chars(pathMax, p) >= pathMax }
+
+// msgPathLong is PathTooLongException's message (written from documentation, not recorded).
+const msgPathLong = "The specified path, file name, or both are too long. The fully qualified file name must be less than 260 characters, and the directory name must be less than 248 characters."
+
+// msgBadPath is the ArgumentException .NET Framework raises for a path with a control character
+// (written from documentation, not recorded).
+const msgBadPath = "Illegal characters in path."
+
+// pathOK raises the PathTooLongException a file call gives for a path longer than it takes.
+func (e *vbEval) pathOK(p string) bool {
+	if longPath(p) {
+		e.raise("PathTooLongException", msgPathLong)
+		return false
+	}
+	return true
+}
+
+// cutText is s cut to at most n bytes, at the start of a character.
+func cutText(s string, n int) string {
+	if len(s) <= n {
+		return s
+	}
+	for n > 0 && !utf8.RuneStart(s[n]) {
+		n--
+	}
+	return s[:n]
+}
 
 // vbStatements splits on line separators, newlines and colons outside strings. The colons of a
 // single-line If (If c Then a : b) are its own: the line is one statement.
@@ -389,11 +505,21 @@ type vbEval struct {
 	depth  int             // single-line Ifs read inside one another
 	steps  int             // statements the request has run, the bodies of single-line Ifs included
 	rdepth int             // object expressions read inside one another (reflect)
+	adepth int             // assembly call arguments evaluated inside one another (argText)
+	edepth int             // expressions evaluated inside one another (eval)
 	failed map[string]bool // the object expressions of the statement being read that failed
+	built  int             // bytes of strings the request built (grow)
+	cmds   int             // bytes of the command lines the request ran (command)
 }
 
 // ifDepthMax bounds single-line Ifs nested in one another; a deeper one is not read.
 const ifDepthMax = 8
+
+// evalDepthMax bounds the expressions eval reads inside one another: call arguments, parentheses
+// and the parts of a concatenation. Each level reads its whole text again, so the work grows with
+// the square of the depth (calls 8000 deep took 10 s); with the bound a statement costs at most 64
+// readings of its length. A real payload rarely nests 64 deep. A deeper statement is unparsed.
+const evalDepthMax = 64
 
 // vbObj is an object injected code holds: the response or request ("response", "request"),
 // HttpContext.Current ("context"), a ProcessStartInfo ("psi"), a process that has run ("proc"), or a Process object ("process"),
@@ -415,7 +541,7 @@ type vbObj struct {
 }
 
 // vbExcBase maps each exception class the emulation raises to its base class.
-var vbExcBase = map[string]string{"FileNotFoundException": "IOException", "DirectoryNotFoundException": "IOException",
+var vbExcBase = map[string]string{"FileNotFoundException": "IOException", "DirectoryNotFoundException": "IOException", "PathTooLongException": "IOException",
 	"IOException": "SystemException", "UnauthorizedAccessException": "SystemException", "InvalidOperationException": "SystemException",
 	"Win32Exception": "ExternalException", "ExternalException": "SystemException", "SystemException": "Exception",
 	"BadImageFormatException": "SystemException", "ArgumentNullException": "ArgumentException", "ArgumentException": "SystemException",
@@ -432,7 +558,9 @@ func (e *vbEval) caught(typ string) bool {
 	return typ == ""
 }
 
-func (e *vbEval) raise(typ, msg string) { e.exc, e.excType = msg, typ }
+// raise sets the pending exception. Its message keeps excMax bytes.
+// shortcut: .NET keeps the whole message; a path near pathMax gives one of up to 32 KiB there.
+func (e *vbEval) raise(typ, msg string) { e.exc, e.excType = cutText(msg, excMax), typ }
 
 var (
 	reName    = regexp.MustCompile(`^(?:[A-Za-z_]\w*\s*\.\s*)*[A-Za-z_]\w*\s*$`)
@@ -577,7 +705,7 @@ func (e *vbEval) statement(st string) bool {
 		if head, meth, _ := strings.Cut(c, "."); strings.TrimSpace(m[3]) == "" && (meth == "write" || meth == "writeline") {
 			if o, ok := e.objVar(head); ok && o.kind == "writer" && len(args) == 1 { // a StringWriter's Write
 				v, ok := e.text(args[0])
-				if ok {
+				if ok && len(v) <= writerMax { // a longer one is lost (appendTo): no copy
 					e.appendTo(head, o, v+map[bool]string{true: "\r\n"}[meth == "writeline"])
 				}
 				return ok
@@ -609,7 +737,7 @@ func (e *vbEval) statement(st string) bool {
 				return false
 			}
 			p, ok := e.expr(args[0])
-			if !ok {
+			if !ok || !e.pathOK(p) {
 				return false
 			}
 			d, err := e.h.ReadFile(p)
@@ -625,14 +753,19 @@ func (e *vbEval) statement(st string) bool {
 			}
 			p, ok1 := e.expr(args[0])
 			v, ok2 := e.expr(args[1])
-			if !ok1 || !ok2 {
+			if !ok1 || !ok2 || !e.pathOK(p) {
 				return false
 			}
+			old := ""
 			if strings.HasSuffix(c, "appendalltext") {
-				if old, err := e.h.ReadFile(p); err == "" {
-					v = old + v
+				if d, err := e.h.ReadFile(p); err == "" {
+					old = d
 				}
 			}
+			if !e.grow(len(old) + len(v)) { // FileInfo hashes and inspects a copy
+				return false
+			}
+			v = old + v
 			inf := FileInfo(e.req.Tools, base(e.h.abs(p)), []byte(v))
 			if err := e.h.write(p, inf.Data, inf); err != "" {
 				e.throw(err, p)
@@ -754,12 +887,12 @@ func (e *vbEval) header(name, value string) bool {
 	if !ok1 || !ok2 || !headerTok.MatchString(k) {
 		return false
 	}
-	e.resp.Headers = append(e.resp.Headers, [2]string{k, v})
+	e.resp.Headers = append(e.resp.Headers, [2]string{k, cutText(v, headerMax)})
 	return true
 }
 
 func (e *vbEval) write(v string) {
-	if len(e.resp.Body)+len(v) <= vbMax {
+	if len(e.resp.Body)+len(v) <= vbReplyMax {
 		e.resp.Body += v
 	}
 }
@@ -776,6 +909,10 @@ func (e *vbEval) throw(err, p string) {
 		e.raise("UnauthorizedAccessException", "Access to the path '"+p+"' is denied.")
 	case errDiskFull:
 		e.raise("IOException", errDiskFull+"\r\n") // the system message, as .NET Framework passes it on
+	case errNameLong: // a name longer than NTFS takes: .NET's path check refuses it
+		e.raise("PathTooLongException", msgPathLong)
+	case errBadName: // a control character: .NET's path check refuses it
+		e.raise("ArgumentException", msgBadPath)
 	default:
 		e.raise("IOException", "The process cannot access the file '"+p+"' because it is being used by another process.")
 	}
@@ -865,17 +1002,25 @@ func (e *vbEval) value(s string) (string, bool) {
 }
 
 func (e *vbEval) eval(s string) (string, bool) {
+	if e.edepth >= evalDepthMax {
+		return "", false
+	}
+	e.edepth++
+	defer func() { e.edepth-- }()
 	parts := splitConcat(strings.TrimSpace(s))
 	if len(parts) > 1 {
-		var b strings.Builder
-		for _, p := range parts {
+		vals, n := make([]string, len(parts)), 0
+		for i, p := range parts {
 			v, ok := e.expr(p)
-			if !ok || b.Len()+len(v) > vbMax {
+			if n += len(v); !ok || n > vbMax {
 				return "", false
 			}
-			b.WriteString(v)
+			vals[i] = v
 		}
-		return b.String(), true
+		if !e.grow(n) {
+			return "", false
+		}
+		return strings.Join(vals, ""), true
 	}
 	s = parts[0]
 	if len(s) >= 2 && s[0] == '"' && s[len(s)-1] == '"' && !strings.Contains(strings.ReplaceAll(s[1:len(s)-1], `""`, ""), `"`) {
@@ -1030,8 +1175,12 @@ func (e *vbEval) eval(s string) (string, bool) {
 					}
 					return r
 				}, v)
+			} else if !utf8.ValidString(v) {
+				v = strings.ToValidUTF8(v, "\uFFFD")
+			} else {
+				return v, true // no copy
 			}
-			return strings.ToValidUTF8(v, "\uFFFD"), true
+			return v, e.grow(len(v))
 		}
 	case "chr", "chrw":
 		if len(vals) != 1 {
@@ -1041,7 +1190,7 @@ func (e *vbEval) eval(s string) (string, bool) {
 			return string(rune(n)), true
 		}
 	case "file.readalltext":
-		if len(vals) == 1 {
+		if len(vals) == 1 && e.pathOK(vals[0]) {
 			d, err := e.h.ReadFile(vals[0])
 			if err != "" {
 				e.throw(err, vals[0])
@@ -1049,12 +1198,12 @@ func (e *vbEval) eval(s string) (string, bool) {
 			return d, err == ""
 		}
 	case "convert.frombase64string":
-		if len(vals) == 1 {
+		if len(vals) == 1 && e.grow(base64.StdEncoding.DecodedLen(len(vals[0]))) {
 			b, err := base64.StdEncoding.DecodeString(vals[0])
 			return string(b), err == nil
 		}
 	case "convert.tobase64string":
-		if len(vals) == 1 {
+		if len(vals) == 1 && e.grow(base64.StdEncoding.EncodedLen(len(vals[0]))) {
 			return base64.StdEncoding.EncodeToString([]byte(vals[0])), true
 		}
 	case "encoding.utf8.getbytes", "encoding.ascii.getbytes", "encoding.default.getbytes":
@@ -1093,7 +1242,9 @@ func (e *vbEval) eval(s string) (string, bool) {
 		}
 	case "shell":
 		if len(vals) >= 1 && len(vals) <= 4 {
-			return e.vbShell(vals), true
+			if _, ok := e.command(vals[0], ""); ok {
+				return e.vbShell(vals), true
+			}
 		}
 	}
 	return "", false
@@ -1205,7 +1356,7 @@ func (e *vbEval) object(s string) (vbObj, bool) {
 			return vbObj{}, false
 		}
 		if p, ok := e.object(vals[0]); ok && p.kind == "psi" && len(vals) == 1 {
-			return e.start(p.file+" "+p.args, p)
+			return e.start(p.file, p.args, p)
 		} else if ok && p.kind == "nothing" && p.ref != "" { // a cache key that is not there: unparsed, as for Assembly.Load
 			return vbObj{}, false
 		}
@@ -1217,7 +1368,7 @@ func (e *vbEval) object(s string) (vbObj, bool) {
 		if !ok {
 			return vbObj{}, false
 		}
-		return e.start(file+" "+argv, vbObj{shell: true})
+		return e.start(file, argv, vbObj{shell: true})
 	case "createobject":
 		if prog, ok := e.expr(args); !ok || !strings.EqualFold(prog, "wscript.shell") || !strings.HasPrefix(rest, ".") {
 			return vbObj{}, false
@@ -1234,20 +1385,27 @@ func (e *vbEval) object(s string) (vbObj, bool) {
 		if !ok {
 			return vbObj{}, false
 		}
-		return e.start(line, vbObj{redirOut: true, redirErr: true}) // Exec's streams are always there
+		return e.start(line, "", vbObj{redirOut: true, redirErr: true}) // Exec's streams are always there
 	}
 	return vbObj{}, false
 }
 
-// start runs the process ProcessStartInfo p describes. .NET refuses to redirect the streams of a
-// process the shell starts, and starts nothing.
-func (e *vbEval) start(line string, p vbObj) (vbObj, bool) {
+// start runs the process ProcessStartInfo p describes, with the command line of file and args
+// (command). .NET refuses to redirect the streams of a process the shell starts, and starts nothing.
+func (e *vbEval) start(file, args string, p vbObj) (vbObj, bool) {
 	if p.shell && (p.redirIn || p.redirOut || p.redirErr) {
 		e.raise("InvalidOperationException", "The Process object must have the UseShellExecute property set to false in order to redirect IO streams.")
 		return vbObj{}, false
 	}
-	if p.dir != "" { // the command runs there; a folder that is not there starts nothing
-		d, dir, ok := e.h.Stat(p.dir)
+	line, ok := e.command(file, args)
+	if !ok {
+		return vbObj{}, false
+	}
+	if p.dir != "" { // the command runs there; a folder that is not there, or too long a path, starts nothing
+		d, dir, ok := "", false, false
+		if !longPath(p.dir) {
+			d, dir, ok = e.h.Stat(p.dir)
+		}
 		if !ok || !dir {
 			e.raise("Win32Exception", "The directory name is invalid")
 			return vbObj{}, false
@@ -1255,7 +1413,7 @@ func (e *vbEval) start(line string, p vbObj) (vbObj, bool) {
 		defer func(cwd string) { e.h.Cwd = cwd }(e.h.Cwd)
 		e.h.Cwd = d
 	}
-	out, errOut := e.exec(strings.TrimSpace(line))
+	out, errOut := e.exec(line)
 	return vbObj{kind: "proc", out: out, errOut: errOut, redirOut: p.redirOut, redirErr: p.redirErr}, true
 }
 
@@ -1265,7 +1423,7 @@ func (e *vbEval) startProc(name string, o vbObj) bool {
 		e.raise("InvalidOperationException", "Cannot start process because a file name has not been provided.")
 		return false
 	}
-	p, ok := e.start(o.file+" "+o.args, o)
+	p, ok := e.start(o.file, o.args, o)
 	if ok {
 		o.ran, o.out, o.errOut = true, p.out, p.errOut
 		e.objs[name] = o
@@ -1304,10 +1462,8 @@ func (e *vbEval) exec(line string) (stdout, stderr string) {
 	e.resp.Events = append(e.resp.Events, Event{Kind: "process", Image: `C:\Windows\System32\cmd.exe`, Parent: `C:\Windows\System32\inetsrv\w3wp.exe`, Cmdline: "cmd.exe /c " + line})
 	o := Run(e.h, line, e.req.Tools)
 	r := e.resp
-	r.Targets = append(r.Targets, o.Targets...)
 	r.Sleep += o.Sleep
-	r.Uncovered = append(r.Uncovered, o.Uncovered...)
-	r.Events = append(r.Events, o.Events...)
+	r.Out.merge(o) // targets, uncovered units and events, within the request's caps (outcap.go)
 	// its domain and cloud calls, and the passwords it typed: the core logs them (cloud, cred_tried)
 	r.Cloud, r.Azure = append(r.Cloud, o.Cloud...), append(r.Azure, o.Azure...)
 	if o.Class == "lateral" || r.Class == "" || r.Class == "loader" { // a command's class, or none, goes before a load's
