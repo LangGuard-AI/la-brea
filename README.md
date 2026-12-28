@@ -636,8 +636,12 @@ default. `-model-body` adds or overrides fields, as a JSON object, and `null` re
 - `{"temperature":0}` for a model that still accepts it.
 - `{"max_completion_tokens":null,"max_tokens":600}` for a server that knows only `max_tokens` and
   rejects unknown fields.
-- `{"thinking":{"type":"disabled"}}` (messages) for a Claude model that can turn thinking off, so all
-  600 tokens go to the answer; `{"output_config":{"effort":"low"}}` for one that cannot.
+- `{"thinking":{"type":"disabled"}}` (messages) turns thinking off on a Claude model that allows it,
+  such as Claude Haiku 5.5, so all 600 tokens go to the answer. Claude Sonnet 5.5 refuses `disabled`
+  and takes `{"thinking":{"type":"between_tools"}}` instead. Both work only at `high` effort or
+  lower. A model that always thinks, such as Claude Opus 5.5, refuses both: give it
+  `{"output_config":{"effort":"low"}}`. The table in
+  [deploy/ec2.md, Choose the model](deploy/ec2.md#1-choose-the-model) gives the body for each model.
 
 Under systemd, put the JSON in `LABREA_MODEL_BODY='...'` on its own line of
 `/etc/labrea/labrea.conf`: systemd splits `$LABREA_FLAGS` at whitespace and removes its quotes,
