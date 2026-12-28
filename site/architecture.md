@@ -28,9 +28,11 @@ The tracker keys each client by its fingerprints and address. An adversary climb
 
 ### Seeded world
 
-A persona is one fake company: a YAML world (hosts, files, users, processes, the database, the domain, the cluster, the cloud tenant, DNS), seeded choices, and site templates. The deployment seed renames everything the persona names and decides which hosts and services exist, so every deployment is a different company, and the same seed always gives the same one back.
+A persona is one fake company: a YAML world (hosts, files, users, processes, the database, the domain, the cluster, the cloud tenant, DNS), seeded choices, and site templates. The deployment seed is 32 random bytes, written on the first start. It renames everything the persona names and decides which hosts and services exist, so every deployment is a different company, and the same seed always gives the same one back. Delete the seed and the next start generates a new one, and a new company with it.
 
 The maze is the part attackers never finish. It adds hosts as an attacker reaches them, one or two more behind each, and the DNS registry remembers every name it has handed out.
+
+With the `worlds` plug-in on (it ships off), a few hosts deep in the maze are gateways into another company: the same persona loaded under a seed of its own, so a different brand, staff, addresses, site and maze, with gateways of its own that lead further. Every credential over there is issued in that company's own realms, so a password from one company never works at another. `labrea -identity -worlds 2` lists the companies a deployment holds, two levels down.
 
 ### Plug-ins and emulators
 
