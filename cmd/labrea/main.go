@@ -3,7 +3,6 @@ package main
 
 import (
 	"crypto/tls"
-	"encoding/json"
 	"flag"
 	"fmt"
 	"io"
@@ -39,10 +38,11 @@ func main() {
 	cert := flag.String("tls-cert", "", "TLS certificate (enables HTTPS)")
 	key := flag.String("tls-key", "", "TLS key")
 	telPath := flag.String("telemetry", "-", "telemetry file, - for stdout")
-	modelKeyHeader := flag.String("model-key-header", "", "header that carries $LABREA_MODEL_KEY as is, e.g. api-key for Azure OpenAI's /openai/v1 endpoint; empty sends it as Authorization: Bearer")
-	modelURL := flag.String("model-url", "", "OpenAI-compatible base URL for the shell's model fallback, e.g. https://api.openai.com/v1; empty turns the fallback off. The key is read from $LABREA_MODEL_KEY")
+	modelKeyHeader := flag.String("model-key-header", "", "header that carries $LABREA_MODEL_KEY as is, e.g. api-key for Azure OpenAI's /openai/v1 endpoint, or bearer for Authorization: Bearer (Bedrock API keys); empty sends it as Authorization: Bearer for -model-api chat and as x-api-key for messages. A value that is not a header name stops the start")
+	modelURL := flag.String("model-url", "", "base URL of the model API for the shell's model fallback, e.g. https://api.openai.com/v1 or https://bedrock-mantle.us-east-1.api.aws/v1 (chat), or https://api.anthropic.com/v1 (messages, see -model-api); empty turns the fallback off. The key is read from $LABREA_MODEL_KEY. Model settings saved on the status page (model.json beside -seed-file) take the place of these flags")
+	modelAPI := flag.String("model-api", "", "the API -model-url speaks: chat (OpenAI-compatible /chat/completions, the default; Amazon Bedrock serves it too) or messages (Anthropic's Messages API, /messages: Anthropic, or Claude on Amazon Bedrock's bedrock-mantle endpoint). Unset, $LABREA_MODEL_API")
 	modelName := flag.String("model", "", "model name for -model-url")
-	modelBody := flag.String("model-body", "", `request fields for -model-url to add or override, as a JSON object, e.g. {"reasoning_effort":"low"} or {"temperature":0}; null removes one: {"max_completion_tokens":null,"max_tokens":600} for a server that knows only max_tokens. Unset, $LABREA_MODEL_BODY`)
+	modelBody := flag.String("model-body", "", `request fields for -model-url to add or override, as a JSON object, e.g. {"reasoning_effort":"low"} or {"temperature":0}; null removes one: {"max_completion_tokens":null,"max_tokens":600} for a server that knows only max_tokens. A number for max_tokens or max_completion_tokens is the least a call sends, not a cap: a call that needs more (2000 for a Windows script, program or assembly call; 600 for a command) sends its own. Unset, $LABREA_MODEL_BODY`)
 	exportURL := flag.String("export-url", "", "send every telemetry event to this collector as batched NDJSON; bearer token from $LABREA_EXPORT_TOKEN")
 	hookURL := flag.String("webhook-url", "", "POST selected events to this URL, one JSON object each; bearer token from $LABREA_WEBHOOK_TOKEN, HMAC signature keyed by $LABREA_WEBHOOK_SECRET")
 	hookFormat := flag.String("webhook-format", "json", "json (the raw event), text ({\"text\": ...} for Slack, Mattermost, Google Chat and Teams incoming webhooks), pagerduty (Events API v2; routing key from $LABREA_WEBHOOK_TOKEN) or teams (adaptive card for a Teams Workflows webhook)")
@@ -505,20 +505,25 @@ func main() {
 		}
 		s.Pool.CrashDir = *crashDir
 	}
+	if *seedFile != "" { // the admin page's model settings live beside the seed, and win over the model flags
+		s.ModelFile = filepath.Join(filepath.Dir(*seedFile), "model.json")
+	}
+	saved, savedErr := s.LoadModelSettings()
 	if *modelURL != "" {
-		if s.Model, err = model.New(*modelURL, *modelName, os.Getenv("LABREA_MODEL_KEY")); err != nil {
+		cfg := model.Config{URL: *modelURL, Model: *modelName, API: *modelAPI, KeyHeader: *modelKeyHeader, Body: *modelBody}
+		if s.Model, err = model.Setup(cfg, os.Getenv); err != nil {
 			log.Fatal(err)
 		}
-		s.Model.KeyHeader = *modelKeyHeader
-		if *modelBody == "" { // systemd splits $LABREA_FLAGS honouring, then removing, quotes (systemd.service, Command lines): JSON's own are lost
-			*modelBody = os.Getenv("LABREA_MODEL_BODY")
+		if saved != "" {
+			log.Printf("model flags not in use: %s; the settings saved on the admin page apply", s.Model.Started())
+		} else {
+			log.Printf("shell model fallback on: %s", s.Model.Started())
 		}
-		if *modelBody != "" {
-			if err := json.Unmarshal([]byte(*modelBody), &s.Model.Extra); err != nil {
-				log.Fatalf("-model-body: %v", err)
-			}
-		}
-		log.Printf("shell model fallback on: %s at %s", *modelName, *modelURL)
+	}
+	if savedErr != nil {
+		log.Printf("warning: the model settings saved on the admin page are not used: %v; the model flags apply", savedErr)
+	} else if saved != "" {
+		log.Print(saved)
 	}
 	for _, r := range s.SelfTest() {
 		log.Print(r)

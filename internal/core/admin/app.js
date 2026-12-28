@@ -682,7 +682,7 @@ function render(s) {
   const sk = $("sinks");
   sk.replaceChildren();
   const sinks = [["Export", s.export], ["Webhook", s.webhook]];
-  if (s.model) sinks.push(["Model", { host: s.model.host + " (" + s.model.name + ")" }]);
+  if (s.model) sinks.push(["Model", { host: s.model.host + " (" + s.model.name + ", " + s.model.api + " API)" }]);
   const worst = Math.max(0, ...sinks.map(([, k]) => sinkLevel(k) || 0));
   for (const [name, k] of sorted("sinks", sinks)) {
     if (!k) { row(sk, [td(name), Object.assign(td("Not configured", "muted"), { colSpan: 5 })]); continue; }
@@ -730,7 +730,90 @@ async function refresh() {
   $("status").hidden = false;
   $("logout").hidden = false;
   checkWorld(s);
+  if (!state.modelLoaded) { // the form is filled once, so a poll never overwrites what is being typed
+    state.modelLoaded = true;
+    loadModel().catch(() => { state.modelLoaded = false; });
+  }
 }
+
+// ---- model fallback settings (/api/model) ----
+// The key goes to La Brea once, when saved or tested, and never comes back: the form only says
+// whether one is set.
+const AUTHS = ["bearer", "x-api-key", "api-key"];
+function modelMsg(level, icon, label) {
+  if (level) $("m-msg").replaceChildren(status(level, icon, label)); else $("m-msg").replaceChildren();
+}
+function syncAuth() {
+  const a = $("m-auth").value;
+  $("m-header").hidden = $("m-header").labels[0].hidden = a !== "other";
+  $("m-header").required = a === "other";
+  $("m-key").disabled = a === "none";
+}
+function showModel(v) {
+  state.model = v;
+  const now = $("m-now");
+  if (v.on) now.replaceChildren(status("good", "✓", "In use: " + v.started + (v.source === "admin" ? " · set on this page" + (v.saved ? " " + when(v.saved) : "") : " · from the start flags")));
+  else now.replaceChildren(status("muted", "○", v.source === "admin" ? "Off: turned off on this page" : "Off: no model flags"));
+  if (v.source === "admin" && !v.file) now.append(" ", status("warning", "!", "Kept in memory only (no -seed-file): a restart goes back to the start flags"));
+  $("m-flags").hidden = v.source !== "admin";
+  $("m-flags").textContent = v.flags ? "Use the start flags" : "Use the start flags (off)";
+  $("m-off").disabled = !v.on;
+  $("m-url").value = v.url || "";
+  $("m-model").value = v.model || "";
+  $("m-api").value = v.api || "chat";
+  const h = (v.key_header || "").toLowerCase();
+  $("m-auth").value = v.on && !v.key_set ? "none" : AUTHS.includes(h) ? h : h ? "other" : v.api === "messages" ? "x-api-key" : "bearer";
+  $("m-header").value = $("m-auth").value === "other" ? v.key_header : "";
+  $("m-key").value = "";
+  $("m-key").placeholder = v.key_set ? "Set: leave empty to keep it" : "";
+  $("m-body").value = v.body || "";
+  syncAuth();
+}
+function modelForm(action) {
+  const a = $("m-auth").value;
+  return {
+    action, url: $("m-url").value.trim(), model: $("m-model").value.trim(), api: $("m-api").value,
+    key_header: a === "other" ? $("m-header").value.trim() : a === "none" ? "" : a,
+    key: a === "none" ? "" : $("m-key").value.trim(), no_key: a === "none", body: $("m-body").value.trim(),
+  };
+}
+async function modelPost(body) {
+  const r = await fetch("/api/model", { method: "POST", credentials: "same-origin", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+  const t = await r.text();
+  if (!r.ok) throw new Error(t.trim() || "HTTP " + r.status);
+  return JSON.parse(t);
+}
+async function loadModel() {
+  const r = await fetch("/api/model", { credentials: "same-origin" });
+  if (!r.ok) throw new Error("HTTP " + r.status);
+  showModel(await r.json());
+}
+async function modelAction(body, busy, done) {
+  const buttons = [...$("model-sec").querySelectorAll("button")];
+  buttons.forEach((b) => { b.disabled = true; });
+  modelMsg("muted", "…", busy);
+  try {
+    const v = await modelPost(body);
+    if (body.action === "test") {
+      if (v.ok) modelMsg("good", "✓", "The model replied (" + v.tokens + " tokens): " + cut(v.reply || "", 200));
+      else modelMsg("critical", "✕", "Test failed: " + (v.err || "no reply"));
+    } else {
+      showModel(v);
+      modelMsg("good", "✓", done);
+      refresh().catch(() => {});
+    }
+  } catch (err) {
+    modelMsg("critical", "✕", err.message);
+  } finally {
+    buttons.forEach((b) => { b.disabled = false; });
+    if (state.model) $("m-off").disabled = !state.model.on;
+  }
+}
+$("m-auth").onchange = syncAuth;
+$("m-form").onsubmit = (e) => { e.preventDefault(); modelAction(modelForm("save"), "Saving", "Saved: in use now"); };
+$("m-test").onclick = () => { if ($("m-form").reportValidity()) modelAction(modelForm("test"), "Testing: one call to the model", ""); };
+$("m-off").onclick = () => modelAction({ action: "off" }, "Turning off", "Turned off");
+$("m-flags").onclick = () => modelAction({ action: "flags" }, "Going back to the start flags", "The start flags apply");
 async function poll() {
   try {
     await refresh();

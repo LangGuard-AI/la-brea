@@ -2,8 +2,10 @@ package core
 
 import (
 	"bytes"
+	"context"
 	"encoding/base64"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net"
 	"net/http"
@@ -29,7 +31,14 @@ func TestWinRMShell(t *testing.T) {
 	ts.Config.ConnState = s.ConnState
 	ts.Start()
 	defer ts.Close()
-	c := &http.Client{Transport: &http.Transport{MaxConnsPerHost: 1}}
+	local := "" // the client's address:port, which netstat on the host shows
+	c := &http.Client{Transport: &http.Transport{MaxConnsPerHost: 1, DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
+		conn, err := (&net.Dialer{}).DialContext(ctx, network, addr)
+		if err == nil {
+			local = conn.LocalAddr().String()
+		}
+		return conn, err
+	}}}
 	post := func(auth string, body []byte) *http.Response {
 		req, _ := http.NewRequest(http.MethodPost, ts.URL+"/wsman", bytes.NewReader(body))
 		if auth != "" {
@@ -85,6 +94,17 @@ func TestWinRMShell(t *testing.T) {
 	}
 	if b, _ := base64.StdEncoding.DecodeString(out[1]); string(b) != "bwpay\\svc_settle\r\n" {
 		t.Fatalf("whoami: %q", b)
+	}
+	// netstat lists the WinRM connection itself: the client's address and port to 5985, held by http.sys (PID 4)
+	cmd = regexp.MustCompile(`<rsp:CommandId>([^<]+)<`).FindStringSubmatch(call(proto.WSCommand, shell[1], "<rsp:CommandLine><rsp:Command>netstat -ano</rsp:Command></rsp:CommandLine>"))
+	var ns []byte
+	for _, m := range regexp.MustCompile(`Name="stdout" CommandId="[^"]+">([^<]+)<`).FindAllStringSubmatch(call(proto.WSReceive, shell[1], `<rsp:Receive><rsp:DesiredStream CommandId="`+cmd[1]+`">stdout stderr</rsp:DesiredStream></rsp:Receive>`), -1) {
+		b, _ := base64.StdEncoding.DecodeString(m[1])
+		ns = append(ns, b...)
+	}
+	row := fmt.Sprintf("  TCP    %-23s%-23sESTABLISHED     4\r\n", s.P.world.WinHost(s.P.world.Web.Host).Addr+":5985", local)
+	if !strings.Contains(string(ns), row) {
+		t.Fatalf("netstat has no row %q:\n%s", row, ns)
 	}
 	// curl to its own site gets the page this session would be served.
 	cmd = regexp.MustCompile(`<rsp:CommandId>([^<]+)<`).FindStringSubmatch(call(proto.WSCommand, shell[1], "<rsp:CommandLine><rsp:Command>curl.exe -s http://localhost/</rsp:Command></rsp:CommandLine>"))

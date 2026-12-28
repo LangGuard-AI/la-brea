@@ -99,6 +99,7 @@ func (s *Server) Admin(token, feedToken string, listeners *[]Listening) http.Han
 	if feedToken != "" && s.T.IOC != nil {
 		s.feed(mux, feedToken)
 	}
+	s.modelAPI(mux, authed)
 	mux.HandleFunc("POST /logout", func(w http.ResponseWriter, r *http.Request) {
 		http.SetCookie(w, &http.Cookie{Name: "labrea_admin", Path: "/", MaxAge: -1})
 		http.Redirect(w, r, "/", http.StatusSeeOther)
@@ -163,8 +164,8 @@ func (s *Server) Admin(token, feedToken string, listeners *[]Listening) http.Han
 		if s.P.world != nil && len(s.P.world.Gateways()) > 0 {
 			st["worlds"] = s.worlds.Loaded() // the worlds inside the maze loaded now, and their pins
 		}
-		if s.Model != nil { // host and model name only: never the key
-			st["model"] = map[string]string{"host": outbound.Host(s.Model.URL), "name": s.Model.Model}
+		if c := s.llm(); c != nil { // host, model name and API only: never the key
+			st["model"] = map[string]string{"host": outbound.Host(c.URL), "name": c.Model, "api": c.Kind()}
 		}
 		w.Header().Set("Content-Type", "application/json")
 		json.NewEncoder(w).Encode(st)

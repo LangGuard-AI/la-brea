@@ -1,13 +1,18 @@
 package winshell
 
 import (
+	"crypto/sha256"
 	"encoding/base64"
+	"encoding/hex"
 	"fmt"
+	"maps"
 	"regexp"
 	"slices"
 	"strconv"
 	"strings"
 	"unicode/utf16"
+
+	"labrea/internal/shell"
 )
 
 // powershell answers the cmdlets attackers use first; the rest of a script goes to the model whole.
@@ -49,6 +54,12 @@ func (r *run) powershell(c *call) int {
 		c.printf("Windows PowerShell\nCopyright (C) Microsoft Corporation. All rights reserved.\n\nPS %s> ", r.h.Cwd)
 		return 0
 	}
+	// Variables belong to this powershell.exe: one started before it on the line, or the one that
+	// started it, does not pass its own on (psVarValue reads a name not set here as $null).
+	vars := r.vars
+	r.vars = nil
+	defer func() { r.vars = vars }()
+	undo := r.psSnapshot()
 	ok := true
 	for _, st := range statements(script) {
 		if r.spent() || !r.psStatement(c, st) || r.psBuilt > psBuildMax {
@@ -60,20 +71,116 @@ func (r *run) powershell(c *call) int {
 		}
 	}
 	if !ok {
+		undo() // the statements that ran before did not: the answer, or the AMSI block, stands for the script
 		c.out.Reset()
 		c.err.Reset()
 		unit := "powershell: " + strings.TrimSpace(script)
-		if a, cached := r.h.Answers[unit]; cached {
+		// The model's answer: what the script printed, and the files it wrote (a redirect file, an
+		// Out-File target), written each time.
+		if a, cached := r.h.answer(unit); cached {
+			r.h.answerWrites(a)
 			c.out.WriteString(a.Stdout)
 			return a.Exit
 		}
-		r.out.Uncovered = append(r.out.Uncovered, unit)
+		if !slices.Contains(r.out.Uncovered, unit) {
+			r.out.Uncovered = append(r.out.Uncovered, unit)
+		}
 		// With no answer yet, the script looks caught by AMSI, which is common for attack scripts.
 		c.errorf("At line:1 char:1\n+ %s\n+ %s\nThis script contains malicious content and has been blocked by your antivirus software.\n    + CategoryInfo          : ParserError: (:) [], ParentContainsErrorRecordException\n    + FullyQualifiedErrorId : ScriptContainedMaliciousContent\n \n",
 			firstLine(script), strings.Repeat("~", min(len(firstLine(script)), 60)))
 		return 1
 	}
 	return r.last
+}
+
+// psSnapshot keeps what a script's statements may change and returns the func that puts it back,
+// so a script that goes to the model leaves no trace of the statements that ran before it gave up:
+// only its own unit is asked, and only its answer's files are written. Files, folders, quota,
+// started programs, the session's changes, the working folder, the environment, the logon session,
+// writes on other hosts, tenant changes, queued units and fetches, and the delay come back. What
+// the statements tried (targets, process events, payload runs, domain and cloud calls with their
+// passwords, the class) stays in the telemetry, and so do the programs they wrote, here or on
+// another host (Out.Undone, for payload_drop).
+// It copies the host's file maps once per powershell.exe, which maxWall bounds for a run.
+// shortcut: another host the statements wrote to, and the tenant, keep the change in memory for the
+// rest of this run; the caller does not store it.
+func (r *run) psSnapshot() (undo func()) {
+	h, o := r.h, r.out
+	files, info, changes, blk, env := maps.Clone(h.Files), maps.Clone(h.Info), maps.Clone(h.Changes), maps.Clone(h.Bulk), maps.Clone(h.Env)
+	dirs, started, quota, cwd, cdir := slices.Clone(h.Dirs), slices.Clone(h.Started), h.Quota, h.Cwd, r.cdir
+	sess, runSess := h.Sess, o.Session
+	if runSess != nil {
+		runSess = runSess.clone() // the run's own copy (sess) changes in place
+	}
+	remote := maps.Clone(o.Remote)
+	for k, m := range remote {
+		remote[k] = maps.Clone(m) // keep adds to the inner maps
+	}
+	// The caps check the units first (Out.bound), so the undo cuts the list where they have checked it
+	// and they do not look past its end. A unit the undone statements left out stays in Dropped.
+	o.bound()
+	nUnc, kept, nFetch, nAzure, sleep := len(o.Uncovered), o.kept, len(o.Fetch), len(o.Azure), o.Sleep
+	return func() {
+		r.undone(h.Hostname, h.Changes, changes)
+		for k, m := range o.Remote {
+			r.undone(k, m, remote[k])
+		}
+		psPutBack(&h.Files, files)
+		psPutBack(&h.Info, info)
+		psPutBack(&h.Changes, changes)
+		psPutBack(&h.Bulk, blk)
+		psPutBack(&h.Env, env)
+		h.Dirs, h.Started, h.Quota, h.Cwd, r.cdir = dirs, started, quota, cwd, cdir
+		h.dirty()
+		h.Sess, o.Session = sess, runSess
+		if runSess != nil {
+			h.Sess = runSess
+		}
+		o.Remote = remote
+		o.Uncovered, o.Fetch, o.Azure, o.Sleep = o.Uncovered[:nUnc], o.Fetch[:nFetch], o.Azure[:nAzure], sleep
+		o.kept.units, o.kept.unitBytes = kept.units, kept.unitBytes
+	}
+}
+
+// undone keeps in Out.Undone the programs and archives (binaries whose bytes were not kept) that
+// the statements an undo takes back wrote on host: the entries of now that are not in was as they
+// are. payload_drop logs them as it logs a run's changes. A kept text gives its hash, size and
+// profile in place of its bytes. A text with a hash already (an upload, or bytes that are not
+// UTF-8, which keptText changed) keeps the hash and size of the bytes written.
+func (r *run) undone(host string, now, was map[string]shell.Change) {
+	var paths []string
+	for p, c := range now {
+		if old, ok := was[p]; ok && old == c || c.Gone || c.Exe == nil && (c.SHA256 == "" || c.Data != "") {
+			continue
+		}
+		paths = append(paths, p)
+	}
+	slices.Sort(paths) // past the cap, the same ones are kept each time
+	for _, p := range paths {
+		c := now[p]
+		if c.Data != "" {
+			if c.SHA256 == "" {
+				sum := sha256.Sum256([]byte(c.Data))
+				c.Size, c.SHA256 = int64(len(c.Data)), hex.EncodeToString(sum[:])
+			}
+			if c.Tool == "" {
+				c.Tool = shell.MatchTool(r.tools, "windows", base(p), []byte(c.Data), c.SHA256)
+			}
+			c.Data = ""
+		}
+		r.out.keepUndone(strings.ToLower(host), p, c)
+	}
+}
+
+// psPutBack makes *m hold what saved holds, in the same map when there is one: a caller that kept
+// the map (the session's changes) sees it too.
+func psPutBack[V any](m *map[string]V, saved map[string]V) {
+	if *m == nil {
+		*m = saved
+		return
+	}
+	clear(*m)
+	maps.Copy(*m, saved)
 }
 
 // argv splits a command line as the C runtime does (CommandLineToArgvW): backslashes count only
@@ -141,19 +248,49 @@ func decodeUTF16(b64 string) string {
 	return string(utf16.Decode(u))
 }
 
-// statements splits on ; and newlines outside quotes and braces.
+// statements splits on ; and newlines outside quotes, braces and comments. Outside quotes, <# ... #>
+// is a block comment (across lines too) and counts as a blank, and a # that starts a word starts a
+// comment to the end of the line; both are dropped. A backtick outside single quotes escapes the
+// next character; before a line end it joins the lines.
+// shortcut: PowerShell refuses a whole script whose block comment has no #>; here the rest of the
+// script is the comment.
 func statements(s string) []string {
 	var out []string
 	var b strings.Builder
 	var q byte
 	depth := 0
+	prev := byte(' ') // the last character kept; a comment is a blank
 	for i := 0; i < len(s); i++ {
 		ch := s[i]
 		switch {
+		case ch == '`' && q != '\'' && i+1 < len(s):
+			if q == 0 && (s[i+1] == '\n' || s[i+1] == '\r' && i+2 < len(s) && s[i+2] == '\n') {
+				i = strings.IndexByte(s[i:], '\n') + i
+				ch = ' '
+				break
+			}
+			b.WriteByte(ch)
+			i++
+			ch = s[i]
 		case q != 0:
 			if ch == q {
 				q = 0
 			}
+		case ch == '<' && i+1 < len(s) && s[i+1] == '#':
+			j := strings.Index(s[i+2:], "#>")
+			if j < 0 {
+				i = len(s)
+				continue
+			}
+			i += j + 3 // the '>'
+			ch = ' '
+		case ch == '#' && strings.IndexByte(" \t\r\n;", prev) >= 0:
+			j := strings.IndexByte(s[i:], '\n')
+			if j < 0 {
+				j = len(s) - i
+			}
+			i += j - 1 // the newline, if any, ends the statement next
+			continue
 		case ch == '\'' || ch == '"':
 			q = ch
 		case ch == '{' || ch == '(':
@@ -165,9 +302,11 @@ func statements(s string) []string {
 				out = append(out, t)
 			}
 			b.Reset()
+			prev = ch
 			continue
 		}
 		b.WriteByte(ch)
+		prev = ch
 	}
 	if t := strings.TrimSpace(b.String()); t != "" {
 		out = append(out, t)
@@ -275,13 +414,13 @@ func (r *run) psStatement(c *call, st string) bool {
 	if done, ok := r.psFile(c, st); done {
 		return ok
 	}
-	parts := strings.Split(st, "|")
+	parts := psSplit(st, '|') // a | inside quotes, brackets or a script block is not a stage break
 	if r.psObjects(c, parts) {
 		return true
 	}
 	if len(parts) == 2 && psToJSON.MatchString(parts[1]) {
 		v, ok := r.psValue(c, strings.TrimSpace(parts[0]))
-		if !ok {
+		if _, isNet := v.(psNet); !ok || isNet { // a .NET object's JSON (all its properties) is not kept here
 			return false
 		}
 		opts, depth := strings.ToLower(psToJSON.FindStringSubmatch(parts[1])[1]), 2
@@ -308,16 +447,8 @@ func (r *run) psStatement(c *call, st string) bool {
 		c.printf("%s\n", r.h.Cwd)
 		return true
 	}
-	switch strings.ToLower(st) {
-	case "$psversiontable":
-		c.printf("\nName                           Value\n----                           -----\nPSVersion                      5.1.17763.6532\nPSEdition                      Desktop\nPSCompatibleVersions           {1.0, 2.0, 3.0, 4.0...}\nBuildVersion                   10.0.17763.6532\nCLRVersion                     4.0.30319.42000\nWSManStackVersion              3.0\nPSRemotingProtocolVersion      2.3\nSerializationVersion           1.1.0.1\n\n\n")
-		return true
-	case "$psversiontable.psversion", "$host.version":
-		c.printf("\nMajor  Minor  Build  Revision\n-----  -----  -----  --------\n5      1      17763  6532\n\n\n")
-		return true
-	}
-	if len(st) > 1 && st[0] == '(' && st[len(st)-1] == ')' && len(statements(st[1:len(st)-1])) == 1 {
-		st = strings.TrimSpace(st[1 : len(st)-1]) // (expr) prints its value as expr does
+	if len(st) > 1 && st[0] == '(' && psClose(st, 0) == len(st)-1 && len(statements(st[1:len(st)-1])) == 1 && len(psSplit(st[1:len(st)-1], '|')) == 1 {
+		st = strings.TrimSpace(st[1 : len(st)-1]) // (expr) prints its value as expr does; a pipeline in it is left to the model
 	}
 	before := c.out.Len()
 	defer func() {
@@ -339,6 +470,12 @@ func (r *run) psStatement(c *call, st string) bool {
 			c.out.WriteString(s)
 		}
 	}()
+	if v, ok, done := r.psKnown(c, st); done { // $PSVersionTable, [Environment]::X, X.ToString() alone print their value
+		if ok {
+			c.out.WriteString(psFormatValue(v))
+		}
+		return ok
+	}
 	if handled, ok := r.psVar(c, st); handled || strings.HasPrefix(st, "$") {
 		return handled && ok
 	}
@@ -387,32 +524,7 @@ func (r *run) psStatement(c *call, st string) bool {
 	}
 	switch strings.ToLower(words[0]) {
 	case "start-process", "saps", "start":
-		// The program starts on its own and the cmdlet returns: what it prints goes to its own window.
-		p := unquote(pathArg())
-		if p == "" {
-			return false
-		}
-		args := ""
-		for i := 1; i+1 < len(words); i++ {
-			if l := strings.ToLower(words[i]); l == "-argumentlist" || l == "-args" {
-				args = " " + unquote(words[i+1])
-			}
-		}
-		bg := r.bg
-		r.bg = !slices.ContainsFunc(words, func(w string) bool { return strings.EqualFold(w, "-wait") })
-		_, e := r.line(quoteArg(p)+args, "")
-		r.bg = bg
-		msg := nativeFailure(e)
-		if strings.Contains(e, "is not recognized as an internal or external command") {
-			msg = "The system cannot find the file specified."
-		}
-		if msg == "" {
-			c.err.WriteString(e)
-			break
-		}
-		c.errorf("Start-Process : This command cannot be run due to the error: %s\nAt line:1 char:1\n+ %s\n+ %s\n    + CategoryInfo          : InvalidOperation: (:) [Start-Process], InvalidOperationException\n    + FullyQualifiedErrorId : InvalidOperationException,Microsoft.PowerShell.Commands.StartProcessCommand\n \n",
-			msg, firstLine(st), strings.Repeat("~", min(len(firstLine(st)), 60)))
-		r.last = 1
+		return r.startProcess(c, st) // implant.go
 	case "test-netconnection", "tnc":
 		return r.testNetConnection(c, words)
 	case "get-applockerpolicy":
@@ -421,7 +533,7 @@ func (r *run) psStatement(c *call, st string) bool {
 		}
 		c.printf("%s\n", appLockerXML)
 	case "echo", "write-output", "write-host", "write":
-		c.printf("%s\n", unquote(rest))
+		return r.psWrite(c, st)
 	case "get-childitem", "gci", "ls", "dir":
 		return r.psDir(c, pathArg())
 	case "get-content", "gc", "cat", "type":

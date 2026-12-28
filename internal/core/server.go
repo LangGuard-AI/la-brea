@@ -11,6 +11,7 @@ import (
 	"io"
 	"labrea/internal/model"
 	"math/rand/v2"
+	"mime"
 	"net"
 	"net/http"
 	"os"
@@ -33,14 +34,22 @@ type Server struct {
 	Lim     Limits
 	NoDelay bool
 	Pool    *sandbox.Pool // parsing engines; nil means plug-ins that need one fail their tests
-	Model   *model.Client // fallback for uncovered shell commands; nil means off
+	Model   *model.Client // fallback for uncovered shell commands, as the flags set it; nil means off. llm() is the one in use
 	Push    *FeedPush     // the feed's push to a remote TAXII collection; nil means off
 	// SSHHost and SSHPort are the host the SSH listener poses as and its port (-ssh-listen), which
 	// the site's .env names; "" when this deployment serves no SSH.
 	SSHHost, SSHPort string
 
+	// ModelFile keeps the model settings the admin page saves (modelcfg.go); "" keeps them in memory
+	// only. They win over Model.
+	ModelFile string
+
 	// track lane
 	Store *TrackerStore // the tracker's state across restarts (tracker.jsonl); nil: off
+
+	llmSet  atomic.Pointer[modelSet] // the model client the admin page put in use; nil: Model applies
+	llmMu   sync.Mutex               // one change of the model settings at a time
+	llmTest sync.Mutex               // one test call from the admin page at a time
 
 	enabled  []*Plugin
 	inflight atomic.Int64
@@ -603,7 +612,12 @@ func (s *Server) ConnState(c net.Conn, st http.ConnState) {
 // upload is read, parsed and handed to the sandbox in memory, several times its size, so many
 // uploads at once (one per rotated identity) fill memory although little of each is kept. Past it
 // a request waits for room, as an overloaded server is slow; the room comes back once the
-// responder is done with the body, before the response is held for its delay.
+// responder is done with the body, before the response is held for its delay. An urlencoded body
+// takes three times its size: the body, its text and the values decoded from it (addParams) are
+// held at once while the responder works, which for a percent-encoded base64 upload is all three.
+// The sandbox call's own copies of a request (the line being encoded and sent) are not counted
+// here: sandbox.MaxLineBytes bounds them process-wide (192 MiB), and a line too long to send is
+// refused before it is built (sandbox.MaxLine).
 var MaxBodyBytes int64 = 32 << 20
 
 const (
@@ -669,6 +683,9 @@ func BodyDeadline(h http.Handler) http.Handler {
 				n = unsizedBody
 			}
 			n = min(n, MaxBodyBytes)
+			if ct, _, _ := mime.ParseMediaType(r.Header.Get("Content-Type")); ct == "application/x-www-form-urlencoded" {
+				n = min(3*n, MaxBodyBytes) // its text and the parsed form are held beside it (MaxBodyBytes)
+			}
 			if !takeBody(n, r.Context().Done()) {
 				return // the client went away while waiting
 			}

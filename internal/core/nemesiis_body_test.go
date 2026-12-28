@@ -8,11 +8,13 @@ import (
 	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -224,25 +226,79 @@ func TestNemesIISLoaderEmptyBody(t *testing.T) {
 	}
 }
 
-// At most nemesiisRead bytes are read and hashed, sized or unsized; the rest is left. TotalBytes is
-// what was read.
+// A body declared over IIS's maxAllowedContentLength (30000000 bytes) gets IIS's 404.13 before any
+// page runs: the not-found page, nothing read, no engine run. A body over maxRequestLength but within
+// that still gets ASP.NET's 500.
+func TestNemesIISContentLengthFilter(t *testing.T) {
+	n := newNemTest(t)
+	req := httptest.NewRequest("POST", nemPath(`Response.Write("ran")`), strings.NewReader("d=short"))
+	req.Header.Set("User-Agent", "filter-404")
+	req.ContentLength = iisMaxContent + 1
+	rec := httptest.NewRecorder()
+	n.s.handle(rec, req)
+	if rec.Code != 404 || rec.Body.String() != string(n.s.P.notFound) {
+		t.Errorf("over 30000000: %d %.200q", rec.Code, rec.Body.String())
+	}
+	ev := n.last("nemesiis", "filter-404")
+	if d, _ := nemBodyLen(ev); ev["error"] != "404.13" || d != iisMaxContent+1 || ev["code"] != nil || len(n.events("engine_error")) > 0 {
+		t.Errorf("event %v", ev)
+	}
+	if r := n.last("request", "filter-404"); r["status"] != 404.0 {
+		t.Errorf("request %v", r)
+	}
+	rec = n.send("POST", "filter-500", bytes.Repeat([]byte("a"), 5<<20), false, []string{`Response.Write("ran")`})
+	if rec.Code != 500 || !strings.Contains(rec.Body.String(), "Runtime Error") {
+		t.Errorf("5 MiB: %d %.200q", rec.Code, rec.Body.String())
+	}
+}
+
+// A body over the site's maxRequestLength (4096 KB in the test persona) gets ASP.NET's 500; its
+// first 4 MiB are still read and hashed, sized or unsized, and the rest is left. Within the limit
+// the whole body is read, and TotalBytes is what was read.
 func TestNemesIISBodyCap(t *testing.T) {
 	n := newNemTest(t)
 	big := append(nemPE(0x8664, true, ""), bytes.Repeat([]byte{0xcc}, 5<<20)...)[:5<<20]
-	head := sha256.Sum256(big[:nemesiisRead])
+	head := sha256.Sum256(big[:4<<20])
 	byTotal := []string{"Assembly.Load(Request.BinaryRead(Request.TotalBytes))", `Response.Write(Request.ContentLength & "/" & Request.TotalBytes)`}
 	for _, unsized := range []bool{false, true} {
 		ua := "cap-" + strconv.FormatBool(unsized)
-		want := map[bool]string{false: "5242880/4194304", true: "0/4194304"}[unsized] // an unsized body has no Content-Length
+		if rec := n.send("POST", ua, big, unsized, byTotal); rec.Code != 500 || !strings.Contains(rec.Body.String(), "Runtime Error") {
+			t.Fatalf("unsized %v: %d %.200q", unsized, rec.Code, rec.Body.String())
+		}
+		ev := n.last("nemesiis", ua)
+		d, r := nemBodyLen(ev)
+		if want := map[bool]float64{false: 5 << 20, true: -1}[unsized]; d != want || r != 4<<20 || ev["body_truncated"] != true ||
+			ev["body_sha256"] != hex.EncodeToString(head[:]) || ev["error"] != "Maximum request length exceeded." || ev["injected"] != true {
+			t.Errorf("unsized %v: %v", unsized, ev)
+		}
+		if loads, _ := ev["loads"].([]any); len(loads) > 0 {
+			t.Errorf("unsized %v: the refused page loaded %v", unsized, loads)
+		}
+	}
+	// the same body within a 10240 KB limit is read whole
+	nemMaxRequest(t, n, "10240")
+	whole := sha256.Sum256(big)
+	for _, unsized := range []bool{false, true} {
+		ua := "within-" + strconv.FormatBool(unsized)
+		want := map[bool]string{false: "5242880/5242880", true: "0/5242880"}[unsized] // an unsized body has no Content-Length
 		if rec := n.send("POST", ua, big, unsized, byTotal); rec.Code != 200 || rec.Body.String() != want {
 			t.Fatalf("unsized %v: %d %q", unsized, rec.Code, rec.Body.String())
 		}
 		ev := n.last("nemesiis", ua)
-		d, r := nemBodyLen(ev)
-		if want := map[bool]float64{false: 5 << 20, true: -1}[unsized]; d != want || r != nemesiisRead || ev["body_truncated"] != true ||
-			ev["body_sha256"] != hex.EncodeToString(head[:]) {
+		if _, r := nemBodyLen(ev); r != 5<<20 || ev["body_truncated"] != false || ev["body_sha256"] != hex.EncodeToString(whole[:]) {
 			t.Errorf("unsized %v: %v", unsized, ev)
 		}
+	}
+	// a limit over the read cap: the bytes past it are not seen, and the body is refused the same way
+	nemMaxRequest(t, n, "20480")
+	over := make([]byte, nemesiisRead+1)
+	if rec := n.send("POST", "read-cap", over, false, byTotal); rec.Code != 500 {
+		t.Errorf("read cap: %d", rec.Code)
+	}
+	if ev := n.last("nemesiis", "read-cap"); ev["error"] != "Maximum request length exceeded." {
+		t.Errorf("read cap: %v", ev)
+	} else if _, r := nemBodyLen(ev); r != nemesiisRead {
+		t.Errorf("read cap: read %v", r)
 	}
 	// an unsized body that ends inside the cap is whole; the observed loader reads ContentLength
 	// bytes of it, none, and fails
@@ -252,9 +308,24 @@ func TestNemesIISBodyCap(t *testing.T) {
 	if ev := n.last("nemesiis", "cap-small"); ev["body_truncated"] != false || ev["body"] != "tiny body" {
 		t.Errorf("small unsized: %v", ev)
 	}
-	if b, declared, cut := readNemesiisBody(httptest.NewRequest("POST", "/", strings.NewReader("abc"))); string(b) != "abc" || declared != 3 || cut {
-		t.Errorf("sized: %q %d %v", b, declared, cut)
+	if b, declared, cut, long := readNemesiisBody(httptest.NewRequest("POST", "/", strings.NewReader("abc")), 3); string(b) != "abc" || declared != 3 || cut || long {
+		t.Errorf("sized: %q %d %v %v", b, declared, cut, long)
 	}
+	if b, declared, cut, long := readNemesiisBody(httptest.NewRequest("POST", "/", strings.NewReader("abcd")), 3); string(b) != "abc" || declared != 4 || !cut || !long {
+		t.Errorf("sized, long: %q %d %v %v", b, declared, cut, long)
+	}
+}
+
+// nemMaxRequest sets maxRequestLength (KB) in the test site's web.config.
+func nemMaxRequest(t *testing.T, n *nemTest, kb string) {
+	t.Helper()
+	h := n.s.P.world.WinHost(n.s.P.world.Web.Host)
+	name := n.s.P.Identity.WebRoot + `\web.config`
+	cfg, ok := h.Files[name]
+	if !ok || !reMaxRequest.MatchString(cfg) {
+		t.Fatalf("%s has no maxRequestLength", name)
+	}
+	h.Files[name] = regexp.MustCompile(`maxRequestLength="\d+"`).ReplaceAllString(cfg, `maxRequestLength="`+kb+`"`)
 }
 
 // A text body is logged (cut at 16 KiB) and read for indicators, also inside the layers it carries
@@ -301,19 +372,75 @@ func TestNemesIISBodyEncodedCommand(t *testing.T) {
 	}
 }
 
-// An urlencoded body under 64 KiB still fills Request.Form; a longer one does not, and is still hashed.
+// An urlencoded body fills Request.Form up to the site's maxRequestLength, as ASP.NET 4.x fills it
+// (a 70 KiB form too), and is still hashed. A body that ended early fills nothing and says so.
 func TestNemesIISFormStillParsed(t *testing.T) {
 	n := newNemTest(t)
-	code := []string{`Response.Write(Request.Form("c") & "|")`}
-	if rec := n.send("POST", "form-small", []byte("c=v1&d=2"), false, code, "Content-Type", "application/x-www-form-urlencoded"); rec.Body.String() != "v1|" {
+	code := []string{`Dim d=Request.Form("d")`, `Response.Write(Request.Form("c") & "|" & d.Length)`}
+	if rec := n.send("POST", "form-small", []byte("c=v1&d=2"), false, code, "Content-Type", "application/x-www-form-urlencoded"); rec.Body.String() != "v1|1" {
 		t.Errorf("small form: %q", rec.Body.String())
 	}
 	long := []byte("c=v2&d=" + strings.Repeat("x", 70<<10))
-	if rec := n.send("POST", "form-long", long, false, code, "Content-Type", "application/x-www-form-urlencoded"); rec.Body.String() != "|" {
-		t.Errorf("long form: %q", rec.Body.String())
+	if rec := n.send("POST", "form-long", long, false, code, "Content-Type", "application/x-www-form-urlencoded"); rec.Body.String() != "v2|71680" {
+		t.Errorf("long form: %d %.200q", rec.Code, rec.Body.String())
 	}
-	if _, r := nemBodyLen(n.last("nemesiis", "form-long")); r != float64(len(long)) {
+	ev := n.last("nemesiis", "form-long")
+	if _, r := nemBodyLen(ev); r != float64(len(long)) {
 		t.Errorf("long form read %v", r)
+	}
+	if _, ok := ev["form_skipped"]; ok {
+		t.Errorf("long form: %.300v", ev)
+	}
+	// a body that ends before its Content-Length: the page gets no form
+	req := httptest.NewRequest("POST", nemPath(code...), strings.NewReader("c=v3&d=xx"))
+	req.ContentLength = 100
+	req.Header.Set("User-Agent", "form-cut")
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	rec := httptest.NewRecorder()
+	if n.s.handle(rec, req); rec.Body.String() != "|0" {
+		t.Errorf("cut form: %d %q", rec.Code, rec.Body.String())
+	}
+	if ev := n.last("nemesiis", "form-cut"); ev["form_skipped"] != "cut" || ev["body_truncated"] != true {
+		t.Errorf("cut form: %v", ev)
+	}
+	// a collection keeps its first 1000 names (aspnet:MaxHttpCollectionKeys)
+	var b strings.Builder
+	for i := range 1001 {
+		fmt.Fprintf(&b, "k%d=%d&", i, i)
+	}
+	keys := []string{`Response.Write(Request.Form("k999") & "|" & Request.Form("k1000"))`}
+	if rec := n.send("POST", "form-keys", []byte(b.String()), false, keys, "Content-Type", "application/x-www-form-urlencoded"); rec.Body.String() != "999|" {
+		t.Errorf("1001 names: %d %q", rec.Code, rec.Body.String())
+	}
+}
+
+// A form over the site's maxRequestLength is not parsed: the page is refused with ASP.NET's 500
+// and nothing it would do is kept; a missing page is refused the same way.
+func TestNemesIISFormOverLimit(t *testing.T) {
+	n := newNemTest(t)
+	body := []byte("d=" + strings.Repeat("A", 4<<20))
+	code := []string{`HttpRuntime.Cache("k")=Request.Form("d")`, `Response.Write("stored")`}
+	rec := n.send("POST", "form-over", body, false, code, "Content-Type", "application/x-www-form-urlencoded")
+	if rec.Code != 500 || !strings.Contains(rec.Body.String(), "Runtime Error") {
+		t.Fatalf("%d %.200q", rec.Code, rec.Body.String())
+	}
+	ev := n.last("nemesiis", "form-over")
+	if ev["form_skipped"] != "over_limit" || ev["error"] != "Maximum request length exceeded." || ev["injected"] != true || ev["code"] == nil {
+		t.Errorf("%v", ev)
+	}
+	if r := n.send("GET", "form-over", nil, false, []string{`Response.Write("[" & HttpRuntime.Cache("k") & "]")`}); r.Body.String() != "[]" {
+		t.Errorf("the refused page stored %q", r.Body.String())
+	}
+	// a page that is not there, with the same body
+	probe := httptest.NewRequest("POST", "/(S(ab12cd34ef56gh78))"+strings.Repeat("/...", 8)+"/Windows/WinSxS/none/default.aspx", bytes.NewReader(body))
+	probe.Header.Set("User-Agent", "form-over-404")
+	probe.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	rec = httptest.NewRecorder()
+	if n.s.handle(rec, probe); rec.Code != 500 {
+		t.Errorf("missing page: %d", rec.Code)
+	}
+	if ev := n.last("nemesiis", "form-over-404"); ev["form_skipped"] != "over_limit" || ev["injected"] != false {
+		t.Errorf("missing page: %v", ev)
 	}
 }
 
