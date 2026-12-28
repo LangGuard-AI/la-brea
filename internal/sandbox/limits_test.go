@@ -106,6 +106,35 @@ func TestLineRefusedBeforeBuilt(t *testing.T) {
 	}
 }
 
+// lateValue is a Late request that counts how often it is made and marshalled.
+type lateValue struct {
+	v                *string
+	values, marshals *int
+}
+
+func (l lateValue) Value() any                   { *l.values++; return *l.v }
+func (l lateValue) MarshalJSON() ([]byte, error) { *l.marshals++; return json.Marshal(*l.v) }
+
+// A late request is made once and sized as its value before anything is built: past MaxLine it is
+// refused with no copy, and one that fits is encoded with no HTML escaping. It is never marshalled.
+func TestLateRequestSized(t *testing.T) {
+	big := strings.Repeat("\x01", MaxLine/6+1)
+	var values, marshals int
+	var m0, m1 runtime.MemStats
+	runtime.GC()
+	runtime.ReadMemStats(&m0)
+	_, err := Line("len", lateValue{&big, &values, &marshals})
+	runtime.ReadMemStats(&m1)
+	if alloc := m1.TotalAlloc - m0.TotalAlloc; !errors.Is(err, ErrTooLarge) || values != 1 || marshals != 0 || alloc > 1<<20 {
+		t.Fatalf("%v: made %d, marshalled %d, %d bytes allocated", err, values, marshals, alloc)
+	}
+	small := "<&>"
+	line, err := Line("len", lateValue{&small, &values, &marshals})
+	if err != nil || values != 2 || marshals != 0 || !strings.Contains(string(line), `"req":"<&>"`) {
+		t.Fatalf("%v: made %d, marshalled %d: %s", err, values, marshals, line)
+	}
+}
+
 // A call holds its line's room in MaxLineBytes until it has the reply: with no room left, a call
 // waits as long as it waits for a worker, then fails busy, and gives its worker back.
 func TestLineRoom(t *testing.T) {

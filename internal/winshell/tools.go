@@ -5,7 +5,6 @@ import (
 	"encoding/hex"
 	"regexp"
 	"strings"
-	"unicode/utf8"
 
 	"labrea/internal/shell"
 )
@@ -18,28 +17,31 @@ type ToolArgs = shell.ToolArgs
 const keepText = 64 << 10
 
 // FileInfo is what the overlay keeps of an uploaded or written file: text up to 64 KiB is kept
-// so scripts and handlers can be read back; binaries keep only size, hash and the matching tool.
+// (keptText) so scripts and handlers can be read back; binaries keep only size, hash and the
+// matching tool. Size and hash are always the bytes'.
 func FileInfo(tools []Tool, name string, data []byte) shell.Change {
 	sum := sha256.Sum256(data)
 	c := shell.Change{Size: int64(len(data)), SHA256: hex.EncodeToString(sum[:]), Tool: shell.MatchTool(tools, "windows", name, data, hex.EncodeToString(sum[:])), Exe: shell.Inspect(data)}
-	if s := string(data[:min(len(data), keepText+1)]); len(s) <= keepText && plainText(s) {
-		c.Data = s
+	if len(data) <= keepText {
+		c.Data, _ = keptText(string(data))
 	}
 	return c
 }
 
-// plainText reports bytes the overlay keeps as text: valid UTF-8 with no control character but
-// tab, CR and LF. Anything else is binary and keeps only its size and hash. JSON escapes such text
-// to at most twice its size (a quote, a backslash, a tab, a line end, U+2028), so the session's kept
-// text (world.OverlayCap, 8 MiB) is at most 16 MiB in a run view; a control byte would take 6 and a
-// byte that is not UTF-8 3.
-func plainText(s string) bool {
+// keptText is s as the overlay keeps it as text, and false (with "") for a binary: bytes with NUL
+// or another control character but backspace, tab, LF, FF and CR. Bytes that are not UTF-8 (a
+// comment in a code page such as GBK or cp1252) become U+FFFD, one for each run of them, so the
+// text can be about twice as long as s; its writer pays the quota for the text as kept. JSON
+// writes kept text in at most twice its length (a quote, a backslash, those five control
+// characters, U+2028), so the session's kept text (world.OverlayCap, 8 MiB) is at most 16 MiB in a
+// run view; another control character would take 6 bytes.
+func keptText(s string) (string, bool) {
 	for i := 0; i < len(s); i++ {
-		if c := s[i]; c < 0x20 && c != '\t' && c != '\r' && c != '\n' {
-			return false
+		if c := s[i]; c < 0x20 && c != '\b' && c != '\t' && c != '\n' && c != '\f' && c != '\r' {
+			return "", false
 		}
 	}
-	return utf8.ValidString(s)
+	return strings.ToValidUTF8(s, "\uFFFD"), true
 }
 
 // InfoRequest is an uploaded file for FileInfo in the sandbox: Inspect and the tool match read

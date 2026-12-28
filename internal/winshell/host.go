@@ -408,7 +408,8 @@ func (h *Host) held(canon string) bool {
 }
 
 // write stores a file as the service identity. info carries size, hash and tool for uploads.
-// Bytes that are not plain text keep only their size and hash, as an upload's do.
+// Bytes that keptText calls binary keep only their size and hash, as an upload's do; text keeps
+// its bytes that are not UTF-8 as U+FFFD, with the size and hash of the bytes written.
 func (h *Host) write(p, data string, info shell.Change) string {
 	p = h.abs(p)
 	if longName(p) {
@@ -431,15 +432,15 @@ func (h *Host) write(p, data string, info shell.Change) string {
 	if size == 0 {
 		size = int64(len(data))
 	}
-	if !plainText(data) {
+	if text, ok := keptText(data); !ok || text != data {
 		if info.SHA256 == "" {
 			sum := sha256.Sum256([]byte(data))
 			info.SHA256 = hex.EncodeToString(sum[:])
 		}
-		data = ""
+		data = text
 	}
-	// Only kept bytes count: binaries keep their size and hash, not their content. A new file's
-	// path counts too, so empty files cannot grow the session's changes past its quota.
+	// Only kept bytes count, as kept: binaries keep their size and hash, not their content. A new
+	// file's path counts too, so empty files cannot grow the session's changes past its quota.
 	cost := len(data)
 	if !ok {
 		cost += len(p)

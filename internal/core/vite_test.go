@@ -241,7 +241,7 @@ func TestViteBudgetWhileQueued(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// hold both workers of the pool: Pool.Call encodes a request when it has a worker
+	// hold both workers of the pool: Pool.Call makes a late request when it has a worker
 	release := make(chan struct{})
 	var taken, done sync.WaitGroup
 	for range 2 {
