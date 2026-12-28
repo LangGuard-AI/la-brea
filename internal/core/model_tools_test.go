@@ -19,6 +19,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 
 	"labrea/internal/model"
@@ -90,12 +91,13 @@ func TestFallbackAsksOnce(t *testing.T) {
 			t.Error("down: an answer")
 		}
 	}
-	// A page served for a shell's fetch asks no model: the fetching request's calls are all it makes.
-	if s.fallback(context.WithValue(ctx, fetchKey{}, true), a, "web", []string{"nested"}, m) {
-		t.Error("nested: an answer")
+	// The pages one fetch serves share one count: two pages with two new units each make 3 calls.
+	fctx := context.WithValue(ctx, callsKey{}, new(atomic.Int32))
+	if !s.fallback(fctx, a, "web", []string{"n1", "n2"}, m) || !s.fallback(fctx, a, "web", []string{"n3", "n4"}, m) {
+		t.Error("nested: no answer")
 	}
 	mu.Lock()
-	if calls["slow"] != 1 || calls["next"] != 1 || calls["flaky"] != 2 || calls["down"] != 2 || calls["nested"] != 0 {
+	if calls["slow"] != 1 || calls["next"] != 1 || calls["flaky"] != 2 || calls["down"] != 2 || calls["n3"] != 1 || calls["n4"] != 0 {
 		t.Errorf("model calls %v", calls)
 	}
 	mu.Unlock()

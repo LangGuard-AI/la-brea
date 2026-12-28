@@ -12,6 +12,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"labrea/internal/shell"
@@ -261,19 +262,23 @@ func (s *Server) sql(m *Module, a *Adversary, r *http.Request, out outFn) *Respo
 // whether its answer was kept or not: a poller that repeats a call costs nothing more. A call that
 // got no reply (a timeout, a dropped connection, an HTTP error) may be asked once more by a later
 // request, within the budget; after a second such call the unit is not asked again. It reports
-// whether any answer was added. With no model configured it does nothing. A page served for a
-// shell's fetch asks no model, so the fetching request's own calls are all the request makes.
-// Windows answers and asked marks are the account's (m.account): the prompt names the account and
-// its rights, so another account's run asks again.
+// whether any answer was added. With no model configured it does nothing. The pages one fetch
+// serves (fetch) share one count of fallbackCalls, so a request makes at most twice fallbackCalls:
+// its own and its fetched pages'. Windows answers and asked marks are the account's (m.account):
+// the prompt names the account and its rights, so another account's run asks again.
 func (s *Server) fallback(ctx context.Context, a *Adversary, host string, units []string, m hostModel) bool {
-	if s.Model == nil || ctx.Value(fetchKey{}) != nil {
+	if s.Model == nil {
 		return false
+	}
+	calls, _ := ctx.Value(callsKey{}).(*atomic.Int32)
+	if calls == nil {
+		calls = new(atomic.Int32)
 	}
 	akey := answerKey(host, m.account)
 	ov, key := s.ov(a), askedKey(akey)
-	added, calls := false, 0
+	added := false
 	for _, unit := range units {
-		if calls == fallbackCalls {
+		if calls.Load() >= fallbackCalls {
 			break
 		}
 		// The unit is marked asked before the call, in one step, so a request running at the same time
@@ -291,7 +296,7 @@ func (s *Server) fallback(ctx context.Context, a *Adversary, host string, units 
 			ov.DropAnswer(key, unit)
 			break // a budget is spent: no later unit gets a call either
 		}
-		calls++
+		calls.Add(1)
 		cctx, cancel := context.WithTimeout(ctx, 20*time.Second)
 		reply, tokens, err := s.Model.Complete(cctx, system, user, m.replyTokens(unit))
 		cancel()
@@ -398,6 +403,10 @@ func (s *Server) winAnswers(a *Adversary, host, account string) map[string]shell
 
 type fetchKey struct{}
 
+// callsKey holds the model calls (*atomic.Int32) the pages of one fetch made, so they share
+// fallbackCalls.
+type callsKey struct{}
+
 // fetch serves requests a shell made to the tarpit's own site, as the same adversary, and caches
 // each page as that host's answer so the shell prints it when the command runs again.
 // A request made while serving a fetch is not served, so a page cannot fetch itself forever.
@@ -406,6 +415,7 @@ func (s *Server) fetch(ctx context.Context, a *Adversary, host, addr string, uni
 		return false
 	}
 	ctx = context.WithValue(context.WithValue(ctx, fetchKey{}, true), listenerKey{}, "") // the web site, not the listener the shell came in on
+	ctx = context.WithValue(ctx, callsKey{}, new(atomic.Int32))
 	added := false
 	for _, unit := range units[:min(len(units), 3)] {
 		f := strings.SplitN(strings.TrimPrefix(unit, "fetch "), " ", 3)
