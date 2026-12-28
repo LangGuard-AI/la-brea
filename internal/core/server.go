@@ -34,14 +34,22 @@ type Server struct {
 	Lim     Limits
 	NoDelay bool
 	Pool    *sandbox.Pool // parsing engines; nil means plug-ins that need one fail their tests
-	Model   *model.Client // fallback for uncovered shell commands; nil means off
+	Model   *model.Client // fallback for uncovered shell commands, as the flags set it; nil means off. llm() is the one in use
 	Push    *FeedPush     // the feed's push to a remote TAXII collection; nil means off
 	// SSHHost and SSHPort are the host the SSH listener poses as and its port (-ssh-listen), which
 	// the site's .env names; "" when this deployment serves no SSH.
 	SSHHost, SSHPort string
 
+	// ModelFile keeps the model settings the admin page saves (modelcfg.go); "" keeps them in memory
+	// only. They win over Model.
+	ModelFile string
+
 	// track lane
 	Store *TrackerStore // the tracker's state across restarts (tracker.jsonl); nil: off
+
+	llmSet  atomic.Pointer[modelSet] // the model client the admin page put in use; nil: Model applies
+	llmMu   sync.Mutex               // one change of the model settings at a time
+	llmTest sync.Mutex               // one test call from the admin page at a time
 
 	enabled  []*Plugin
 	inflight atomic.Int64
