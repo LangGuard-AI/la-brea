@@ -35,8 +35,8 @@ SSH-2.0-
 logon only
 # emulated CVEs and product versions
 re:CVE-\d{4}-\d{4,}
-re:\bvCenter\b
-re:\bNemesIIS\b
+re:\bvCenter\b(?!-vmdir)
+re:(?<!iis-)\bNemesIIS\b
 # generated host names (a prefix, a hyphen, a kind and two digits)
 re:\b[a-z]{2,}-[a-z]{2,}\d{2}\b
 # internal references and example payload names
@@ -44,14 +44,20 @@ re:\bIOC-\d+\b
 ball_b64
 # common words among the themed host names, which the docs use as words
 !discovery
-# shipped plug-ins the Plug-ins page names: none of these names reaches an attacker. The ones that
-# copy a real product stay denied, with the products' names, versions and CVEs above.
+# shipped plug-ins the Plug-ins page names (the owner's call): none of these names reaches an
+# attacker. The products' versions, CVEs and ports stay denied above, as do the two product names
+# except inside these plug-in names.
 !exposed-backups
 !login-bruteforce
 !sqli-os-command
 !upload-webshell
 !active-directory
 !linux-tools
+!node-rules-runner
+!vite-dev-server
+!iis-nemesiis
+!drupal-newsroom
+!vcenter-vmdir
 
 # other projects
 ~LangGuard

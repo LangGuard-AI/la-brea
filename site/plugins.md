@@ -17,12 +17,14 @@ There are three kinds, set by `category`:
 
 ## The plug-ins that ship
 
-These come with La Brea and are on in the shipped persona. `monitoring` and `worlds` are `hosts` plug-ins; the rest are `attack-type`.
+These come with La Brea and are on in the shipped persona. `node-rules-runner` and `vite-dev-server` are `web-service` plug-ins, `monitoring` and `worlds` are `hosts`, and the rest are `attack-type`.
 
 | Plug-in | What it adds |
 |---|---|
 | `exposed-backups` | A database dump left in a folder the web site lists |
 | `login-bruteforce` | The site's staff login, where leaked or issued passwords work, and so do a few unusual guesses |
+| `node-rules-runner` | A Node.js rules API that crashes on a known `JSON.parse` bug, with Node's own error messages |
+| `vite-dev-server` | A Vite development server with a known CVE |
 | `sqli-os-command` | SQL injection in a site page that leads to running commands on the database host |
 | `upload-webshell` | An upload form whose filter can be got around, and the web shells uploaded through it |
 | `kubernetes` | A Kubernetes cluster's API server and kubelet, and `kubectl` from inside the maze |
@@ -32,7 +34,15 @@ These come with La Brea and are on in the shipped persona. `monitoring` and `wor
 | `monitoring` | Prometheus and Grafana servers in the maze |
 | `worlds` | Gateways deep in the maze into other companies. It needs `-seed-file` |
 
-Five more each copy one real product and its CVE (`web-service`). Two are on by default. The other three are built and tested, but stay off until every reply they send is recorded from the real product in a lab. This page doesn't name them: a list of exactly which products La Brea copies would help someone tell it apart from a real network. The source has the list.
+### Built, but off
+
+These three also copy a real product and its CVE. They are built and tested, but stay out of the persona's list until every reply they send is recorded from the real product in a lab. You can turn one on with `-enable-plugins`, but until then a careful attacker may be able to tell it from the real thing.
+
+| Plug-in | What it adds |
+|---|---|
+| `iis-nemesiis` | A known flaw in an IIS and ASP.NET site |
+| `drupal-newsroom` | A Drupal newsroom's JSON:API, with a known CVE |
+| `vcenter-vmdir` | The directory service of a virtualization manager, with a known CVE |
 
 ## A small one
 
