@@ -1,11 +1,16 @@
+---
+title: Home
+description: "La Brea is a tarpit: a deception server that poses as a whole fake company and keeps attack bots busy."
+permalink: /
+---
 <div class="hero">
 <div>
 <h1>La Brea</h1>
 <p class="tag">A tarpit for attack bots.</p>
 <p>La Brea is a deception server. It poses as a whole fake company on the internet: a web site, a Windows domain, Linux servers, databases, a Kubernetes cluster and a cloud tenant. Each part has weaknesses that an attack bot can find and exploit. Each exploit works just well enough to lead to the next step, and every step is slow. The bot spends its time and money on a company that does not exist. La Brea records everything it does and turns it into threat intelligence.</p>
-<div class="cta"><a class="btn primary" href="quickstart.html">Quickstart</a><a class="btn" href="docs.html">Documentation</a></div>
+<div class="cta"><a class="btn primary" href="{{ '/quickstart/' | relative_url }}">Quickstart</a><a class="btn" href="{{ '/docs/' | relative_url }}">Documentation</a></div>
 </div>
-<img src="mark.webp" alt="" width="220" height="220">
+<img src="{{ '/assets/mark.webp' | relative_url }}" alt="" width="220" height="220">
 </div>
 
 ## Features
@@ -34,7 +39,7 @@
 
 ## Who it is for
 
-Security teams and researchers who want to study automated attacks, collect fresh indicators, and waste attackers' time. You run it on a host of its own, away from your real networks. See [Deploy](deploy.html).
+Security teams and researchers who want to study automated attacks, collect fresh indicators, and waste attackers' time. You run it on a host of its own, away from your real networks. See [Deploy]({{ '/deploy/' | relative_url }}).
 
 ## Licence
 

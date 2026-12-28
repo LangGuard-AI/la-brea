@@ -1,0 +1,43 @@
+# Builds the project site (site/, Jekyll) and runs its fingerprint check. The built site is kept as
+# the "site" artifact. Publishing it to labrea.langguard.ai is not wired here.
+name: Site
+
+on:
+  push:
+    branches: [main]
+    paths: [site/**, README.md, deploy/*.md, personas/**, plugins/**, .github/workflows/site.yml]
+  pull_request:
+    paths: [site/**, README.md, deploy/*.md, personas/**, plugins/**, .github/workflows/site.yml]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: site-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: site
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ruby/setup-ruby@v1
+        with:
+          ruby-version: "3.3"
+          bundler-cache: true
+          working-directory: site
+      - name: Test
+        run: bundle exec ruby test/labrea_test.rb
+      - name: Build and check
+        run: bundle exec jekyll build
+        env:
+          JEKYLL_ENV: production
+      - uses: actions/upload-artifact@v4
+        with:
+          name: site
+          path: site/_site
+          if-no-files-found: error

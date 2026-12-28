@@ -52,7 +52,7 @@ main:focus { outline: none; }
 .nav a[aria-current="page"] { color: var(--fg); border-bottom-color: var(--accent); font-weight: 600; }
 
 /* content */
-main { padding-top: 2rem; padding-bottom: 3rem; }
+main.wrap { padding-top: 2rem; padding-bottom: 3rem; }
 main > * { max-width: 48rem; }
 main > .wide, main > .grid, main > .hero, main > figure, main > table { max-width: none; }
 h1, h2, h3, h4 { line-height: 1.25; margin: 2rem 0 0.75rem; }
