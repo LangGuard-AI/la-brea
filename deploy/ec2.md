@@ -282,6 +282,9 @@ lets the plan serve SSH when the host's sshd already moved (`LABREA_SSH=1` at th
 
 This version changes a comment in `nftables.conf` (the Bedrock rule, below), not its rules. An
 upgrade keeps your firewall file and puts the new one beside it as `/etc/nftables.conf.labrea-new`.
+What else an operator sees change (new flags, log and status lines, event fields, NemesIIS and
+shell behaviour, model cost) is listed in README, Deploy, AWS EC2, "Upgrading to the Messages API
+and NemesIIS fixes".
 
 ## Model fallback on Bedrock (optional)
 
