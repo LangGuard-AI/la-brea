@@ -22,8 +22,9 @@ resolves in DNS, answers on its ports and keeps its files. See [the maze](#the-m
 **Where generative AI is used.** In one place, and it is optional: the
 [model fallback](#the-model-fallback). The emulators answer most commands from data. When a bot runs
 a command none of them covers, La Brea can ask a language model (any OpenAI-compatible API, hosted
-or local) to write that command's output for the host. The model gets the host's records. Its answer is
-checked against the world and dropped if it invents an address, host, account, path or process
+or local, or Anthropic's Messages API, also on Amazon Bedrock) to write that command's output for
+the host. The model gets the host's records. Its answer is checked against the world and dropped if
+it invents an address, host, account, path or process
 the world does not hold. The answer is cached for the session, and is never turned into world data
 or run. Everything else, including the company, its site, its files and every maze host, comes from
 seeded data and templates, not from a model. So the same seed always gives the same world, and with
@@ -611,22 +612,40 @@ records the ELF or PE architecture, interpreter, needed libraries and indicators
 ### The model fallback
 
 The shells cover most commands. For the rest, an optional model fallback asks a language model. It
-is off unless `-model-url` is set. It speaks the OpenAI-compatible `/chat/completions` API, so most
-providers, gateways and local servers work. The key comes from `LABREA_MODEL_KEY`, and the client
-can reach only the configured host.
+is off unless `-model-url` is set. The key comes from `LABREA_MODEL_KEY`, and the client can reach
+only the configured host. `-model-api` (unset: `LABREA_MODEL_API`) chooses the API:
 
-The request carries `max_completion_tokens` (600, hidden reasoning included) and no `temperature`,
-since current models reject any but their default. `-model-body` adds or overrides fields, as a JSON
-object, and `null` removes one:
+- `chat`, the default: the OpenAI-compatible `/chat/completions` API, so most providers, gateways
+  and local servers work. The request carries `max_completion_tokens` (600, hidden reasoning
+  included). The key goes as `Authorization: Bearer`.
+- `messages`: Anthropic's Messages API (`/messages` under the base URL, `anthropic-version:
+  2023-06-01`), for Anthropic (`-model-url https://api.anthropic.com/v1`) and for Claude on Amazon
+  Bedrock's `bedrock-mantle` endpoint with a Bedrock API key
+  ([deploy/ec2.md, Model fallback on Bedrock](deploy/ec2.md#model-fallback-on-bedrock-optional)). The
+  system text goes in `system`, the request carries `max_tokens` (600, thinking included), and the
+  reply's text blocks are the answer. The tokens counted are the input, output and cached input
+  tokens. A reply with no text (thinking that used all 600 tokens, or a refusal) gives no answer, but
+  its tokens count. The key goes as `x-api-key`.
+
+`-model-key-header NAME` sends the key in another header, as is (Azure OpenAI's `api-key`).
+`-model-key-header bearer` sends it as `Authorization: Bearer` in either API, which is how Bedrock
+API keys are sent. Neither request carries `temperature`, since current models reject any but their
+default. `-model-body` adds or overrides fields, as a JSON object, and `null` removes one:
 
 - `{"reasoning_effort":"low"}` keeps a reasoning model's hidden reasoning inside the 600 tokens.
 - `{"temperature":0}` for a model that still accepts it.
 - `{"max_completion_tokens":null,"max_tokens":600}` for a server that knows only `max_tokens` and
   rejects unknown fields.
+- `{"thinking":{"type":"disabled"}}` (messages) for a Claude model that can turn thinking off, so all
+  600 tokens go to the answer; `{"output_config":{"effort":"low"}}` for one that cannot.
 
 Under systemd, put the JSON in `LABREA_MODEL_BODY='...'` on its own line of
 `/etc/labrea/labrea.conf`: systemd splits `$LABREA_FLAGS` at whitespace and removes its quotes,
 the JSON's own among them.
+
+The start log names the model, the URL, the API and where the key goes, never the key:
+`shell model fallback on: M at URL (messages API, key in Authorization: Bearer)`. The status page
+shows the model's host, name and API.
 
 The model runs outside the sandbox. The engine reports the commands it did not cover, the core asks
 the model, checks the answer, caches it in the session and runs the request again. An answer is
@@ -1558,9 +1577,10 @@ All flags, from `labrea -h`:
 | | `-feed-tlp TLP` | `white` (default; `clear` is the same), `green`, `amber`, `amber+strict` or `red` |
 | | `-feed-export FILE` | Write the feed as one STIX 2.1 bundle from the store beside `-seed-file`, and exit |
 | | `-feed-push-url URL` | Push new and changed feed objects to a TAXII 2.1 collection every minute |
-| Model fallback | `-model-url URL` | OpenAI-compatible base URL. Empty turns the fallback off |
+| Model fallback | `-model-url URL` | Base URL of the model API. Empty turns the fallback off |
+| | `-model-api API` | `chat` (OpenAI-compatible, the default) or `messages` (Anthropic's Messages API, also Claude on Bedrock); unset, `LABREA_MODEL_API` |
 | | `-model NAME` | Model name |
-| | `-model-key-header NAME` | Send the key in this header instead of `Authorization: Bearer` |
+| | `-model-key-header NAME` | Send the key in this header, as is; `bearer` sends it as `Authorization: Bearer`. Empty: `Authorization: Bearer` (chat), `x-api-key` (messages) |
 | | `-model-body JSON` | Request fields to add or override, e.g. `{"reasoning_effort":"low"}`; `null` removes one (falls back to `LABREA_MODEL_BODY`) |
 | Lures | `-lure NAME` | Write a lure kit and exit |
 | | `-lure-host NAME` | For `-lure`: the DNS name pointed at this deployment |
@@ -1587,6 +1607,7 @@ Environment variables. Secrets are read only from the environment, never from fl
 | `LABREA_DOMAIN_TLD` | labrea, install.sh | Used when `-domain-tld` is unset |
 | `LABREA_DNS_ZONE` | labrea, install.sh | Used when `-dns-zone` is unset |
 | `LABREA_MODEL_BODY` | labrea | Used when `-model-body` is unset |
+| `LABREA_MODEL_API` | labrea | Used when `-model-api` is unset |
 | `LABREA_PUBLIC_IP`, `LABREA_ADMIN_IP` | compose.yaml, install.sh | The tarpit's and the management interface's addresses |
 | `LABREA_SSH` | install.sh | `1` lets the public plan serve SSH on the tarpit address |
 | `LABREA_DNS_ADDR` | install.sh | The public address DNS gives the DC; with a public one the plan may serve DNS |
