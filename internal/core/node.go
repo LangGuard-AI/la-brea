@@ -196,6 +196,7 @@ func (s *Server) nodeRequest(a *Adversary, ip string, m *Module, r *vite.HTTPReq
 	held := s.hold(a, m.plugin.Delay, stage, time.Duration(res.Sleep*float64(time.Second)), 0)
 	d := time.Since(t0)
 	ev := s.nodeLog(a, ip, m.Match.Listener, r, rt, res, trigger, tech, tpl)
+	cveField(ev, s.cveShown(a, m, tech))
 	s.Tel.Log("node", nodeHeld(ev, r, d, held))
 	sink.done(d)
 	if !held {

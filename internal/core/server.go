@@ -299,6 +299,9 @@ func (s *Server) handle(w http.ResponseWriter, r *http.Request) *Adversary {
 	if len(tech) > 0 {
 		ev["attack"] = tech
 	}
+	cveField(ev, s.cveShown(a, resp.mod, tech))
+	connFields(ev, r)
+	s.T.asFields(ev, ip)
 	if tpl != "" {
 		ev["tpl"] = tpl
 	}
