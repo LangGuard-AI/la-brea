@@ -40,6 +40,7 @@ On your machine, in a checkout of this repository:
 | `LABREA_DOMAIN_TLD` | no | Top-level domain (TLD) of a domain you registered for the company (`-domain-tld`). |
 | `LABREA_DNS_ZONE` | no | The Active Directory (AD) zone label under the company's domain (`-dns-zone`). Default `corp`. |
 | `LABREA_FLOOR` | no | The floor (`-floor`): no reply, error, reset or close on a tarpit listener comes sooner. A Go duration, more than 0 s and at most 10 s, e.g. `1s`. Default `750ms` (750 ms to 937.5 ms with jitter). The script checks it before it creates anything. |
+| `LABREA_SENSOR` | no | This sensor's name (`-sensor`), e.g. `eu-west-1a`: the `sensor` field of every telemetry event and the feed's identity name. Letters, digits, `.`, `_` and `-`, at most 64. The script checks it before it creates anything. |
 | `ASN_DB` | no | The IP-to-ASN table you downloaded, `ip2asn-combined.tsv.gz` (The ASN table, below). The package holds it, and `install.sh` installs it and adds `-asn-db`. The script checks that it is a whole gzip file before it creates anything. |
 
 To change the floor on a running instance, edit `-floor` in `LABREA_FLAGS` in

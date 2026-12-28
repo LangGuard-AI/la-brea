@@ -95,6 +95,8 @@ func main() {
 	publicPorts := flag.Bool("public-ports", false, "offline: print the ports the listener flags serve on -public-addr, and the public pool's ports they leave unused there (install.sh drops those in nftables), and exit")
 	floor := core.FloorFlag(core.DefaultLimits.Floor())
 	flag.Var(&floor, "floor", fmt.Sprintf("no reply, error, reset or close on a tarpit listener comes sooner than this, with up to %g%% jitter on top: a Go duration above 0s and at most %v, e.g. 750ms or 1s", core.DefaultLimits.Jitter*100, core.FloorMax))
+	var sensor core.SensorFlag
+	flag.Var(&sensor, "sensor", fmt.Sprintf("this sensor's name, e.g. eu-west-1a: the sensor field of every telemetry event, and the threat intelligence feed's identity name (La Brea sensor NAME); printable characters, at most %d bytes. Empty (the default) adds neither", core.SensorMax))
 	sandbox.MaybeChild() // a parser sandbox child never gets past this line
 	flag.Parse()
 	if *buildIn != "" {
@@ -358,6 +360,8 @@ func main() {
 	if err := iocs.SetTLP(*feedTLP); err != nil {
 		log.Fatal(err)
 	}
+	iocs.Sensor = string(sensor) // before -feed-export: its bundle names the sensor too
+
 	own := []string{*dnsAddr, *publicIP} // the tarpit's own addresses
 	for _, l := range []string{*listen, *sshL, *smbL, *krbL, *ldapL, *gcL, *dnsL, *rdpL, *winrmL, *k8sAPI, *kubelet} {
 		if h, _, err := net.SplitHostPort(l); err == nil {
@@ -415,7 +419,9 @@ func main() {
 		}
 	}
 	tel.Tags = map[string]any{"persona": p.Name}
-	iocs.Sensor, _ = tel.Tags["sensor"].(string)
+	if sensor != "" {
+		tel.Tags["sensor"] = string(sensor)
+	}
 	if *exportURL != "" {
 		if err := tel.Export(*exportURL, os.Getenv("LABREA_EXPORT_TOKEN")); err != nil {
 			log.Fatal(err)

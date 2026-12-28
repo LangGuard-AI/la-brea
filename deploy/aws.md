@@ -128,6 +128,13 @@ floor in use: `journalctl -u labrea -o cat | grep 'with jitter'` shows, for exam
 `-floor` held every reply to 500 ms: an upgraded install with no `-floor` in `labrea.conf` gets the
 new 750 ms default (install with `LABREA_FLOOR=500ms` to keep the old value).
 
+The sensor's name: add `LABREA_SENSOR=<name>` (letters, digits, `.`, `_` and `-`, at most 64, e.g.
+`LABREA_SENSOR=eu-west-1a`) to the `install.sh` line to name this sensor. Every telemetry event
+then has `sensor`, and the feed's identity is `La Brea sensor <name>`. A first install writes
+`-sensor=<name>` to `labrea.conf`; an upgrade adds it or replaces the `-sensor` there and keeps the
+other flags. Without it, nothing is written or changed. `install.sh` refuses a bad name before it
+changes anything.
+
 To upgrade, run a newer package's `install.sh` (built with `ASN_DB` to refresh the ASN table): it
 replaces the program and keeps `/etc/labrea` and `/var/lib/labrea`, so the deployment stays the same
 company with the same host keys. It keeps the listener flags in `labrea.conf` too: a listener a

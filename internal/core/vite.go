@@ -478,7 +478,7 @@ func (s *Server) viteConn(c net.Conn, a *Adversary, ip, from string, m *Module) 
 		t0 := time.Now()
 		held := s.hold(a, m.plugin.Delay, stage, time.Duration(sleep*float64(time.Second)), 0)
 		d := time.Since(t0)
-		s.viteLog(a, ip, m.Match.Listener, r, rep, trigger, tech, out, tpl, viteTiming{d, c.RemoteAddr().String()})
+		s.viteLog(a, ip, m.Match.Listener, r, rep, trigger, tech, out, tpl, viteTiming{d, c.RemoteAddr().String(), s.cveShown(a, m, tech)})
 		sink.done(d)
 		if !held {
 			closeAll(drop)
@@ -761,11 +761,12 @@ func (s *Server) uriIntel(a *Adversary, service, target string, calls []vite.Cal
 // at most.
 const viteURILog = 16 << 10
 
-// viteTiming is what viteLog adds of the connection: the hold the request got, and the client's
-// address (its TLS fingerprint, if a front stored one).
+// viteTiming is what viteLog adds of the connection: the hold the request got, the client's
+// address (its TLS fingerprint, if a front stored one), and the CVE ids it exploited (cveShown).
 type viteTiming struct {
 	delay time.Duration
 	addr  string
+	cve   []string
 }
 
 // viteFP is the client's ua (cut at 512 bytes) and fp, as request events write them, for a request
@@ -795,6 +796,7 @@ func (s *Server) viteLog(a *Adversary, ip, service string, r *vite.HTTPRequest, 
 	if len(tech) > 0 {
 		ev["attack"] = tech
 	}
+	cveField(ev, tm.cve)
 	if tpl != "" {
 		ev["tpl"] = tpl
 	}

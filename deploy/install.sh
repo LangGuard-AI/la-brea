@@ -42,6 +42,10 @@
 #                     -floor in labrea.conf and keeps the other flags. Unset, it writes or changes nothing.
 #                     To change it later, edit -floor in labrea.conf and systemctl restart labrea; the
 #                     start log (journalctl -u labrea) shows it: floor 750ms (to 937.5ms with jitter).
+#   LABREA_SENSOR     this sensor's name (-sensor): the sensor field of every telemetry event and the
+#                     feed's identity name. Letters, digits, ., _ and -, at most 64. labrea.conf gets
+#                     -sensor=$LABREA_SENSOR in place of any -sensor there, and keeps the other flags.
+#                     Unset, it writes or changes nothing.
 # The ASN table (optional): a package built with ASN_DB=<ip2asn-combined.tsv.gz> (package.sh) holds
 #   the IP-to-ASN table. install.sh checks it with labrea's own parser before it changes anything,
 #   installs it as /var/lib/labrea/ip2asn.tsv.gz (an upgrade replaces it only with a newer one) and
@@ -66,6 +70,11 @@ if [ -n "${LABREA_FLOOR:-}" ]; then # labrea's own flag parser checks it, and ex
 	case $LABREA_FLOOR in *[!0-9.a-z]*) die "LABREA_FLOOR=$LABREA_FLOOR: a Go duration such as 750ms or 1s" ;; esac
 	err=$(./bin/labrea -floor="$LABREA_FLOOR" -h 2>&1 >/dev/null) ||
 		die "LABREA_FLOOR: $(printf '%s\n' "$err" | head -n 1)"
+fi
+if [ -n "${LABREA_SENSOR:-}" ]; then # labrea.conf's flags are split on spaces: a name without any
+	case $LABREA_SENSOR in *[!A-Za-z0-9._-]*) die "LABREA_SENSOR=$LABREA_SENSOR: letters, digits, ., _ and - only" ;; esac
+	err=$(./bin/labrea -sensor="$LABREA_SENSOR" -h 2>&1 >/dev/null) ||
+		die "LABREA_SENSOR: $(printf '%s\n' "$err" | head -n 1)"
 fi
 if [ -e "$asn_pkg" ]; then # the package holds an ASN table (package.sh, ASN_DB)
 	asn_check "$asn_pkg" && asn_verify ./bin/labrea "$asn_pkg" ||
@@ -144,6 +153,10 @@ EOF
 elif [ -n "${LABREA_FLOOR:-}" ]; then # an upgrade keeps labrea.conf, but for the floor asked for
 	flag_set "$conf" floor "$LABREA_FLOOR"
 	echo "$conf: -floor=$LABREA_FLOOR"
+fi
+if [ -n "${LABREA_SENSOR:-}" ]; then # first install and upgrade: the name asked for, every other flag kept
+	flag_set "$conf" sensor "$LABREA_SENSOR"
+	echo "$conf: -sensor=$LABREA_SENSOR"
 fi
 if [ "$replan" = 1 ]; then # an upgrade with LABREA_PUBLIC_REPLAN=1: the seed's listener flags in place of those there
 	out=$(cd /opt/labrea && runuser -u labrea -- /opt/labrea/bin/labrea $(public_flags "$conf") -public-plan -public-addr="$pub" -public-dns="$dns" $pssh) ||

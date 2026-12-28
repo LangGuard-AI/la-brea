@@ -206,6 +206,9 @@ func (s *Server) logon(a *Adversary, service, ip string, fields map[string]any, 
 	if res != nil {
 		ev["result"] = res.reason
 	}
+	if class == "connect" { // a connection's first event: the address's AS
+		s.T.asFields(ev, ip)
+	}
 	s.Tel.Log("listener", ev)
 	why := "" // a connection alone is any scanner's; a logon, or a Kerberos request naming a user, is an attempt
 	if res != nil || strField(fields, "user") != "" {
