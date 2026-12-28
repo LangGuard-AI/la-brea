@@ -51,7 +51,8 @@ var (
 // before it encodes it (jsonSize) and refuses a longer one (ErrTooLarge), so a request that is too
 // long costs no copy. It holds a NemesIIS request with a 10 MiB form (the largest maxRequestLength
 // a persona sets) of text or base64 (a byte a byte in JSON), a session's whole overlay (its kept
-// text at most twice its 8 MiB as JSON: winshell.FileInfo keeps no control characters) and the
+// text at most twice its 8 MiB as JSON: winshell keeps no control character JSON writes in 6
+// bytes, and keeps bytes that are not UTF-8 as U+FFFD, 3 bytes in JSON and in the quota) and the
 // shipped persona's host view; also a 10 MiB form whose bytes each escape to 6 with a small
 // overlay (63.5 MiB measured). That form with much overlay text is refused.
 // shortcut: reading the longest line takes the child about 2.5 s, near the 3 s engine time-out; a
