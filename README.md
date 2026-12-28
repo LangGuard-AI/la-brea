@@ -1397,7 +1397,9 @@ What `compose.yaml` sets up:
   `LABREA_PUBLIC_IP` (default every address). SSH 22, DNS 53, the plug-ins' Node.js API 3000 and
   Vite dev server 5173 (`-plugin-listen`) and the status page 9090 are off. To turn one on, uncomment
   its flag in `command:` and its port lines in `ports:`. The status page is published on
-  `LABREA_ADMIN_IP` (default host loopback). DNS also needs `-dns-dc-addr=<public IP>`.
+  `LABREA_ADMIN_IP` (default host loopback). DNS also needs `-dns-dc-addr=<public IP>`. The seep
+  listener 9443 (`-seep-listen`) is off too. It is private: publish it only behind a firewall that
+  admits the seep sites' egress addresses alone ([deploy/aws.md](deploy/aws.md), Seep sites).
   Only ports a company commonly leaves open to the internet are published: the DC's SMB, Kerberos,
   LDAP and WinRM, and the Kubernetes API and kubelet, get no listener. One address that shows them
   all reads as a honeypot. From inside, `ssh -L` (with `-ssh-listen`) reaches the DC's, and the
@@ -1413,8 +1415,8 @@ What `compose.yaml` sets up:
   ports. The parser sandbox works under Docker's default seccomp profile.
 - **Secrets.** `LABREA_MODEL_KEY`, `LABREA_EXPORT_TOKEN`, `LABREA_WEBHOOK_TOKEN`,
   `LABREA_WEBHOOK_SECRET`, `LABREA_ADMIN_TOKEN`, `LABREA_FEED_TOKEN`, `LABREA_FEED_PUSH_TOKEN`,
-  `LABREA_FEED_PUSH_USER`, `LABREA_FEED_PUSH_PASSWORD` and `LABREA_LURE_KEY` pass through from your
-  environment. `LABREA_DOMAIN_TLD` and `LABREA_DNS_ZONE` do too.
+  `LABREA_FEED_PUSH_USER`, `LABREA_FEED_PUSH_PASSWORD`, `LABREA_LURE_KEY` and `LABREA_SEEP_KEY` pass
+  through from your environment. `LABREA_DOMAIN_TLD` and `LABREA_DNS_ZONE` do too.
 - **Egress.** Docker forwards container traffic past the host's `deploy/nftables.conf`.
   `deploy/docker-egress.sh` drops new outbound connections from the compose network (fixed at
   `172.30.53.0/24`) in `DOCKER-USER`. Run it after each boot. Allow a collector or model gateway
@@ -1433,7 +1435,9 @@ and installs La Brea; runbook in [deploy/ec2.md](deploy/ec2.md). In short:
 - **Security group ports.** Inbound on the tarpit interface: the whole public pool, 80, 3389, 53 TCP
   and UDP, 443 (vCenter's web client), 3000 and 8080 (a Node.js API) and 5173 (a Vite dev server),
   and 22 if you serve SSH. Nothing else: the company's other services are reached from inside
-  ([deploy/ec2.md](deploy/ec2.md), Ports). No outbound rules.
+  ([deploy/ec2.md](deploy/ec2.md), Ports). With seep sites, also TCP 9443, private: one rule per
+  site egress address (`LABREA_SEEP_ADDRS`; [deploy/aws.md](deploy/aws.md), Seep sites). No
+  outbound rules.
 - **Public services per deployment.** The same open ports on every deployment would be a
   fingerprint, so the deployment seed chooses which services of the pool the tarpit address serves,
   and on which of their common ports: the site on 80 always, and at least two of RDP 3389, vCenter
@@ -1751,6 +1755,10 @@ All flags, from `labrea -h`:
 | | `-lure-host NAME` | For `-lure`: the DNS name pointed at this deployment |
 | | `-lure-out DIR` | For `-lure`: the kit's folder (default `./lure-NAME`) |
 | | `-lures LIST` | Accept the credentials of these kits |
+| Seep sites | `-seep-listen ADDR` | Serve seep sites, customer web apps that relay their route misses here ([docs/node-lure-design.md](docs/node-lure-design.md)), on this private address, e.g. `10.0.1.10:9443`. Needs `-seep-sites`, `LABREA_SEEP_KEY` and `-seed-file`. SIGHUP reloads the sites |
+| | `-seep-sites FILE` | The sites, one per line: `NAME@GEN PROFILE ADDR[,ADDR] DOMAIN[,DOMAIN] [dedicated]` |
+| | `-seep-kit NAME@GEN` | Write a site's kit beside `-seed-file` (its key, the listener's certificate and pin, the endpoint), and exit |
+| | `-seep-endpoint IP:PORT` | For `-seep-kit`: the address the site's app connects to |
 | Offline | `-replay FILE` | Run a fixture against the persona in memory, and exit |
 | | `-build-world FILE` | Sanitize a captured world YAML into `-world-out`, and exit |
 | | `-world-map FILE` | Renaming table for `-build-world` |
@@ -1769,6 +1777,7 @@ Environment variables. Secrets are read only from the environment, never from fl
 | `LABREA_FEED_PUSH_TOKEN` | labrea | Bearer token for `-feed-push-url` |
 | `LABREA_FEED_PUSH_USER`, `LABREA_FEED_PUSH_PASSWORD` | labrea | HTTP Basic credentials for `-feed-push-url`, in place of the token |
 | `LABREA_LURE_KEY` | labrea | Signs lure kits, 16 characters or more |
+| `LABREA_SEEP_KEY` | labrea | Derives the seep site keys (`-seep-listen`, `-seep-kit`), 32 characters or more |
 | `LABREA_DOMAIN_TLD` | labrea, install.sh | Used when `-domain-tld` is unset |
 | `LABREA_DNS_ZONE` | labrea, install.sh | Used when `-dns-zone` is unset |
 | `LABREA_MODEL_BODY` | labrea | Used when `-model-body` is unset |
@@ -1778,6 +1787,8 @@ Environment variables. Secrets are read only from the environment, never from fl
 | `LABREA_DNS_ADDR` | install.sh | The public address DNS gives the DC; with a public one the plan may serve DNS |
 | `LABREA_PUBLIC_REPLAN` | install.sh | `1` on an upgrade: write the seed's listener flags again, keep every other flag |
 | `LABREA_FLOOR` | install.sh, ec2.sh | Writes `-floor` to `labrea.conf` (first install and upgrade); unset changes nothing |
+| `LABREA_SEEP` | install.sh | `1`: adds the seep listener on TCP 9443 of the tarpit address, an empty sites file and `LABREA_SEEP_KEY` |
+| `LABREA_SEEP_ADDRS` | ec2.sh | The seep sites' egress IPv4 addresses: one TCP 9443 security group rule each, and `LABREA_SEEP=1` |
 | `ARCHES` | package.sh | Architectures to build (default `amd64 arm64`) |
 | `ASN_DB` | package.sh, ec2.sh | An IP-to-ASN table (`ip2asn-combined.tsv.gz`) to put in the package; `install.sh` installs it and adds `-asn-db` when `labrea.conf` has none |
 | `SUBNET` | docker-egress.sh | The compose network (default `172.30.53.0/24`) |

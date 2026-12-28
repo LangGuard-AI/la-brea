@@ -16,6 +16,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"maps"
 	"math/big"
 	"net"
 	"net/http"
@@ -49,7 +50,8 @@ type seepSite struct {
 	profile string
 	nets    []netip.Prefix
 	domains []string
-	key     []byte // K_site
+	key     []byte           // K_site
+	cert    *tls.Certificate // the listener's certificate for it (LoadSeep)
 }
 
 // SeepSites is one load of -seep-sites. It never changes: a reload builds a new one.
@@ -97,6 +99,47 @@ func LoadSeepSites(path string, root []byte, ops []netip.Prefix) (*SeepSites, er
 		return nil, err
 	}
 	return parseSeepSites(string(b), root, ops)
+}
+
+// LoadSeep is LoadSeepSites with each site's listener certificate, read from dir, where -seep-kit
+// wrote it.
+func LoadSeep(path, dir string, root []byte, ops []netip.Prefix) (*SeepSites, error) {
+	g, err := LoadSeepSites(path, root, ops)
+	if err != nil {
+		return nil, err
+	}
+	for id, s := range g.byID {
+		crt, key, _ := seepFiles(dir, id)
+		c, err := tls.LoadX509KeyPair(crt, key)
+		if err != nil {
+			return nil, fmt.Errorf("-seep-sites %s: %w (make its kit with -seep-kit %s)", id, err, id)
+		}
+		s.cert = &c
+	}
+	return g, nil
+}
+
+// String lists the sites, NAME@GEN, for the log.
+func (g *SeepSites) String() string {
+	if len(g.byID) == 0 {
+		return "none"
+	}
+	return strings.Join(slices.Sorted(maps.Keys(g.byID)), ", ")
+}
+
+// cert is the listener's certificate for site name: its oldest generation's, as an app part way
+// through a rotation trusts only the old one.
+func (g *SeepSites) cert(name string) *tls.Certificate {
+	var o *seepSite
+	for _, s := range g.list {
+		if s.name == name && (o == nil || s.gen < o.gen) {
+			o = s
+		}
+	}
+	if o == nil {
+		return nil
+	}
+	return o.cert
 }
 
 func parseSeepSites(text string, root []byte, ops []netip.Prefix) (*SeepSites, error) {
@@ -547,4 +590,95 @@ func (s *Server) seepHealth(w http.ResponseWriter, r *http.Request, st *seepStat
 	w.Header().Set("Content-Type", "application/json")
 	json.NewEncoder(w).Encode(map[string]any{"protocol": "v1", "state": "on", "floor_ms": s.Lim.Floor().Milliseconds(),
 		"jitter": s.Lim.Jitter, "time": now.Unix(), "manifest": []any{}, "user_fields": []string{}, "pass_fields": []string{}})
+}
+
+// The seep listener's connections, per site (all its generations) and per peer address. Their total,
+// sites x seepSiteConns, counts apart from MaxHTTPConns.
+const (
+	seepSiteConns = 64
+	seepPeerConns = 16
+)
+
+// seepGate passes a connection on only from a site's address, within the caps. It refuses before
+// TLS: a peer outside the sites gets no byte, and the close after the floor.
+type seepGate struct {
+	net.Listener
+	s            *Server
+	mu           sync.Mutex
+	sites, peers map[string]int // open connections
+}
+
+func (l *seepGate) Accept() (net.Conn, error) {
+	for {
+		c, err := l.Listener.Accept()
+		if err != nil {
+			return nil, err
+		}
+		ap, _ := netip.ParseAddrPort(c.RemoteAddr().String())
+		peer := ap.Addr().Unmap()
+		site, why := l.s.seepSites.Load().peerSite(peer), "peer"
+		if site != "" {
+			why = l.take(site, peer.String())
+		}
+		if why == "" {
+			return &seepConn{Conn: c, gate: l, site: site, peer: peer.String()}, nil
+		}
+		l.s.seepReject(peer.String(), site, why)
+		if l.s.NoDelay {
+			c.Close()
+			continue
+		}
+		fc := &floorConn{Conn: c, s: l.s, ip: peer.String()}
+		fc.mark()
+		go fc.Close() // it waits out the floor
+	}
+}
+
+// take counts a connection from peer to site, or says why the caps refuse it.
+func (l *seepGate) take(site, peer string) string {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.sites[site] >= seepSiteConns || l.peers[peer] >= seepPeerConns {
+		return "conns"
+	}
+	l.sites[site]++
+	l.peers[peer]++
+	return ""
+}
+
+// seepConn is a connection the gate passed; its close gives its place back.
+type seepConn struct {
+	net.Conn
+	gate       *seepGate
+	site, peer string
+	once       sync.Once
+}
+
+func (c *seepConn) Close() error {
+	c.once.Do(func() {
+		c.gate.mu.Lock()
+		c.gate.sites[c.site]--
+		c.gate.peers[c.peer]--
+		c.gate.mu.Unlock()
+	})
+	return c.Conn.Close()
+}
+
+// ServeSeep serves the seep listener on ln until ln closes: the gate, TLS 1.3 with the certificate
+// of the peer's site (the app connects by address and sends no SNI), then the floor. The floor sits
+// above TLS, so the app's handshake is not held but every reply is; net/http, which then sees no
+// *tls.Conn, speaks HTTP/1.1 only.
+func (s *Server) ServeSeep(ln net.Listener) error {
+	s.seepSites.CompareAndSwap(nil, &SeepSites{})
+	cfg := &tls.Config{MinVersion: tls.VersionTLS13, GetCertificate: func(h *tls.ClientHelloInfo) (*tls.Certificate, error) {
+		if c, ok := h.Conn.(*seepConn); ok {
+			if crt := s.seepSites.Load().cert(c.site); crt != nil {
+				return crt, nil
+			}
+		}
+		return nil, errors.New("seep: no certificate for the peer's site") // removed since its connection opened
+	}}
+	gate := &seepGate{Listener: s.Steady("seep", ln), s: s, sites: map[string]int{}, peers: map[string]int{}}
+	srv := &http.Server{Handler: BodyDeadline(s.Seep()), ReadHeaderTimeout: 30 * time.Second, IdleTimeout: 300 * time.Second, MaxHeaderBytes: 64 << 10}
+	return srv.Serve(s.Floor(tls.NewListener(gate, cfg)))
 }
