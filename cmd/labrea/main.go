@@ -3,6 +3,7 @@ package main
 
 import (
 	"crypto/tls"
+	"errors"
 	"flag"
 	"fmt"
 	"io"
@@ -39,7 +40,7 @@ func main() {
 	key := flag.String("tls-key", "", "TLS key")
 	telPath := flag.String("telemetry", "-", "telemetry file, - for stdout")
 	modelKeyHeader := flag.String("model-key-header", "", "header that carries $LABREA_MODEL_KEY as is, e.g. api-key for Azure OpenAI's /openai/v1 endpoint, or bearer for Authorization: Bearer (Bedrock API keys); empty sends it as Authorization: Bearer for -model-api chat and as x-api-key for messages. A value that is not a header name stops the start")
-	modelURL := flag.String("model-url", "", "base URL of the model API for the shell's model fallback, e.g. https://api.openai.com/v1 or https://bedrock-mantle.us-east-1.api.aws/v1 (chat), or https://api.anthropic.com/v1 (messages, see -model-api); empty turns the fallback off. The key is read from $LABREA_MODEL_KEY")
+	modelURL := flag.String("model-url", "", "base URL of the model API for the shell's model fallback, e.g. https://api.openai.com/v1 or https://bedrock-mantle.us-east-1.api.aws/v1 (chat), or https://api.anthropic.com/v1 (messages, see -model-api); empty turns the fallback off. The key is read from $LABREA_MODEL_KEY. Model settings saved on the status page (model.json beside -seed-file) take the place of these flags")
 	modelAPI := flag.String("model-api", "", "the API -model-url speaks: chat (OpenAI-compatible /chat/completions, the default; Amazon Bedrock serves it too) or messages (Anthropic's Messages API, /messages: Anthropic, or Claude on Amazon Bedrock's bedrock-mantle endpoint). Unset, $LABREA_MODEL_API")
 	modelName := flag.String("model", "", "model name for -model-url")
 	modelBody := flag.String("model-body", "", `request fields for -model-url to add or override, as a JSON object, e.g. {"reasoning_effort":"low"} or {"temperature":0}; null removes one: {"max_completion_tokens":null,"max_tokens":600} for a server that knows only max_tokens. A number for max_tokens or max_completion_tokens is the least a call sends, not a cap: a call that needs more (2000 for a Windows script, program or assembly call; 600 for a command) sends its own. Unset, $LABREA_MODEL_BODY`)
@@ -82,7 +83,7 @@ func main() {
 	pluginL := flag.String("plugin-listen", "", "serve plug-ins' services on addresses of their own: NAME=ADDR[,NAME=ADDR], e.g. vite=:5173 (the vite-dev-server plug-in's dev server); each address poses as the service's host port forwarded (a NAT rule, or a tunnel left up)")
 	pluginTLS := flag.String("plugin-tls", "", "serve these -plugin-listen services over TLS: NAME=CERT:KEY[,NAME=CERT:KEY] (PEM files); a service whose plug-in says it speaks TLS presents its host's own certificate without one")
 	kubelet := flag.String("kubelet-listen", "", "serve the kubelet of the cluster's self node on this address, e.g. :10250 (kubernetes plug-in)")
-	asnDB := flag.String("asn-db", "", "IP-to-ASN table for the threat intelligence feed's AS and hosting provider: iptoasn.com's ip2asn-v4.tsv or ip2asn-combined.tsv, plain or .gz; read from disk, never looked up online")
+	asnDB := flag.String("asn-db", "", "IP-to-ASN table for the threat intelligence feed's AS and hosting provider and the status page's Networks view: iptoasn.com's ip2asn-v4.tsv or ip2asn-combined.tsv, plain or .gz; read from disk, never looked up online")
 	feedIgnore := flag.String("feed-ignore", "", "never report these in the threat intelligence feed: comma-separated addresses, CIDRs (your own scanners) and domain suffixes")
 	operatorNets := flag.String("operator-nets", "own", "addresses whose traffic is the operator's: own (this host's interface addresses, loopback, the listen addresses, -public-ip and -dns-dc-addr), IP addresses and CIDRs, comma separated; none turns it off. Operator events are logged with operator:true and kept out of the feed, the counts and the webhook")
 	feedTLP := flag.String("feed-tlp", "white", "the threat intelligence feed's TLP marking: white (or clear), green, amber, amber+strict or red")
@@ -97,6 +98,23 @@ func main() {
 	flag.Var(&floor, "floor", fmt.Sprintf("no reply, error, reset or close on a tarpit listener comes sooner than this, with up to %g%% jitter on top: a Go duration above 0s and at most %v, e.g. 750ms or 1s", core.DefaultLimits.Jitter*100, core.FloorMax))
 	sandbox.MaybeChild() // a parser sandbox child never gets past this line
 	flag.Parse()
+	if *tld == "" { // containers and services pass these by environment
+		*tld = os.Getenv("LABREA_DOMAIN_TLD")
+	}
+	if *dnsZone == "" {
+		*dnsZone = os.Getenv("LABREA_DNS_ZONE")
+	}
+	// the status page's settings, over these flags. Only the service start tries the ones saved since
+	// the last start. shortcut: a new offline mode must join this list, or its runs would mark them tried.
+	offline := *buildIn != "" || *replay != "" || *dnsRecords || *showIdentity || *lure != "" || *feedExport != "" || *publicPlan || *publicPorts
+	settingsDir := ""
+	if *seedFile != "" {
+		settingsDir = filepath.Dir(*seedFile)
+	}
+	settings, err := core.LoadSettings(flag.CommandLine, settingsDir, !offline)
+	if err != nil {
+		log.Fatal(err)
+	}
 	if *buildIn != "" {
 		found, err := content.Build(*buildIn, *buildMap, *buildOut)
 		if err != nil {
@@ -184,12 +202,6 @@ func main() {
 			log.Printf("warning: no -seed-file: this start is a new company; a returning attacker will notice")
 		}
 	}
-	if *tld == "" { // containers and services pass these by environment
-		*tld = os.Getenv("LABREA_DOMAIN_TLD")
-	}
-	if *dnsZone == "" {
-		*dnsZone = os.Getenv("LABREA_DNS_ZONE")
-	}
 	world.PublicTLD = strings.TrimPrefix(*tld, ".")
 	world.DNSZone = *dnsZone
 	world.Phone = *phone
@@ -269,55 +281,62 @@ func main() {
 		}
 		return
 	}
-	var lureKey []byte
-	if *lure != "" || *lures != "" {
-		if lureKey = []byte(os.Getenv("LABREA_LURE_KEY")); len(lureKey) < core.LureKeyMin {
-			log.Fatalf("lures need $LABREA_LURE_KEY, at least %d characters", core.LureKeyMin)
-		}
+	lureKey := []byte(os.Getenv("LABREA_LURE_KEY")) // the status page makes kits whenever it is set
+	if (*lure != "" || *lures != "") && len(lureKey) < core.LureKeyMin {
+		log.Fatalf("lures need $LABREA_LURE_KEY, at least %d characters", core.LureKeyMin)
 	}
 	if *lures != "" && *seedFile == "" {
 		log.Fatal("-lures needs the -seed-file the kits were made with: they name its accounts")
 	}
-	if *lure != "" {
-		if !core.LureName.MatchString(*lure) {
-			log.Fatalf("-lure %q: use lowercase letters, digits and -", *lure)
+	// makeLure makes lure kit name for host, for -lure and the status page
+	makeLure := func(name, host string) (*core.LureKit, error) {
+		if !core.LureName.MatchString(name) {
+			return nil, fmt.Errorf("lure %q: use lowercase letters, digits and -", name)
 		}
 		if *seedFile == "" {
-			log.Fatal("-lure needs the -seed-file this deployment runs with: the kit names its company")
+			return nil, errors.New("a lure needs the -seed-file this deployment runs with: the kit names its company")
 		}
-		if err := core.LureHost(*lureHost); err != nil {
-			log.Fatal(err)
+		if err := core.LureHost(host); err != nil {
+			return nil, err
 		}
 		sh, port := "", ""
 		if *sshL != "" {
 			if sh = *sshHost; sh == "" {
 				sh = p.DBHost()
 			}
+			var err error
 			if _, port, err = net.SplitHostPort(*sshL); err != nil {
-				log.Fatal(err)
+				return nil, err
 			}
 		}
 		svcL, err := core.ParsePairs(*pluginL)
 		if err != nil {
-			log.Fatalf("-plugin-listen: %v", err)
+			return nil, fmt.Errorf("-plugin-listen: %v", err)
 		}
 		svcTLS, err := core.ParsePairs(*pluginTLS)
 		if err != nil {
-			log.Fatalf("-plugin-tls: %v", err)
+			return nil, fmt.Errorf("-plugin-tls: %v", err)
 		}
-		urls, err := core.LureURLs(svcL, svcTLS, *lureHost) // each service's address as the lure host serves it: the planned port
+		urls, err := core.LureURLs(svcL, svcTLS, host) // each service's address as the lure host serves it: the planned port
 		if err != nil {
-			log.Fatal(err)
+			return nil, err
 		}
-		k, err := p.Lure(lureKey, *lure, *lureHost, sh, port, urls)
+		k, err := p.Lure(lureKey, name, host, sh, port, urls)
 		if err != nil {
-			log.Fatal(err)
+			return nil, err
 		}
 		// the back office is on the site's public port: tcp 80 in the plan (an installed host's -listen,
 		// compose's 80 port line), 443 when the site serves TLS (-tls-cert). shortcut: a TLS site is
 		// taken to be on 443; -listen's port is not read, as compose maps host 80 to the container's 8080.
 		if *cert != "" {
-			k.SiteAt("https://" + *lureHost)
+			k.SiteAt("https://" + host)
+		}
+		return k, nil
+	}
+	if *lure != "" {
+		k, err := makeLure(*lure, *lureHost)
+		if err != nil {
+			log.Fatal(err)
 		}
 		dir := *lureOut
 		if dir == "" {
@@ -476,6 +495,13 @@ func main() {
 			log.Fatalf("-ssh-listen: %v", err)
 		}
 	}
+	s.Settings, s.Flags = settings, flag.CommandLine
+	if len(lureKey) >= core.LureKeyMin && *seedFile != "" {
+		s.Lure = makeLure
+	}
+	if os.Getenv("INVOCATION_ID") != "" || exists("/.dockerenv") || exists("/run/.containerenv") { // systemd or a container starts it again
+		s.Restart = func() { syscall.Kill(os.Getpid(), syscall.SIGTERM) } // the SIGTERM handler saves state first
+	}
 	if *lures != "" {
 		s.T.LureKey, s.T.Lures = lureKey, strings.Split(*lures, ",")
 		for _, n := range s.T.Lures {
@@ -494,12 +520,25 @@ func main() {
 		}
 		s.Pool.CrashDir = *crashDir
 	}
+	if *seedFile != "" { // the admin page's model settings live beside the seed, and win over the model flags
+		s.ModelFile = filepath.Join(filepath.Dir(*seedFile), "model.json")
+	}
+	saved, savedErr := s.LoadModelSettings()
 	if *modelURL != "" {
 		cfg := model.Config{URL: *modelURL, Model: *modelName, API: *modelAPI, KeyHeader: *modelKeyHeader, Body: *modelBody}
 		if s.Model, err = model.Setup(cfg, os.Getenv); err != nil {
 			log.Fatal(err)
 		}
-		log.Printf("shell model fallback on: %s", s.Model.Started())
+		if saved != "" {
+			log.Printf("model flags not in use: %s; the settings saved on the admin page apply", s.Model.Started())
+		} else {
+			log.Printf("shell model fallback on: %s", s.Model.Started())
+		}
+	}
+	if savedErr != nil {
+		log.Printf("warning: the model settings saved on the admin page are not used: %v; the model flags apply", savedErr)
+	} else if saved != "" {
+		log.Print(saved)
 	}
 	for _, r := range s.SelfTest() {
 		log.Print(r)
@@ -703,6 +742,9 @@ func main() {
 	} else {
 		log.Printf("public services: %s", core.PublicLine(served))
 	}
+	if err := settings.Started(); err != nil { // every tarpit listener is up
+		log.Printf("settings: %v", err)
+	}
 	if *adminL != "" {
 		tok := os.Getenv("LABREA_ADMIN_TOKEN")
 		if len(tok) < 16 {
@@ -734,3 +776,5 @@ func main() {
 	}
 	log.Fatal(s.ServeIIS(s.Floor(s.Steady("web", ln)), srv, webTLS))
 }
+
+func exists(path string) bool { _, err := os.Stat(path); return err == nil }

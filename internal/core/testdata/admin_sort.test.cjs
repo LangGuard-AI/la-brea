@@ -141,6 +141,34 @@ check("the adversary table's columns", () => {
   assert.deepEqual(by("status", "asc", { active: new Set([advs[2]]) }), ["c3", "b2", "A1"]);
 });
 
+check("the networks and credentials tables' columns", () => {
+  const run = (table, col, rows, dir) => {
+    const [type, fn] = SORTS[table][col];
+    return sortRows(rows, (r) => fn(r, {}), type, dir);
+  };
+  const nets = [
+    { as: 64501, name: "EXAMPLE-CLOUD", country: "ZZ", advs: new Set(["a"]), ips: new Set(["198.51.100.1", "198.51.100.2"]), stage: 2, seen: "2026-12-24T10:00:00Z" },
+    { as: 0, name: "", country: "", advs: new Set(["b", "c"]), ips: new Set(["192.0.2.1"]), stage: 0, seen: "2026-12-24T09:00:00Z" },
+    { as: 64496, name: "EXAMPLE-NET", country: "ZZ", advs: new Set(["d", "e", "f"]), ips: new Set(["203.0.113.1"]), stage: 4, seen: "2026-12-24T11:00:00Z" },
+  ];
+  assert.deepEqual(run("asn", "as", nets, "asc").map((r) => r.as), [64496, 64501, 0]); // no AS known: last either way
+  assert.deepEqual(run("asn", "as", nets, "desc").map((r) => r.as), [64501, 64496, 0]);
+  assert.deepEqual(run("asn", "advs", nets, "desc").map((r) => r.as), [64496, 0, 64501]);
+  assert.deepEqual(run("asn", "addrs", nets, "desc").map((r) => r.as), [64501, 64496, 0]); // a tie: descending is the exact reverse
+  assert.deepEqual(run("asn", "stage", nets, "desc").map((r) => r.as), [64496, 64501, 0]);
+  assert.deepEqual(run("asn", "seen", nets, "asc").map((r) => r.as), [0, 64501, 64496]);
+  const creds = [
+    { realm: "ssh", user: "root", password: "Winter2026!", ok: false, n: 4, last: "2026-12-24T10:00:00Z" },
+    { realm: "ad", user: "adm.k.ito", nt_hash: "31d6cfe0d16ae931b73c59d7e0c089c0", ok: true, n: 1, last: "2026-12-24T11:00:00Z" },
+    { realm: "drupal", user: "admin", ok: false, n: 2, last: "2026-12-24T09:00:00Z" },
+  ];
+  assert.deepEqual(run("creds", "secret", creds, "asc").map((c) => c.realm), ["ad", "ssh", "drupal"]); // an empty password last
+  assert.deepEqual(run("creds", "result", creds, "asc").map((c) => c.realm), ["ad", "ssh", "drupal"]);
+  assert.deepEqual(run("creds", "tries", creds, "desc").map((c) => c.realm), ["ssh", "drupal", "ad"]);
+  assert.deepEqual(run("creds", "last", creds, "desc").map((c) => c.realm), ["ad", "ssh", "drupal"]);
+  assert.deepEqual(run("creds", "user", creds, "asc").map((c) => c.realm), ["ad", "drupal", "ssh"]);
+});
+
 check("the other tables' columns", () => {
   const run = (table, col, rows, dir) => {
     const [type, fn] = SORTS[table][col];
