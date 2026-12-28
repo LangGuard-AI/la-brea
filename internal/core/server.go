@@ -76,6 +76,10 @@ type Server struct {
 	tlsLim eventLimit   // one tls_failed, tls_only or bad_request event per address, service and reason a window
 	// vb lane: the NemesIIS site's app domain per session (appdomain.go)
 	apps appDomains
+	// seep lane (seep.go): the sites in use, each site's share of the listener, seep_reject's limit
+	seepSites atomic.Pointer[SeepSites]
+	seepBy    sync.Map // site name -> *seepState
+	seepLim   eventLimit
 
 	// A world inside the maze is served by a server of its own (worlds.go): top is the root
 	// company's, which keeps the state that outlives the world's eviction; nil at the root.
@@ -206,7 +210,11 @@ func (s *Server) handle(w http.ResponseWriter, r *http.Request) *Adversary {
 	for _, c := range r.Cookies() {
 		tokens = append(tokens, c.Value)
 	}
-	a, isNew := s.T.Resolve(tokens, fp+"|"+ip)
+	key, sq := fp+"|"+ip, seepOf(r)
+	if sq != nil {
+		key = sq.fp // its attested client, keyed apart from every direct one
+	}
+	a, isNew := s.T.Resolve(tokens, key)
 	r, sink := withCloudSink(r)
 	defer sink.flush() // the shell runs' cloud events, once the reply's hold is over
 
@@ -238,6 +246,12 @@ func (s *Server) handle(w http.ResponseWriter, r *http.Request) *Adversary {
 	} else {
 		resp = s.route(a, r)
 	}
+	if sq != nil && resp.mod != nil { // a module answered: the app serves this reply
+		if resp.Header == nil {
+			resp.Header = http.Header{}
+		}
+		resp.Header.Set("Seep-Result", "hit")
+	}
 	a = s.T.Root(a) // a responder may have merged this adversary into another
 	var body []byte
 	var cut bool
@@ -264,7 +278,7 @@ func (s *Server) handle(w http.ResponseWriter, r *http.Request) *Adversary {
 	s.T.Reveal(a, resp.Body, []byte(fmt.Sprint(resp.Header)))
 
 	svc := lis
-	if svc == "" {
+	if svc == "" || sq != nil { // a seep request is its site's web traffic: "seep" never reaches the feed
 		svc = "http"
 	}
 	stage, dp, cost, tech := 0, DelayParams{}, 1.0, []string(nil)
@@ -278,7 +292,10 @@ func (s *Server) handle(w http.ResponseWriter, r *http.Request) *Adversary {
 	if !resp.unmatched {
 		tplBody = nil
 	}
-	tpl := s.tplSignal(a, ip, r.Method, r.RequestURI, tplBody, stage) // the unmatched body only, nil for a matched module
+	tpl := ""
+	if sq == nil { // a seep adversary shows no cluster signal
+		tpl = s.tplSignal(a, ip, r.Method, r.RequestURI, tplBody, stage) // the unmatched body only, nil for a matched module
+	}
 	// ASP.NET issues its session cookie from pages, never from IIS's static files or error pages.
 	// shortcut: a first contact that is static or a 404 is not cookie-bound; bind on the next page once the tracker can say whether it has a token.
 	if isNew && lis == "" && !resp.own {
@@ -301,6 +318,12 @@ func (s *Server) handle(w http.ResponseWriter, r *http.Request) *Adversary {
 	}
 	if vh != "" {
 		ev["vhost"] = truncate(vh, 256)
+	}
+	if sq != nil {
+		ev["seep"], ev["rid"] = sq.site.name, sq.rid
+		if sq.raw != "" && sq.raw != r.RequestURI {
+			ev["raw_uri"] = truncate(sq.raw, 32<<10)
+		}
 	}
 	if m := resp.mod; m != nil {
 		ev["module"] = m.plugin.Name + "/" + m.Name // modules share triggers (vcenter.page)

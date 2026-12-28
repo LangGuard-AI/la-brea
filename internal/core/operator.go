@@ -85,12 +85,13 @@ func (t *Tracker) OperatorNets() []string {
 	return out
 }
 
-// isOpAddr reports whether ip is inside the operator networks.
+// isOpAddr reports whether ip is inside the operator networks. A seep key's address part
+// (site/addr, seepFP) counts as its attested address.
 func (t *Tracker) isOpAddr(ip string) bool {
 	if len(t.opNets) == 0 || ip == "" {
 		return false
 	}
-	a, err := netip.ParseAddr(ip)
+	a, err := netip.ParseAddr(ip[strings.IndexByte(ip, '/')+1:])
 	return err == nil && inAny(a.Unmap().WithZone(""), t.opNets)
 }
 

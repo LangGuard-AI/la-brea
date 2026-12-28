@@ -149,7 +149,7 @@ type trackerState struct {
 func NewTracker(b Budget, tel *Telemetry) *Tracker {
 	return &Tracker{trackerState: &trackerState{keys: map[string]*Adversary{}, cred: map[string]*Adversary{}, byUser: map[string]map[string]bool{}, credIx: map[string][]credRef{}, auth: map[string]string{}, budget: b, now: time.Now,
 		perIP: map[string][]*Adversary{}, ipCalls: map[string]int{}, ipTokens: map[string]int{},
-		sigs: map[string]*signal{}, ann: annState{join: map[string]string{}, ops: map[string]bool{}}}, tel: tel}
+		sigs: map[string]*signal{}, ann: annState{join: map[string]string{}, ops: map[string]bool{}, seep: map[string]string{}}}, tel: tel}
 }
 
 // For is the view of the world labelled id: the same adversaries and secrets, its own realms.
@@ -190,8 +190,8 @@ func root(a *Adversary) *Adversary {
 // and then from client fingerprint plus IP. A URL path alone never identifies an adversary.
 // It returns isNew so the caller can set the session cookie at first contact.
 // Each call also shows the address (ip rule) and, for a TLS client, its JA4 and User-Agent (fp
-// rule) and its JA4 alone (ja4 rule) to the clusters (cluster.go); a DNS or Kerberos source, which
-// can be forged, shows none of them.
+// rule) and its JA4 alone (ja4 rule) to the clusters (cluster.go); a source that can be forged
+// (spoofable) shows none of them.
 func (t *Tracker) Resolve(tokens []string, fpIP string) (a *Adversary, isNew bool) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
@@ -367,6 +367,9 @@ func (t *Tracker) See(kind, value, service, adv, from, why, note string) {
 		t.tel.Log("ioc_dropped", drop)
 	}
 	t.IOC.setCluster(adv, t.clusterID(adv))
+	if site := t.seepSite(adv); site != "" {
+		t.IOC.setSeep(adv, site)
+	}
 }
 
 // Issue returns the fake secret for realm/user in this adversary's world, creating it on first use.

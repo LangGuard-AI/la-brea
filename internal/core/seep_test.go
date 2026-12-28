@@ -1,6 +1,7 @@
 package core
 
 import (
+	"context"
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/hmac"
@@ -10,6 +11,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"encoding/pem"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
@@ -357,6 +359,451 @@ func TestSeepKit(t *testing.T) {
 	for _, c := range [][2]string{{"acme-www", "203.0.113.10:9443"}, {"acme-www@4", "203.0.113.10"}, {"acme-www@4", "www.example.com:9443"}} {
 		if _, err := SeepKit(seepTestRoot, c[0], c[1], dir); err == nil {
 			t.Errorf("%s %s: accepted", c[0], c[1])
+		}
+	}
+}
+
+// seepServer is the shipped persona's server with no delay, a feed store, sites in use and one
+// module on the seep listener: GET /probe.txt, a static 200 at stage 1.
+func seepServer(t *testing.T, sites string) (*Server, *evBuf) {
+	t.Helper()
+	docReportable(t)
+	s, buf := trackServer(t)
+	s.T.IOC = must(LoadIOCs("", s.P))
+	s.SetSeepSites(must(parseSeepSites(sites, seepTestRoot, nil)))
+	pl := &Plugin{Name: "probe-test", StageMap: map[string]int{"probe.hit": 1}}
+	m := &Module{Name: "probe", Match: Match{Listener: "seep", Methods: []string{"GET"}, Path: "/probe.txt"},
+		Respond: Respond{Kind: "static", ContentType: "text/plain", body: []byte("probe\n")}, Trigger: "probe.hit", plugin: pl}
+	if err := m.prepare(s.P); err != nil {
+		t.Fatal(err)
+	}
+	pl.Modules = []*Module{m}
+	s.enabled = append(s.enabled, pl)
+	return s, buf
+}
+
+// seepNow is a request for target from acme-www@3's app, signed now, that attests ip.
+func seepNow(method, target, ip string) *http.Request {
+	return seepTestReq(method, target, func(f []string) { f[2], f[4] = strconv.FormatInt(time.Now().Unix(), 10), ip })
+}
+
+// seepServe serves r from acme-www@3's app (peer 198.51.100.7) on s's seep handler.
+func seepServe(s *Server, r *http.Request) *httptest.ResponseRecorder {
+	r.RemoteAddr = "198.51.100.7:40000"
+	w := httptest.NewRecorder()
+	s.Seep().ServeHTTP(w, r)
+	return w
+}
+
+// seepLast is the last event named name, nil if none.
+func seepLast(buf *evBuf, name string) map[string]any {
+	evs := buf.events(name)
+	if len(evs) == 0 {
+		return nil
+	}
+	return evs[len(evs)-1]
+}
+
+// seepAdv is the ID of the adversary fpIP resolves to, "" if none.
+func seepAdv(tr *Tracker, fpIP string) string {
+	tr.mu.Lock()
+	defer tr.mu.Unlock()
+	if a := tr.keys["f:"+fpIP]; a != nil {
+		return root(a).ID
+	}
+	return ""
+}
+
+// A seep request resolves to its site's key for the client it attests: neither the peer nor that
+// client's own address gets a per-address entry or a cluster signal, and its events say seep. A
+// reject makes no adversary and no request event.
+func TestSeepRequest(t *testing.T) {
+	s, buf := seepServer(t, seepTestSites)
+	r := seepNow("GET", "/x", "203.0.113.9")
+	r.Header.Set("User-Agent", "probe/1.0")
+	if w := seepServe(s, r); w.Code != 404 {
+		t.Fatalf("core miss: %d", w.Code)
+	}
+	if seepAdv(s.T, "seep|acme-www/203.0.113.9") == "" {
+		t.Fatal("no adversary f:seep|acme-www/203.0.113.9")
+	}
+	s.T.mu.Lock()
+	_, peer := s.T.perIP["198.51.100.7"]
+	_, client := s.T.perIP["203.0.113.9"]
+	sigs := len(s.T.sigs)
+	s.T.mu.Unlock()
+	if peer || client || sigs > 0 {
+		t.Errorf("perIP holds the peer (%v) or the client (%v), or %d cluster signals", peer, client, sigs)
+	}
+	ev := seepLast(buf, "request")
+	if ev["ip"] != "203.0.113.9" || ev["fp"] != "ua:probe/1.0" || ev["listener"] != "seep" || ev["seep"] != "acme-www" ||
+		ev["rid"] != seepTestRID || ev["attested"] != true || ev["raw_uri"] != nil {
+		t.Errorf("request event: %v", ev)
+	}
+	if ev := seepLast(buf, "adversary_new"); ev["fp_ip"] != "seep|acme-www/203.0.113.9" || ev["seep"] != "acme-www" || ev["attested"] != true {
+		t.Errorf("adversary_new: %v", ev)
+	}
+	seepServe(s, seepTestReq("GET", "/.env", func(f []string) {
+		f[2], f[6] = strconv.FormatInt(time.Now().Unix(), 10), base64.RawURLEncoding.EncodeToString([]byte("/%2eenv"))
+	}))
+	if ev := seepLast(buf, "request"); ev["raw_uri"] != "/%2eenv" || ev["uri"] != "/.env" {
+		t.Errorf("raw target: %v", ev)
+	}
+
+	advs, reqs := len(buf.events("adversary_new")), len(buf.events("request"))
+	bad := seepNow("GET", "/x", "203.0.113.10")
+	bad.Header.Set("Seep-Auth", strings.Replace(bad.Header.Get("Seep-Auth"), "ip=203.0.113.10", "ip=203.0.113.11", 1))
+	if w := seepServe(s, bad); w.Code != 401 {
+		t.Errorf("bad sig: %d", w.Code)
+	}
+	if len(buf.events("adversary_new")) != advs || len(buf.events("request")) != reqs {
+		t.Error("a reject made an adversary or a request event")
+	}
+	if ev := seepLast(buf, "seep_reject"); ev["peer"] != "198.51.100.7" || ev["site"] != "acme-www" || ev["reason"] != "sig" {
+		t.Errorf("seep_reject: %v", ev)
+	}
+}
+
+// Modules never see the app's other headers: no Seep-Auth, cookie, forwarded address or trace
+// header. Another adversary's cookie does not resolve the request to it.
+func TestSeepHeaders(t *testing.T) {
+	s, buf := seepServer(t, seepTestSites)
+	d, _ := s.T.Resolve(nil, "ua:x|192.0.2.5")
+	s.T.BindToken(d, "tok0123456789")
+	r := seepNow("GET", "/probe.txt", "203.0.113.9")
+	for k, v := range map[string]string{"Cookie": "ASP.NET_SessionId=tok0123456789", "X-Forwarded-For": "192.0.2.5",
+		"Traceparent": "00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01", "Baggage": "k=v",
+		"User-Agent": "probe/1.0", "Accept": "*/*", "Accept-Language": "en"} {
+		r.Header.Set(k, v)
+	}
+	seepServe(s, r)
+	for k := range r.Header { // the header handle got: the seep handler left it so
+		if !seepHeaders[k] {
+			t.Errorf("handle saw %s", k)
+		}
+	}
+	if r.Header.Get("User-Agent") != "probe/1.0" || r.Header.Get("Accept") != "*/*" || r.Header.Get("Accept-Language") != "en" {
+		t.Errorf("allowed headers lost: %v", r.Header)
+	}
+	if ev := seepLast(buf, "request"); ev["adversary"] == d.ID || ev["status"] != float64(200) {
+		t.Errorf("request event: %v", ev)
+	}
+}
+
+// The core miss is a 404 with no marker; a module's reply carries the marker. Neither has the web
+// persona's headers or a session cookie.
+func TestSeepReplies(t *testing.T) {
+	s, _ := seepServer(t, seepTestSites)
+	miss := seepServe(s, seepNow("GET", "/x", "203.0.113.9"))
+	hit := seepServe(s, seepNow("GET", "/probe.txt", "203.0.113.9"))
+	if miss.Code != 404 || miss.Header().Get("Seep-Result") != "" {
+		t.Errorf("core miss: %d %v", miss.Code, miss.Header())
+	}
+	if hit.Code != 200 || hit.Header().Get("Seep-Result") != "hit" || hit.Body.String() != "probe\n" {
+		t.Errorf("module: %d %v %q", hit.Code, hit.Header(), hit.Body)
+	}
+	if len(s.P.Server.Headers) == 0 {
+		t.Fatal("the persona has no headers to leave out")
+	}
+	for _, w := range []*httptest.ResponseRecorder{miss, hit} {
+		for k := range s.P.Server.Headers {
+			if k != "Content-Type" && w.Header().Get(k) != "" {
+				t.Errorf("persona header %s: %v", k, w.Header())
+			}
+		}
+		if w.Header().Get("Set-Cookie") != "" {
+			t.Errorf("a cookie: %v", w.Header())
+		}
+	}
+}
+
+// Every reply on the seep listener waits at least the floor: the core miss's, a health check's and
+// a reject's.
+func TestSeepFloor(t *testing.T) {
+	docReportable(t)
+	s, _ := trackServer(t)
+	s.NoDelay = false
+	floor := 60 * time.Millisecond
+	if err := s.Lim.SetFloor(floor); err != nil {
+		t.Fatal(err)
+	}
+	s.SetSeepSites(must(parseSeepSites("acme-www@3 quiet 127.0.0.1 acme.example.com", seepTestRoot, nil)))
+	ln := netListen(t)
+	srv := &http.Server{Handler: BodyDeadline(s.Seep())}
+	go srv.Serve(s.Floor(ln))
+	t.Cleanup(func() { srv.Close() })
+	client := &http.Client{Transport: &http.Transport{DisableKeepAlives: true}}
+	for _, c := range []struct {
+		target, ip, auth string
+		want             int
+	}{
+		{"/x", "203.0.113.9", "", 404},
+		{seepHealthPath, "-", "", 200},
+		{"/x", "203.0.113.9", "v1;site=acme-www", 401},
+	} {
+		auth := seepNow("GET", c.target, c.ip).Header.Get("Seep-Auth")
+		if c.auth != "" {
+			auth = c.auth
+		}
+		r := must(http.NewRequest("GET", "http://"+ln.Addr().String()+c.target, nil))
+		r.Header.Set("Seep-Auth", auth)
+		start := time.Now()
+		resp, err := client.Do(r)
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp.Body.Close()
+		if took := time.Since(start); resp.StatusCode != c.want || took < floor {
+			t.Errorf("%s: %d after %v, want %d no sooner than %v", c.target, resp.StatusCode, took, c.want, floor)
+		}
+	}
+}
+
+// A hostile seep client's address is an indicator at a direct client's confidence. The peer, the
+// site, its domains, the rid and the word seep never reach the feed, the client's own direct
+// connections are other adversaries, and the indicator goes out revoked once the site is removed.
+func TestSeepFeed(t *testing.T) {
+	s, _ := seepServer(t, seepTestSites)
+	c := s.T.IOC
+	const dom = "www.acme.example-co.net" // not example.com: reserved names are never reported, site or not
+	g := must(parseSeepSites("acme-www@3 quiet 198.51.100.7 acme.example-co.net\nshop@1 quiet 198.51.100.8 shop.example-co.net", seepTestRoot, nil))
+	if !c.reportableHost(dom) {
+		t.Fatalf("%s is not reported even without the site", dom)
+	}
+	s.SetSeepSites(g)
+	if err := c.SetIgnore(g.Ignore()); err != nil {
+		t.Fatal(err)
+	}
+	for _, target := range []string{"/probe.txt", "/x?next=https://" + dom + "/x&cb=https://c2.bad-domain.net/y"} {
+		seepServe(s, seepNow("GET", target, "203.0.113.9"))
+	}
+	sa := seepAdv(s.T, "seep|acme-www/203.0.113.9")
+	for i, fp := range []string{"", "t13d1516h2_8daaf6152771_02713d6af862"} {
+		r := httptest.NewRequest("GET", "/", nil)
+		r.RemoteAddr = "203.0.113.9:" + strconv.Itoa(5555+i)
+		r.Header.Set("User-Agent", "direct/"+strconv.Itoa(i))
+		if fp != "" {
+			s.fps.Store(r.RemoteAddr, fp)
+		}
+		if d := s.handle(httptest.NewRecorder(), r); d.ID == sa {
+			t.Errorf("a direct connection (TLS %q) resolved to the seep adversary", fp)
+		}
+	}
+
+	objs := feedObjects(t, c)
+	b := string(must(c.Bundle()))
+	for _, bad := range []string{"seep", "acme", seepTestRID, "198.51.100.7"} {
+		if strings.Contains(b, bad) {
+			t.Errorf("the feed holds %q", bad)
+		}
+	}
+	want, _ := c.reportable(&Observable{Kind: "ip", Value: "203.0.113.9", Services: []string{"http"}}, 1, nil, true)
+	var ind map[string]any
+	for _, o := range objs {
+		if o["type"] == "indicator" && o["pattern"] == "[ipv4-addr:value = '203.0.113.9']" {
+			ind = o
+		}
+	}
+	if ind == nil || ind["confidence"] != float64(want.conf) {
+		t.Fatalf("indicator %v, want confidence %d", ind, want.conf)
+	}
+	if indicatorFor(objs, "c2.bad-domain.net") == "" {
+		t.Error("the query's other domain is not reported: the check above proves nothing")
+	}
+
+	s.SetSeepSites(must(parseSeepSites("shop@1 quiet 198.51.100.8 shop.example-co.net", seepTestRoot, nil)))
+	objs = feedObjects(t, c)
+	revoked := false
+	for _, o := range objs {
+		revoked = revoked || o["id"] == ind["id"] && o["revoked"] == true
+	}
+	if !revoked || indicatorFor(objs, "203.0.113.9") != "" || indicatorFor(objs, "c2.bad-domain.net") != "" {
+		t.Errorf("after the site's removal: indicator revoked %v, live 203.0.113.9 %q, live domain %q", revoked,
+			indicatorFor(objs, "203.0.113.9"), indicatorFor(objs, "c2.bad-domain.net"))
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	for _, o := range c.obs {
+		if slices.Contains(o.Advs, sa) || strings.Contains(o.Value, "bad-domain") {
+			t.Errorf("the store keeps %s %s", o.Kind, o.Value)
+		}
+	}
+	if c.adv[sa] != nil {
+		t.Error("the store keeps the removed site's adversary")
+	}
+}
+
+// The 65th request in flight waits and runs when a slot frees; one whose client leaves while it
+// waits is never served; a killed one gives its slot back.
+func TestSeepInFlight(t *testing.T) {
+	s, _ := seepServer(t, seepTestSites)
+	st := s.seepState("acme-www")
+	for range seepInFlight {
+		st.slots <- struct{}{}
+	}
+	done := make(chan int)
+	go func() { done <- seepServe(s, seepNow("GET", "/x", "203.0.113.9")).Code }()
+	select {
+	case <-done:
+		t.Fatal("the 65th request ran with 64 in flight")
+	case <-time.After(50 * time.Millisecond):
+	}
+	<-st.slots
+	if code := <-done; code != 404 {
+		t.Fatalf("the 65th request: %d", code)
+	}
+	st.slots <- struct{}{} // 64 in flight again
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	seepServe(s, seepNow("GET", "/x", "203.0.113.10").WithContext(ctx))
+	if seepAdv(s.T, "seep|acme-www/203.0.113.10") != "" {
+		t.Error("a request whose client left while it waited was served")
+	}
+	for len(st.slots) > 0 {
+		<-st.slots
+	}
+	func() {
+		defer func() { recover() }()
+		r := seepNow("GET", "/x", "203.0.113.11")
+		r.RemoteAddr = "198.51.100.7:40000"
+		s.Seep().ServeHTTP(seepAbort{httptest.NewRecorder()}, r)
+		t.Error("the write did not abort")
+	}()
+	if n := len(st.slots); n != 0 {
+		t.Errorf("%d slots still taken after a killed request", n)
+	}
+}
+
+// seepAbort is a reply writer whose write aborts the handler, as a killed hold does.
+type seepAbort struct{ *httptest.ResponseRecorder }
+
+func (seepAbort) WriteHeader(int) { panic(http.ErrAbortHandler) }
+
+// A site's 17th new address in one /24 an hour joins that network's adversary, and its 257th new
+// adversary gets cap. Known clients keep working.
+func TestSeepBudget(t *testing.T) {
+	s, buf := seepServer(t, seepTestSites)
+	get := func(ip, path string) int { return seepServe(s, seepNow("GET", path, ip)).Code }
+	for i := 1; i <= 18; i++ {
+		get(fmt.Sprintf("203.0.113.%d", i), "/x")
+	}
+	for i := 1; i <= 16; i++ {
+		if seepAdv(s.T, fmt.Sprintf("seep|acme-www/203.0.113.%d", i)) == "" {
+			t.Fatalf("203.0.113.%d has no adversary of its own", i)
+		}
+	}
+	pfx := seepAdv(s.T, "seep|acme-www/203.0.113.0/24")
+	if pfx == "" || seepAdv(s.T, "seep|acme-www/203.0.113.17") != "" || seepAdv(s.T, "seep|acme-www/203.0.113.18") != "" {
+		t.Fatal("the 17th and 18th addresses do not share the /24's adversary")
+	}
+	if ev := seepLast(buf, "request"); ev["adversary"] != pfx || ev["ip"] != "203.0.113.18" {
+		t.Errorf("the 18th address's request: %v", ev)
+	}
+	for i := 1; i <= seepNew-17; i++ {
+		get(fmt.Sprintf("2001:db8:%x::1", i), "/x")
+	}
+	if n := len(buf.events("adversary_new")); n != seepNew {
+		t.Fatalf("%d adversaries, want %d", n, seepNew)
+	}
+	if code := get("2001:db8:f00::1", "/probe.txt"); code != 404 || len(buf.events("adversary_new")) != seepNew {
+		t.Errorf("the 257th new adversary: %d", code)
+	}
+	if ev := seepLast(buf, "seep_reject"); ev["reason"] != "cap" || ev["site"] != "acme-www" {
+		t.Errorf("seep_reject: %v", ev)
+	}
+	if get("203.0.113.1", "/probe.txt") != 200 || get("203.0.113.19", "/probe.txt") != 200 {
+		t.Error("a known client was refused once the budget was spent")
+	}
+}
+
+// At advCap, a seep adversary goes before a direct one of the same stage, however long either was
+// idle.
+func TestSeepEviction(t *testing.T) {
+	old := advCap
+	advCap = 100
+	t.Cleanup(func() { advCap = old })
+	tr, _, clk := trackTracker(t)
+	var direct, seep []*Adversary
+	for i := range 50 {
+		a, _ := tr.Resolve(nil, fmt.Sprintf("ua:x|192.0.2.%d", i))
+		tr.Advance(a, 1)
+		direct = append(direct, a)
+		clk.add(time.Second)
+	}
+	for i := range 50 {
+		a, _ := tr.Resolve(nil, seepFP("acme-www", netip.MustParseAddr(fmt.Sprintf("203.0.113.%d", i))))
+		tr.Advance(a, 1)
+		seep = append(seep, a)
+		clk.add(time.Second)
+	}
+	tr.Resolve(nil, "ua:x|192.0.2.200")
+	if advByID(tr, seep[0].ID) != nil || advByID(tr, direct[0].ID) == nil {
+		t.Error("a direct adversary went before a seep one of its stage")
+	}
+}
+
+// An attested address in the operator's networks makes an operator adversary, after a restart too;
+// a restored seep adversary's events still say seep.
+func TestSeepOperator(t *testing.T) {
+	tr, _, clk := trackTracker(t)
+	ops := netsOf(t, "192.0.2.0/24")
+	tr.SetOperatorNets(ops)
+	op, _ := tr.Resolve(nil, seepFP("acme-www", netip.MustParseAddr("192.0.2.5")))
+	other, _ := tr.Resolve(nil, seepFP("acme-www", netip.MustParseAddr("203.0.113.9")))
+	if !op.operator || other.operator {
+		t.Fatalf("operator flags %v %v", op.operator, other.operator)
+	}
+	tr2, buf2, _ := trackReload(t, tr, trackPath(t), clk, ops...)
+	a, b := advByID(tr2, op.ID), advByID(tr2, other.ID)
+	if a == nil || b == nil || !a.operator || b.operator {
+		t.Fatalf("restored: %v %v", a, b)
+	}
+	tr2.Advance(b, 1)
+	if ev := seepLast(buf2, "stage"); ev["seep"] != "acme-www" || ev["attested"] != true {
+		t.Errorf("stage event: %v", ev)
+	}
+}
+
+// A health check gets the listener's settings and an empty manifest (the quiet profile serves no
+// bait), and calls no responder. Config refuses a seep module without exact methods and path, and
+// keeps its path's case.
+func TestSeepHealth(t *testing.T) {
+	s, buf := seepServer(t, seepTestSites)
+	r := seepNow("GET", seepHealthPath, "-")
+	r.Header.Set("User-Agent", "notfound-node/0.1.0")
+	w := seepServe(s, r)
+	var h map[string]any
+	if err := json.Unmarshal(w.Body.Bytes(), &h); err != nil || w.Code != 200 {
+		t.Fatalf("%d %q: %v", w.Code, w.Body, err)
+	}
+	m, _ := h["manifest"].([]any)
+	if h["protocol"] != "v1" || h["state"] != "on" || h["floor_ms"] != float64(s.Lim.Floor().Milliseconds()) || h["jitter"] != s.Lim.Jitter ||
+		m == nil || len(m) > 0 || h["user_fields"] == nil || h["pass_fields"] == nil {
+		t.Errorf("health: %v", h)
+	}
+	if ts, _ := h["time"].(float64); time.Since(time.Unix(int64(ts), 0)).Abs() > time.Minute {
+		t.Errorf("time %v", h["time"])
+	}
+	if at, pkg := s.SeepHealth("acme-www"); pkg != "notfound-node/0.1.0" || time.Since(at) > time.Minute {
+		t.Errorf("health record %v %q", at, pkg)
+	}
+	if len(buf.events("request")) > 0 || len(buf.events("adversary_new")) > 0 {
+		t.Error("a health check made a request event or an adversary")
+	}
+
+	pl := &Plugin{Name: "probe-test", StageMap: map[string]int{"probe.hit": 1}}
+	for _, c := range []struct {
+		m    Match
+		path string // after prepare; "" for a refusal
+	}{
+		{Match{Listener: "seep", Methods: []string{"GET"}, Path: "/Probe.TXT"}, "/Probe.TXT"},
+		{Match{Methods: []string{"GET"}, Path: "/Probe.TXT"}, "/probe.txt"}, // the web's: lower case
+		{Match{Listener: "seep", Path: "/x"}, ""},
+		{Match{Listener: "seep", Methods: []string{"GET"}, PathRegex: "^/x"}, ""},
+	} {
+		m := &Module{Name: "m", Match: c.m, Respond: Respond{Kind: "static", body: []byte("x")}, Trigger: "probe.hit", plugin: pl}
+		if err := m.prepare(s.P); (err == nil) != (c.path != "") || err == nil && m.Match.Path != c.path {
+			t.Errorf("%+v: %v, path %q", c.m, err, m.Match.Path)
 		}
 	}
 }
