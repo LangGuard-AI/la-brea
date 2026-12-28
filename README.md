@@ -586,6 +586,19 @@ records the ELF or PE architecture, interpreter, needed libraries and indicators
   foreground it hangs, then gives up within Dmax. In the background (`&`, `nohup`, `start /b`) it
   returns at once. It shows in `ps`, `top`, `tasklist` and `Get-Process`, `ss` shows its SYN-SENT
   socket, and `kill` stops it.
+- **Model answers on Windows.** With the [model fallback](#the-model-fallback) on, running an
+  unknown Windows program, and a call into a NemesIIS-loaded assembly (a late-bound call such as
+  `CallByName` on an object it made, a method's `Invoke`, a type's `InvokeMember`), go to the
+  model once a session. The model gets the facts the inspection kept (size, PE machine, .NET or
+  native, built with Go, a miner, a matched tool profile, the endpoints, URLs and host names in its
+  strings; never the bytes or the hash; every string JSON-quoted) and the command line or the call
+  with its arguments, as JSON data; the files a command names are given as JSON strings too. A
+  command line that reads like such a unit stays a command. Its answer is what the
+  program prints (to the console, a cmd redirect or a `Start-Process -RedirectStandardOutput`
+  file) or what the call returns, or a throw (the page's 500). The answer for a program, a call or
+  a PowerShell script may also write up to 4 text files of 4 KiB in folders the account can write,
+  checked as output is. With no answer, the implant behaviour above applies and a call gives
+  Nothing.
 - **Real errors.** A wrong-architecture ELF, a missing library, a bad interpreter or a Windows
   program on Linux fails with the error the real system prints.
 - **Tool profiles.** Known tools are recognised by hash, a marker string or name, and answered

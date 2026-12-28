@@ -637,7 +637,7 @@ func (e *vbEval) reflect(s string) (o vbObj, ok, done bool) {
 			return vbObj{}, false, true
 		}
 		e.invoke("Activator.CreateInstance("+t.name+")", t.sum)
-		o = vbObj{kind: "instance", name: t.name, sum: t.sum}
+		o = vbObj{kind: "instance", name: t.name, sum: t.sum, size: t.size, exe: t.exe}
 	case name == "windowsidentity.getcurrent" && len(args) == 0:
 		o = vbObj{kind: "identity"}
 	case name == "process.getcurrentprocess" && len(args) == 0:
@@ -678,7 +678,7 @@ func (e *vbEval) member(o vbObj, m vbMember) (vbObj, bool) {
 		v, ok := o.str()
 		return vbObj{kind: "string", out: v}, ok
 	}
-	from := vbObj{sum: o.sum}
+	from := vbObj{sum: o.sum, size: o.size, exe: o.exe} // what an assembly makes carries its facts, for the model
 	switch o.kind + "." + n {
 	case "asm.createinstance":
 		t, ok := e.arg(m.args, 0)
@@ -708,22 +708,23 @@ func (e *vbEval) member(o vbObj, m vbMember) (vbObj, bool) {
 		t, ok := e.arg(m.args, 0)
 		from.kind, from.name = "method", strings.TrimPrefix(o.name+"."+t, ".")
 		return from, ok
-	case "type.invokemember":
+	case "type.invokemember": // InvokeMember(name, flags, binder, target, args)
 		t, ok := e.arg(m.args, 0)
 		if !ok {
 			return vbObj{}, false
 		}
-		e.invoke(strings.TrimPrefix(o.name+"."+t, ".")+".InvokeMember", o.sum)
-		return vbObj{kind: "nothing"}, true
+		call := strings.TrimPrefix(o.name+"."+t, ".")
+		e.invoke(call+".InvokeMember", o.sum)
+		return e.instanceCall(o, call, paramArgs(m.args, 4))
 	case "type.name", "type.fullname", "method.name":
 		v := o.name
 		if n == "name" {
 			v = v[strings.LastIndexByte(v, '.')+1:]
 		}
 		return vbObj{kind: "string", out: v}, v != "" && !m.call
-	case "method.invoke":
+	case "method.invoke": // Invoke(target, args)
 		e.invoke(o.name+".Invoke", o.sum)
-		return vbObj{kind: "nothing"}, true
+		return e.instanceCall(o, o.name, paramArgs(m.args, 1))
 	case "instance.tostring":
 		return vbObj{kind: "string", out: o.name}, o.name != ""
 	case "writer.getstringbuilder", "writer.flush", "writer.close", "writer.dispose":
@@ -754,10 +755,145 @@ func (e *vbEval) member(o vbObj, m vbMember) (vbObj, bool) {
 		return vbObj{kind: "string", out: strconv.Itoa(o.size)}, !m.call
 	}
 	if o.kind == "instance" && n != "" { // a late-bound call on what CreateInstance made: its code does not run
-		e.invoke(strings.TrimPrefix(o.name+"."+m.name, "."), o.sum)
-		return vbObj{kind: "nothing"}, true
+		call := strings.TrimPrefix(o.name+"."+m.name, ".")
+		e.invoke(call, o.sum)
+		var args []string
+		if m.call {
+			args = splitArgs(m.args)
+		}
+		return e.instanceCall(o, call, args)
 	}
 	return vbObj{}, false
+}
+
+// vbArrayLit reads an array literal, New Object() {...} or New String() {...}: its element type
+// ("Object" or "String") and its elements' source text.
+var vbArrayLit = regexp.MustCompile(`(?is)^New\s+(?:System\.)?(Object|String)\s*\(\s*\)\s*\{(.*)\}$`)
+
+func vbArray(s string) (typ string, elems []string, ok bool) {
+	m := vbArrayLit.FindStringSubmatch(strings.TrimSpace(s))
+	if m == nil {
+		return "", nil, false
+	}
+	return map[bool]string{true: "Object", false: "String"}[strings.EqualFold(m[1], "object")], splitArgs(m[2]), true
+}
+
+// paramArgs is the arguments a reflection call (MethodInfo.Invoke, Type.InvokeMember) passes in
+// its argument i, an Object array: the array's elements; none for Nothing or no argument; the
+// argument itself for anything else (a variable holding an array).
+func paramArgs(args string, i int) []string {
+	a := splitArgs(args)
+	if i >= len(a) || strings.EqualFold(strings.TrimSpace(a[i]), "nothing") {
+		return nil
+	}
+	if _, el, ok := vbArray(a[i]); ok {
+		return el
+	}
+	return a[i : i+1]
+}
+
+func init() {
+	// A method that throws inside a late-bound call surfaces as TargetInvocationException.
+	vbExcBase["TargetInvocationException"] = "ApplicationException"
+	vbExcBase["ApplicationException"] = "Exception"
+}
+
+// instanceCall answers a call into an uploaded assembly: a late-bound call on an object it made, or
+// a method's Invoke and a type's InvokeMember. Its code never runs: the model's answer for the call,
+// cached in the session, is the return value as a string (Nothing for none), or says the call threw
+// (TargetInvocationException, which the page does not catch gives the error page). With no answer
+// the call gives Nothing, as before, and goes to the model as an uncovered unit that names the
+// assembly's facts and the call with its arguments (source text), evaluated.
+func (e *vbEval) instanceCall(o vbObj, call string, args []string) (vbObj, bool) {
+	tool := ""
+	if o.sum != "" {
+		tool = shell.MatchTool(e.req.Tools, "windows", "", nil, o.sum)
+	}
+	u := binOf(o.sum, int64(o.size), o.exe, tool)
+	u.Call = cutUTF8(call, unitArgMax)
+	for _, a := range args {
+		if len(u.CallArgs) > unitCallArgs { // text cuts the list to unitCallArgs and says so
+			break
+		}
+		if strings.TrimSpace(a) != "" {
+			u.CallArgs = append(u.CallArgs, e.argText(a))
+		}
+	}
+	unit := u.text(unitAssembly)
+	if a, ok := e.h.Answers[unit]; ok {
+		switch {
+		case a.Exit != 0:
+			e.raise("TargetInvocationException", "Exception has been thrown by the target of an invocation.")
+			return vbObj{}, false
+		case a.Stdout == "": // a Sub, or a function that returned Nothing
+			return vbObj{kind: "nothing"}, true
+		}
+		return vbObj{kind: "string", out: crlf(a.Stdout)}, true
+	}
+	if unitCount(e.resp.Uncovered, unitAssembly) < binUnitsMax && !slices.Contains(e.resp.Uncovered, unit) {
+		e.resp.Uncovered = append(e.resp.Uncovered, unit)
+	}
+	return vbObj{kind: "nothing"}, true
+}
+
+// argText is a call argument as the model is told it, cut to unitArgMax: its value; bytes as their
+// size and kind, never the bytes; an array literal as its type and its elements' values; the source
+// text when the engine cannot evaluate it. An exception the evaluation raises is not the call's.
+// An argument inside argEvalDepth others (o.M(o.M(o.M(...)))) is its source text, not evaluated,
+// so the work stays linear in the code's length whatever the nesting.
+func (e *vbEval) argText(a string) string {
+	if e.adepth >= argEvalDepth {
+		return cutUTF8(strings.TrimSpace(a), unitArgMax)
+	}
+	e.adepth++
+	defer func() { e.adepth-- }()
+	return cutUTF8(e.argValue(a, 0), unitArgMax)
+}
+
+// Bounds on a call argument: the arguments evaluated inside one another, an array literal's
+// nesting and the elements evaluated.
+const (
+	argEvalDepth  = 4
+	argArrayDepth = 2
+	argArrayElems = 8
+)
+
+func (e *vbEval) argValue(a string, depth int) string {
+	if typ, el, ok := vbArray(a); ok && depth < argArrayDepth {
+		parts := make([]string, 0, min(len(el), argArrayElems+1))
+		for i, x := range el {
+			if i == argArrayElems {
+				parts = append(parts, "...")
+				break
+			}
+			v := cutUTF8(e.argValue(x, depth+1), unitArgMax)
+			if _, _, nested := vbArray(x); !nested || depth+1 == argArrayDepth {
+				v = quoteJSON(v)
+			}
+			parts = append(parts, v)
+		}
+		return typ + "[] {" + strings.Join(parts, ", ") + "}"
+	}
+	exc, typ := e.exc, e.excType
+	v, ok := e.value(a)
+	if e.exc != exc {
+		e.exc, e.excType, ok = exc, typ, false
+	}
+	if !ok {
+		return strings.TrimSpace(a)
+	}
+	c, item := e.itemOf(v)
+	switch {
+	case !item: // the body inside other text
+		return "Byte[]"
+	case c.Kind != "bytes":
+		return v
+	}
+	s := fmt.Sprintf("Byte[] of %d bytes", c.Size)
+	if x := c.Exe; x != nil && x.Kind == "pe" {
+		s += " (a Windows PE " + x.Arch + map[bool]string{true: " .NET assembly)", false: " program)"}[x.DotNet]
+	}
+	return s
 }
 
 // invoke records a call on a loaded assembly or on what it made; nothing runs.
@@ -823,7 +959,13 @@ func (e *vbEval) callByName(args []string) (vbObj, bool) {
 		e.raise("NullReferenceException", "Object variable or With block variable not set.")
 		return vbObj{}, false
 	}
-	return e.member(in, vbMember{name: name, args: strings.Join(args[3:], ","), call: typ == "1"})
+	rest := args[3:]
+	if len(rest) == 1 { // the ParamArray given one Object array takes its elements as the arguments
+		if t, el, ok := vbArray(rest[0]); ok && t == "Object" {
+			rest = el
+		}
+	}
+	return e.member(in, vbMember{name: name, args: strings.Join(rest, ","), call: typ == "1"})
 }
 
 // loadAsm answers Assembly.Load(args) (see load) and gives the assembly. The bytes are the request

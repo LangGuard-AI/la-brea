@@ -63,11 +63,15 @@ func (r *run) powershell(c *call) int {
 		c.out.Reset()
 		c.err.Reset()
 		unit := "powershell: " + strings.TrimSpace(script)
+		// The model's answer: what the script printed; the files it wrote (a redirect file, an Out-File
+		// target) are already in the session's changes.
 		if a, cached := r.h.Answers[unit]; cached {
 			c.out.WriteString(a.Stdout)
 			return a.Exit
 		}
-		r.out.Uncovered = append(r.out.Uncovered, unit)
+		if !slices.Contains(r.out.Uncovered, unit) {
+			r.out.Uncovered = append(r.out.Uncovered, unit)
+		}
 		// With no answer yet, the script looks caught by AMSI, which is common for attack scripts.
 		c.errorf("At line:1 char:1\n+ %s\n+ %s\nThis script contains malicious content and has been blocked by your antivirus software.\n    + CategoryInfo          : ParserError: (:) [], ParentContainsErrorRecordException\n    + FullyQualifiedErrorId : ScriptContainedMaliciousContent\n \n",
 			firstLine(script), strings.Repeat("~", min(len(firstLine(script)), 60)))
@@ -393,32 +397,7 @@ func (r *run) psStatement(c *call, st string) bool {
 	}
 	switch strings.ToLower(words[0]) {
 	case "start-process", "saps", "start":
-		// The program starts on its own and the cmdlet returns: what it prints goes to its own window.
-		p := unquote(pathArg())
-		if p == "" {
-			return false
-		}
-		args := ""
-		for i := 1; i+1 < len(words); i++ {
-			if l := strings.ToLower(words[i]); l == "-argumentlist" || l == "-args" {
-				args = " " + unquote(words[i+1])
-			}
-		}
-		bg := r.bg
-		r.bg = !slices.ContainsFunc(words, func(w string) bool { return strings.EqualFold(w, "-wait") })
-		_, e := r.line(quoteArg(p)+args, "")
-		r.bg = bg
-		msg := nativeFailure(e)
-		if strings.Contains(e, "is not recognized as an internal or external command") {
-			msg = "The system cannot find the file specified."
-		}
-		if msg == "" {
-			c.err.WriteString(e)
-			break
-		}
-		c.errorf("Start-Process : This command cannot be run due to the error: %s\nAt line:1 char:1\n+ %s\n+ %s\n    + CategoryInfo          : InvalidOperation: (:) [Start-Process], InvalidOperationException\n    + FullyQualifiedErrorId : InvalidOperationException,Microsoft.PowerShell.Commands.StartProcessCommand\n \n",
-			msg, firstLine(st), strings.Repeat("~", min(len(firstLine(st)), 60)))
-		r.last = 1
+		return r.startProcess(c, st) // implant.go
 	case "test-netconnection", "tnc":
 		return r.testNetConnection(c, words)
 	case "get-applockerpolicy":

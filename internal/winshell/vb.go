@@ -494,6 +494,7 @@ type vbEval struct {
 	depth  int             // single-line Ifs read inside one another
 	steps  int             // statements the request has run, the bodies of single-line Ifs included
 	rdepth int             // object expressions read inside one another (reflect)
+	adepth int             // assembly call arguments evaluated inside one another (argText)
 	failed map[string]bool // the object expressions of the statement being read that failed
 	built  int             // bytes of strings the request built (grow)
 	cmds   int             // bytes of the command lines the request ran (command)
