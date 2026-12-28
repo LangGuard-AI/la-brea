@@ -53,7 +53,7 @@ The script sets no API keys or tokens. `install.sh` writes a new `LABREA_ADMIN_T
 `LABREA_LURE_KEY` to `/etc/labrea/secrets.env` on the instance (root only). Add other keys there
 (`LABREA_MODEL_KEY`, `LABREA_EXPORT_TOKEN`, `LABREA_FEED_TOKEN`), then run
 `sudo systemctl restart labrea`. A model gateway, collector or webhook also needs an outbound rule in
-the security group and in `nftables.conf` (README, Deploy). For Claude on Amazon Bedrock, follow
+the security group and in `nftables.conf` (README, Deploy). For a model on Amazon Bedrock, follow
 Model fallback on Bedrock, below.
 
 ## The ASN table (optional)
@@ -288,53 +288,98 @@ and NemesIIS fixes".
 
 ## Model fallback on Bedrock (optional)
 
-The shell's model fallback (README, The model fallback) can use Claude on Amazon Bedrock. Bedrock
-serves Claude through Anthropic's Messages API on its `bedrock-mantle` endpoint, at
-`https://bedrock-mantle.<region>.api.aws/anthropic/v1/messages`. The instance keeps no IAM role and
-signs no requests, so it sends a Bedrock API key (a bearer token) that allows Bedrock inference only.
+The shell's model fallback (README, The model fallback) can use a model on Amazon Bedrock. This guide
+uses a low-cost open model through the OpenAI-compatible Chat Completions API (`-model-api=chat`) on
+Bedrock's `bedrock-mantle` endpoint, at `https://bedrock-mantle.<region>.api.aws/v1/chat/completions`.
+The instance keeps no IAM role and signs no requests, so it sends a Bedrock API key (a bearer token)
+that allows inference with one model only.
 The calls go to a VPC interface endpoint at a fixed private address in the private subnet, never
 through the internet gateway. The host firewall lets only the `labrea` user reach that one address,
 on port 443. The host still makes no DNS queries.
 
-The facts here were checked against the Claude and AWS documentation on 2026-12-27. Steps marked
-**Verify** are not covered by those documents, or the documents disagree: check them at the first
-setup.
+The facts here were checked against the AWS documentation and the AWS Price List on 2026-12-28.
+Steps marked **Verify** are not covered by those documents, or the documents disagree: check them at
+the first setup.
 
 ### 1. Choose the model
 
-Model IDs on `bedrock-mantle` start with `anthropic.`, as in the table below. Claude Opus 5.6,
-Claude Sonnet 5.6 and Claude Fable 5.2 are not served on `bedrock-mantle`, only on `bedrock-runtime`.
-`bedrock-runtime` also serves the Messages API, at `/anthropic/v1/messages` with a Bedrock API key in
-`x-api-key` (model IDs with a `us.` or `global.` prefix), so `-model-api=messages` can speak to it.
-This guide covers `bedrock-mantle` only: the endpoint service, the IAM actions and the key policy
-differ for `bedrock-runtime`. Claude Haiku 4.5, Claude Sonnet 5 and Claude Opus 4.8, among others,
-are open to every Bedrock account; for the others, see Model access in the Bedrock console.
+Use a model that serves Chat Completions on `bedrock-mantle` and whose lifecycle is Active. The four
+models below do, In-Region in `us-east-1`, under `/v1`, and they need no AWS Marketplace
+subscription. The prices are per 1M input and output tokens in `us-east-1` (AWS Price List,
+2026-12-23). `bedrock-mantle` serves these models In-Region only, and `bedrock-runtime` charges the
+same. Give the model its `LABREA_MODEL_BODY` line from this table (step 4):
 
-**Verify** that the model is served on `bedrock-mantle` in your Region before step 2. The Claude
-documentation lists `us-east-1` (Global, US and In-region) for all three models below, but the AWS
-model card for Claude Haiku 5.5 lists `bedrock-mantle` in `us-gov-west-1` only. The check in step 3
-calls the public `bedrock-mantle` URL from your machine and answers it: do step 3 first, so the
-endpoint of step 2, which bills by the hour, is made only for a model that answers.
+| Model | `-model` | Price, in / out | `LABREA_MODEL_BODY` |
+| --- | --- | --- | --- |
+| NVIDIA Nemotron Nano 3 30B (recommended) | `nvidia.nemotron-nano-3-30b` | $0.06 / $0.24 | `LABREA_MODEL_BODY='{"reasoning_effort":"none"}'` |
+| OpenAI gpt-oss-20b | `openai.gpt-oss-20b` | $0.07 / $0.30 | `LABREA_MODEL_BODY='{"reasoning_effort":"low"}'` |
+| NVIDIA Nemotron 3 Super 120B | `nvidia.nemotron-super-3-120b` | $0.15 / $0.65 | `LABREA_MODEL_BODY='{"reasoning_effort":"none"}'` |
+| OpenAI gpt-oss-120b | `openai.gpt-oss-120b` | $0.15 / $0.60 | `LABREA_MODEL_BODY='{"reasoning_effort":"low"}'` |
 
-Each answer gets 600 tokens, thinking included, and 2000 for a Windows PowerShell script, a dropped
-program or an assembly call, whose answer may also write files. A `max_tokens` in
-`LABREA_MODEL_BODY` can raise these limits, never lower them. Give the model its
-`LABREA_MODEL_BODY` line from this table (step 4):
+The answer to a command gets 600 tokens, reasoning included. A Windows PowerShell script, a dropped
+program or an assembly call gets 2000, because its answer can also write files. A
+`max_completion_tokens` in `LABREA_MODEL_BODY` can raise these limits, never lower them. The Nemotron
+models turn reasoning off with `none`, so all the tokens go to the answer. The gpt-oss models always
+reason (`low` is the least), and the reasoning uses part of the limit. If the `"err"` of `model`
+events names `finish_reason` `length` (step 4), raise the limit:
+`LABREA_MODEL_BODY='{"reasoning_effort":"low","max_completion_tokens":1000}'`. That raises only the
+600-token limit of a command. For cuts on a Windows script, a program or an assembly call, give a
+number above 2000, which raises every call. On `bedrock-mantle` the reasoning comes back in a field
+of its own, which La Brea does not read.
 
-| Model | `-model` | `LABREA_MODEL_BODY` |
-| --- | --- | --- |
-| Claude Haiku 5.5 | `anthropic.claude-haiku-5-5` | `LABREA_MODEL_BODY='{"thinking":{"type":"disabled"}}'` |
-| Claude Sonnet 5.5 | `anthropic.claude-sonnet-5-5` | `LABREA_MODEL_BODY='{"thinking":{"type":"between_tools"}}'` |
-| Claude Opus 5.5 | `anthropic.claude-opus-5-5` | `LABREA_MODEL_BODY='{"output_config":{"effort":"low"}}'` |
+Start with Nemotron Nano 3 30B, the cheapest. A 120B model costs about 2.5 times as much: change to
+one if many answers are dropped (`model` events with no `"err"` and no `"accepted":true`).
 
-Claude Haiku 5.5 turns thinking off with `disabled`, so all the tokens go to the answer. Claude
-Sonnet 5.5 refuses `disabled` (HTTP 400) and turns thinking off with `between_tools` instead; with no
-tools in the request, the reply is text only. Both work only at `high` effort or lower (HTTP 400 at
-`xhigh` or `max`), so do not add a higher effort to the body. Claude Opus 5.5 always thinks and
-refuses both: low effort makes it think less, so that thinking leaves room for the answer.
+The AWS model card gives a model's lifecycle. Nemotron Nano 3 30B and both gpt-oss models are past
+their "EOL no sooner than" date (for Nemotron 3 Super 120B, that date is 2027-03-11), so AWS can make
+them Legacy at any time. Check the card at setup and from time to time. If the model becomes Legacy,
+change to another one before the account loses access: `model` and `put-user-policy` in step 3,
+`-model` and the body in step 4.
 
-Bedrock has a global route (no premium) and regional routes (10% more). **Verify** how a request on
-`bedrock-mantle` picks one; the documents checked do not say.
+Models that are not in the table:
+
+- Amazon Nova, Meta Llama and the older Mistral models (Mistral 7B, Mixtral, Mistral Small) do not
+  serve Chat Completions, only Converse and InvokeModel, which La Brea does not speak.
+- Other low-cost models that serve Chat Completions (Gemma 3 4B, Ministral 3B, Nemotron Nano 2 9B,
+  GLM 4.7 Flash) are Legacy. AWS does not open a Legacy model to new customers, and an account
+  that does not call one for 15 days can lose access to it. A honeypot can be quiet for that long.
+- Gemma 4 E2B ($0.04 / $0.08, Active) is a 2B model that reasons at length by default, and
+  `bedrock-mantle` serves it under `/openai/v1`, not `/v1`.
+
+This guide covers `bedrock-mantle` only. `bedrock-runtime`, which AWS recommends for new
+applications, serves the same models at `/openai/v1/chat/completions` (the gpt-oss IDs end in `-1:0`
+there), but its endpoint service, IAM actions and key policy are different. It also puts the
+reasoning of gpt-oss in the reply's text as
+`<reasoning>...</reasoning>`, a block that La Brea removes.
+
+Claude models on Bedrock also work, at a higher price, through Anthropic's Messages API on
+`bedrock-mantle`. For Claude Haiku 5.5, the flags of step 4 are
+`-model-url=https://bedrock-mantle.us-east-1.api.aws/anthropic/v1 -model-api=messages
+-model=anthropic.claude-haiku-5-5 -model-key-header=bearer`, with
+`LABREA_MODEL_BODY='{"thinking":{"type":"disabled"}}'` (README, The model fallback, gives the bodies
+of other Claude models). Steps 2 and 5 do not change. In step 3, set `model` to the Claude model ID.
+The check then calls `https://bedrock-mantle.$AWS_REGION.api.aws/anthropic/v1/messages` with the
+header `anthropic-version: 2023-06-01`, `max_tokens` in place of `max_completion_tokens` and no
+`reasoning_effort`, and its second call names another Claude model, such as
+`anthropic.claude-haiku-4-5`. The first call passes when the reply's `content[0].text` holds the
+JSON object and `stop_reason` is `end_turn`.
+
+**Verify** that the Claude model is served on `bedrock-mantle` in your Region: the Claude
+documentation lists `us-east-1`, but the AWS model card for Claude Haiku 5.5 lists `bedrock-mantle`
+in `us-gov-west-1` only. Claude Haiku 4.5, Claude Sonnet 5 and Claude Opus 4.8, among others, are
+open to every Bedrock account; for the others, see Model access in the Bedrock console.
+
+**Verify** that the model answers on `bedrock-mantle` in your Region before step 2. The AWS model
+cards list all four models In-Region on `bedrock-mantle` in `us-east-1`. The check in step 3 calls
+the public `bedrock-mantle` URL from your machine: do step 3 first, so that the endpoint of step 2,
+which bills by the hour, is made only for a model that answers.
+
+**Verify** that the model takes the request fields: `max_completion_tokens`, which La Brea sends,
+and the `reasoning_effort` value of its body. The AWS documents give these fields for Chat
+Completions, but no call checked them for each model. The check in step 3 sends both. An HTTP 400
+that names `max_completion_tokens` means that the model wants `max_tokens`: add
+`"max_completion_tokens":null,"max_tokens":600` to the body. An HTTP 400 that names
+`reasoning_effort` means that the value is wrong for that model.
 
 ### 2. The VPC interface endpoint
 
@@ -413,8 +458,9 @@ the condition key `bedrock-mantle:Model`, whose value is the model ID that `bedr
 of its own:
 
 ```
+NAME=labrea   # as given to ec2.sh; AWS_REGION as for up
 acct=$(aws sts get-caller-identity --output text --query Account)
-model=anthropic.claude-haiku-5-5   # the model of step 1
+model=nvidia.nemotron-nano-3-30b   # the model of step 1
 policy=$(cat <<EOF
 {"Version":"2012-10-17","Statement":[
  {"Effect":"Allow","Action":"bedrock-mantle:CreateInference",
@@ -436,22 +482,26 @@ history.
 When you change the model, set `model` to the new ID and run `put-user-policy` again: it replaces
 the policy. Until then the key is refused for the new model.
 
-Check that the key works for the model and is refused for another one the account can use (here
-Claude Haiku 4.5; if step 1 chose it, name another). The calls go over the internet, from your
-machine:
+Check that the key works for the model and is refused for another model that the account can use
+(here gpt-oss-120b; if step 1 chose it, name another). Set `effort` to the `reasoning_effort` of the
+model's body (step 1). The calls go over the internet, from your machine:
 
 ```
 read -rs KEY      # paste the key: it stays out of the history and the process list
-for m in "$model" anthropic.claude-haiku-4-5; do
-  printf 'Authorization: Bearer %s\n' "$KEY" | curl -sS -o /dev/null -w "$m %{http_code}\n" -H @- \
-    -H 'anthropic-version: 2023-06-01' -H 'content-type: application/json' \
-    -d '{"model":"'"$m"'","max_tokens":16,"messages":[{"role":"user","content":"hi"}]}' \
-    "https://bedrock-mantle.$AWS_REGION.api.aws/anthropic/v1/messages"
-done
+effort=none       # the reasoning_effort of the model's body: none for Nemotron, low for gpt-oss
+url="https://bedrock-mantle.$AWS_REGION.api.aws/v1/chat/completions"
+ask='"messages":[{"role":"user","content":"Reply with the JSON object {\"stdout\": \"ok\", \"exit\": 0} and nothing else."}]'
+printf 'Authorization: Bearer %s\n' "$KEY" | curl -sS -w '\n%{http_code}\n' -H @- -H 'content-type: application/json' \
+  -d '{"model":"'"$model"'","max_completion_tokens":600,"reasoning_effort":"'"$effort"'",'"$ask"'}' "$url"
+printf 'Authorization: Bearer %s\n' "$KEY" | curl -sS -o /dev/null -w '%{http_code}\n' -H @- -H 'content-type: application/json' \
+  -d '{"model":"openai.gpt-oss-120b","max_completion_tokens":600,'"$ask"'}' "$url"
 unset KEY
 ```
 
-The first line ends in `200`; the second must not.
+The first call prints the reply and `200`. In the reply, `choices[0].message.content` must hold the
+JSON object, with nothing before it but white space or a `<think>` or `<reasoning>` block, and
+`finish_reason` must be `stop`. The second call must not print `200`: a `403` is the key's policy
+refusing the other model.
 
 - **Verify**: limit the key to the endpoint. Add `"aws:SourceVpce":"<vpce id>"` to both statements:
   in the first, inside its `StringEquals` beside `bedrock-mantle:Model`; in the second, as
@@ -502,14 +552,14 @@ The flags: run `sudoedit /etc/labrea/labrea.conf`, add these to `LABREA_FLAGS` (
 model):
 
 ```
--model-url=https://bedrock-mantle.us-east-1.api.aws/anthropic/v1 -model-api=messages -model=anthropic.claude-haiku-5-5 -model-key-header=bearer
+-model-url=https://bedrock-mantle.us-east-1.api.aws/v1 -model-api=chat -model=nvidia.nemotron-nano-3-30b -model-key-header=bearer
 ```
 
-and the model's `LABREA_MODEL_BODY` line from the table in step 1, on a line of its own. For Claude
-Haiku 5.5:
+and the model's `LABREA_MODEL_BODY` line from the table in step 1, on a line of its own. For
+Nemotron Nano 3 30B:
 
 ```
-LABREA_MODEL_BODY='{"thinking":{"type":"disabled"}}'
+LABREA_MODEL_BODY='{"reasoning_effort":"none"}'
 ```
 
 Then `sudo systemctl restart labrea`. An upgrade keeps these flags. Check that the fallback is on:
@@ -518,16 +568,21 @@ Then `sudo systemctl restart labrea`. An upgrade keeps these flags. Check that t
 journalctl -u labrea -o cat | grep 'model fallback on'
 ```
 
-shows `shell model fallback on: anthropic.claude-haiku-5-5 at
-https://bedrock-mantle.us-east-1.api.aws/anthropic/v1 (messages API, key in Authorization: Bearer)`.
-The status page's Outbound table shows the Model row's host with `(anthropic.claude-haiku-5-5,
-messages API)`.
+shows `shell model fallback on: nvidia.nemotron-nano-3-30b at
+https://bedrock-mantle.us-east-1.api.aws/v1 (chat API, key in Authorization: Bearer)`. The status
+page's Outbound table shows the Model row's host with `(nvidia.nemotron-nano-3-30b, chat API)`.
 
 Each call logs a `model` event: `journalctl -u labrea -o cat | grep '"event":"model"'`. An answer
-the checks accept has `"accepted":true`. `"err"` names a failure: for example `model: HTTP 403: ...`
-for a key without access to the model, a timeout when the firewall rule, a security group rule or
-the `/etc/hosts` line is missing, or `model: reply stopped (stop_reason "refusal")` for a reply the
-model refused (`"max_tokens"`: one cut at its token limit).
+the checks accept has `"accepted":true`. `"err"` names a failure, for example:
+
+- `model: HTTP 403: ...`: the key has no access to the model.
+- `model: HTTP 400: ...`: the model refuses a request field (step 1, the Verify for the request
+  fields).
+- A timeout: the firewall rule, a security group rule or the `/etc/hosts` line is missing.
+- `model: reply stopped (finish_reason "length")`, with its quotes escaped in the event's JSON: the
+  reply was cut at its token limit, because the reasoning or the answer was longer than the limit
+  (step 1).
+- `model: no text in the reply`: the reply held reasoning only, or nothing.
 
 To turn the fallback off, remove the four flags and `LABREA_MODEL_BODY`, then restart.
 
@@ -537,7 +592,12 @@ Bedrock bills each call's input and output tokens at its price for the model
 (https://aws.amazon.com/bedrock/pricing/). La Brea limits its own use: 40 calls and 80,000 tokens for
 each adversary, 200 calls and 400,000 tokens for each address in a UTC day, and 2,000 calls and
 4,000,000 tokens for the whole process in a UTC day. The token limits are checked before each call,
-so the calls in progress when one is reached can pass it by their own tokens. The interface endpoint bills for each hour and for each GB it carries
+so the calls in progress when one is reached can pass it by their own tokens.
+
+With Nemotron Nano 3 30B, a typical call (about 1,000 input tokens and at most 600 output tokens)
+costs about $0.0002. The process limit of 4,000,000 tokens a day costs less than $1 a day, even if
+all the tokens are output tokens. The interface endpoint bills $0.01 an hour for each Availability
+Zone it is in (about $7.30 a month for one zone) and $0.01 for each GB it carries
 (https://aws.amazon.com/privatelink/pricing/), used or not: delete it when the fallback is off.
 
 To delete the endpoint, with the variables of step 2 set, delete it and wait until its network

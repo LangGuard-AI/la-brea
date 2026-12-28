@@ -1,10 +1,10 @@
 // Package model calls a language model for shell commands the emulator does not cover.
 //
 // It speaks two APIs. Chat is the OpenAI-compatible chat completions API, which OpenAI, Azure
-// OpenAI, Mistral, Groq, Together, OpenRouter, Google Gemini, Ollama, vLLM and LiteLLM all accept.
-// Messages is Anthropic's Messages API, which Anthropic serves and Amazon Bedrock serves for Claude
-// on its bedrock-mantle endpoint (with a Bedrock API key as the key). Any of them works by setting
-// the base URL, the API and the model name, and Extra where a server wants other fields.
+// OpenAI, Amazon Bedrock, Mistral, Groq, Together, OpenRouter, Google Gemini, Ollama, vLLM and
+// LiteLLM all accept. Messages is Anthropic's Messages API, which Anthropic serves, and Amazon
+// Bedrock for Claude. On Bedrock the key is a Bedrock API key. Any of them works by setting the base
+// URL, the API and the model name, and Extra where a server wants other fields.
 package model
 
 import (
@@ -285,7 +285,38 @@ func chatReply(raw []byte, system, user string) (string, int, error) {
 	case "length", "content_filter":
 		return "", tokens, fmt.Errorf("model: reply stopped (finish_reason %.40q)", r)
 	}
-	return out.Choices[0].Message.Content, tokens, nil
+	text := answerText(out.Choices[0].Message.Content)
+	if strings.TrimSpace(text) == "" { // no text, or reasoning only
+		return "", tokens, fmt.Errorf("model: no text in the reply (finish_reason %.40q)", out.Choices[0].FinishReason)
+	}
+	return text, tokens, nil
+}
+
+// reasoningTags open and close the reasoning that some servers put at the start of a chat reply's
+// content: Amazon Bedrock's bedrock-runtime endpoint gives the reasoning of gpt-oss and Qwen3 as
+// <reasoning>...</reasoning>, and servers of other open models give <think>...</think>.
+var reasoningTags = [][2]string{{"<reasoning>", "</reasoning>"}, {"<think>", "</think>"}}
+
+// answerText is content without the reasoning blocks at its start: their braces would reach the
+// JSON search of the answer checks. A block that does not end leaves no text. Content that does not
+// start with a block is returned as it is.
+func answerText(content string) string {
+	s, cut := strings.TrimSpace(content), false
+	for i := 0; i < len(reasoningTags); i++ {
+		rest, ok := strings.CutPrefix(s, reasoningTags[i][0])
+		if !ok {
+			continue
+		}
+		_, after, closed := strings.Cut(rest, reasoningTags[i][1])
+		if !closed {
+			return ""
+		}
+		s, cut, i = strings.TrimSpace(after), true, -1 // look for a block again, from the first tag
+	}
+	if !cut {
+		return content
+	}
+	return s
 }
 
 // messagesReply reads the text blocks of a Messages API reply; thinking and other blocks are skipped.
