@@ -432,8 +432,8 @@ func psTextTo(b *strings.Builder, v any, depth int) bool {
 
 // psWord is one argument's value in argument mode: a quoted string, a variable or an expression
 // in parentheses, a number, or a bare word as text (a $ in it expands), such as an address with
-// its port or a path. ok is false for forms not emulated (@(...), {...}, [...], backticks, a word
-// glued to a quote, numbers such as 0x10 or 1kb).
+// its port, a path or a variable with a path glued on. ok is false for forms not emulated
+// (@(...), {...}, [...], backticks, a word glued to a quote, numbers such as 0x10 or 1kb).
 func (r *run) psWord(c *call, w string) (any, bool) {
 	if w == "" || !r.psVarsKnown(w) {
 		return nil, false
@@ -469,6 +469,13 @@ func (r *run) psWord(c *call, w string) (any, bool) {
 		}
 		return r.psValue(c, w)
 	case w[0] == '$':
+		if name, n, ok := psVarName(w[1:]); ok && name != "" && 1+n < len(w) && strings.ContainsAny(w[1+n:2+n], `\/`) {
+			// $env:USERPROFILE\Desktop: a variable with a path glued on is one expandable string
+			if strings.ContainsAny(w[1+n:], "`'\"(){}[]<>&,;|@") {
+				return nil, false
+			}
+			return r.psExpandAll(c, w)
+		}
 		return r.psValue(c, w)
 	case psNum.MatchString(w):
 		return r.psValue(c, w)
