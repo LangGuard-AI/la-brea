@@ -626,8 +626,10 @@ Drupal, Kubernetes) run in a pool of child processes. A child is the same binary
 clean environment. Before it reads any input it sets resource limits and a seccomp filter: no
 sockets, no exec, no file writes. The parent refuses to use the pool if a self-check shows the
 filter is not working, and plug-ins that need it are then refused. `-crash-dir` keeps each input
-that crashed, hung or panicked an engine, for triage and as fuzz seeds. Each parser package has Go
-fuzz targets (`go test -fuzz`).
+that crashed, hung or panicked an engine, for triage and as fuzz seeds: at most 1000 files of at
+most 256 KiB (250 MiB); in a longer input each string over 4 KiB is replaced by its length and
+sha256. A request to an engine is at most 64 MiB, and a reply over 16 MiB is an error. Each parser
+package has Go fuzz targets (`go test -fuzz`).
 
 ### Telemetry
 
@@ -829,7 +831,11 @@ fuzz targets (`go test -fuzz`).
   runs to the end of a body cut short (`body_truncated`) is a part of one: it has `truncated: true`
   and is no file IOC, nor is a raw program body cut so; the addresses in its strings still are. In `body` the base64 of
   a program shows as `[program sha256:<hash>]`, and a body that is only that base64 has no `body`.
-  At most 4 MiB is read. The bytes are never logged or kept. `loads`
+  At most the site's `maxRequestLength` is read (its web.config's, 4096 KB when it sets none, 10 MiB
+  at most). A longer body gets ASP.NET's 500, with `error` `Maximum request length exceeded.`, and
+  nothing the code did is kept. `form_skipped` (`over_limit`, `read_cap` or `cut`) says an urlencoded
+  body did not fill `Request.Form`. `error` (a failed build, the limit above, or the message of an
+  exception the code did not catch) keeps 4 KiB. The bytes are never logged or kept. `loads`
   lists the code's `Assembly.Load` calls: `source` (`body` or `code`), `size`, `sha256`, `kind`,
   `dotnet`, `ok`, and `cache` (the `HttpRuntime.Cache` key) for bytes an earlier request stored.
   The commands the code runs give `cloud` records for their domain and cloud calls, and
@@ -840,7 +846,8 @@ fuzz targets (`go test -fuzz`).
   request value the code read (`header:x-k`, `query:c`, `form:d`, `cookie:k`, or `param:x` when
   `Request("x")` found it nowhere) to its value, cleaned and cut at 512 bytes, in clear. `invokes`
   lists the calls the code made on a loaded assembly or on what it made (`call`, `sha256`); none of
-  them runs. `recycled: true` says the session's app pool had recycled before the request.
+  them runs. `recycled: true` says the session's app pool had recycled before the request; it is on
+  the request's first event only, the `nemesiis` event (a 404 too) or an `engine_error`.
 - **Export.** `-export-url` sends every event to a collector as batched NDJSON, with the bearer token
   in `LABREA_EXPORT_TOKEN`.
 - **Webhook.** `-webhook-url` posts selected events (`-webhook-events`, default `adversary_detected`)
@@ -1911,7 +1918,8 @@ and so `deploy/ec2.sh` do). Enabling one means some of its replies are not lab r
 attacker may tell it from the real product:
 
 - `iis-nemesiis`: its replies are hand-made. It reads a request body of any method (also one sent
-  with `Expect: 100-continue`) up to 4 MiB, hashes it and inspects it in the sandbox. A program in
+  with `Expect: 100-continue`) up to the site's `maxRequestLength` (10 MiB at most; a longer body
+  gets ASP.NET's 500), hashes it and inspects it in the sandbox. A program in
   it gives a `file` IOC and the addresses in its strings. Text gives the addresses in it and in the
   layers it carries encoded. The injected code reads the body through `HttpContext.Current`,
   `Items`, `Request.BinaryRead`, `InputStream`, `ContentLength` and `TotalBytes`. `Assembly.Load` of

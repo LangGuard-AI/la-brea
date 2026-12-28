@@ -968,6 +968,9 @@ func (e *vbEval) consoleWrite(args []string, line bool) bool {
 			return false
 		}
 	}
+	if len(v) > writerMax { // more than a writer holds: lost, as below, with no copy
+		return true
+	}
 	if line {
 		v += "\r\n"
 	}
@@ -1210,6 +1213,9 @@ func (e *vbEval) condAt(s string, d int) (bool, bool) {
 		switch c := e.callee(m[1]); {
 		case len(args) == 1 && (c == "file.exists" || c == "directory.exists"):
 			p, ok := e.expr(args[0])
+			if longPath(p) { // .NET's Exists gives False for a path it cannot take
+				return false, ok
+			}
 			canon, dir, found := e.h.Stat(p)
 			if c == "directory.exists" {
 				return found && dir, ok

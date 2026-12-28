@@ -270,17 +270,25 @@ func (s *Server) webshell(m *Module, a *Adversary, r *http.Request, out outFn) *
 	return resp
 }
 
+// aspMaxKeys is ASP.NET's aspnet:MaxHttpCollectionKeys default: the most names one collection (a
+// query string, a form) holds. ASP.NET throws past it; here the later names are left out.
+const aspMaxKeys = 1000
+
 // addParams adds query-string style pairs, keeping the first value of each name, names lower-cased,
-// decoded as ASP.NET decodes them (aspUnescape).
+// decoded as ASP.NET decodes them (aspUnescape). One call adds at most aspMaxKeys names, whose keys
+// and values together are at most twice the size of raw (a byte that is not UTF-8 becomes U+FFFD).
 func addParams(dst map[string]string, raw string) {
-	for _, part := range strings.Split(raw, "&") {
+	added := 0
+	for raw != "" && added < aspMaxKeys {
+		var part string
+		part, raw, _ = strings.Cut(raw, "&")
 		k, v, _ := strings.Cut(part, "=")
-		uk, uv := aspUnescape(k), aspUnescape(v)
-		if uk = strings.ToLower(uk); uk != "" {
-			if _, set := dst[uk]; !set {
-				dst[uk] = uv
-			}
+		uk := strings.ToLower(aspUnescape(k))
+		if _, set := dst[uk]; uk == "" || set {
+			continue
 		}
+		dst[uk] = aspUnescape(v)
+		added++
 	}
 }
 
