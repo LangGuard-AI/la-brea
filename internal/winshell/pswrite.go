@@ -595,6 +595,8 @@ func psWriteErr(c *call, cmdlet, st, p, e string) {
 		switch exc {
 		case "DirectoryNotFoundException":
 			cat, id = "ObjectNotFound", "GetContentWriterDirectoryNotFoundError"
+		case "PathTooLongException":
+			cat, id = "InvalidArgument", "GetContentWriterPathTooLongError"
 		case "IOException":
 			cat, id = "WriteError", "GetContentWriterIOError"
 		}
@@ -626,6 +628,8 @@ func psIOError(e, p string) (msg, exc string) {
 		return "Access to the path '" + p + "' is denied.", "UnauthorizedAccessException"
 	case errDiskFull:
 		return "There is not enough space on the disk.", "IOException"
+	case errNameLong:
+		return msgPathLong, "PathTooLongException"
 	}
 	return "The process cannot access the file '" + p + "' because it is being used by another process.", "IOException"
 }

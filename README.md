@@ -446,7 +446,9 @@ still capped at Dmax. Each adversary gets at most 2 requests served at once. Pas
   uploaded handler to find what it does (run a command, put, read or fetch a file). A domain engine
   answers `net use`, `winrs`, `nltest`, `ntdsutil`, mimikatz, Rubeus and Certify. As on a stock
   Windows Server, the app pool identity can add files and folders to `C:\ProgramData` and change
-  what it added, also in later requests; the vendor folders already there stay read-only.
+  what it added, also in later requests; the vendor folders already there stay read-only. As NTFS
+  does, a write or a new folder with a name longer than 255 characters fails (cmd: "The filename or
+  extension is too long."; PowerShell and VB.NET: `PathTooLongException`) and stores nothing.
   PowerShell writes files with `Out-File` (and `>`, `>>`), `Set-Content`, `Add-Content` and
   `[IO.File]::WriteAllText`/`AppendAllText`/`WriteAllBytes`, with the size each encoding gives, and
   reads them back with `Get-Content` and `[IO.File]::ReadAllText`. It knows `Join-Path`,
@@ -1938,7 +1940,8 @@ whole target (16 KiB at most). It is logged after the hold, with `delay_ms`, `ua
 bytes), `fp` (as `request` events write it), `bytes` (the request body's length) and, on a 500
 reply, `err`: the first 200 characters of the error's message. For a request that went as far as an exploit, the target is read
 percent-decoded: its URLs and addresses become IOCs, and a layer it carries encoded (base64 or hex,
-also deflated) that no call of the request read is logged (`payload_decoded`, api `uri`). When the
+also deflated) that no call of the request read is logged (`payload_decoded`, api `uri`). A deflated
+layer must be a whole stream there: one cut short is a chunk of an upload, and gives nothing. When the
 chunks of an upload join to the base64 of a whole deflate, zlib or gzip stream of text, the text is
 inflated (nothing runs it) and logged once a session (`payload_decoded`, api `chunks`) with its
 IOCs. A POST with a body to a path that ends in `/_sw_rpc` (the hook a payload's implant installs)
@@ -1979,7 +1982,9 @@ attacker may tell it from the real product:
   restart of La Brea is an app pool restart. VB's `Shell` gives the new process ID at once (0 with
   `Wait` set) and the program shows in `tasklist` until it would have ended. A session's process
   table keeps at most 64 started programs; past that a `Shell` program runs and is logged, but does
-  not show.
+  not show. The VB reader reads expressions nested at most 64 deep (call arguments, parentheses and
+  the parts of a concatenation); a statement nested deeper is logged as unparsed, where .NET
+  compiles it.
 - `drupal-newsroom`: pages are recordings, but filtered JSON:API documents are composed from
   recorded objects. It answers on its vhost, `ssh -L` to port 80 of its host, or `-plugin-listen cms=ADDR`.
 - `vcenter-vmdir`: the SRP exchange replays lab recordings; the HTTPS and VAMI replies are not
