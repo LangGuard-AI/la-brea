@@ -179,7 +179,7 @@ func (s *Server) webshell(m *Module, a *Adversary, r *http.Request, out outFn) *
 		// same number of zero bytes stands in (the tarpit never hosts a payload).
 		inf := h.Info[canon]
 		body := []byte(h.Files[canon])
-		if inf.Data == "" && inf.Size > 0 {
+		if len(body) == 0 && inf.Size > 0 { // a run view keeps a file's text in Files only
 			body = make([]byte, min(inf.Size, int64(rs.MaxBytes)))
 		}
 		ct := staticTypes[ext]

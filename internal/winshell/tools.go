@@ -1,11 +1,11 @@
 package winshell
 
 import (
-	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
 	"regexp"
 	"strings"
+	"unicode/utf8"
 
 	"labrea/internal/shell"
 )
@@ -22,10 +22,24 @@ const keepText = 64 << 10
 func FileInfo(tools []Tool, name string, data []byte) shell.Change {
 	sum := sha256.Sum256(data)
 	c := shell.Change{Size: int64(len(data)), SHA256: hex.EncodeToString(sum[:]), Tool: shell.MatchTool(tools, "windows", name, data, hex.EncodeToString(sum[:])), Exe: shell.Inspect(data)}
-	if len(data) <= keepText && bytes.IndexByte(data, 0) < 0 {
-		c.Data = string(data)
+	if s := string(data[:min(len(data), keepText+1)]); len(s) <= keepText && plainText(s) {
+		c.Data = s
 	}
 	return c
+}
+
+// plainText reports bytes the overlay keeps as text: valid UTF-8 with no control character but
+// tab, CR and LF. Anything else is binary and keeps only its size and hash. JSON escapes such text
+// to at most twice its size (a quote, a backslash, a tab, a line end, U+2028), so the session's kept
+// text (world.OverlayCap, 8 MiB) is at most 16 MiB in a run view; a control byte would take 6 and a
+// byte that is not UTF-8 3.
+func plainText(s string) bool {
+	for i := 0; i < len(s); i++ {
+		if c := s[i]; c < 0x20 && c != '\t' && c != '\r' && c != '\n' {
+			return false
+		}
+	}
+	return utf8.ValidString(s)
 }
 
 // InfoRequest is an uploaded file for FileInfo in the sandbox: Inspect and the tool match read

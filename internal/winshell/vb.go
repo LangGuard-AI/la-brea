@@ -164,6 +164,7 @@ func Inject(req InjectRequest) (resp InjectResponse) {
 		e.chg.Inited = []string{id}
 	}
 	e.run(body)
+	resp.Out.bound() // the request's own events and units, with its runs' (outcap.go)
 	resp.Error = e.exc
 	if req.App != nil && !e.chg.empty() {
 		resp.App = e.chg
@@ -338,20 +339,23 @@ const maxStatements = 256
 //   - cmdLineMax: a command line, CreateProcess's limit in UTF-16 characters with its NUL. A longer
 //     one raises Win32Exception and starts nothing.
 //   - cmdTotal: the command lines one request runs in all. A command past it does not run and its
-//     statement is unparsed. Each line is copied a few times into the reply (process events,
-//     uncovered units, targets).
+//     statement is unparsed. The process events, uncovered units, targets and program runs the
+//     commands give have their own caps for the whole request (outcap.go).
 //   - pathMax: a path a file call takes. A longer one raises PathTooLongException before it is
 //     copied, so a big value used as a path costs no copy.
 //   - excMax: an exception's message (the reply's error and a Catch's ex.Message), which can name a
 //     path or a type from the request.
 //
-// So the reply carries at most vbReplyMax of body, maxStatements × headerMax of headers, excMax of
-// error and a few copies of cmdTotal (files keep 64 KiB of text each within the session's quota,
-// and the cache has its own bounds): a few MiB, six times that as JSON at worst
-// (TestVBReplyBounded measures 6 MiB).
-// The child holds its input line (sandbox.MaxLine, about twice while it reads it), the request,
-// vbBuilt and the reply: about 200 MiB at most, within the 256 MiB its garbage collector aims for
-// (its address space is capped at 2 GiB).
+// So the reply carries at most vbReplyMax of body, maxStatements × headerMax of headers and excMax
+// of error (six times that as JSON at worst), about 1.2 MiB of events, units, targets and runs
+// (outcap.go), and the text of the files written: plain text only, within the session's quota (8
+// MiB), at most twice that as JSON. The cache has its own bounds. TestVBReplyBounded measures 6 MiB
+// for 250 headers of control characters.
+// shortcut: at worst (8 MiB of quotes in files and 1 MiB each of escaped headers and body) the
+// reply passes the sandbox's 16 MiB, and the request fails as an engine error.
+// The child holds its input line (sandbox.MaxLine, up to one and a half times while its buffer
+// grows), the request decoded from it, vbBuilt and the reply as it is encoded: about 250 MiB at
+// most, near the 256 MiB its garbage collector aims for (its address space is capped at 2 GiB).
 const (
 	vbMax      = 10 << 20
 	vbBuilt    = 3 * vbMax
@@ -414,6 +418,10 @@ func longPath(p string) bool { return len(p) >= pathMax && chars(pathMax, p) >= 
 
 // msgPathLong is PathTooLongException's message (written from documentation, not recorded).
 const msgPathLong = "The specified path, file name, or both are too long. The fully qualified file name must be less than 260 characters, and the directory name must be less than 248 characters."
+
+// msgBadPath is the ArgumentException .NET Framework raises for a path with a control character
+// (written from documentation, not recorded).
+const msgBadPath = "Illegal characters in path."
 
 // pathOK raises the PathTooLongException a file call gives for a path longer than it takes.
 func (e *vbEval) pathOK(p string) bool {
@@ -903,6 +911,8 @@ func (e *vbEval) throw(err, p string) {
 		e.raise("IOException", errDiskFull+"\r\n") // the system message, as .NET Framework passes it on
 	case errNameLong: // a name longer than NTFS takes: .NET's path check refuses it
 		e.raise("PathTooLongException", msgPathLong)
+	case errBadName: // a control character: .NET's path check refuses it
+		e.raise("ArgumentException", msgBadPath)
 	default:
 		e.raise("IOException", "The process cannot access the file '"+p+"' because it is being used by another process.")
 	}
@@ -1452,10 +1462,8 @@ func (e *vbEval) exec(line string) (stdout, stderr string) {
 	e.resp.Events = append(e.resp.Events, Event{Kind: "process", Image: `C:\Windows\System32\cmd.exe`, Parent: `C:\Windows\System32\inetsrv\w3wp.exe`, Cmdline: "cmd.exe /c " + line})
 	o := Run(e.h, line, e.req.Tools)
 	r := e.resp
-	r.Targets = append(r.Targets, o.Targets...)
 	r.Sleep += o.Sleep
-	r.Uncovered = append(r.Uncovered, o.Uncovered...)
-	r.Events = append(r.Events, o.Events...)
+	r.Out.merge(o) // targets, uncovered units and events, within the request's caps (outcap.go)
 	// its domain and cloud calls, and the passwords it typed: the core logs them (cloud, cred_tried)
 	r.Cloud, r.Azure = append(r.Cloud, o.Cloud...), append(r.Azure, o.Azure...)
 	if o.Class == "lateral" || r.Class == "" || r.Class == "loader" { // a command's class, or none, goes before a load's
