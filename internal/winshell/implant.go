@@ -25,7 +25,7 @@ const blocked = "This program is blocked by group policy. For more information, 
 // implant answers running an unprofiled program the session dropped. Nothing runs: the run is an
 // uncovered unit (programUnit) for the model, and its cached answer is what the program printed,
 // which goes where the program's output goes (the console, a redirect file), and its exit code; the
-// files the answer wrote are already in the session's changes, and the program has ended. With no
+// files the answer says it wrote are written again, and the program has ended. With no
 // answer it is a Windows program that dials out and gets nowhere: in the foreground it holds while
 // it dials and then exits; started with start or Start-Process it returns at once and stays in the
 // process table.
@@ -46,6 +46,7 @@ func (r *run) implant(p string, inf shell.Change, c *call) int {
 	unit := programUnit(p, inf, c.raw)
 	if a, ok := r.h.Answers[unit]; ok {
 		r.ran(p, inf, c, 0, exe.Endpoints())
+		r.h.answerWrites(a)
 		c.out.WriteString(a.Stdout)
 		if r.bg { // start and Start-Process return at once
 			return 0

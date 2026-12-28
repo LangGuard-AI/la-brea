@@ -196,7 +196,8 @@ func TestModelAssemblyCallThroughNemesIIS(t *testing.T) {
 }
 
 // A dropped program started with Start-Process -RedirectStandardOutput: the model's output is in
-// the file, and the file the answer writes is in the session. With no model the old answers stay:
+// the file, and the file the answer writes is in the session, written each time the program runs
+// (a del does not lose it). With no model the old answers stay:
 // the call gives Nothing, the program prints nothing, and no model event is logged.
 func TestModelProgramThroughNemesIIS(t *testing.T) {
 	pe := nemPE(0x8664, false, "")
@@ -242,6 +243,23 @@ func TestModelProgramThroughNemesIIS(t *testing.T) {
 		}
 		if p := fake.prompts[0]; !strings.Contains(p, `"nopause"`) || !strings.Contains(p, `Windows PE, machine "x86-64", native code`) {
 			t.Errorf("prompt:\n%s", p)
+		}
+		// The answer's file is written each time the cached answer is used: deleted, it is back when
+		// the program runs again, with no new model call.
+		n.send("GET", "lab-prog", nil, false, run, "X-C", `cmd /c del C:\Users\Public\system.txt`)
+		if r = n.send("GET", "lab-prog", nil, false, read, "X-A", `C:\Windows\Temp\o.txt`, "X-B", `C:\Users\Public\system.txt`); strings.Contains(r.Body.String(), "token ok") {
+			t.Fatalf("not deleted: %d %q", r.Code, r.Body)
+		}
+		if r = n.send("GET", "lab-prog", nil, false, run, "X-C", cmd); r.Body.String() != "[*] done\r\n" || fake.calls() != 1 {
+			t.Fatalf("rerun: %d %q, %d model calls", r.Code, r.Body, fake.calls())
+		}
+		if r = n.send("GET", "lab-prog", nil, false, read, "X-A", `C:\Windows\Temp\o.txt`, "X-B", `C:\Users\Public\system.txt`); r.Body.String() != "[*] done\r\n|token ok\r\n" {
+			t.Errorf("file not back: %d %q", r.Code, r.Body)
+		}
+		// A new unit's file appears when the program runs, not before it in the same command line.
+		n.send("GET", "lab-prog", nil, false, run, "X-C", `cmd /c del C:\Users\Public\system.txt`)
+		if r = n.send("GET", "lab-prog", nil, false, run, "X-C", `cmd /c type C:\Users\Public\system.txt & C:\Windows\Tasks\b.exe -x & type C:\Users\Public\system.txt`); r.Body.String() != "[*] done\r\ntoken ok\r\n" || fake.calls() != 2 {
+			t.Errorf("new unit: %d %q, %d model calls", r.Code, r.Body, fake.calls())
 		}
 	}
 }

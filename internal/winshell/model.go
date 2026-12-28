@@ -3,6 +3,7 @@ package winshell
 import (
 	"encoding/json"
 	"fmt"
+	"maps"
 	"regexp"
 	"slices"
 	"sort"
@@ -393,8 +394,8 @@ func (h *Host) namedFiles(b *strings.Builder, text string) {
 // assembly units it also takes the files the reply says were written: text only, at most
 // answerFilesMax of answerFileMax bytes each, checked as output is, at a drive path shorter than
 // pathMax, in folders the account can write and within the session's quota; any other file drops
-// the answer. An assembly answer's exit
-// is 0 (returned) or 1 (threw).
+// the answer. Writes keeps them with the answer, so each run that uses it writes them
+// (answerWrites). An assembly answer's exit is 0 (returned) or 1 (threw).
 func ParseAnswer(h *Host, unit, reply string) (shell.Answer, bool) {
 	known := map[string]string{"gateway": h.Gateway}
 	for n, a := range h.Peers {
@@ -482,6 +483,20 @@ func ParseAnswer(h *Host, unit, reply string) (shell.Answer, bool) {
 			return shell.Answer{}, false
 		}
 	}
-	a.Files = c.Changes
+	a.Files, a.Writes = c.Changes, map[string]string{}
+	for p, ch := range c.Changes {
+		if !ch.Dir && !ch.Gone {
+			a.Writes[p] = ch.Data
+		}
+	}
 	return a, true
+}
+
+// answerWrites writes the files a cached answer says its unit wrote, through write and its checks,
+// each time the run uses the answer: a file deleted since is back. One it cannot write now (its
+// folder is gone, the quota is spent) is left out; the output stays as the answer gives it.
+func (h *Host) answerWrites(a shell.Answer) {
+	for _, p := range slices.Sorted(maps.Keys(a.Writes)) {
+		h.write(p, a.Writes[p], noInfo)
+	}
 }
