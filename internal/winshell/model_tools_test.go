@@ -4,6 +4,11 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
+	"encoding/json"
+	"fmt"
+	"maps"
+	"net/netip"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -203,9 +208,13 @@ func TestModelStartProcessRedirect(t *testing.T) {
 	if _, u, _ := parseBin(o.Uncovered[0]); !strings.HasSuffix(u.Args, "(hostname)") || strings.Contains(u.Args, "$env") {
 		t.Errorf("unread value unit %q", o.Uncovered[0])
 	}
-	// -WhatIf starts nothing: the form is not emulated, so the script goes to the model.
-	if o = Run(h.Clone(), `powershell -c "Start-Process C:\Users\Public\b.exe -WhatIf"`, tools); unitCount(o.Uncovered, unitPS) != 1 || unitCount(o.Uncovered, unitProgram) != 0 {
-		t.Errorf("whatif: %+v", o)
+	// -WhatIf, a set -Confirm and an unknown parameter start nothing: the form is not emulated, so
+	// the script goes to the model, and with no answer it gets the AMSI block.
+	for _, p := range []string{"-WhatIf", "-Confirm", "-Bogus 1"} {
+		o = Run(h.Clone(), `powershell -c "Start-Process C:\Users\Public\b.exe `+p+`"`, tools)
+		if unitCount(o.Uncovered, unitPS) != 1 || unitCount(o.Uncovered, unitProgram) != 0 || !strings.Contains(o.Stderr, "malicious content") {
+			t.Errorf("%s: %+v", p, o)
+		}
 	}
 }
 
@@ -277,6 +286,113 @@ func TestModelScriptFiles(t *testing.T) {
 	}
 	if ReplyTokens(unit) != 2000 || ReplyTokens(`powershell: x`) != 2000 || ReplyTokens("dir") != 600 {
 		t.Error("reply tokens")
+	}
+}
+
+// A cached answer's files are written each time the run uses it: deleted, a file is back when the
+// program, the script or the assembly call runs again. The answer keeps them through the JSON the
+// sandbox child reads.
+func TestModelAnswerWrites(t *testing.T) {
+	h := testHost(t)
+	put(t, h, `C:\Users\Public\b.exe`, mkPE(0x8664, "\x00https://203.0.113.9:8443/api\x00"))
+	if e := h.write(`C:\Users\Public\system.txt`, "token ok\r\n", noInfo); e != "" {
+		t.Fatal(e)
+	}
+	files := `"files": [{"path": "C:\\Users\\Public\\system.txt", "content": "token ok\n"}]`
+	want := map[string]string{`C:\Users\Public\system.txt`: "token ok\r\n"}
+	answer := func(unit, reply string) shell.Answer {
+		t.Helper()
+		a, ok := ParseAnswer(h, unit, reply)
+		if !ok || !maps.Equal(a.Writes, want) {
+			t.Fatalf("%q: %v %+v", unit, ok, a)
+		}
+		b, _ := json.Marshal(a)
+		var back shell.Answer
+		if json.Unmarshal(b, &back); !maps.Equal(back.Writes, want) {
+			t.Fatalf("JSON: %s", b)
+		}
+		return back
+	}
+	for _, line := range []string{`C:\Users\Public\b.exe -s`, `powershell -c "Invoke-Nope -All"`} {
+		o := Run(h.Clone(), line, tools)
+		if len(o.Uncovered) != 1 {
+			t.Fatalf("%s: %+v", line, o)
+		}
+		h.Answers = map[string]shell.Answer{o.Uncovered[0]: answer(o.Uncovered[0], `{"stdout": "[*] done\n", "exit": 0, `+files+`}`)}
+		o = Run(h.Clone(), `del C:\Users\Public\system.txt & `+line+` & type C:\Users\Public\system.txt`, tools)
+		if o.Stdout != "[*] done\r\ntoken ok\r\n" || o.Stderr != "" {
+			t.Errorf("%s: %+v", line, o)
+		}
+	}
+	s := &vbSession{h: h}
+	asm := dotnetPE(0x8664, "lab-writes")
+	s.send(InjectRequest{Form: map[string]string{"d": base64.StdEncoding.EncodeToString(asm)}},
+		`HttpRuntime.Cache("wx")=Convert.FromBase64String(HttpContext.Current.Request.Form("d"))`)
+	code := []string{`HttpContext.Current.Response.Write(CallByName(CallByName(Reflection.Assembly.Load(HttpRuntime.Cache("wx")),"CreateInstance",1,"W"),"Run",1))`}
+	h.Answers = nil
+	r := s.send(InjectRequest{}, code...)
+	if len(r.Uncovered) != 1 {
+		t.Fatalf("assembly: %+v", r)
+	}
+	h.Answers = map[string]shell.Answer{r.Uncovered[0]: answer(r.Uncovered[0], `{"stdout": "", "exit": 1, `+files+`}`)}
+	h.remove(`C:\Users\Public\system.txt`)
+	if r = s.send(InjectRequest{}, code...); r.Error == "" || r.Changes[`C:\Users\Public\system.txt`].Data != "token ok\r\n" {
+		t.Errorf("assembly: %+v", r)
+	}
+}
+
+// The model's records list the connections netstat shows ESTABLISHED, so a reply that shows them
+// (netstat's rows, or Get-NetTCPConnection's table) is kept; a row the host does not have, also one
+// to a world host the records name, drops the reply.
+func TestModelConnections(t *testing.T) {
+	h := testHost(t)
+	h.Procs = append(h.Procs, Proc{PID: 4872, Name: "w3wp.exe", User: `IIS APPPOOL\bwpay`, MemK: 214388})
+	h.Files[`C:\inetpub\bwpay\web.config`] = `<configuration><connectionStrings><add name="db" connectionString="Host=bwp-db01;Port=5432" providerName="Npgsql" /></connectionStrings></configuration>`
+	h.Conn = HTTPConn(map[string]string{"LOCAL_ADDR": "10.20.2.10", "SERVER_PORT": "80", "REMOTE_ADDR": "203.0.113.7", "REMOTE_PORT": "51234"})
+	ns := Run(h.Clone(), "netstat -ano", nil).Stdout
+	rows := regexp.MustCompile(`(?m)^  TCP +(\S+) +(\S+) +ESTABLISHED +(\d+)\r$`).FindAllStringSubmatch(ns, -1)
+	if len(rows) != 2 {
+		t.Fatalf("netstat:\n%s", ns)
+	}
+	unit := "powershell: Get-NetTCPConnection -State Established"
+	_, user, _ := Prompt(h, unit)
+	table := "LocalAddress LocalPort RemoteAddress RemotePort State       AppliedSetting OwningProcess\n"
+	for _, r := range rows {
+		if !strings.Contains(user, fmt.Sprintf("%s to %s (PID %s)", r[1], r[2], r[3])) {
+			t.Errorf("row %v not in the records:\n%s", r[1:], user)
+		}
+		l, f := netip.MustParseAddrPort(r[1]), netip.MustParseAddrPort(r[2])
+		table += fmt.Sprintf("%s %d %s %d Established Internet %s\n", l.Addr(), l.Port(), f.Addr(), f.Port(), r[3])
+	}
+	reply := func(out string) string {
+		b, _ := json.Marshal(map[string]any{"stdout": out, "exit": 0})
+		return string(b)
+	}
+	for _, out := range []string{strings.ReplaceAll(ns, "\r\n", "\n"), table} {
+		if _, ok := ParseAnswer(h, unit, reply(out)); !ok {
+			t.Errorf("refused:\n%s", out)
+		}
+	}
+	for _, bad := range []string{
+		"  TCP    10.20.2.10:49700       10.20.1.10:445         ESTABLISHED     4\n",    // a world host: no such connection
+		"  TCP    10.20.2.10:49700       10.20.3.15:5432        ESTABLISHED     4872\n", // the database from another port
+		"  TCP    10.20.2.10:80          203.0.113.7:51999      ESTABLISHED     4\n",    // the client from another port
+		"10.20.2.10 49700 10.20.1.10 445 Established Internet 4\n",
+		"10.20.2.10 49700 10.20.3.15 445 Established Internet 4872\n", // the database's address, not its port
+		"10.20.2.10 80 203.0.113.7 51999 Established Internet 4\n",
+		"  TCP    10.20.2.10:49700       198.51.100.9:443       ESTABLISHED     4\n",
+	} {
+		if _, ok := ParseAnswer(h, unit, reply(table+bad)); ok {
+			t.Errorf("accepted %q", bad)
+		}
+	}
+	// With no request and no worker the records say none, and the client's row is refused.
+	h.Conn, h.Procs = nil, h.Procs[:len(h.Procs)-1]
+	if _, user, _ := Prompt(h, unit); !strings.Contains(user, "\nEstablished TCP connections (no others): none\n") {
+		t.Errorf("no connections:\n%s", user)
+	}
+	if _, ok := ParseAnswer(h, unit, reply("10.20.2.10 80 203.0.113.7 51234 Established Internet 4\n")); ok {
+		t.Error("accepted the client's row with no connection")
 	}
 }
 
