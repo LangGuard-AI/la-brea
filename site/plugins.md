@@ -15,6 +15,25 @@ There are three kinds, set by `category`:
 - `web-service` is one real product and its CVE.
 - `hosts` only adds kinds of host to the maze.
 
+## The plug-ins that ship
+
+These come with La Brea and are on in the shipped persona. `monitoring` and `worlds` are `hosts` plug-ins; the rest are `attack-type`.
+
+| Plug-in | What it adds |
+|---|---|
+| `exposed-backups` | A database dump left in a folder the web site lists |
+| `login-bruteforce` | The site's staff login, where leaked or issued passwords work, and so do a few unusual guesses |
+| `sqli-os-command` | SQL injection in a site page that leads to running commands on the database host |
+| `upload-webshell` | An upload form whose filter can be got around, and the web shells uploaded through it |
+| `kubernetes` | A Kubernetes cluster's API server and kubelet, and `kubectl` from inside the maze |
+| `azure` | A cloud tenant: instance metadata, Entra ID sign-in, Resource Manager, Key Vault, storage and Graph |
+| `active-directory` | The Windows domain: file shares, remote commands, the usual credential tools, and the domain's own services such as SMB, Kerberos and LDAP |
+| `linux-tools` | What common privilege escalation, enumeration and tunnelling tools print when a bot runs them on a Linux host |
+| `monitoring` | Prometheus and Grafana servers in the maze |
+| `worlds` | Gateways deep in the maze into other companies. It needs `-seed-file` |
+
+Five more each copy one real product and its CVE (`web-service`). Two are on by default. The other three are built and tested, but stay off until every reply they send is recorded from the real product in a lab. This page doesn't name them: a list of exactly which products La Brea copies would help someone tell it apart from a real network. The source has the list.
+
 ## A small one
 
 This plug-in adds a forgotten debug page. Make `plugins/example-debug/plugin.yaml`:

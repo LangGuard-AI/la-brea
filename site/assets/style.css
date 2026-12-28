@@ -132,3 +132,6 @@ figcaption { color: var(--muted); font-size: 0.95rem; margin-top: 0.5rem; }
 @media (prefers-reduced-motion: reduce) { * { scroll-behavior: auto !important; } .h-path { animation: none; } }
 .page-docs .toc .toc-title { border-top: 0; padding-top: 0; margin: 0.5rem 0; }
 .note p:last-child, .card p:last-child { margin-bottom: 0; }
+
+/* the Plug-ins page's tables: keep a plug-in's or key's name on one line */
+.page-plugins td:first-child code { white-space: nowrap; }
