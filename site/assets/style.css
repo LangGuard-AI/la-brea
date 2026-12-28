@@ -135,3 +135,6 @@ figcaption { color: var(--muted); font-size: 0.95rem; margin-top: 0.5rem; }
 
 /* the Plug-ins page's tables: keep a plug-in's or key's name on one line */
 .page-plugins td:first-child code { white-space: nowrap; }
+
+/* status page screenshots */
+.shot img { display: block; width: 100%; height: auto; border: 1px solid var(--line); border-radius: 10px; }

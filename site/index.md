@@ -25,7 +25,7 @@ permalink: /
 <div class="card"><h3>IOCs and ATT&amp;CK</h3><p>Source addresses, tools, hashes of dropped programs and the URLs inside them, mapped to MITRE ATT&amp;CK technique IDs.</p></div>
 <div class="card"><h3>STIX 2.1 and TAXII 2.1</h3><p>Your threat intel platform pulls the feed over TAXII, or La Brea pushes it to a collection of yours. Each object carries a TLP marking.</p></div>
 <div class="card"><h3>Plug-ins</h3><p>New weaknesses, products and hosts are plug-ins: YAML, recordings and files, no code. Their tests run at every start.</p><p class="more"><a href="{{ '/plugins/' | relative_url }}">Write a plug-in</a></p></div>
-<div class="card"><h3>A private status page</h3><p>Listeners, adversaries, the path each one took through the company, and event counts. It is only on the management address.</p></div>
+<div class="card"><h3>A private status page</h3><p>The adversaries, a map of the company, the path each one took, the plug-ins, and settings you can change without editing a file. It is only on the management address.</p><p class="more"><a href="{{ '/status-page/' | relative_url }}">See the status page</a></p></div>
 <div class="card"><h3>A model, if you want one</h3><p>When a bot runs a command no emulator knows, La Brea can ask a language model for the output. Anything that contradicts the world is thrown away. Off unless you turn it on.</p></div>
 </div>
 
