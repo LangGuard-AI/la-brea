@@ -145,7 +145,8 @@ func (r *run) psSnapshot() (undo func()) {
 // undone keeps in Out.Undone the programs and archives (binaries whose bytes were not kept) that
 // the statements an undo takes back wrote on host: the entries of now that are not in was as they
 // are. payload_drop logs them as it logs a run's changes. A kept text gives its hash, size and
-// profile in place of its bytes.
+// profile in place of its bytes. A text with a hash already (an upload, or bytes that are not
+// UTF-8, which keptText changed) keeps the hash and size of the bytes written.
 func (r *run) undone(host string, now, was map[string]shell.Change) {
 	var paths []string
 	for p, c := range now {
@@ -158,8 +159,10 @@ func (r *run) undone(host string, now, was map[string]shell.Change) {
 	for _, p := range paths {
 		c := now[p]
 		if c.Data != "" {
-			sum := sha256.Sum256([]byte(c.Data))
-			c.Size, c.SHA256 = int64(len(c.Data)), hex.EncodeToString(sum[:])
+			if c.SHA256 == "" {
+				sum := sha256.Sum256([]byte(c.Data))
+				c.Size, c.SHA256 = int64(len(c.Data)), hex.EncodeToString(sum[:])
+			}
 			if c.Tool == "" {
 				c.Tool = shell.MatchTool(r.tools, "windows", base(p), []byte(c.Data), c.SHA256)
 			}

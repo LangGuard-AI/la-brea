@@ -130,6 +130,18 @@ func TestPSFallbackUndoPayload(t *testing.T) {
 	}
 }
 
+// A script with bytes that are not UTF-8 is kept as text with U+FFFD, but its undone write keeps
+// the hash and size of the bytes written, not of that text.
+func TestPSUndoneCodePageText(t *testing.T) {
+	sh := "#!/bin/sh\n# \xd6\xd0\necho undone\n"
+	sum := sha256.Sum256([]byte(sh))
+	h := testHost(t)
+	o := Run(h, psEnc("echo "+base64.StdEncoding.EncodeToString([]byte(sh))+` > C:\Users\Public\b.txt; certutil -decode C:\Users\Public\b.txt C:\Users\Public\s.sh`+"\nInvoke-Frobnicate"), tools)
+	if c := o.Undone["bwp-web01"][`C:\Users\Public\s.sh`]; c.SHA256 != hex.EncodeToString(sum[:]) || c.Size != int64(len(sh)) || c.Data != "" || c.Exe == nil {
+		t.Errorf("undone %+v", o.Undone)
+	}
+}
+
 // Units that statements added, and that the run's caps already checked (each statement's spent
 // does), go with the undo too: the run lists only the script's unit, once, and does not panic.
 func TestPSFallbackUndoBounded(t *testing.T) {
