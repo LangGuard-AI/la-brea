@@ -43,6 +43,32 @@ var cmdTextTech = []struct {
 	{"T1087.001", regexp.MustCompile(`/etc/passwd\b`)},
 }
 
+// authKeysFile is an account's authorized_keys, which sshd reads (AuthorizedKeysFile's default).
+var authKeysFile = regexp.MustCompile(`/\.ssh/authorized_keys2?$`)
+
+// persistTech are the persistence techniques a write of a Linux file shows, by its path
+// (persistWrites): an SSH key, a systemd service, a shell's startup file, a cron table.
+var persistTech = []struct {
+	id string
+	re *regexp.Regexp
+}{
+	{"T1098.004", authKeysFile},
+	{"T1543.002", regexp.MustCompile(`^/(etc|lib|usr/lib)/systemd/(system|user)/.+\.service$|/\.config/systemd/user/.+\.service$`)},
+	{"T1546.004", regexp.MustCompile(`/\.(bashrc|bash_profile|bash_login|bash_logout|profile|zshrc|zprofile|zshenv)$|^/etc/(profile|bash\.bashrc|zsh/zshrc|zshrc)$|^/etc/profile\.d/[^/]+$`)},
+	{"T1053.003", regexp.MustCompile(`^/etc/cron(tab$|\.(d|hourly|daily|weekly|monthly)/[^/]+$)|^/var/spool/cron/.+`)},
+}
+
+// persistTechniques are the techniques of persistTech a write of file p shows.
+func persistTechniques(p string) []string {
+	var ids []string
+	for _, r := range persistTech {
+		if r.re.MatchString(p) {
+			ids = append(ids, r.id)
+		}
+	}
+	return ids
+}
+
 // jsNet is code that loads a network module (require, process.getBuiltinModule or a dynamic
 // import, which work where require does not: in an ES module process) or calls fetch.
 var jsNet = regexp.MustCompile(`(require|getBuiltinModule|import)\(\s*['"](node:)?(https?|net|tls)['"]\s*\)|\bfetch\(`)

@@ -146,15 +146,22 @@ func (s *Server) sshConn(c net.Conn, host string, keys []ssh.Signer) {
 			}
 			return nil, errors.New("denied")
 		},
-		// Keys are offered and refused: the world's keys are not real ones.
+		// Keys are offered and refused (the world's keys are not real ones), but for a key a session
+		// planted in the account's authorized_keys (keypin.go). x/crypto asks here before it checks
+		// the signature, and keeps the answer, so the logon is recorded and linked after the
+		// handshake, never here.
 		PublicKeyCallback: func(m ssh.ConnMetadata, k ssh.PublicKey) (*ssh.Permissions, error) {
 			grace.pause()
 			defer grace.resume()
 			attempt(m)
-			ev := map[string]any{"adversary": s.T.Root(a).ID, "service": "ssh", "ip": ip, "user": m.User(), "key": ssh.FingerprintSHA256(k), "result": "publickey",
+			fp := ssh.FingerprintSHA256(k)
+			ev := map[string]any{"adversary": s.T.Root(a).ID, "service": "ssh", "ip": ip, "user": m.User(), "key": fp, "result": "publickey",
 				"client": clean(string(m.ClientVersion()), sshIdentMax)}
 			sshClientFields(ev, rec.State())
 			s.Tel.Log("listener", ev)
+			if s.T.KeyPinned(fp, m.User(), hostKey) {
+				return &ssh.Permissions{Extensions: map[string]string{sshKeyExt: fp}}, nil
+			}
 			return nil, errors.New("denied")
 		},
 		AuthLogCallback: func(m ssh.ConnMetadata, method string, err error) { // on NewServerConn's goroutine
@@ -179,9 +186,21 @@ func (s *Server) sshConn(c net.Conn, host string, keys []ssh.Signer) {
 		return
 	}
 	defer conn.Close()
-	a = s.T.Root(a)
 	user := conn.User()
+	var key map[string]any // a planted key's logon: its signature is checked now
+	if conn.Permissions != nil && conn.Permissions.Extensions[sshKeyExt] != "" {
+		fp := conn.Permissions.Extensions[sshKeyExt]
+		key = map[string]any{"method": "publickey", "key": fp, "key_planted": true}
+		if typ, comment, ok := s.T.KeyLogon(a, fp, user, hostKey); ok {
+			key["key_type"] = typ
+			if comment != "" {
+				key["key_comment"] = comment
+			}
+		}
+	}
+	a = s.T.Root(a)
 	logon := map[string]any{"adversary": a.ID, "service": "ssh", "ip": ip, "user": user, "host": hostKey, "client": string(conn.ClientVersion()), "result": "ok"}
+	maps.Copy(logon, key)
 	sshClientFields(logon, rec.State())
 	s.T.asFields(logon, ip)
 	s.Tel.Log("listener", logon)

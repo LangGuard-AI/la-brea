@@ -19,9 +19,9 @@ import (
 // A cluster is a group label on top of adversaries that look related: the same address within a
 // day, the same exploit payload, the same TLS client (with or without its User-Agent) from one
 // network, the same SSH or RDP client from one network, the same HTTP header order and User-Agent
-// from one network, or one secret (a merge). It never merges
-// their state, budgets, secrets or overlays. Its ID is the ID of its first adversary, so a
-// singleton's cluster_id is its own ID.
+// from one network, a logon with an SSH key another adversary planted (also a merge while the
+// planter is live), or one secret (a merge). It never merges their state, budgets, secrets or
+// overlays. Its ID is the ID of its first adversary, so a singleton's cluster_id is its own ID.
 //
 // Lock order:
 //   - Tracker.mu -> Tracker.ann.mu (a leaf lock).
@@ -62,7 +62,7 @@ var sigMax = 50000
 // sigWindows is how long each rule's signal links after its last sighting. A rule another lane
 // adds without an entry gets an hour.
 var sigWindows = map[string]time.Duration{"ip": ipWindow, "fp": fpWindow, "ja4": ja4Window, "tpl": tplWindow, "payload": payloadWindow,
-	"ssh": sshWindow, "rdp": rdpSigWindow, "hdr": hdrWindow}
+	"ssh": sshWindow, "rdp": rdpSigWindow, "hdr": hdrWindow, "sshkey": pinTTL}
 
 func sigWindow(rule string) time.Duration {
 	if w, ok := sigWindows[rule]; ok {

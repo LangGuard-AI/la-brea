@@ -144,6 +144,7 @@ type trackerState struct {
 
 	// shell lane: guessed passwords pinned per cluster (pins.go)
 	cpins map[string]clusterPin // scope\x00realm\x00user -> the first guess accepted in that scope
+	kpins map[string]keyPin     // fingerprint\x00user@host -> the planted key's pin (pins.go, keypin.go)
 }
 
 func NewTracker(b Budget, tel *Telemetry) *Tracker {
