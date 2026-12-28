@@ -10,12 +10,15 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"runtime"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
 	"labrea/internal/sandbox"
+	"labrea/internal/shell"
 	"labrea/internal/winshell"
 )
 
@@ -89,6 +92,77 @@ func TestNemesIISLargestFormLine(t *testing.T) {
 		Body: &winshell.InjectBody{Length: int64(len(val) + 2), Read: len(val) + 2, Text: val[:nemesiisText]}, Host: n.s.winRunView(a, n.s.P.world.Web.Host)}
 	if line, err := sandbox.Line("vbinject", req); err != nil || len(line) > sandbox.MaxLine-2<<20 { // room for the headers (64 KiB, a few copies, escaped)
 		t.Errorf("line %d bytes of %d: %v", len(line), sandbox.MaxLine, err)
+	}
+}
+
+// A file of control characters a request writes (8 MiB, the session's whole overlay) keeps its size
+// and hash, not its bytes, and a run view carries a file's text once: four run views built at once
+// stay small, and the parent's live heap stays bounded.
+func TestRunViewLineBounded(t *testing.T) {
+	n := newNemTest(t)
+	nemMaxRequest(t, n, "10240")
+	val := strings.Repeat("\x01", 8<<20-64<<10)
+	code := []string{`Dim f=IO.Path.GetTempPath & "c.txt"`, `Dim d=Request.Form("d")`, `IO.File.WriteAllText(f, d)`, `Response.Write(f & "|" & d.Length)`}
+	rec := n.send("POST", "overlay-control", []byte("d="+val), false, code, "Content-Type", "application/x-www-form-urlencoded")
+	name, size, _ := strings.Cut(rec.Body.String(), "|")
+	if rec.Code != 200 || size != strconv.Itoa(len(val)) {
+		t.Fatalf("%d %.200q %v", rec.Code, rec.Body.String(), n.events("engine_error"))
+	}
+	a, _ := n.s.T.Resolve(nil, "ua:overlay-control|192.0.2.1") // httptest's client
+	web := n.s.P.world.Web.Host
+	var c shell.Change
+	for p, ch := range n.s.ov(a).Files(web) {
+		if strings.EqualFold(p, name) {
+			c = ch
+		}
+	}
+	if c.Size != int64(len(val)) || c.Data != "" || c.SHA256 == "" {
+		t.Fatalf("%s: kept %d of %d bytes, sha256 %q", name, len(c.Data), c.Size, c.SHA256)
+	}
+	n.s.ov(a).PutFiles(web, map[string]shell.Change{`C:\Windows\Temp\t.txt`: winshell.FileInfo(nil, "t.txt", []byte("marker text for one copy"))})
+
+	stop := make(chan struct{})
+	peak := make(chan uint64)
+	go func() {
+		var m runtime.MemStats
+		var top uint64
+		for {
+			runtime.ReadMemStats(&m)
+			top = max(top, m.HeapAlloc)
+			select {
+			case <-stop:
+				peak <- top
+				return
+			case <-time.After(2 * time.Millisecond):
+			}
+		}
+	}()
+	runtime.GC()
+	var wg sync.WaitGroup
+	errs := make([]error, 4)
+	sizes := make([]int, 4)
+	for i := range 4 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			req := winshell.InjectRequest{Path: nemPath(`Response.Write(1)`), Tools: n.s.tools(), Host: n.s.winRunView(a, web)}
+			line, err := sandbox.Line("vbinject", req)
+			errs[i], sizes[i] = err, len(line)
+			if i == 0 && strings.Count(string(line), "marker text for one copy") != 1 {
+				t.Errorf("text %d times in the line", strings.Count(string(line), "marker text for one copy"))
+			}
+		}()
+	}
+	wg.Wait()
+	close(stop)
+	top := <-peak
+	for i := range 4 {
+		if errs[i] != nil || sizes[i] > 8<<20 {
+			t.Errorf("line %d: %d bytes, %v", i, sizes[i], errs[i])
+		}
+	}
+	if top > 256<<20 {
+		t.Errorf("live heap peaked at %d MiB", top>>20)
 	}
 }
 

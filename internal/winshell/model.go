@@ -375,7 +375,7 @@ func (h *Host) namedFiles(b *strings.Builder, text string) {
 			continue
 		}
 		seen[canon] = true
-		if inf := h.Info[canon]; !dir && inf.SHA256 != "" && inf.Data == "" && inf.Size > 0 && h.canRead(canon) {
+		if inf := h.Info[canon]; !dir && h.held(canon) && h.canRead(canon) {
 			name, _ := json.Marshal(canon)
 			fmt.Fprintf(b, "File %s (JSON string), which this session dropped (facts read from its bytes; it never ran): %s\n",
 				name, binOf(inf.SHA256, inf.Size, inf.Exe, inf.Tool).facts())

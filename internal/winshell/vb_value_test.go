@@ -5,6 +5,7 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
+	"fmt"
 	"runtime"
 	"slices"
 	"strings"
@@ -78,7 +79,12 @@ func replyText(r InjectResponse) int {
 func TestVBReplyBounded(t *testing.T) {
 	const tooLong = "The specified path, file name, or both are too long. The fully qualified file name must be less than 260 characters, and the directory name must be less than 248 characters."
 	cl := strings.Repeat("\x01", 32000) // each byte escapes to 6 in JSON
-	form := map[string]string{"d": strings.Repeat("\x01", 8<<20), "c": cl, "a": base64.StdEncoding.EncodeToString(dotnetPE(0x8664, "lab-bounded"))}
+	form := map[string]string{"d": strings.Repeat("\x01", 8<<20), "c": cl, "a": base64.StdEncoding.EncodeToString(dotnetPE(0x8664, "lab-bounded")),
+		"k": strings.Repeat("\x01", 64<<10)}
+	control := []string{`Dim k="C:\Windows\Temp\k"`}
+	for i := range 32 {
+		control = append(control, fmt.Sprintf(`IO.File.WriteAllText(k & "%d.txt", Request.Form("k"))`, i))
+	}
 	rep := func(n int, st ...string) []string {
 		var out []string
 		for range n {
@@ -118,6 +124,15 @@ func TestVBReplyBounded(t *testing.T) {
 		// three 8 MiB writes fit vbBuilt; the rest are unparsed
 		{"files", append([]string{`Dim f="C:\Windows\Temp\f.txt"`}, rep(249, `IO.File.WriteAllText(f, Request.Form("d"))`)...), func(r InjectResponse) bool {
 			return len(r.Unparsed) == 246 && r.Error == "" && r.Changes[`C:\Windows\Temp\f.txt`].Size == 8<<20
+		}},
+		// a file of control characters is binary: its size and hash are kept, not its bytes
+		{"control", control, func(r InjectResponse) bool {
+			for i := range 32 {
+				if c := r.Changes[fmt.Sprintf(`C:\Windows\Temp\k%d.txt`, i)]; c.Data != "" || c.SHA256 == "" || c.Size != 64<<10 {
+					return false
+				}
+			}
+			return len(r.Unparsed) == 0 && r.Error == ""
 		}},
 		// a write longer than a writer holds is lost, with no copy
 		{"writer", append([]string{`Dim w As New IO.StringWriter`, `Console.SetOut(w)`},

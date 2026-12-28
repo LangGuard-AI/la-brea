@@ -5,6 +5,8 @@
 package winshell
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"fmt"
 	"hash/fnv"
 	"labrea/internal/azure"
@@ -71,7 +73,7 @@ type Host struct {
 	Egress  string                  `yaml:"-" json:"egress"`
 	Quota   int                     `yaml:"-" json:"quota"`
 	Answers map[string]shell.Answer `yaml:"-" json:"answers"`
-	Info    map[string]shell.Change `yaml:"-" json:"info"`              // session-written files: size, hash, tool, mtime
+	Info    map[string]shell.Change `yaml:"-" json:"info"`              // session-written files: size, hash, tool, mtime (their text is in Files)
 	Changes map[string]shell.Change `yaml:"-" json:"-"`                 // what this run wrote; the caller stores it
 	Dom     *Domain                 `yaml:"-" json:"dom,omitempty"`     // the domain as this session sees it
 	Tenant  *azure.Tenant           `yaml:"-" json:"tenant,omitempty"`  // the cloud tenant as this session sees it, if the host can reach it
@@ -325,8 +327,23 @@ const (
 	errSharing    = "The process cannot access the file because it is being used by another process."
 	errBadSyntax  = "The syntax of the command is incorrect."
 	errFileExists = "A subdirectory or file %s already exists."
-	errNameLong   = "The filename or extension is too long." // ERROR_FILENAME_EXCED_RANGE
+	errNameLong   = "The filename or extension is too long."                             // ERROR_FILENAME_EXCED_RANGE
+	errBadName    = "The filename, directory name, or volume label syntax is incorrect." // ERROR_INVALID_NAME
 )
+
+// badName reports a path with a control character, which no Windows name may hold: a write or a
+// new folder with one fails (errBadName). So no path in a session's changes takes 6 bytes a byte
+// as JSON.
+// shortcut: the other characters Windows refuses in a name (<>"|?* and a colon past the drive) are
+// still taken.
+func badName(p string) bool {
+	for i := 0; i < len(p); i++ {
+		if p[i] < 0x20 {
+			return true
+		}
+	}
+	return false
+}
 
 // nameMax is the most UTF-16 characters NTFS takes in one name of a path. A write or a new folder
 // with a longer name fails (errNameLong) and stores nothing, so no name in a session's changes is
@@ -368,7 +385,7 @@ func (h *Host) readFile(p string) (string, string) {
 	case dir:
 		return "", errDenied
 	}
-	if inf, ok := h.Info[canon]; ok && inf.SHA256 != "" && inf.Data == "" && inf.Size > 0 {
+	if h.held(canon) {
 		return "", errSharing
 	}
 	if key, ok := strings.CutPrefix(h.Info[canon].Tool, "regsave:"); ok {
@@ -383,11 +400,22 @@ func (h *Host) readFile(p string) (string, string) {
 	return h.Files[canon], ""
 }
 
+// held reports a file the session wrote whose bytes were not kept (a binary): reading it fails as
+// a file antivirus holds does. Its text, when kept, is in Files, not in its Info record.
+func (h *Host) held(canon string) bool {
+	inf, ok := h.Info[canon]
+	return ok && inf.SHA256 != "" && h.Files[canon] == "" && inf.Size > 0
+}
+
 // write stores a file as the service identity. info carries size, hash and tool for uploads.
+// Bytes that are not plain text keep only their size and hash, as an upload's do.
 func (h *Host) write(p, data string, info shell.Change) string {
 	p = h.abs(p)
 	if longName(p) {
 		return errNameLong
+	}
+	if badName(p) {
+		return errBadName
 	}
 	canon, dir, ok := h.find(p)
 	if ok && dir {
@@ -403,11 +431,23 @@ func (h *Host) write(p, data string, info shell.Change) string {
 	if size == 0 {
 		size = int64(len(data))
 	}
-	// Only kept bytes count: binaries keep their size and hash, not their content.
-	if len(data) > h.Quota {
+	if !plainText(data) {
+		if info.SHA256 == "" {
+			sum := sha256.Sum256([]byte(data))
+			info.SHA256 = hex.EncodeToString(sum[:])
+		}
+		data = ""
+	}
+	// Only kept bytes count: binaries keep their size and hash, not their content. A new file's
+	// path counts too, so empty files cannot grow the session's changes past its quota.
+	cost := len(data)
+	if !ok {
+		cost += len(p)
+	}
+	if cost > h.Quota {
 		return errDiskFull
 	}
-	h.Quota -= len(data)
+	h.Quota -= cost
 	info.Meta = h.Info[canon].Meta // Windows: the account that created the file, which a copy does not carry
 	if !ok {
 		canon, info.Meta = p, h.owner()
@@ -419,7 +459,9 @@ func (h *Host) write(p, data string, info shell.Change) string {
 	if h.Info == nil {
 		h.Info = map[string]shell.Change{}
 	}
-	h.Changes[canon], h.Info[canon] = info, info
+	h.Changes[canon] = info
+	info.Data = "" // the text is in Files: a run view carries it once
+	h.Info[canon] = info
 	h.Files[canon] = data
 	delete(h.Bulk, canon) // shortcut: a copy of a generated file stores its bytes against the quota; keep a reference, as the Linux cp does, if bots copy them
 	if !ok {
@@ -453,6 +495,9 @@ func (h *Host) mkdir(p string) string {
 	if longName(p) {
 		return errNameLong
 	}
+	if badName(p) {
+		return errBadName
+	}
 	if _, _, ok := h.find(p); ok {
 		return fmt.Sprintf(errFileExists, base(p))
 	}
@@ -463,8 +508,9 @@ func (h *Host) mkdir(p string) string {
 		h.Changes = map[string]shell.Change{}
 	}
 	// md creates missing parents, but only inside writable folders. Each gets its own record, from
-	// the top down, so the owner of every folder made is known.
+	// the top down, so the owner of every folder made is known. Each path counts against the quota.
 	var missing []string
+	cost := 0
 	for d := p; len(d) > 3; d = parent(d) {
 		if _, _, ok := h.find(d); ok {
 			break
@@ -473,7 +519,12 @@ func (h *Host) mkdir(p string) string {
 			return errDenied
 		}
 		missing = append(missing, d)
+		cost += len(d)
 	}
+	if cost > h.Quota {
+		return errDiskFull
+	}
+	h.Quota -= cost
 	for i := len(missing) - 1; i >= 0; i-- {
 		d := missing[i]
 		h.Changes[d] = shell.Change{Dir: true, Mtime: time.Now().Unix(), Meta: h.owner()}
@@ -557,6 +608,7 @@ func (h *Host) Apply(ch map[string]shell.Change) {
 			}
 		default:
 			h.Files[p] = c.Data
+			c.Data = "" // the text is in Files: a run view carries it once
 			h.Info[p] = c
 			delete(h.Bulk, p)
 		}

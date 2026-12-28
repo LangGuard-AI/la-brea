@@ -630,6 +630,8 @@ func psIOError(e, p string) (msg, exc string) {
 		return "There is not enough space on the disk.", "IOException"
 	case errNameLong:
 		return msgPathLong, "PathTooLongException"
+	case errBadName:
+		return msgBadPath, "ArgumentException"
 	}
 	return "The process cannot access the file '" + p + "' because it is being used by another process.", "IOException"
 }
