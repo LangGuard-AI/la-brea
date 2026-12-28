@@ -498,6 +498,7 @@ type vbEval struct {
 	steps  int             // statements the request has run, the bodies of single-line Ifs included
 	rdepth int             // object expressions read inside one another (reflect)
 	adepth int             // assembly call arguments evaluated inside one another (argText)
+	edepth int             // expressions evaluated inside one another (eval)
 	failed map[string]bool // the object expressions of the statement being read that failed
 	built  int             // bytes of strings the request built (grow)
 	cmds   int             // bytes of the command lines the request ran (command)
@@ -505,6 +506,12 @@ type vbEval struct {
 
 // ifDepthMax bounds single-line Ifs nested in one another; a deeper one is not read.
 const ifDepthMax = 8
+
+// evalDepthMax bounds the expressions eval reads inside one another: call arguments, parentheses
+// and the parts of a concatenation. Each level reads its whole text again, so the work grows with
+// the square of the depth (calls 8000 deep took 10 s); with the bound a statement costs at most 64
+// readings of its length. A real payload rarely nests 64 deep. A deeper statement is unparsed.
+const evalDepthMax = 64
 
 // vbObj is an object injected code holds: the response or request ("response", "request"),
 // HttpContext.Current ("context"), a ProcessStartInfo ("psi"), a process that has run ("proc"), or a Process object ("process"),
@@ -985,6 +992,11 @@ func (e *vbEval) value(s string) (string, bool) {
 }
 
 func (e *vbEval) eval(s string) (string, bool) {
+	if e.edepth >= evalDepthMax {
+		return "", false
+	}
+	e.edepth++
+	defer func() { e.edepth-- }()
 	parts := splitConcat(strings.TrimSpace(s))
 	if len(parts) > 1 {
 		vals, n := make([]string, len(parts)), 0
