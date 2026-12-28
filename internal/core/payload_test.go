@@ -67,7 +67,7 @@ func TestWindowsPayloadRun(t *testing.T) {
 		t.Fatalf("sandboxed FileInfo: %+v", inf)
 	}
 	a.Overlay.PutFiles("bwp-fs01", map[string]shell.Change{`C:\Windows\Tasks\b.exe`: inf})
-	s.sysExec(a, "bwp-fs01", `start /b C:\Windows\Tasks\b.exe`, "", "")
+	s.sysExec(a, "bwp-fs01", `start /b C:\Windows\Tasks\b.exe`, "", "", nil)
 	if !strings.Contains(log.String(), `"event":"payload_run"`) || !strings.Contains(log.String(), `b.exe`) {
 		t.Fatalf("no payload_run: %s", log.String())
 	}

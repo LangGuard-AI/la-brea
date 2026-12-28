@@ -506,7 +506,7 @@ func (s *Server) vbinject(m *Module, a *Adversary, r *http.Request, out outFn) *
 }
 
 // iisVars are the server variables IIS 10 sets for r that injected code reads, other than the
-// HTTP_* headers: the site's folder, the server, the request line and both addresses.
+// HTTP_* headers: the site's folder, the server, the request line and both ends of the connection.
 // shortcut: written from documentation, not recorded; a name not here is logged as unparsed.
 func (s *Server) iisVars(r *http.Request, root string) map[string]string {
 	host, port, err := net.SplitHostPort(r.Host)
@@ -516,16 +516,19 @@ func (s *Server) iisVars(r *http.Request, root string) map[string]string {
 			port = "443"
 		}
 	}
-	https, remote := "off", r.RemoteAddr
+	https, remote, rport := "off", r.RemoteAddr, ""
 	if r.TLS != nil {
 		https = "on"
 	}
-	if h, _, err := net.SplitHostPort(remote); err == nil {
-		remote = h
+	if h, p, err := net.SplitHostPort(remote); err == nil {
+		remote, rport = h, p
 	}
 	v := map[string]string{"SERVER_SOFTWARE": "Microsoft-IIS/10.0", "SERVER_PROTOCOL": r.Proto, "REQUEST_METHOD": r.Method,
 		"URL": r.URL.Path, "PATH_INFO": r.URL.Path, "SCRIPT_NAME": r.URL.Path, "QUERY_STRING": r.URL.RawQuery,
 		"REMOTE_ADDR": remote, "REMOTE_HOST": remote, "SERVER_NAME": host, "SERVER_PORT": port, "HTTPS": https}
+	if rport != "" {
+		v["REMOTE_PORT"] = rport
+	}
 	if root != "" {
 		v["APPL_PHYSICAL_PATH"] = strings.TrimSuffix(root, `\`) + `\`
 	}
