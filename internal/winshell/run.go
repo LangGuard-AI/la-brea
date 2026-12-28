@@ -31,6 +31,7 @@ type Out struct {
 	Reached   []string                           `json:"reached,omitempty"`   // other hosts the run connected to, lower-case
 	Runs      []shell.ProgRun                    `json:"runs,omitempty"`      // dropped programs the run started, for payload_run
 	Dropped   int                                `json:"dropped,omitempty"`   // units, events, targets and runs past their caps (outcap.go)
+	Undone    map[string]map[string]shell.Change `json:"undone,omitempty"`    // programs undone PowerShell statements wrote, for payload_drop only: lower-case host -> path (outcap.go)
 	lines     int                                // command lines run, on every host (spent)
 	kept      outKept                            // what bound has checked
 }

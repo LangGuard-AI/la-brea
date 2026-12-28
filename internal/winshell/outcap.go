@@ -1,6 +1,7 @@
 package winshell
 
 import (
+	"maps"
 	"slices"
 	"unicode/utf8"
 
@@ -23,12 +24,40 @@ const (
 	targetMax  = 256       // bytes of one destination
 	runsMax    = 64        // dropped programs started
 	runBytes   = 256 << 10 // their command lines in all
+	// Programs and archives that undone PowerShell statements wrote (Out.Undone), with their host and
+	// path names in all. An entry holds no bytes: its hash, size, profile and what Inspect read
+	// (bounded there). So Undone is at most undoneMax entries and undoneBytes of names.
+	undoneMax   = 64
+	undoneBytes = 64 << 10
 )
 
 // outKept is how far bound has checked each list of an Out, and the bytes it kept.
 type outKept struct {
 	units, events, targets, runs    int
 	unitBytes, eventBytes, runBytes int
+	undone, undoneBytes             int // Undone's entries and their names' bytes (keepUndone)
+}
+
+// keepUndone adds a write that a script's undo took back to o.Undone, for payload_drop. Past
+// undoneMax entries or undoneBytes of names it is left out and counted in Dropped.
+func (o *Out) keepUndone(host, p string, c shell.Change) {
+	if _, ok := o.Undone[host][p]; ok {
+		o.Undone[host][p] = c
+		return
+	}
+	k := &o.kept
+	if k.undone >= undoneMax || k.undoneBytes+len(host)+len(p) > undoneBytes {
+		o.Dropped++
+		return
+	}
+	if o.Undone == nil {
+		o.Undone = map[string]map[string]shell.Change{}
+	}
+	if o.Undone[host] == nil {
+		o.Undone[host] = map[string]shell.Change{}
+	}
+	o.Undone[host][p] = c
+	k.undone, k.undoneBytes = k.undone+1, k.undoneBytes+len(host)+len(p)
 }
 
 // bound dedups o's uncovered units and targets and caps them, its events and its program runs,
@@ -93,6 +122,11 @@ func (o *Out) merge(r Out) {
 	o.Events = append(o.Events, r.Events...)
 	o.Dropped += r.Dropped
 	o.bound()
+	for _, host := range slices.Sorted(maps.Keys(r.Undone)) {
+		for _, p := range slices.Sorted(maps.Keys(r.Undone[host])) {
+			o.keepUndone(host, p, r.Undone[host][p])
+		}
+	}
 }
 
 // cut shortens s to at most n bytes, at the start of a character.
