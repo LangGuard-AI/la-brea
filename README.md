@@ -596,6 +596,22 @@ records the ELF or PE architecture, interpreter, needed libraries and indicators
 `IP:port`). Telemetry logs `payload_drop` (programs, and archives uploaded or copied over SMB) and
 `payload_run` with the path, SHA-256 and size, never the bytes. An uploaded binary is served back as zero bytes of the same size.
 
+- **Script text.** A PowerShell (`.ps1`, `.psm1`, `.psd1`), batch (`.bat`, `.cmd`), VBScript
+  (`.vbs`), JScript (`.js`, `.jse`), Windows Script File (`.wsf`) or HTA (`.hta`) file is read when
+  written, with the layers encoded in its text (base64, PowerShell's `-EncodedCommand`, a deflated
+  stage). Of a `#!` script only those layers are read, as `payload_drop` already reads its text. The
+  URLs, host names and addresses found become IOCs as a dropped program's, with the script's
+  SHA-256 as their note. Each script read is logged as `script_drop`: `host`, `path`, `sha256` and
+  `size` of the whole text, `script` (the extension, or `#!`), `urls`, `hosts` and `ips` found,
+  `layers` (decoded layers read), `attack`, and `truncated` when the text is longer than what was
+  read. Its decoded layers are logged as `payload_decoded` (api `script`). The script's type gives
+  an ATT&CK technique (trigger `script.drop`): T1059.001 PowerShell, T1059.003 batch, T1059.005
+  VBScript, T1059.007 JScript, the languages a `.wsf` names, T1218.005 HTA. Its text gives the
+  techniques of a command line (batch, PowerShell) or of code (the others), such as a download
+  (T1105). The first 256 KiB of the text and 256 KiB of its layers are read, at most 16 indicators
+  of a kind and 16 scripts of one write or run. Not read: text that was not kept (binaries, uploads
+  and SMB writes over 64 KiB), text with a NUL byte, and an exact copy of a file the host holds
+  (the world's own scripts, an earlier drop). Nothing in a script is run, fetched or resolved.
 - **Implant behaviour.** An unknown program acts like an implant on a filtered network. In the
   foreground it hangs, then gives up within Dmax. In the background (`&`, `nohup`, `start /b`) it
   returns at once. It shows in `ps`, `top`, `tasklist` and `Get-Process`, `ss` shows its SYN-SENT
@@ -653,7 +669,7 @@ fuzz targets (`go test -fuzz`).
 - **Events.** One JSON object per line, to `-telemetry` (default stdout). Events include
   `adversary_new`, `adversary_detected`, `stage`, `link`, `request`, `cred_tried`, `cred_issued`,
   `cred_set`, `lure_used`, `ssh_cmd`, `ssh_forward`, `sql`, `webshell`, `upload`, `payload_drop`, `payload_run`,
-  `maze`, `listener`, `dns_query`, `dns_limit`, `accept_error`, `ioc`, `ioc_dropped`, `attack`, `cluster_link`,
+  `script_drop`, `maze`, `listener`, `dns_query`, `dns_limit`, `accept_error`, `ioc`, `ioc_dropped`, `attack`, `cluster_link`,
   `cluster_shared`, `tracker_load`, `model`, `world_load`, `world_evict`, `world_enter`,
   `world_error`, `whitelist` (an operator's change on the status page), and the plug-ins' `vite`,
   `drupal`, `vmdir`, `node`, `mcp`, `nemesiis` and `down` (vite and node). The bullets below give their fields. Events from
