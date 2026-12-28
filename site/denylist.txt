@@ -44,6 +44,14 @@ re:\bIOC-\d+\b
 ball_b64
 # common words among the themed host names, which the docs use as words
 !discovery
+# shipped plug-ins the Plug-ins page names: none of these names reaches an attacker. The ones that
+# copy a real product stay denied, with the products' names, versions and CVEs above.
+!exposed-backups
+!login-bruteforce
+!sqli-os-command
+!upload-webshell
+!active-directory
+!linux-tools
 
 # other projects
 ~LangGuard
