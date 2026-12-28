@@ -82,6 +82,33 @@ func TestPSWriteOutput(t *testing.T) {
 	}
 }
 
+// A comma list that names one long value many times is joined (-Separator, an expansion) or
+// formatted only up to psTextMax: the statement goes to the model and holds little memory.
+func TestPSWriteListBound(t *testing.T) {
+	long := `$a = '` + strings.Repeat("A", 1024) + `'` + strings.Repeat("\n$a = \"$a$a\"", 9) // 512 KiB
+	list := strings.TrimSuffix(strings.Repeat("$a,", 200), ",")
+	var o Out
+	if n := allocMiB(func() { o = Run(testHost(t), psEnc(long+"\nWrite-Host -Separator "+list+" x y"), nil) }); n > 32 || len(o.Uncovered) == 0 || o.Stdout != "" {
+		t.Errorf("-Separator: allocated %d MiB, %.40q uncovered %d", n, o.Stdout, len(o.Uncovered))
+	}
+	big := strings.Repeat("A", 512<<10)
+	refs := make([]any, 200)
+	for i := range refs {
+		refs[i] = big
+	}
+	for _, body := range []string{"$l", "$($l)"} {
+		r, ok := &run{h: testHost(t), out: &Out{}, vars: map[string]any{"l": refs}}, true
+		if n := allocMiB(func() { _, ok = r.psExpandAll(nil, body) }); n > 16 || ok {
+			t.Errorf("expansion %s: allocated %d MiB, ok %v", body, n, ok)
+		}
+	}
+	r, handled := &run{h: testHost(t), out: &Out{}, vars: map[string]any{"o": map[string]any{"k": big}}}, true
+	var c call
+	if n := allocMiB(func() { handled = r.psStatement(&c, "Write-Output "+strings.ReplaceAll(list, "$a", "$o")) }); n > 16 || handled || c.out.Len() != 0 {
+		t.Errorf("object list: allocated %d MiB, handled %v, printed %d", n, handled, c.out.Len())
+	}
+}
+
 // psKnown reads an expression up to psKnownMax bytes only, so a deep .ToString() nest costs it
 // bounded work; the script goes to the model.
 func TestPSKnownBound(t *testing.T) {
