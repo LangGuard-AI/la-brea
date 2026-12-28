@@ -14,7 +14,7 @@ La Brea invites attackers in, so set it up so that nothing they do can reach any
 - Give it a host of its own, and ideally a cloud account of its own, with no peering, VPN or shared credentials into your real networks. The host needs no cloud role.
 - Block outbound traffic at the host firewall. Allow only what you need, such as a collector, a webhook, a feed collection or a model gateway, at one fixed address each.
 - Keep the management side private. The status page and the feed listen on a private management address, and La Brea refuses to start if that address is also a tarpit address.
-- Back up the seed file and the state folder it lives in. Lose the seed and the next start is a different company.
+- Back up the seed file and the state folder it lives in. Lose the seed and the next start is a different company. To change company on purpose, move the seed file aside and restart; lure kits made for the old company stop working.
 - Add your own addresses to `-operator-nets`. Otherwise your own tests from outside count as attacks and end up in the feed.
 - Tokens and keys go in `LABREA_*` environment variables, never in flags.
 

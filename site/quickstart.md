@@ -18,13 +18,13 @@ go build -o labrea ./cmd/labrea
 
 ## 2. See your company
 
-`-seed-file` makes the deployment's seed the first time and reuses it after that. The seed decides the whole fake company. To see what it made:
+`-seed-file` writes a random seed the first time and reuses it after that. The seed generates the whole fake company. To see what it made:
 
 ```
 ./labrea -seed-file deploy_seed -identity
 ```
 
-Keep `deploy_seed`. Without it every start is a new company, and a bot that comes back would notice.
+Keep `deploy_seed`. Without it every start is a new company, and a bot that comes back would notice. When you do want a new company, delete it: the next start writes a new random seed.
 
 ## 3. Run it on loopback
 
