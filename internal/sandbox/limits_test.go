@@ -61,6 +61,11 @@ type sizeOuter struct {
 
 type sizeLeaf struct{ L string }
 
+// sizePtr encodes itself only when encoding/json can take its address.
+type sizePtr struct{ X int }
+
+func (p *sizePtr) MarshalJSON() ([]byte, error) { return []byte(`"a longer custom value"`), nil }
+
 // jsonSize gives the length Line's encoding has, escapes included, without building it.
 func TestJSONSizeExact(t *testing.T) {
 	esc := "\x00\x01\b\f\n\r\t\"\\<>& \u2028\u2029 é \xff\xfe 日本"
@@ -72,6 +77,7 @@ func TestJSONSizeExact(t *testing.T) {
 		sizeOuter{sizeInner: sizeInner{A: esc, B: []byte("xyz"), C: &sizeInner{S: []string{"a", esc}}, F: 0.1, G: 2.5, M: map[string]int{"x": -1, esc: 1 << 40},
 			K: map[int]bool{-3: true, 9: false}, X: map[string]any{"n": nil, "l": []any{1, "two", 3.5}}}, sizeLeaf: &sizeLeaf{L: esc}, N: -1, U: 255,
 			R: json.RawMessage(`{"raw":[1,2]}`), Arr: [3]byte{1, 2, 3}, E: []int{}, P: &seven},
+		[]sizePtr{{1}, {2}}, map[string]sizePtr{"k": {3}}, &sizePtr{4}, sizePtr{5}, []json.RawMessage{nil, json.RawMessage(`[1]`)},
 		winshell.InjectRequest{Path: esc, Form: map[string]string{"d": esc}, Host: &winshell.Host{Hostname: "WEB01", Files: map[string]string{`C:\a.txt`: esc},
 			Info: map[string]shell.Change{`C:\a.txt`: {Size: 9, SHA256: "ab", Mtime: 1700000000}}}},
 	}
