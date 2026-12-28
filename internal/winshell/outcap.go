@@ -120,6 +120,7 @@ func (o *Out) merge(r Out) {
 	o.Targets = append(o.Targets, r.Targets...)
 	o.Uncovered = append(o.Uncovered, r.Uncovered...)
 	o.Events = append(o.Events, r.Events...)
+	o.Runs = append(o.Runs, r.Runs...)
 	o.Dropped += r.Dropped
 	o.bound()
 	for _, host := range slices.Sorted(maps.Keys(r.Undone)) {
