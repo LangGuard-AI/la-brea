@@ -446,7 +446,9 @@ still capped at Dmax. Each adversary gets at most 2 requests served at once. Pas
   uploaded handler to find what it does (run a command, put, read or fetch a file). A domain engine
   answers `net use`, `winrs`, `nltest`, `ntdsutil`, mimikatz, Rubeus and Certify. As on a stock
   Windows Server, the app pool identity can add files and folders to `C:\ProgramData` and change
-  what it added, also in later requests; the vendor folders already there stay read-only.
+  what it added, also in later requests; the vendor folders already there stay read-only. As NTFS
+  does, a write or a new folder with a name longer than 255 characters fails (cmd: "The filename or
+  extension is too long."; PowerShell and VB.NET: `PathTooLongException`) and stores nothing.
   PowerShell writes files with `Out-File` (and `>`, `>>`), `Set-Content`, `Add-Content` and
   `[IO.File]::WriteAllText`/`AppendAllText`/`WriteAllBytes`, with the size each encoding gives, and
   reads them back with `Get-Content` and `[IO.File]::ReadAllText`. It knows `Join-Path`,

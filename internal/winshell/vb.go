@@ -412,11 +412,13 @@ func chars(most int, ss ...string) int {
 // (a\..\ many times) is too long here.
 func longPath(p string) bool { return len(p) >= pathMax && chars(pathMax, p) >= pathMax }
 
-// pathOK raises the PathTooLongException a file call gives for a path longer than it takes (its
-// message is written from documentation, not recorded).
+// msgPathLong is PathTooLongException's message (written from documentation, not recorded).
+const msgPathLong = "The specified path, file name, or both are too long. The fully qualified file name must be less than 260 characters, and the directory name must be less than 248 characters."
+
+// pathOK raises the PathTooLongException a file call gives for a path longer than it takes.
 func (e *vbEval) pathOK(p string) bool {
 	if longPath(p) {
-		e.raise("PathTooLongException", "The specified path, file name, or both are too long. The fully qualified file name must be less than 260 characters, and the directory name must be less than 248 characters.")
+		e.raise("PathTooLongException", msgPathLong)
 		return false
 	}
 	return true
@@ -892,6 +894,8 @@ func (e *vbEval) throw(err, p string) {
 		e.raise("UnauthorizedAccessException", "Access to the path '"+p+"' is denied.")
 	case errDiskFull:
 		e.raise("IOException", errDiskFull+"\r\n") // the system message, as .NET Framework passes it on
+	case errNameLong: // a name longer than NTFS takes: .NET's path check refuses it
+		e.raise("PathTooLongException", msgPathLong)
 	default:
 		e.raise("IOException", "The process cannot access the file '"+p+"' because it is being used by another process.")
 	}
