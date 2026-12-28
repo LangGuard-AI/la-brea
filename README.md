@@ -2020,7 +2020,8 @@ attacker may tell it from the real product:
   the body, or of bytes the code decoded, answers as .NET does: a .NET assembly loads and its code
   does not run; anything else raises `BadImageFormatException` (the 500 page). The load is logged
   whatever members follow it: a call on what `CreateInstance` made is logged in `invokes` and gives
-  `Nothing`. Such a request fires
+  `Nothing` unless the model answers it ([model answers on Windows](#dropped-payloads): the
+  model's string, or a throw that gives the 500 page). Such a request fires
   `nemesiis.loader` (stage 2, T1190 and T1620). When the code also runs a command, the command's
   trigger fires instead, and the loads are still logged. Each session has its own app domain on the
   site, kept in memory: `HttpRuntime.Cache` (and `HttpContext.Current.Cache`) keeps strings, bytes
