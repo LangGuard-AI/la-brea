@@ -46,6 +46,23 @@ const SORTS = {
     adversary: ["text", (e) => e.adversary],
     details: ["text", (e) => details(e)],
   },
+  asn: { // a row is one network: {as (0 none known), name, country, advs and ips (sets), stage, seen}
+    as: ["num", (r) => r.as || null],
+    name: ["text", (r) => r.name],
+    country: ["text", (r) => r.country],
+    advs: ["num", (r) => r.advs.size],
+    addrs: ["num", (r) => r.ips.size],
+    stage: ["stage", (r) => r.stage],
+    seen: ["time", (r) => r.seen],
+  },
+  creds: { // a row is a credential tried, as /api/status?adv= sends it
+    realm: ["text", (c) => c.realm],
+    user: ["text", (c) => c.user],
+    secret: ["text", (c) => c.password || c.nt_hash],
+    result: ["text", (c) => (c.ok ? "Accepted" : "Refused")],
+    tries: ["num", (c) => c.n],
+    last: ["time", (c) => c.last],
+  },
 };
 
 function ipv4Bytes(s) {
