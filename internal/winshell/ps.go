@@ -1,7 +1,9 @@
 package winshell
 
 import (
+	"crypto/sha256"
 	"encoding/base64"
+	"encoding/hex"
 	"fmt"
 	"maps"
 	"regexp"
@@ -9,6 +11,8 @@ import (
 	"strconv"
 	"strings"
 	"unicode/utf16"
+
+	"labrea/internal/shell"
 )
 
 // powershell answers the cmdlets attackers use first; the rest of a script goes to the model whole.
@@ -95,7 +99,8 @@ func (r *run) powershell(c *call) int {
 // started programs, the session's changes, the working folder, the environment, the logon session,
 // writes on other hosts, tenant changes, queued units and fetches, and the delay come back. What
 // the statements tried (targets, process events, payload runs, domain and cloud calls with their
-// passwords, the class) stays in the telemetry.
+// passwords, the class) stays in the telemetry, and so do the programs they wrote, here or on
+// another host (Out.Undone, for payload_drop).
 // It copies the host's file maps once per powershell.exe, which maxWall bounds for a run.
 // shortcut: another host the statements wrote to, and the tenant, keep the change in memory for the
 // rest of this run; the caller does not store it.
@@ -116,6 +121,10 @@ func (r *run) psSnapshot() (undo func()) {
 	o.bound()
 	nUnc, kept, nFetch, nAzure, sleep := len(o.Uncovered), o.kept, len(o.Fetch), len(o.Azure), o.Sleep
 	return func() {
+		r.undone(h.Hostname, h.Changes, changes)
+		for k, m := range o.Remote {
+			r.undone(k, m, remote[k])
+		}
 		psPutBack(&h.Files, files)
 		psPutBack(&h.Info, info)
 		psPutBack(&h.Changes, changes)
@@ -130,6 +139,33 @@ func (r *run) psSnapshot() (undo func()) {
 		o.Remote = remote
 		o.Uncovered, o.Fetch, o.Azure, o.Sleep = o.Uncovered[:nUnc], o.Fetch[:nFetch], o.Azure[:nAzure], sleep
 		o.kept.units, o.kept.unitBytes = kept.units, kept.unitBytes
+	}
+}
+
+// undone keeps in Out.Undone the programs and archives (binaries whose bytes were not kept) that
+// the statements an undo takes back wrote on host: the entries of now that are not in was as they
+// are. payload_drop logs them as it logs a run's changes. A kept text gives its hash, size and
+// profile in place of its bytes.
+func (r *run) undone(host string, now, was map[string]shell.Change) {
+	var paths []string
+	for p, c := range now {
+		if old, ok := was[p]; ok && old == c || c.Gone || c.Exe == nil && (c.SHA256 == "" || c.Data != "") {
+			continue
+		}
+		paths = append(paths, p)
+	}
+	slices.Sort(paths) // past the cap, the same ones are kept each time
+	for _, p := range paths {
+		c := now[p]
+		if c.Data != "" {
+			sum := sha256.Sum256([]byte(c.Data))
+			c.Size, c.SHA256 = int64(len(c.Data)), hex.EncodeToString(sum[:])
+			if c.Tool == "" {
+				c.Tool = shell.MatchTool(r.tools, "windows", base(p), []byte(c.Data), c.SHA256)
+			}
+			c.Data = ""
+		}
+		r.out.keepUndone(strings.ToLower(host), p, c)
 	}
 }
 
