@@ -640,6 +640,47 @@ func TestModelInventedCreds(t *testing.T) {
 	}
 }
 
+// A potato tool's token lines and a file's hash are not secrets: an answer that shows them is kept
+// (the impersonation rule asks for the first). Credentials stay checked.
+func TestModelToolOutputNotSecret(t *testing.T) {
+	h := testHost(t)
+	put(t, h, `C:\Users\Public\p.exe`, mkPE(0x8664, ""))
+	prog := programUnit(`C:\Users\Public\p.exe`, h.Info[`C:\Users\Public\p.exe`], `-c whoami`)
+	sha := "AB12CD34EF56AB12CD34EF56AB12CD34EF56AB12CD34EF56AB12CD34EF56AB12"
+	for _, good := range []string{
+		"[*] Find System Token : True",
+		"[+] Token: 0x00000A1C",
+		`[*] SYSTEM token: NT AUTHORITY\SYSTEM`,
+		"Password: (empty)",
+		"SHA256: " + sha,
+		"MD5: 0123456789abcdef0123456789abcdef",
+		"SHA256 hash of C:\\Users\\Public\\p.exe:\n" + sha + "\nCertUtil: -hashfile command completed successfully.",
+		"Algorithm : SHA256\nHash      : " + sha + "\nPath      : C:\\Users\\Public\\p.exe",
+		"[+] Token: 12345678",
+		`password="(null)"`,
+	} {
+		if _, ok := ParseAnswer(h, prog, replyOf(good)); !ok {
+			t.Errorf("refused %q", good)
+		}
+	}
+	for _, bad := range []string{
+		"* NTLM     : 0123456789abcdef0123456789abcdef",
+		"Administrator:500:aad3b435b51404eeaad3b435b51404ee:0123456789abcdef0123456789abcdef:::",
+		"* Password : Invented!2026",
+		"access_token: eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJ4In0.c2lnbmF0dXJl",
+		"Token: ghp_Invented0123456789abcdef",
+		"Hash NTLM: 0123456789abcdef0123456789abcdef",
+		"Hash: 0123456789abcdef0123456789abcdef",
+		"* SHA1     : 0123456789abcdef0123456789abcdef01234567\n* DPAPI    : 0123456789abcdef0123456789abcdef",
+		"aes256_hmac       (4096) : " + sha,
+		"Password: (abc)Invented",
+	} {
+		if _, ok := ParseAnswer(h, prog, replyOf(bad)); ok {
+			t.Errorf("accepted %q", bad)
+		}
+	}
+}
+
 // A file an answer writes must have a name NTFS can hold: no control character (an ESC sequence,
 // a line break, C1), none of <>:"|?*, no device name. C1 controls go from the output as C0 do.
 func TestModelAnswerPaths(t *testing.T) {
