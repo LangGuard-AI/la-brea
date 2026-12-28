@@ -1938,7 +1938,8 @@ whole target (16 KiB at most). It is logged after the hold, with `delay_ms`, `ua
 bytes), `fp` (as `request` events write it), `bytes` (the request body's length) and, on a 500
 reply, `err`: the first 200 characters of the error's message. For a request that went as far as an exploit, the target is read
 percent-decoded: its URLs and addresses become IOCs, and a layer it carries encoded (base64 or hex,
-also deflated) that no call of the request read is logged (`payload_decoded`, api `uri`). When the
+also deflated) that no call of the request read is logged (`payload_decoded`, api `uri`). A deflated
+layer must be a whole stream there: one cut short is a chunk of an upload, and gives nothing. When the
 chunks of an upload join to the base64 of a whole deflate, zlib or gzip stream of text, the text is
 inflated (nothing runs it) and logged once a session (`payload_decoded`, api `chunks`) with its
 IOCs. A POST with a body to a path that ends in `/_sw_rpc` (the hook a payload's implant installs)
