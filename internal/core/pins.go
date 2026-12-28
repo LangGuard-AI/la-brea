@@ -21,8 +21,9 @@ const (
 )
 
 type clusterPin struct {
-	pw string
-	at time.Time
+	pw  string
+	at  time.Time
+	set bool // set in a shell (SetPassword), not guessed
 }
 
 // pinScope is the ID of the cluster a's root is in, or the root's own ID when it has none. joined
@@ -104,6 +105,7 @@ type pinRec struct {
 	Key   string    `json:"key"`   // realm\x00user@host
 	PW    string    `json:"pw"`
 	At    time.Time `json:"at"`
+	Set   bool      `json:"set,omitempty"` // set in a shell
 }
 
 // pinRecsLocked are the live cluster pins for a save, newest first, their strings made safe for
@@ -113,7 +115,7 @@ func (t *Tracker) pinRecsLocked(now time.Time) []*pinRec {
 	for k, p := range t.cpins {
 		scope, key, _ := strings.Cut(k, "\x00")
 		if now.Sub(p.at) < pinTTL {
-			out = append(out, &pinRec{T: "pin", Scope: scope, Key: encStr(key), PW: encStr(p.pw), At: p.at})
+			out = append(out, &pinRec{T: "pin", Scope: scope, Key: encStr(key), PW: encStr(p.pw), At: p.at, Set: p.set})
 		}
 	}
 	slices.SortFunc(out, func(x, y *pinRec) int { return cmp.Or(y.At.Compare(x.At), cmp.Compare(x.Scope+x.Key, y.Scope+y.Key)) })
@@ -142,7 +144,7 @@ func (t *Tracker) loadPinsLocked(recs []pinRec, now time.Time, st *TrackerLoadSt
 			t.cpins = map[string]clusterPin{}
 		}
 		if ck := r.Scope + "\x00" + key; t.cpins[ck].pw == "" {
-			t.cpins[ck] = clusterPin{pw: pw, at: r.At}
+			t.cpins[ck] = clusterPin{pw: pw, at: r.At, set: r.Set}
 		}
 	}
 }
