@@ -513,8 +513,10 @@ func (s *Server) payloads(a *Adversary, host, os string, files map[string]shell.
 		if c.Gone || c.Exe == nil && !archive(p, c) {
 			continue
 		}
+		// A kept text with no hash is hashed here. One with a hash (an upload, or a Windows text whose
+		// bytes that are not UTF-8 read as U+FFFD) has the hash and size of the bytes written.
 		size, sum := c.Size, c.SHA256
-		if c.Data != "" {
+		if c.Data != "" && sum == "" {
 			h := sha256.Sum256([]byte(c.Data))
 			size, sum = int64(len(c.Data)), hex.EncodeToString(h[:])
 		}

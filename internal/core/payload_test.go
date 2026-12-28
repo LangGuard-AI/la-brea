@@ -2,11 +2,14 @@ package core
 
 import (
 	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"strings"
 	"testing"
 
 	"labrea/internal/shell"
+	"labrea/internal/winshell"
 )
 
 // A dropped program is logged when it lands and when it runs, with its hash, type and profile;
@@ -70,5 +73,31 @@ func TestWindowsPayloadRun(t *testing.T) {
 	s.sysExec(a, "bwp-fs01", `start /b C:\Windows\Tasks\b.exe`, "", "", nil)
 	if !strings.Contains(log.String(), `"event":"payload_run"`) || !strings.Contains(log.String(), `b.exe`) {
 		t.Fatalf("no payload_run: %s", log.String())
+	}
+}
+
+// A Windows script with bytes that are not UTF-8 keeps them as U+FFFD; its drop is logged with the
+// hash and size of the bytes written, not of that text.
+func TestPayloadDropCodePageText(t *testing.T) {
+	s := load(t)
+	var log bytes.Buffer
+	s.Tel = NewTelemetry(&log)
+	a, _ := s.T.Resolve(nil, "fp|192.0.2.99")
+	sh := []byte("#!/bin/sh\n# \xd6\xd0\necho dropped\n")
+	sum := sha256.Sum256(sh)
+	inf := winshell.FileInfo(s.tools(), "s.sh", sh)
+	if inf.Data == "" || inf.Data == string(sh) || inf.Exe == nil {
+		t.Fatalf("FileInfo: %+v", inf)
+	}
+	s.payloads(a, "bwp-web01", "windows", map[string]shell.Change{`C:\Users\Public\s.sh`: inf}, nil)
+	var drop map[string]any
+	for _, l := range strings.Split(log.String(), "\n") {
+		var ev map[string]any
+		if json.Unmarshal([]byte(l), &ev) == nil && ev["event"] == "payload_drop" {
+			drop = ev
+		}
+	}
+	if drop == nil || drop["sha256"] != hex.EncodeToString(sum[:]) || drop["size"] != float64(len(sh)) {
+		t.Fatalf("drop: %v", drop)
 	}
 }

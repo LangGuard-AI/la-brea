@@ -1509,11 +1509,11 @@ and installs La Brea; runbook in [deploy/ec2.md](deploy/ec2.md). In short:
     of the listener that took the request, not the Host header's.
   - Windows shells: with no model, `Start-Process` makes its redirect files and sends an unknown
     parameter, `-WhatIf` or `-Confirm` to the AMSI block; `netstat` shows ESTABLISHED rows and
-    `netstat -r` the route table; a PowerShell script that goes to the model is undone first; a file
-    name over 255 characters or with a control character is refused, a file with NUL or another
-    control character (not backspace, tab, LF, FF or CR) keeps only its size and hash, and a text
-    file's bytes that are not UTF-8 read back as U+FFFD; VB nested over 64 deep is logged as
-    unparsed.
+    `netstat -r` the route table; a PowerShell script that goes to the model is undone first, and
+    the programs it wrote are still logged as `payload_drop`; a file name over 255 characters or
+    with a control character is refused, a file with NUL or another control character (not
+    backspace, tab, LF, FF or CR) keeps only its size and hash, and a text file's bytes that are not
+    UTF-8 read back as U+FFFD; VB nested over 64 deep is logged as unparsed.
   - `-crash-dir` keeps at most 1000 files of 256 KiB; a string over 4 KiB in a longer input is
     replaced by its length and sha256.
 
