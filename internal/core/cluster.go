@@ -18,7 +18,8 @@ import (
 
 // A cluster is a group label on top of adversaries that look related: the same address within a
 // day, the same exploit payload, the same TLS client (with or without its User-Agent) from one
-// network, the same SSH or RDP client from one network, or one secret (a merge). It never merges
+// network, the same SSH or RDP client from one network, the same HTTP header order and User-Agent
+// from one network, or one secret (a merge). It never merges
 // their state, budgets, secrets or overlays. Its ID is the ID of its first adversary, so a
 // singleton's cluster_id is its own ID.
 //
@@ -41,6 +42,7 @@ const (
 	payloadWindow     = 24 * time.Hour
 	sshWindow         = time.Hour
 	rdpSigWindow      = 24 * time.Hour
+	hdrWindow         = time.Hour
 	tplMin            = 64 // normalized bytes; shorter templates (GET /.env) are too common
 	tplURIMax         = 8 << 10
 	tplBodyMax        = 2 << 10
@@ -60,7 +62,7 @@ var sigMax = 50000
 // sigWindows is how long each rule's signal links after its last sighting. A rule another lane
 // adds without an entry gets an hour.
 var sigWindows = map[string]time.Duration{"ip": ipWindow, "fp": fpWindow, "ja4": ja4Window, "tpl": tplWindow, "payload": payloadWindow,
-	"ssh": sshWindow, "rdp": rdpSigWindow}
+	"ssh": sshWindow, "rdp": rdpSigWindow, "hdr": hdrWindow}
 
 func sigWindow(rule string) time.Duration {
 	if w, ok := sigWindows[rule]; ok {
@@ -543,6 +545,29 @@ func (s *Server) sshSignal(a *Adversary, ip, version, hassh string) {
 		return
 	}
 	s.T.Signal(a, "ssh", Hash(v)[:32]+"|"+clientNet(ip), ip)
+}
+
+// hdrSignal records an HTTP/1.x client as an hdr signal within its /24: its header fingerprint
+// (hdr_fp, hdrfp.go) and exact User-Agent, hashed, as the fp rule keys a TLS client. Libraries share
+// header orders, so the order never links without the User-Agent: a request with no User-Agent, or
+// with no fingerprint (HTTP/2, no header lines), records nothing. It is never part of the Resolve
+// key. A rare fingerprint (hdrReq.rare) is an observable too (hdr_fp). ip is where the request came
+// from (the client, or the host a tunnel leaves from, which Signal skips), from the client's
+// address for the feed ("" through a tunnel).
+func (s *Server) hdrSignal(a *Adversary, ip, from, service string, h hdrReq) {
+	fp := h.fp()
+	if fp == "" || h.ua == "" {
+		return
+	}
+	s.T.Signal(a, "hdr", hdrKey(fp, h.ua, ip), ip)
+	if h.rare() {
+		s.T.See("hdr_fp", fp, service, s.T.Root(a).ID, from, "", "")
+	}
+}
+
+// hdrKey is the hdr rule's key: a header fingerprint and User-Agent, hashed, and the /24 of ip.
+func hdrKey(fp, ua, ip string) string {
+	return Hash("hdr\x00" + fp + "\x00" + ua)[:32] + "|" + clientNet(ip)
 }
 
 // rdpCommon are RDP cookies (mstshash=, the user name a client logs on as; mstsc cuts it at 9

@@ -416,7 +416,8 @@ func (s *Server) serveOne(c net.Conn, h http.Handler, host, front string) {
 			}
 		}()
 		h.ServeHTTP(rw, r)
-	}), ReadHeaderTimeout: sshIdle, MaxHeaderBytes: 64 << 10, DisableGeneralOptionsHandler: front != ""}
+	}), ReadHeaderTimeout: sshIdle, MaxHeaderBytes: 64 << 10, DisableGeneralOptionsHandler: front != "",
+		ConnContext: hdrContext} // an IIS site's header order (iisConn), as at the front door
 	go srv.Serve(ln)
 	<-ln.done
 	srv.Close()

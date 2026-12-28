@@ -274,7 +274,7 @@ var (
 )
 
 // clientFPs are the client fingerprints the feed reports as a custom property of software (STIX
-// 2.1, 11.1): STIX 2.1 has no SSH, TLS fingerprint or RDP object, and what each value marks is the
+// 2.1, 11.1): STIX 2.1 has no SSH, TLS fingerprint, RDP or header-order object, and what each value marks is the
 // client's software, as an SSH client's identification string (software:name) does.
 var clientFPs = map[string]struct {
 	prop, name, what string
@@ -285,6 +285,9 @@ var clientFPs = map[string]struct {
 	"ja4": {"x_labrea_ja4", "RDP client TLS fingerprint ", "JA4 fingerprint of the TLS client hello of an RDP client at a La Brea sensor that sent a rare RDP cookie", 40},
 	"rdp_cookie": {"x_labrea_rdp_cookie", "Unusual RDP cookie ", "RDP cookie (mstshash=, the user name an RDP client sends in its first packet) of a client at a La Brea sensor, " +
 		"not one that brute-force tools and people send alike", 40},
+	"hdr_fp": {"x_labrea_hdr_fp", "Unusual HTTP header order ", "HTTP header-order fingerprint (La Brea's hf1 format: method, header count, Cookie and Referer flags, " +
+		"and the SHA-256 of the header names in wire order) of a client at a La Brea sensor whose User-Agent claims a browser that cannot send those headers, " +
+		"and whose order is not an HTTP library's default", 30},
 }
 
 // rdpCookieCut is the length mstsc cuts the user name in its cookie to.
@@ -467,10 +470,11 @@ func (c *IOCs) reportable(o *Observable, stage int, why []string, onlyHostile bo
 		desc := "SHA-256 of an HTTP request a hostile client sent to a La Brea sensor: its target, a line feed, then its body, as sent (" + o.Note + "). " +
 			"The request carries an encoded payload of 512 or more characters, which one campaign's tool sends unchanged from every address." + seen
 		return indicator{"Attack request " + v[:16], desc, "[artifact:hashes.'SHA-256' = '" + v + "']", []string{"malicious-activity"}, 60, durableTTL}, true
-	case "hassh", "ja4", "rdp_cookie": // recorded for rare values only (hasshRare, rdpSignal); the checks here hold for any store
+	case "hassh", "ja4", "rdp_cookie", "hdr_fp": // recorded for rare values only (hasshRare, rdpSignal, hdrReq.rare); the checks here hold for any store
 		switch {
 		case o.Kind == "hassh" && (!hasshHex.MatchString(v) || sshGenericHASSH[v]),
 			o.Kind == "ja4" && !ja4Form.MatchString(v),
+			o.Kind == "hdr_fp" && !hdrFPForm.MatchString(v),
 			o.Kind == "rdp_cookie" && (rdpCommon[strings.ToLower(v)] || len(v) > rdpCookieMax || c.namesWorld(v)):
 			return indicator{}, false
 		}

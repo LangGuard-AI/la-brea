@@ -264,6 +264,10 @@ these (the rule name is in brackets):
   `root`) and one that names the world (a host, the domain or an account name, as the feed checks
   it: the world shows these to every attacker) only within one /24, and neither is recorded as an
   observable (`rdp`);
+- the same HTTP/1.x header order and User-Agent from one /24 within an hour: the request's `hdr_fp`
+  (see the `request` event under Telemetry) and its exact User-Agent, hashed together. HTTP
+  libraries share header orders, so a request with no User-Agent, and an HTTP/2 request, which has no
+  `hdr_fp`, record nothing (`hdr`);
 - one secret: a link (`cred`).
 
 The AS comes from the `-asn-db` table (see Threat intelligence feed). Without the table, or for an
@@ -655,7 +659,22 @@ fuzz targets (`go test -fuzz`).
   `drupal`, `vmdir`, `node`, `mcp`, `nemesiis` and `down` (vite and node). The bullets below give their fields. Events from
   a world inside the maze carry its `world` ID. `request` carries the client's User-Agent (`ua`, cut at 512 bytes),
   its fingerprint (`fp`), `delay_ms`, and `module`, the plug-in and module that answered
-  (`vcenter-vmdir/sdk`; none for the site's own pages and 404s). A request that no module handled (a
+  (`vcenter-vmdir/sdk`; none for the site's own pages and 404s). An HTTP/1.x request also carries
+  its header order: `hdr_order`, the header names as sent, in wire order, joined by `,` (at most 99
+  names of 64 bytes each, cut at 1 KiB), and `hdr_fp`, La Brea's own fingerprint of it,
+  `hf1_<method>_<count>_<cookie><referer>_<hash>`: the method in lower case (letters and digits
+  only, at most 8), the number of header names (two digits), `c` when a Cookie header is present
+  and `r` when a Referer header is present (`-` for none), and the first 12 hex characters of the
+  SHA-256 of the lower-case names joined by `,`. Cookie and Referer stay in the hash. `ua_mismatch`
+  is set when the User-Agent claims Chrome, Edge, Firefox or Safari (as the feed's browser test
+  reads it) but the headers cannot come from that browser: its reasons, joined by `,`:
+  `host_not_first` (HTTP/1.1 only; these browsers send Host first), `no_accept`,
+  `no_accept_encoding` and `no_accept_language` (these browsers send all three on every request).
+  The rules are kept conservative: they do not ask for `sec-ch-ua` or `Sec-Fetch-*`, which browsers
+  leave out over plain HTTP, and a request with `Upgrade` (a WebSocket), `Via`, `Forwarded` or
+  `X-Forwarded-For` (a proxy can add or reorder headers) is not checked. HTTP/2 requests, requests
+  with no header lines and servers without La Brea's request rewriter (plug-in HTTP services other
+  than the IIS site, Vite and Node, and WinRM) get none of these fields. A request that no module handled (a
   404, a POST to a page) also carries its body: `body_len` (`declared`, -1 if unknown, and `read`),
   `body_sha256` of the bytes read, `body_truncated`, and `body`, cleaned and cut at 2 KiB. At most
   8 KiB is read. A body declared larger than 256 KiB is not read. An API module that answers a POST
@@ -663,7 +682,8 @@ fuzz targets (`go test -fuzz`).
   logged body can hold credentials in clear text. The `vite` and `node` events of their 404s carry
   the same, with 64 KiB read, and so do the `mcp` events of POSTs the MCP server refuses. A body
   that is not UTF-8 also gets `body_b64`: its first 12 KiB as base64. `vite`, `node` and `mcp`
-  events are logged after the reply's hold, with `ua`, `fp` and `delay_ms`; `node` and `mcp` events
+  events are logged after the reply's hold, with `ua`, `fp`, `hdr_fp`, `hdr_order`, `ua_mismatch`
+  (as `request` events have them) and `delay_ms`; `node` and `mcp` events
   also have `dropped: true` when the hold gave up and no reply went out. The URLs and addresses in the query and the body
   become IOCs, also those of every POST to the MCP server. The stage does not change. Credentials an attacker tries are logged
   in plaintext, in `cred_tried` and the protocol events (`vcenter_logon`, `listener`), as
@@ -698,7 +718,7 @@ fuzz targets (`go test -fuzz`).
 - **Feed records.** What the threat intelligence feed records is logged too. `ioc` is logged the
   first time an observable is recorded for an adversary: `adversary`, `kind` (`ip`, `ua`, `ssh`,
   `hassh`, `file`, `url`, `domain`, `addr`, `wallet`, the cluster kinds `payload_sha256`,
-  `rdp_cookie` and `ja4`, and `targets`, described below), `value` (cut at 512 bytes), `service`, and `feed`, whether the
+  `rdp_cookie` and `ja4`, `hdr_fp`, and `targets`, described below), `value` (cut at 512 bytes), `service`, and `feed`, whether the
   feed reports it at that time, with the stage and the logins, lures and payloads its adversaries
   have so far. An adversary's first request is often a page view: its address shows `feed: false`,
   and the feed reports it later, when the adversary goes past recon (no new `ioc` event is logged
@@ -708,7 +728,7 @@ fuzz targets (`go test -fuzz`).
   scanner does not flood the log, and both carry `world` inside the maze. The store's bounds apply to
   `ioc` too: a value is recorded, and logged, for its first 32 adversaries only, and a client network
   (a /24, an IPv6 /48) adds at most 256 new addresses, 32 User-Agents, 64 attack request hashes,
-  and 16 each of SSH client strings, HASSH values, RDP cookies and JA4s; past these, nothing more is
+  and 16 each of SSH client strings, HASSH values, RDP cookies, JA4s and header fingerprints; past these, nothing more is
   logged for them. `ioc_dropped` counts the new values a full share
   left out: `adversary`, `kind`, `src` (the client network, or the adversary for what a payload
   holds), `service` and `dropped`, logged at the 1st, 2nd, 4th, 8th... drop of that kind and source.
@@ -731,7 +751,9 @@ fuzz targets (`go test -fuzz`).
   PuTTY build unless the client has `version_mismatch`. An RDP cookie (kind `rdp_cookie`) and the
   JA4 of its client (kind `ja4`) are recorded only for a cookie that is not common (not empty,
   `administrator` or its cut form `administr`, `admin`, `user`, `test`, `guest` or `root`) and that
-  does not name the world. The
+  does not name the world. A header fingerprint (kind `hdr_fp`) is recorded only when it is rare:
+  the request has at least 4 header names, has `ua_mismatch`, and its order is not one of the listed
+  HTTP library defaults (Go net/http, curl, Python requests and urllib, Wget, Java). The
   events of a trigger
   that shows techniques (`request`, `vite`, `node`, `mcp`, `vmdir`, `drupal`, `cloud`, `world_enter`) carry
   their IDs in `attack`; the other plug-in events (`webshell`, `k8s`, `sql`...) are side records of
@@ -843,7 +865,7 @@ fuzz targets (`go test -fuzz`).
   `operator: true`. A `request` (and a `vite` or `node` request) that made a payload template
   carries it as `tpl` (32 hex characters). `cluster_link` is logged when two clusters join:
   `adversary` (whose signal or link caused it), `cluster_id` (the cluster that stays), `merged_cluster`
-  (the one that joined it), `rule` (`ip`, `fp`, `ja4`, `tpl`, `payload`, `ssh`, `rdp` or `cred`) and `size`. `cluster_shared`
+  (the one that joined it), `rule` (`ip`, `fp`, `ja4`, `tpl`, `payload`, `ssh`, `rdp`, `hdr` or `cred`) and `size`. `cluster_shared`
   is logged when a value stops joining: `adversary`, `rule`, `key` (the address for `ip`, a hash for
   the others), `links` and, for `ip`, `ja4s`. `tracker_load` is logged at start: `path`,
   `adversaries`, `clusters`, `signals`, `expired`, `skipped`, `truncated`, `bytes`, `saved` and
@@ -1003,14 +1025,16 @@ listener, used a lure or dropped a payload):
   `[artifact:hashes.'SHA-256' = '...']` at confidence 60 (`malicious-activity`).
 - **Client fingerprints** that link clusters (see Adversaries, stages and linked sessions): a
   tool's HASSH (`hassh`, confidence 50), an RDP cookie that is not common (`rdp_cookie`, cut at 256
-  bytes) and the JA4 of the RDP client that sent it (`ja4`), confidence 40 each, all
-  `anomalous-activity`. STIX 2.1 has no SSH, JA4 or RDP object, so each is a custom property of
+  bytes) and the JA4 of the RDP client that sent it (`ja4`), confidence 40 each, and an HTTP header
+  fingerprint (`hdr_fp`, confidence 30), all `anomalous-activity`. STIX 2.1 has no SSH, JA4, RDP or
+  header-order object, so each is a custom property of
   `software` (STIX 2.1 section 11.1), as the SSH client string is `software:name`:
   `[software:x_labrea_hassh = '...']`, `[software:x_labrea_ja4 = '...']`,
-  `[software:x_labrea_rdp_cookie = '...']`. Only rare values are recorded (see the `ioc` events
-  under Telemetry), and the feed checks again: a listed library default HASSH, a common cookie, and a
-  cookie that names the world (a host, the domain, or an account name, whole or cut to 9 characters
-  as mstsc cuts it) are not reported.
+  `[software:x_labrea_rdp_cookie = '...']`, `[software:x_labrea_hdr_fp = '...']`. Only rare values
+  are recorded (see the `ioc` events under Telemetry), and the feed checks again: a listed library
+  default HASSH, a common cookie, a cookie that names the world (a host, the domain, or an account
+  name, whole or cut to 9 characters as mstsc cuts it) and a header fingerprint not in the `hf1`
+  form are not reported.
 
 Each is an indicator with a sighting (first seen, last seen, count, this sensor). Indicators expire:
 addresses 30 days after they were last seen, hashes and client strings a year. Each cluster of
@@ -1935,7 +1959,7 @@ the "not static" error. The reader follows what payload stages use: `?:`, `==` a
 gunzip decode a compressed stage as text with Go's decoders (at most 1 MiB), and the text is logged
 as a decoded layer, also when the reader does not follow the stage (loops). A `vite` event logs the
 whole target (16 KiB at most). It is logged after the hold, with `delay_ms`, `ua` (cut at 512
-bytes), `fp` (as `request` events write it), `bytes` (the request body's length) and, on a 500
+bytes), `fp`, `hdr_fp`, `hdr_order` and `ua_mismatch` (as `request` events write them), `bytes` (the request body's length) and, on a 500
 reply, `err`: the first 200 characters of the error's message. For a request that went as far as an exploit, the target is read
 percent-decoded: its URLs and addresses become IOCs, and a layer it carries encoded (base64 or hex,
 also deflated) that no call of the request read is logged (`payload_decoded`, api `uri`). When the
