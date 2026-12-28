@@ -50,11 +50,12 @@ func credEvent(adv, realm, user, pw string, ok bool) map[string]any {
 // caller checked): it logs on when it is not empty, not longer than guessMax, not the user name
 // (case aside), not a common password and not a secret held for cracking (Hold), and no other
 // password was accepted for the account in a's session, nor in a's cluster in the last pinTTL
-// (pins.go). The first password accepted is pinned: a real account has one password. An account
+// (pins.go). The first password accepted is pinned: a real account has one password. The session's
+// pin logs on before the rules apply, as a password it set in a shell can break them. An account
 // named by more than credMax bytes, or a new account past pinMax pins, takes no guess. realm and
 // user name the account as CheckIssued does; name is its user name.
 func (t *Tracker) Guess(a *Adversary, realm, user, name, pw string) bool {
-	if pw == "" || len(pw) > guessMax || len(user) > credMax || strings.EqualFold(pw, name) || commonPassword(pw) {
+	if pw == "" || len(pw) > guessMax || len(user) > credMax {
 		return false
 	}
 	t.mu.Lock()
@@ -64,8 +65,11 @@ func (t *Tracker) Guess(a *Adversary, realm, user, name, pw string) bool {
 		return false
 	}
 	a = root(a)
-	if p, ok := a.pins[k]; ok {
+	if p, ok := a.pins[k]; ok { // a password the session set in a shell may be common (SetPassword)
 		return p == pw
+	}
+	if strings.EqualFold(pw, name) || commonPassword(pw) {
+		return false
 	}
 	if len(a.pins) >= pinMax || !t.clusterGuess(a, k, pw) { // another guess pinned it for a's cluster (pins.go)
 		return false
@@ -95,12 +99,14 @@ func (t *Tracker) Pin(a *Adversary, realm, user, pw string) {
 	t.gen++
 }
 
-// Pinned reports whether pw is the password pinned for realm/user in a's session.
+// Pinned reports whether pw is the password pinned for realm/user in a's session, or the one its
+// cluster set in a shell (SetPinned).
 func (t *Tracker) Pinned(a *Adversary, realm, user, pw string) bool {
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	p, ok := root(a).pins[realm+t.suffix+"\x00"+user]
-	return ok && pw != "" && p == pw
+	k := realm + t.suffix + "\x00" + user
+	p, ok := root(a).pins[k]
+	return pw != "" && (ok && p == pw || t.setPinLocked(a, k, pw))
 }
 
 // pinsAt are the passwords a's session logged on to host's accounts with in realm (accounts named
@@ -125,10 +131,11 @@ func (t *Tracker) pinsAt(a *Adversary, realm, host string) map[string]string {
 // for the account (issued) logs on first and keeps working. Otherwise, for an account that exists,
 // the guess policy decides (Guess). A lure kit's password that issued refused (the session was
 // shown another password for the account: the leak reads as an old config) is refused too, not
-// taken as a guess. guessed says a guess logged on. realm and user name the account as CheckIssued
+// taken as a guess. A password the session's cluster set in a shell logs on as an issued one does
+// (SetPassword). guessed says a guess logged on. realm and user name the account as CheckIssued
 // does; name is its user name.
 func (s *Server) passwordLogon(a *Adversary, realm, user, name, pw string, exists bool, issued func() bool) (ok, guessed bool) {
-	if pw != "" && issued() {
+	if pw != "" && (issued() || exists && s.T.SetPinned(a, realm, user, pw)) {
 		s.T.Pin(a, realm, user, pw)
 		return true, false
 	}

@@ -460,16 +460,21 @@ func (s *sh) uncovered(unit, stdin string) (string, string, int) {
 		}
 		return "", s.prefix() + "Syntax error: Bad substitution\n", 2
 	}
+	if _, ok := s.lookPath(name); ok && s.h.User == "root" && rootQuiet(unit) {
+		s.last = 0
+		return "", "", 0
+	}
 	if p, ok := s.lookPath(name); ok && coreutils[path.Base(name)] && strings.HasPrefix(s.h.resolve(p, true), "/usr/bin/") {
 		// coreutils is installed for every user (0755): a program of it is never refused
 		s.last = 1
 		line, _, _ := strings.Cut(unit, StdinSep)
 		return "", coreutilsUsage(path.Base(name), strings.Fields(line)[1:]), 1
 	}
-	if _, ok := s.lookPath(name); ok { // installed: `which` finds it, so it may not be "not found"
+	if _, ok := s.lookPath(name); ok && s.h.User != "root" { // installed: `which` finds it, so it may not be "not found"
 		s.last = 126
 		return "", s.prefix() + name + ": Permission denied\n", 126
 	}
+	// Root is refused nothing: an installed program it runs that the model has not answered is "not found".
 	if s.name == "bash" {
 		return "", s.prefix() + name + ": command not found\n", 127
 	}
