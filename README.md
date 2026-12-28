@@ -701,7 +701,12 @@ addresses. A Windows answer, and each file it writes, is also dropped if:
   name, is resolved, and the two ends must be one connection. A row with one unknown end, or an IPv6
   end, is dropped.
 - it shows a password hash, a Kerberos ticket, a NetNTLM response or a secret value (`password=`,
-  `token:` and the like) the records do not hold.
+  `access_token:` and the like) the records do not hold. A file's hash is not a password hash: a hex
+  word on a line that names MD5 or SHA and no credential (NTLM, LM, NT, an AES or RC4 key, a pwdump
+  row), or below or next to one as `certutil -hashfile` and `Get-FileHash` print it, is kept. A value
+  that names no secret is kept too: `(null)`, `(empty)`, `None`, `True`, `NT AUTHORITY\SYSTEM`, and
+  for a `token:` a number, a handle (`0x00000A1C`) or anything under 8 characters, as a potato tool
+  prints them.
 - a file it writes has a name NTFS cannot hold: a control character, one of `<>:"|?*` or a device
   name such as `CON`.
 
