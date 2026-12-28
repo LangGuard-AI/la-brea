@@ -336,9 +336,12 @@ func (r *run) tasklist(c *call) int {
 	return 0
 }
 
+// netstat prints the connection table (-a, -n, -o, -p proto), or the route table for -r as route
+// print does. -b needs an elevated token. The statistics (-e, -s), the other display options (-f,
+// -q, -t, -x, -y) and a letter netstat does not take go to the model.
 func (r *run) netstat(c *call) int {
 	r.class("discover")
-	all, pid, proto := false, false, ""
+	all, pid, routes, owner, other, proto := false, false, false, false, false, ""
 	for i := 0; i < len(c.args); i++ {
 		a := strings.ToLower(c.args[i])
 		if len(a) < 2 || a[0] != '-' && a[0] != '/' {
@@ -350,13 +353,34 @@ func (r *run) netstat(c *call) int {
 				all = true
 			case 'o':
 				pid = true
+			case 'n': // addresses are numeric anyway
+			case 'r':
+				routes = true
+			case 'b':
+				owner = true
 			case 'p': // -p proto, also in a group: -anp tcp
 				if i+1 < len(c.args) {
 					i++
 					proto = strings.ToUpper(c.args[i])
 				}
+			default:
+				other = true
 			}
 		}
+	}
+	switch {
+	case owner && !r.elevated():
+		// shortcut: the message's stream is not recorded; record it on a Windows Server 2019 lab host.
+		c.printf("The requested operation requires elevation.\n")
+		return 1
+	case owner || other: // -b's process names, the statistics, the other options
+		return r.uncoveredInto(c, "netstat "+c.raw)
+	case routes:
+		rc := &call{name: c.name, args: []string{"print"}, raw: "print"}
+		n := r.route(rc)
+		c.out.WriteString(rc.out.String())
+		c.err.WriteString(rc.err.String())
+		return n
 	}
 	c.printf("\nActive Connections\n\n  Proto  Local Address          Foreign Address        State")
 	if pid {
