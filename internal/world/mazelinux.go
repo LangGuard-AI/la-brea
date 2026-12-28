@@ -187,9 +187,21 @@ func (w *World) mazeLinuxBuild(k *mazeKind, name string) *shell.Host {
 	}
 	if pg != nil {
 		for p, d := range h.Files { // the copy's own role may connect from its subnet
-			if strings.HasSuffix(p, "/pg_hba.conf") {
+			if strings.HasSuffix(p, "/pg_hba.conf") { // password: the cleartext request the tunnel's wire server sends (core/pgwire.go)
 				net := strings.Join(strings.Split(h.Addr, ".")[:3], ".") + ".0/24"
-				h.Files[p] = hbaAlign(d + "host " + pg.Database + " " + pg.User + " " + net + " scram-sha-256\n")
+				h.Files[p] = hbaAlign(d + "host " + pg.Database + " " + pg.User + " " + net + " password\n")
+			}
+		}
+		for p, d := range h.Files { // a copied log quotes the copy's own record, as laid out above
+			if strings.HasPrefix(p, "/var/log/postgresql/") {
+				h.Files[p] = hbaQuote.ReplaceAllStringFunc(d, func(m string) string {
+					q := hbaQuote.FindStringSubmatch(m)
+					n, _ := strconv.Atoi(q[2])
+					if ls := strings.Split(h.Files[q[1]], "\n"); n >= 1 && n <= len(ls) {
+						return fmt.Sprintf("Connection matched file \"%s\" line %d: \"%s\"", q[1], n, ls[n-1])
+					}
+					return m
+				})
 			}
 		}
 	}
@@ -404,6 +416,7 @@ var (
 	cronComment = regexp.MustCompile(`(?m)^# .*\n`)
 	pgDumpOf    = regexp.MustCompile(`pg_dump (\w+)`)
 	clientPort  = regexp.MustCompile(`\(\d{4,5}\)`)
+	hbaQuote    = regexp.MustCompile(`Connection matched file "([^"]+)" line (\d+): ".*"`)
 )
 
 // recomment words a copied cron file's comments as the copy's own admin did, or leaves them out.
@@ -815,9 +828,9 @@ func (w *World) mazePGLog(h *shell.Host, name string, pg *shell.PGServer, now ti
 		switch f.r.Intn(5) {
 		case 0:
 			evs = append(evs, ev{t, []string{who + " LOG:  could not receive data from client: Connection reset by peer"}})
-		case 1:
+		case 1: // the password method's detail, then the matched line on a tab-led continuation line
 			evs = append(evs, ev{t, []string{fmt.Sprintf("%s FATAL:  password authentication failed for user \"%s\"", who, pg.User),
-				fmt.Sprintf("%s DETAIL:  Connection matched file \"%s\" line %d: \"%s\"", who, hba, line, raw)}})
+				fmt.Sprintf("%s DETAIL:  Password does not match for user \"%s\".\n\tConnection matched file \"%s\" line %d: \"%s\"", who, pg.User, hba, line, raw)}})
 		case 2:
 			if len(tables) > 0 {
 				tb := tables[f.r.Intn(len(tables))]
