@@ -507,14 +507,16 @@ func ParseAnswer(h *Host, unit, reply string) (shell.Answer, bool) {
 }
 
 var (
-	estWord  = regexp.MustCompile(`(?i)\bestablished\b`)
-	addrWord = regexp.MustCompile(`\b(\d{1,3}(?:\.\d{1,3}){3})(?::(\d{1,5}))?\b`)
+	estWord = regexp.MustCompile(`(?i)\bestablished\b`)
+	// An IPv4 address and its port: after a colon (netstat) or as the next word (a
+	// Get-NetTCPConnection table).
+	addrWord = regexp.MustCompile(`\b(\d{1,3}(?:\.\d{1,3}){3})(?::(\d{1,5})\b|[ \t]+(\d{1,5})(?:[ \t\r]|$))?`)
 )
 
 // connsKnown reports whether every connection row in out (a line with the word "established" and
 // two or more IPv4 addresses, as netstat and Get-NetTCPConnection print them) is one of the host's
-// own (established): an address on it is this host's or the remote end of one of them, and an
-// address:port is one of their ends. The address check alone lets the model add a connection to a
+// own (established): an address with a port is one of their ends, and one without is this host's
+// or the remote end of one of them. The address check alone lets the model add a connection to a
 // world host it knows; this does not.
 // shortcut: a list (State on one line, RemoteAddress on another) is not checked.
 func (h *Host) connsKnown(out string) bool {
@@ -531,7 +533,8 @@ func (h *Host) connsKnown(out string) bool {
 			continue
 		}
 		for _, w := range m {
-			if w[2] != "" && !ends[w[1]+":"+w[2]] || w[2] == "" && w[1] != h.Addr && !remotes[w[1]] {
+			port := w[2] + w[3] // at most one is set
+			if port != "" && !ends[w[1]+":"+port] || port == "" && w[1] != h.Addr && !remotes[w[1]] {
 				return false
 			}
 		}
