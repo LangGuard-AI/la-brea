@@ -471,7 +471,9 @@ still capped at Dmax. Each adversary gets at most 2 requests served at once. Pas
   folder and model units of the statements that ran before the one it could not emulate are taken
   back, so only the script's unit is asked and only its answer's files are written. What those
   statements tried (endpoints, process events, payload runs, domain calls and passwords) stays in
-  the telemetry. Each `powershell.exe` starts with no variables, and one it never set is `$null`.
+  the telemetry. So do the programs they wrote, on this host or another: each is a `payload_drop`
+  with its hash and IOCs, though no host keeps the file (at most 64 a run). Each `powershell.exe`
+  starts with no variables, and one it never set is `$null`.
 - **SQL engine.** PostgreSQL 16 emulation: lexer, parser, evaluator, error messages, catalogs and
   `COPY ... FROM PROGRAM`, which goes to the Linux shell on the database host.
 - **AD listeners.** SMB2 (shares, PsExec-style services, DCERPC pipes), Kerberos over TCP and UDP

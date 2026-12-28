@@ -425,8 +425,12 @@ func (s *Server) winRunView(a *Adversary, name string) *winshell.Host {
 
 // winResults keeps what a run on host from did beyond it: writes on other hosts, the hosts it
 // reached (for the adversary's path), the logon session, and domain actions for the
-// active-directory plug-in.
+// active-directory plug-in. The programs a PowerShell script wrote before it went to the model
+// are logged as dropped, though its undo took them back from the hosts.
 func (s *Server) winResults(a *Adversary, from string, out *winshell.Out) {
+	for host, ch := range out.Undone {
+		s.payloads(a, host, "windows", ch, nil)
+	}
 	for host, ch := range out.Remote {
 		if wh := s.P.world.WinHost(host); wh != nil {
 			s.ov(a).PutFiles(wh.Hostname, ch)
