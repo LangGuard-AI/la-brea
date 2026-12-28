@@ -473,12 +473,13 @@ func (c *iisConn) Write(p []byte) (int, error) {
 	return n, nil
 }
 
-// iisRank is where IIS 10 puts a response header: ASP.NET's own first, then IIS's server headers, the
-// session cookie, the site's custom headers, and Date and Content-Length last. Others keep their order
-// among the custom headers.
-var iisRank = map[string]int{"cache-control": 0, "content-type": 1, "last-modified": 2, "accept-ranges": 3, "etag": 4, "location": 5,
+// iisRank is where IIS 10 puts a response header: the Allow of a 405 or an OPTIONS reply first, then
+// ASP.NET's own, IIS's server headers, the session cookie, the Public of an OPTIONS reply, the site's
+// custom headers, and Date and Content-Length last. Others keep their order among the custom headers.
+// shortcut: Allow and Public are placed from public scan output, not a recording (iisverb.go).
+var iisRank = map[string]int{"allow": -1, "cache-control": 0, "content-type": 1, "last-modified": 2, "accept-ranges": 3, "etag": 4, "location": 5,
 	"vary": 6, "server": 10, "x-aspnetmvc-version": 11, "x-aspnet-version": 12, "set-cookie": 13, "www-authenticate": 14,
-	"persistent-auth": 15, "x-powered-by": 20, "date": 30, "content-length": 31, "connection": 32}
+	"persistent-auth": 15, "public": 16, "x-powered-by": 20, "date": 30, "content-length": 31, "connection": 32}
 
 // iisChunked is iisOrder's length for a chunked body.
 const iisChunked = -2

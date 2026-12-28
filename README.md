@@ -428,6 +428,10 @@ still capped at Dmax. Each adversary gets at most 2 requests served at once. Pas
   names the admin and backup folders. A folder the site has gets IIS's replies: a 301 to the path
   with its slash, a directory listing for the backup folder, and a 403 page for the rest.
   `/favicon.ico` is the company's initial on its brand colour, made from the deployment seed.
+  The site's pages and static files answer verbs as IIS's default handlers do: GET and HEAD serve
+  them, POST runs an `.aspx` page, OPTIONS gets a 200 with `Allow` and `Public`, and any other verb
+  (PUT, DELETE, TRACE, a POST to a static file) gets IIS's 405 page with
+  `Allow: GET, HEAD, OPTIONS, TRACE`. The request event logs the verb, the status and the body.
   The `.env` gives each session its own secrets, each logged in clear as `cred_issued`: the back
   office's login and the SSH login, both at the host the client asked for (an address, or a name
   in the company's domain; else the web server's name), then the nightly export job's database
