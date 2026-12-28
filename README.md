@@ -666,8 +666,9 @@ dropped if it is not the JSON asked for, or if it contradicts the world: an IPv4
 account, home folder, persona path, process name, file owner or `key=value` file line the world does
 not hold. Addresses every host prints (loopback, link-local, multicast, netmasks) and version numbers
 such as `WALinuxAgent-2.11.1.12` are not taken for world addresses. On Windows the model is also
-told the host's ESTABLISHED connections, the ones `netstat` shows, and an answer that shows another
-connection (even to a world host) is dropped. The model's text never becomes world data. Each session gets 40 calls and 80k tokens. Past that, or with the fallback off, an
+told the host's ESTABLISHED connections, the ones `netstat` shows, and an answer whose ESTABLISHED
+rows show another connection (even to a world host) is dropped. The model's text never becomes
+world data. Each session gets 40 calls and 80k tokens. Past that, or with the fallback off, an
 uncovered command prints `sh: 1: X: not found`.
 
 ### The sandbox
