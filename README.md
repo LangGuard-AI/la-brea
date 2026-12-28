@@ -1407,7 +1407,11 @@ and installs La Brea; runbook in [deploy/ec2.md](deploy/ec2.md). In short:
   API on 3000 or 8080 and the Vite dev server on 5173 or 3000 (`labrea -public-plan`). The first
   install writes the plan's listener flags into `labrea.conf`. The host drops the pool's other ports
   on the tarpit address (`/etc/labrea/nftables.d/public.nft`), with no answer and no reset, as the
-  security group does with every port it does not open. `install.sh` writes that file, and the
+  security group does with every port it does not open. The same file gives the replies from the
+  served ports whose listener poses as a Windows host (the site, RDP, the DC's DNS) Windows' TTL and
+  IPv6 hop limit, 128; the ports that pose as Linux hosts (SSH, vCenter, the rules API, Vite) keep
+  the host's 64 (`labrea -public-ports` lists both from the persona). TTL alone does not pass p0f or
+  `nmap -O` ([IMPROVEMENTS.md](IMPROVEMENTS.md)). `install.sh` writes that file, and the
   service writes it again from `labrea.conf` and loads it at each start (`ExecStartPre`,
   `public-start.sh`), so an edit of the listener flags and a restart keep it in step. `-identity` and the status page's Listeners
   table show what is served; the start log has a `public services:` line. Everything that names a
@@ -1488,7 +1492,8 @@ and installs La Brea; runbook in [deploy/ec2.md](deploy/ec2.md). In short:
   IPv6 neighbour discovery, AWS's time service and instance metadata for root. Add one rule per fixed
   address for a collector, a webhook or a model gateway. It includes `/etc/labrea/nftables.d/*.nft`:
   `install.sh` puts the drop of the public pool's unused ports there (an input chain on the tarpit
-  address only; it opens nothing).
+  address only; it opens nothing), and an output chain that only sets TTL 128 on the replies from the
+  Windows-posed ports and accepts everything, so the egress rules stay as they are.
 - **Telemetry** goes to the journal: `journalctl -u labrea -o cat -f`. A failed TLS handshake is a
   `tls_failed` event, not an `http: TLS handshake error` line.
 - **Upgrading to the TLS front.** No flag, port or `labrea.conf` change. Each RDP host's certificate
@@ -1643,7 +1648,7 @@ All flags, from `labrea -h`:
 | | `-public-addr ADDR` | The tarpit address, for `-public-plan` and `-public-ports` |
 | | `-public-ssh` | The plan may serve SSH (`install.sh`'s `LABREA_SSH=1`); also for `-public-ports` and `-identity` |
 | | `-public-dns ADDR` | The DC's public address: the plan may serve DNS only with a public one |
-| | `-public-ports` | Print the ports the listener flags serve on `-public-addr` and the pool ports they leave unused (`tcp=`, `udp=`, `drop-tcp=`, `drop-udp=`), and exit |
+| | `-public-ports` | Print the ports the listener flags serve on `-public-addr`, the pool ports they leave unused, and the served ports whose listener poses as a Windows host of the world (`tcp=`, `udp=`, `drop-tcp=`, `drop-udp=`, `windows-tcp=`, `windows-udp=`), and exit. Loads the persona: needs the `-seed-file`, `-persona`, `-plugins` and `-enable-plugins` the deployment runs with |
 | | `-dns-listen ADDR` | Serve the domain's DNS, TCP and UDP |
 | | `-dns-dc-addr ADDR` | The public address the DC's name resolves to |
 | AD listeners | `-smb-listen ADDR` | SMB2 logons and shares |

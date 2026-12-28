@@ -56,7 +56,8 @@ table, below). `install.sh` then:
   IP>` too, whether the plan serves DNS or not, so the feed never names your own sensor; installed
   without one, add `-public-ip=<Elastic IP>` to the flags yourself;
 - writes `/etc/labrea/nftables.d/public.nft`, which drops the pool's ports the flags do not serve on
-  the tarpit address (labrea -public-ports), then loads the no-egress firewall (`nftables.conf`,
+  the tarpit address (labrea -public-ports) and gives the replies from the ports that pose as
+  Windows hosts Windows' TTL, 128 (ec2.md, Ports), then loads the no-egress firewall (`nftables.conf`,
   which includes that file) and enables it at boot. The service writes the file again and loads it
   at each start (`/opt/labrea/public-start.sh`), so it follows an edit of `labrea.conf`;
 - starts `labrea.service`: the same confinement as the container (its own user, read-only system,

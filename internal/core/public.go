@@ -376,6 +376,52 @@ func PublicPorts(lf ListenFlags, addr string, ssh bool) (tcp, udp, dropTCP, drop
 	return tcp, udp, dropTCP, dropUDP
 }
 
+// listenHost is the world host the listener name (a Served name) poses as: a pool service's host
+// (publicHost), the web server for SMB and WinRM, the first DC for Kerberos, LDAP and the global
+// catalog, and a plug-in service's host for the other -plugin-listen names. "" for a listener that
+// poses as no world host: the Kubernetes API and kubelet answer as the cluster's Linux nodes.
+func (p *Persona) listenHost(name string) string {
+	if h, _ := p.publicHost(name); h != "" {
+		return h
+	}
+	w := p.world
+	switch name {
+	case "smb", "winrm":
+		return w.Web.Host
+	case "kerberos", "ldap", "gc":
+		if w.AD != nil && len(w.AD.DCs) > 0 {
+			return w.AD.DCs[0]
+		}
+		return ""
+	}
+	for _, pl := range p.plugins {
+		for _, sv := range pl.Services {
+			if sv.Name == name {
+				return sv.Host
+			}
+		}
+	}
+	return ""
+}
+
+// PublicWindows are the ports lf serves on addr (tcp, and udp) whose listener poses as a Windows
+// host of the world: install.sh gives the replies from them Windows' TTL, 128, where the host's own
+// stack sends Linux's 64. The other ports pose as Linux hosts and keep 64.
+func (p *Persona) PublicWindows(lf ListenFlags, addr string) (tcp, udp []int) {
+	for _, v := range lf.Served(addr) {
+		if h := p.listenHost(v.Name); h == "" || p.world.WinHost(h) == nil {
+			continue
+		}
+		if !slices.Contains(tcp, v.Port) {
+			tcp = append(tcp, v.Port)
+		}
+		if v.UDP && !slices.Contains(udp, v.Port) {
+			udp = append(udp, v.Port)
+		}
+	}
+	return tcp, udp
+}
+
 // PortList is ports as install.sh reads them: space separated.
 func PortList(ports []int) string {
 	s := make([]string, len(ports))

@@ -146,6 +146,16 @@ and the firewall file includes it. It never touches the management address or ou
 company each service keeps its own port: the rules API listens on 3000 on its host, and a public
 8080 is a NAT forward to it; a Vite dev server on public 3000 names 3000 as its HMR port.
 
+The instance's own TCP/IP stack is Linux's, with TTL 64. The site and RDP pose as the Windows web
+server and DNS as the Windows DC, so the same file also has an output chain (type filter, hook
+output, priority mangle) that sets `ip ttl` (on IPv6 `ip6 hoplimit`) to 128, Windows' value, on the
+replies from those ports on the tarpit address, tcp and udp. SSH, vCenter, the rules API and Vite
+pose as Linux hosts and keep 64. The ports come from `labrea -public-ports` (`windows-tcp=`,
+`windows-udp=`), which reads each listener's host in the persona, so flags you pin by hand get the
+same treatment. The chain changes only the TTL and accepts every packet: the egress rules stay as
+they are. TTL alone does not pass p0f or `nmap -O`: the window size, MSS, TCP option order and
+timestamps still show Linux (IMPROVEMENTS.md).
+
 To see the plan of an instance:
 
 - the start log: `journalctl -u labrea -o cat | grep 'public services'` shows, for example,

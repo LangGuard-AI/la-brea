@@ -29,7 +29,8 @@
 #   Each run, and each start of the service, drops the pool's ports labrea.conf does not serve on the
 #   tarpit address, with no answer and no reset (/etc/labrea/nftables.d/public.nft, from labrea
 #   -public-ports; the firewall file includes it), so they look like every port the security group
-#   does not open.
+#   does not open. The same file sets TTL 128, Windows' value, on the replies from the served ports
+#   whose listener poses as a Windows host (the site, RDP, the DC's DNS); the others keep 64.
 #   LABREA_PUBLIC_REPLAN=1  on an upgrade, write the plan again from the deployment's seed: it replaces
 #                     the listener flags (-listen, -rdp-listen, -plugin-listen, -ssh-listen, -dns-listen,
 #                     -dns-dc-addr) and keeps every other flag, -public-ip too. -plugin-tls stays: when it
