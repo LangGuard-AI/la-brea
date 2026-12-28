@@ -209,6 +209,37 @@ func TestPublicListenAndPorts(t *testing.T) {
 	}
 }
 
+// The served ports whose listener poses as a Windows host of the world (install.sh gives their
+// replies TTL 128): the site and RDP, DNS, SMB, Kerberos (tcp and udp), LDAP, the global catalog,
+// WinRM and a plug-in service on a Windows host; not SSH, the plug-ins on Linux hosts (vCenter, its
+// VAMI, the rules API, Vite), the Kubernetes API or kubelet, and nothing on another address.
+func TestPublicWindows(t *testing.T) {
+	p, err := LoadPersona(personaWith(t, "vcenter-vmdir"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	// a plug-in service on the web server, as a mail front would be
+	p.plugins = append(p.plugins, &Plugin{Name: "test-owa", Services: []*Service{{Name: "owa", Host: p.world.Web.Host, Ports: []int{443}}}})
+	lf := ListenFlags{Web: "192.0.2.10:80", RDP: "192.0.2.10:3389", SSH: "192.0.2.10:22", DNS: "192.0.2.10:53",
+		Plugins: map[string]string{"vcenter": "192.0.2.10:443", "vcenter-vami": "192.0.2.10:5480", "rules": "192.0.2.10:8080",
+			"vite": "192.0.2.10:3000", "owa": "192.0.2.10:8443"},
+		Others: map[string]string{"smb": "192.0.2.10:445", "kerberos": "192.0.2.10:88", "ldap": "192.0.2.10:389", "gc": "192.0.2.10:3268",
+			"winrm": "192.0.2.10:5985", "k8s-api": "192.0.2.10:6443", "kubelet": "192.0.2.10:10250"}}
+	tcp, udp := p.PublicWindows(lf, "192.0.2.10")
+	if PortList(tcp) != "53 80 88 389 445 3268 3389 5985 8443" || PortList(udp) != "53 88" {
+		t.Errorf("Windows: tcp %v, udp %v", tcp, udp)
+	}
+	if tcp, udp := p.PublicWindows(lf, "198.51.100.1"); len(tcp)+len(udp) != 0 {
+		t.Errorf("another address: tcp %v, udp %v", tcp, udp)
+	}
+	// the plan's flags: the site, RDP and DNS only
+	plan := []PublicSvc{{Name: "site", Port: 80}, {Name: "rdp", Port: 3389}, {Name: "vcenter", Port: 443}, {Name: "dns", Port: 53, UDP: true},
+		{Name: "ssh", Port: 22}, {Name: "rules", Port: 8080}, {Name: "vite", Port: 3000}}
+	if tcp, udp := p.PublicWindows(PublicListen(plan, "2001:db8::10", "203.0.113.10"), "2001:db8::10"); PortList(tcp) != "53 80 3389" || PortList(udp) != "53" {
+		t.Errorf("the plan: Windows tcp %v, udp %v", tcp, udp)
+	}
+}
+
 // End to end, rules on 8080 and Vite on 3000: the lure kit's .env, the Vite client code and the
 // records to publish name the planned ports; inside, the services keep their own ports.
 func TestPublicPortsNamed(t *testing.T) {

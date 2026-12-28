@@ -39,8 +39,7 @@ func TestPublicConf(t *testing.T) {
 	for in, want := range map[string]string{
 		oldFlags: plan + " " + keptFlags,
 		"--listen 192.0.2.10:80 -floor=1s --rdp-listen=192.0.2.10:3389 -plugin-listen rules=192.0.2.10:3000 -plugin-tls=rules=/c.pem:/k.pem" +
-			" -smb-listen=192.0.2.10:445 -k8s-api-listen=192.0.2.10:6443 --dns-dc-addr 203.0.113.10 -ssh-listen=192.0.2.10:22 -admin-listen=198.51.100.10:9090":
-		plan + " -floor=1s -plugin-tls=rules=/c.pem:/k.pem -smb-listen=192.0.2.10:445 -k8s-api-listen=192.0.2.10:6443 -admin-listen=198.51.100.10:9090",
+			" -smb-listen=192.0.2.10:445 -k8s-api-listen=192.0.2.10:6443 --dns-dc-addr 203.0.113.10 -ssh-listen=192.0.2.10:22 -admin-listen=198.51.100.10:9090": plan + " -floor=1s -plugin-tls=rules=/c.pem:/k.pem -smb-listen=192.0.2.10:445 -k8s-api-listen=192.0.2.10:6443 -admin-listen=198.51.100.10:9090",
 		"-enable-plugins=all -admin-listen=198.51.100.10:9090": plan + " -enable-plugins=all -admin-listen=198.51.100.10:9090",
 		"": plan,
 	} {
@@ -112,24 +111,91 @@ func TestPublicPlanLine(t *testing.T) {
 }
 
 // public_nft drops exactly the ports given, on the tarpit address only, in an input chain that
-// accepts everything else; it has no output hook, so the egress rules stay as they are.
+// accepts everything else. Without Windows-posed ports it has no output hook; with them, an output
+// chain only sets the TTL of their replies and accepts everything, so the egress rules stay as they
+// are. Each text loads twice in a row (it deletes its own table first), and nft -c checks it where
+// nft can run.
 func TestPublicNft(t *testing.T) {
-	out, err := pubSh(`public_nft 192.0.2.10 "22 443 5173" 53`)
-	want := "# Written by install.sh from labrea -public-ports on each run: the public pool's ports this\n" +
+	const head = "# Written by install.sh from labrea -public-ports on each run: the public pool's ports this\n" +
 		"# deployment does not serve, dropped on the tarpit address 192.0.2.10 only.\n" +
 		"table inet labrea_public\ndelete table inet labrea_public\ntable inet labrea_public {\n  chain input {\n" +
-		"    type filter hook input priority 0; policy accept;\n" +
-		"    ip daddr 192.0.2.10 tcp dport { 22, 443, 5173 } drop\n    ip daddr 192.0.2.10 udp dport { 53 } drop\n  }\n}\n"
+		"    type filter hook input priority 0; policy accept;\n"
+	out, err := pubSh(`public_nft 192.0.2.10 "22 443 5173" 53`)
+	want := head + "    ip daddr 192.0.2.10 tcp dport { 22, 443, 5173 } drop\n    ip daddr 192.0.2.10 udp dport { 53 } drop\n  }\n}\n"
 	if err != nil || out != want {
 		t.Errorf("%v:\n%s", err, out)
 	}
+	nftCheck(t, out)
 	out, _ = pubSh(`public_nft 2001:db8::10 "8080" ""`)
 	if !strings.Contains(out, "    ip6 daddr 2001:db8::10 tcp dport { 8080 } drop\n  }") || strings.Contains(out, "udp") {
 		t.Errorf("IPv6, no UDP:\n%s", out)
 	}
+	nftCheck(t, out)
 	out, _ = pubSh(`public_nft 192.0.2.10 "" ""`)
 	if strings.Contains(out, " drop\n") || strings.Contains(out, "output") {
 		t.Errorf("nothing to drop:\n%s", out)
+	}
+	nftCheck(t, out)
+
+	// a plan that serves the site (80), RDP (3389) and the DC's DNS (53), which pose as Windows
+	// hosts, and SSH (22) and the rules API (8080), which pose as Linux hosts: TTL 128 on the first
+	// three only, tcp and udp; the Linux ports keep 64
+	out, err = pubSh(`public_nft 192.0.2.10 "443 3000 5173" "" "53 80 3389" 53`)
+	want = head + "    ip daddr 192.0.2.10 tcp dport { 443, 3000, 5173 } drop\n  }\n  chain output {\n" +
+		"    # the replies from the ports whose listener poses as a Windows host: Windows' TTL, not Linux's 64\n" +
+		"    type filter hook output priority mangle; policy accept;\n" +
+		"    ip saddr 192.0.2.10 tcp sport { 53, 80, 3389 } ip ttl set 128\n" +
+		"    ip saddr 192.0.2.10 udp sport { 53 } ip ttl set 128\n  }\n}\n"
+	if err != nil || out != want {
+		t.Errorf("Windows and Linux ports: %v\n got %s\nwant %s", err, out, want)
+	}
+	if strings.Contains(out, " drop;") || strings.Contains(out, "reject") || strings.Count(out, " drop\n") != 1 {
+		t.Errorf("the output chain drops:\n%s", out)
+	}
+	nftCheck(t, out)
+	out, _ = pubSh(`public_nft 2001:db8::10 "8080" "" "80 3389" ""`)
+	if !strings.Contains(out, "    ip6 saddr 2001:db8::10 tcp sport { 80, 3389 } ip6 hoplimit set 128\n  }\n}\n") ||
+		strings.Contains(out, "udp") || strings.Contains(out, "ip ttl") {
+		t.Errorf("IPv6, Windows tcp only:\n%s", out)
+	}
+	nftCheck(t, out)
+	out, _ = pubSh(`public_nft 192.0.2.10 "" "" "" 88`)
+	if !strings.Contains(out, "    ip saddr 192.0.2.10 udp sport { 88 } ip ttl set 128\n  }\n}\n") || strings.Contains(out, "tcp") {
+		t.Errorf("Windows udp only:\n%s", out)
+	}
+	nftCheck(t, out)
+}
+
+// nftCheck validates text with nft -c -f where nft can run: nft needs CAP_NET_ADMIN even to check,
+// so a user other than root runs it in a user and network namespace of its own (unshare -rn). It
+// checks nothing, and says so, where there is no nft or nft cannot check even a minimal table.
+func nftCheck(t *testing.T, text string) {
+	t.Helper()
+	nft, err := exec.LookPath("nft")
+	if err != nil {
+		t.Log("no nft command: the nft text is not checked")
+		return
+	}
+	check := func(text string) (string, error) {
+		f := filepath.Join(t.TempDir(), "public.nft")
+		writeFile(t, f, []byte(text))
+		cmd := exec.Command(nft, "-c", "-f", f)
+		if os.Geteuid() != 0 {
+			un, err := exec.LookPath("unshare")
+			if err != nil {
+				return "", err
+			}
+			cmd = exec.Command(un, "-rn", nft, "-c", "-f", f)
+		}
+		b, err := cmd.CombinedOutput()
+		return string(b), err
+	}
+	if out, err := check("table inet labrea_check {\n}\n"); err != nil {
+		t.Logf("nft cannot check here (%v %s): the nft text is not checked", err, out)
+		return
+	}
+	if out, err := check(text + text); err != nil { // the file twice: a start after a start
+		t.Errorf("nft -c -f: %v %s\n%s", err, out, text)
 	}
 }
 
@@ -157,7 +223,8 @@ func TestPublicWiring(t *testing.T) {
 			`{ echo; sed -n '/^# The public pool/,$p' nftables.conf; } >>"$fw"`,
 			`pip=$(public_ipline "$out")`, `[ -z "$pip" ] || f="$f -public-ip=$pip"`, `public_ip_keep "$conf" "$pip"`,
 			`pip=${LABREA_DNS_ADDR:-$(public_dns "$conf")}`, ` public.sh public-start.sh /opt/labrea/`}},
-		{"public.sh", pub, []string{`-public-ports -public-addr="$2" $3`, `public_file=/etc/labrea/nftables.d/public.nft`}},
+		{"public.sh", pub, []string{`-public-ports -public-addr="$2" $3`, `public_file=/etc/labrea/nftables.d/public.nft`,
+			`"$(public_port_list "$ports" windows-tcp)" "$(public_port_list "$ports" windows-udp)" >"$public_file.new"`}},
 		{"public-start.sh", start, []string{`. ./public.sh`, `public_write "$conf" "$(public_pub "$conf")" "$pssh"`, `nft -f "$public_file"`}},
 		{"labrea.service", unit, []string{"\nExecStartPre=+/bin/sh /opt/labrea/public-start.sh\nExecStart="}},
 		{"nftables.conf", nft, []string{"\n# The public pool", `include "/etc/labrea/nftables.d/*.nft"`}},
@@ -194,7 +261,8 @@ func TestPublicWiring(t *testing.T) {
 
 // labrea -public-plan makes the seed when it is missing and gives the same plan for the same seed;
 // install.sh's functions write it into a labrea.conf; -public-ports and public_nft then drop exactly
-// the pool ports the plan leaves unused. With rules on 8080 and Vite on 3000, -dns-records and the
+// the pool ports the plan leaves unused, and give Windows' TTL to the replies from the planned ports
+// that pose as Windows hosts only. With rules on 8080 and Vite on 3000, -dns-records and the
 // lure kit name those ports, and -identity tells listener flags that are not the plan.
 func TestPublicBinary(t *testing.T) {
 	gobin, err := exec.LookPath("go")
@@ -270,10 +338,12 @@ func TestPublicBinary(t *testing.T) {
 	flags := strings.Fields(flagsOut)
 	flags = slices.DeleteFunc(flags, func(f string) bool { return strings.HasPrefix(f, "-asn-db=") }) // no table here
 	ports, _ := run(nil, append(flags, "-public-ports", "-public-addr=192.0.2.10", "-public-ssh")...)
-	nft, err := pubSh(`public_nft 192.0.2.10 "$(public_port_list "$1" drop-tcp)" "$(public_port_list "$1" drop-udp)"`, ports)
+	nft, err := pubSh(`public_nft 192.0.2.10 "$(public_port_list "$1" drop-tcp)" "$(public_port_list "$1" drop-udp)"`+
+		` "$(public_port_list "$1" windows-tcp)" "$(public_port_list "$1" windows-udp)"`, ports)
 	if err != nil {
 		t.Fatal(err)
 	}
+	nftCheck(t, nft)
 	// what the plan serves on 192.0.2.10, from its flags
 	served := map[int]bool{}
 	for _, m := range regexp.MustCompile(`192\.0\.2\.10:(\d+)`).FindAllStringSubmatch(plan, -1) {
@@ -294,8 +364,26 @@ func TestPublicBinary(t *testing.T) {
 	if served[53] {
 		udpRule = ""
 	}
-	if !strings.Contains(nft, "policy accept;\n"+tcpRule+udpRule+"  }\n}\n") || strings.Count(nft, "daddr") != strings.Count(nft, "daddr 192.0.2.10") {
+	// the site, RDP and the DC's DNS pose as Windows hosts: Windows' TTL on their replies; SSH,
+	// vCenter, the rules API and Vite pose as Linux hosts and keep 64
+	var wantWin []string
+	for _, p := range []int{53, 80, 3389} {
+		if served[p] {
+			wantWin = append(wantWin, strconv.Itoa(p))
+		}
+	}
+	winRule := "    ip saddr 192.0.2.10 tcp sport { " + strings.Join(wantWin, ", ") + " } ip ttl set 128\n"
+	winUDP, wantWinUDP := "", ""
+	if served[53] {
+		winUDP, wantWinUDP = "    ip saddr 192.0.2.10 udp sport { 53 } ip ttl set 128\n", "53"
+	}
+	if !strings.Contains(nft, "policy accept;\n"+tcpRule+udpRule+"  }\n  chain output {\n") ||
+		!strings.Contains(nft, "priority mangle; policy accept;\n"+winRule+winUDP+"  }\n}\n") ||
+		strings.Count(nft, "daddr") != strings.Count(nft, "daddr 192.0.2.10") || strings.Count(nft, "saddr") != strings.Count(nft, "saddr 192.0.2.10") {
 		t.Errorf("nft for plan %s, ports\n%s:\n%s", plan, ports, nft)
+	}
+	if w, _ := pubSh(`echo "$(public_port_list "$1" windows-tcp)/$(public_port_list "$1" windows-udp)"`, ports); w != strings.Join(wantWin, " ")+"/"+wantWinUDP+"\n" {
+		t.Errorf("-public-ports' Windows ports %q for plan %s:\n%s", w, plan, ports)
 	}
 	if served[80] != true || !strings.Contains(ports, "tcp=") {
 		t.Errorf("-public-ports: %s", ports)

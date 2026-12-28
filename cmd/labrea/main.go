@@ -92,7 +92,7 @@ func main() {
 	publicAddr := flag.String("public-addr", "", "the tarpit address, for -public-plan and -public-ports")
 	publicSSH := flag.Bool("public-ssh", false, "for -public-plan, -public-ports and -identity: the SSH listener may serve on the tarpit address (install.sh's LABREA_SSH=1, which moves the host's own sshd to the management address)")
 	publicDNS := flag.String("public-dns", "", "for -public-plan and -identity: the public address DNS gives for the DC (-dns-dc-addr); the DNS listener may serve only with one (a private address breaks the delegation)")
-	publicPorts := flag.Bool("public-ports", false, "offline: print the ports the listener flags serve on -public-addr, and the public pool's ports they leave unused there (install.sh drops those in nftables), and exit")
+	publicPorts := flag.Bool("public-ports", false, "offline: print the ports the listener flags serve on -public-addr, the public pool's ports they leave unused there (install.sh drops those in nftables) and the served ports whose listener poses as a Windows host (install.sh gives their replies TTL 128), and exit; needs the -seed-file, -persona, -plugins and -enable-plugins the deployment runs with")
 	floor := core.FloorFlag(core.DefaultLimits.Floor())
 	flag.Var(&floor, "floor", fmt.Sprintf("no reply, error, reset or close on a tarpit listener comes sooner than this, with up to %g%% jitter on top: a Go duration above 0s and at most %v, e.g. 750ms or 1s", core.DefaultLimits.Jitter*100, core.FloorMax))
 	var sensor core.SensorFlag
@@ -149,15 +149,11 @@ func main() {
 			}
 		}
 	}
-	if *publicPorts { // before the seed: install.sh runs it for the firewall, and it needs none
+	if *publicPorts { // install.sh runs it for the firewall: the flags' checks first, before the seed
 		checkTLS()
-		a, err := netip.ParseAddr(*publicAddr)
-		if err != nil {
+		if _, err := netip.ParseAddr(*publicAddr); err != nil {
 			log.Fatal("-public-ports needs -public-addr, the tarpit address")
 		}
-		tcp, udp, dropTCP, dropUDP := core.PublicPorts(tarpit(), a.String(), *publicSSH)
-		fmt.Printf("tcp=%s\nudp=%s\ndrop-tcp=%s\ndrop-udp=%s\n", core.PortList(tcp), core.PortList(udp), core.PortList(dropTCP), core.PortList(dropUDP))
-		return
 	}
 	if *publicPlan && *seedFile == "" {
 		log.Fatal("-public-plan needs the -seed-file this deployment runs with: its seed chooses the plan")
@@ -210,6 +206,15 @@ func main() {
 	// leaves out changes nothing (PlanPublic), so the listener flags install.sh wrote give its plan.
 	planned := func() []core.PublicSvc {
 		return p.PublicPlan(salt.Key(core.PublicPlanKey), *publicSSH || *sshL != "", core.PublicDNSOK(*publicDNS) || *dnsL != "")
+	}
+	if *publicPorts { // after the persona: it says which listeners pose as Windows hosts (windows-tcp=, windows-udp=)
+		a := netip.MustParseAddr(*publicAddr).String()
+		lf := tarpit()
+		tcp, udp, dropTCP, dropUDP := core.PublicPorts(lf, a, *publicSSH)
+		winTCP, winUDP := p.PublicWindows(lf, a)
+		fmt.Printf("tcp=%s\nudp=%s\ndrop-tcp=%s\ndrop-udp=%s\nwindows-tcp=%s\nwindows-udp=%s\n", core.PortList(tcp), core.PortList(udp),
+			core.PortList(dropTCP), core.PortList(dropUDP), core.PortList(winTCP), core.PortList(winUDP))
+		return
 	}
 	if *publicPlan {
 		a, err := netip.ParseAddr(*publicAddr)
