@@ -20,7 +20,7 @@ import (
 )
 
 // The status page's settings: flags the operator changes there. They are saved in settings.json
-// beside -seed-file and take effect at the next start, over the command line's (labrea.conf's). A
+// beside -seed-file and take effect at the next start, over the command line's (labrea.conf, compose.yaml's command:). A
 // start that does not finish with the settings saved since the last one drops them at the start
 // after, so a bad value cannot keep the service, and the page, down. Listener addresses, TLS files,
 // host paths and outbound URLs are not settings: they open ports, write files, or would send the
@@ -99,7 +99,7 @@ func LoadSettings(flags *flag.FlagSet, dir string, service bool) (*Settings, err
 	}
 	if err == nil {
 		if err := json.Unmarshal(b, &s.f); err != nil {
-			return nil, fmt.Errorf("%s: %w (move it aside to start with labrea.conf's flags alone)", s.path, err)
+			return nil, fmt.Errorf("%s: %w (move it aside to start with the command line's flags alone)", s.path, err)
 		}
 	}
 	use := s.f.Applied
@@ -125,7 +125,7 @@ func LoadSettings(flags *flag.FlagSet, dir string, service bool) (*Settings, err
 		set = append(set, fmt.Sprintf("-%s=%q", n, use[n]))
 	}
 	if len(set) > 0 {
-		log.Printf("status page settings, over labrea.conf's: %s", strings.Join(set, " "))
+		log.Printf("status page settings, over the command line's: %s", strings.Join(set, " "))
 	}
 	return s, nil
 }
@@ -152,7 +152,7 @@ func (s *Settings) save() error {
 	return os.Rename(s.path+".new", s.path)
 }
 
-// Save keeps m, the settings that differ from labrea.conf's, for the next start. lures says whether
+// Save keeps m, the settings that differ from the command line's, for the next start. lures says whether
 // -lures may be set ($LABREA_LURE_KEY and -seed-file).
 func (s *Settings) Save(m map[string]string, lures bool) error {
 	if s.path == "" {
@@ -178,7 +178,7 @@ func (s *Settings) Save(m map[string]string, lures bool) error {
 // is dropped at the start after (LoadSettings).
 func checkSetting(n, v string, lures bool) error {
 	if !isSetting(n) {
-		return fmt.Errorf("-%s is not a setting: change it in labrea.conf", n)
+		return fmt.Errorf("-%s is not a setting: change it on the command line (labrea.conf, compose.yaml's command:)", n)
 	}
 	if len(v) > settingMax || strings.ContainsFunc(v, unicode.IsControl) {
 		return fmt.Errorf("-%s: at most %d characters, on one line", n, settingMax)
@@ -201,7 +201,7 @@ func checkSetting(n, v string, lures bool) error {
 		_, err = OperatorNets(v, nil)
 	case "lures":
 		if !lures {
-			err = errors.New("lures need $LABREA_LURE_KEY (secrets.env) and -seed-file")
+			err = errors.New("lures need $LABREA_LURE_KEY (secrets.env, compose.yaml's environment:) and -seed-file")
 		}
 		for _, l := range strings.Split(v, ",") {
 			if v != "" && !LureName.MatchString(l) {
@@ -232,7 +232,7 @@ func checkSetting(n, v string, lures bool) error {
 type settingView struct {
 	Name    string   `json:"name"`
 	Usage   string   `json:"usage"`
-	Conf    string   `json:"conf"`           // labrea.conf's (the command line's)
+	Conf    string   `json:"conf"`           // the command line's
 	Now     string   `json:"now"`            // in effect
 	Next    *string  `json:"next,omitempty"` // for the next start, when changes wait for one
 	Choices []string `json:"choices,omitempty"`

@@ -883,7 +883,7 @@ async function loadSettings() {
   renderSettings();
 }
 const allSettings = () => (set.v.groups || []).flatMap((g) => g.settings);
-// what to save: each setting's value for the next start, changed by change, where it differs from labrea.conf's
+// what to save: each setting's value for the next start, changed by change, where it differs from the command line's
 function savedMap(change) {
   const m = {};
   for (const x of allSettings()) {
@@ -919,7 +919,7 @@ function field(x, on) {
     use.type = "button";
     use.disabled = !on;
     use.onclick = () => { input.value = x.conf; showConf(); };
-    conf.replaceChildren(document.createTextNode("labrea.conf: " + (x.conf === "" ? "(empty)" : x.conf)), use);
+    conf.replaceChildren(document.createTextNode("Command line: " + (x.conf === "" ? "(empty)" : x.conf)), use);
   };
   showConf();
   input.oninput = showConf;
@@ -939,7 +939,7 @@ function renderSettings() {
   if (v.failed) {
     const now = Object.fromEntries(allSettings().map((x) => [x.name, x.now]));
     const d = Object.entries(v.dropped || {}).filter(([k, x]) => now[k] !== x).map(([k, x]) => "-" + k + "=" + x).join(" ");
-    $("set-failed").replaceChildren(...status("", "✕", " La Brea did not start with the changes saved here, so the start at " + when(v.failed) + " dropped them" + (d ? ": " + d : "") + ". The service log says why (journalctl -u labrea).").childNodes);
+    $("set-failed").replaceChildren(...status("", "✕", " La Brea did not start with the changes saved here, so the start at " + when(v.failed) + " dropped them" + (d ? ": " + d : "") + ". The service log says why (journalctl -u labrea, or docker compose logs labrea).").childNodes);
   }
   $("set-fields").replaceChildren(...(v.groups || []).map((g) => {
     const f = el("fieldset");
@@ -987,7 +987,7 @@ $("set-restart").onclick = async () => {
         return;
       }
     }
-    $("set-pending-text").textContent = "La Brea is not back yet: check the service (systemctl status labrea, journalctl -u labrea).";
+    $("set-pending-text").textContent = "La Brea is not back yet: check the service (journalctl -u labrea, or docker compose ps and docker compose logs labrea).";
   } catch (err) {
     $("set-pending-text").textContent = "Restart failed: " + err.message;
   } finally {

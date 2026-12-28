@@ -279,7 +279,7 @@
 
   <section data-view="settings" aria-labelledby="set-h" hidden>
     <h2 id="set-h" class="headline">Settings</h2>
-    <p class="lede">Changes here are saved beside -seed-file and take effect when La Brea restarts, over the flags in labrea.conf. A restart drops the connections it holds. If La Brea does not start with a change, the start after drops the change.</p>
+    <p class="lede">Changes here are saved beside -seed-file and take effect when La Brea restarts, over the flags it was started with (labrea.conf, or compose.yaml's command:). A restart drops the connections it holds. If La Brea does not start with a change, the start after drops the change.</p>
     <div id="set-pending" class="card banner" role="status" hidden>
       <p id="set-pending-text"></p>
       <button id="set-restart" type="button">Restart La Brea</button>
@@ -301,7 +301,7 @@
         <section class="card" aria-labelledby="lure-h">
           <h3 id="lure-h">Lure kit</h3>
           <p class="note">A leaked .env for your own site that points scanners at this deployment, and snippets to serve it. Every credential in it logs in only here, and its use is logged as lure_used. The zip's README.txt has the steps. The kit uses the flags La Brea runs with now.</p>
-          <p id="lure-off" class="status warning wrap" hidden><span aria-hidden="true">!</span> Set $LABREA_LURE_KEY (at least 16 characters) in secrets.env, start La Brea with -seed-file, then restart.</p>
+          <p id="lure-off" class="status warning wrap" hidden><span aria-hidden="true">!</span> Set $LABREA_LURE_KEY (at least 16 characters) in secrets.env or compose.yaml's environment:, start La Brea with -seed-file, then restart.</p>
           <form id="lure-form" class="keys">
             <label for="lure-name">Kit name</label><input id="lure-name" required pattern="[a-z0-9\-]{1,40}" autocomplete="off" spellcheck="false" placeholder="backoffice">
             <label for="lure-host">DNS name</label><input id="lure-host" required autocomplete="off" spellcheck="false" placeholder="backoffice.example.com">
@@ -310,8 +310,8 @@
           </form>
         </section>
         <section class="card" aria-labelledby="fixed-h">
-          <h3 id="fixed-h">Set in labrea.conf</h3>
-          <p class="note">Listeners, TLS files, paths and outbound URLs change only in /etc/labrea/labrea.conf (compose: command:), then systemctl restart labrea. Outbound URLs are not shown: the System view shows their hosts.</p>
+          <h3 id="fixed-h">Set on the command line</h3>
+          <p class="note">Listeners, TLS files, paths and outbound URLs change only where La Brea is started: /etc/labrea/labrea.conf, then systemctl restart labrea; or compose.yaml's command:, then docker compose up -d. Outbound URLs are not shown: the System view shows their hosts.</p>
           <dl id="set-fixed" class="kv"></dl>
         </section>
       </div>
