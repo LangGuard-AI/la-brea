@@ -14,6 +14,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"os"
 	"regexp"
 	"slices"
 	"strings"
@@ -101,6 +102,33 @@ func TestFallbackAsksOnce(t *testing.T) {
 	if wm := winModelOf(nil); wm.replyTokens("\x00program: {\"sha256\":\"ab\"}") != 2000 || wm.replyTokens(`program: {"sha256":"ab"}`) != 600 || wm.replyTokens("powershell: x") != 2000 ||
 		wm.replyTokens("whoami") != 600 || m.replyTokens("x") != 600 {
 		t.Error("reply tokens")
+	}
+}
+
+// The docs say what the model fallback changes: a NemesIIS call gives Nothing only when the model
+// does not answer it, the plug-in header names the model's replies and the install that turns it on,
+// and the model's text becomes no shared world data but may become an answer's files.
+func TestModelDocs(t *testing.T) {
+	read := func(f string) string {
+		b, err := os.ReadFile(f)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return strings.Join(strings.Fields(string(b)), " ")
+	}
+	readme, plugin := read("../../README.md"), read("../../plugins/iis-nemesiis/plugin.yaml")
+	for _, bad := range []string{"`invokes` and gives `Nothing`. ", "never becomes world data", "never turned into world data"} {
+		if strings.Contains(readme, bad) {
+			t.Errorf("README says %q", bad)
+		}
+	}
+	for _, want := range []string{"gives `Nothing` unless the model answers it", "can only become the content of up to 4 files of 4 KiB"} {
+		if !strings.Contains(readme, want) {
+			t.Errorf("README does not say %q", want)
+		}
+	}
+	if !strings.Contains(plugin, "replies the model writes") || !strings.Contains(plugin, "-enable-plugins=all") {
+		t.Error("plugin.yaml header does not name the model's replies and -enable-plugins=all")
 	}
 }
 
