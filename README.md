@@ -608,7 +608,11 @@ records the ELF or PE architecture, interpreter, needed libraries and indicators
   it does not emulate (a parameter it does not know, `-WhatIf`, or `-Confirm` set) sends the script
   to the model; with no answer the script gets PowerShell's antivirus (AMSI) block, as every
   uncovered script does. This is a fidelity change: Start-Process used to ignore those parameters
-  and make no redirect file.
+  and make no redirect file. Start-Process fails only when the program itself cannot start (not
+  found, blocked by AppLocker, not for this machine). What the program prints, its errors too, goes
+  to its own window (not shown), to the console with `-NoNewWindow`, or to the redirect files, and
+  its exit code is not the cmdlet's: `Start-Process cmd -ArgumentList '/c nosuch.exe'` prints
+  nothing.
 - **Real errors.** A wrong-architecture ELF, a missing library, a bad interpreter or a Windows
   program on Linux fails with the error the real system prints.
 - **Tool profiles.** Known tools are recognised by hash, a marker string or name, and answered

@@ -241,6 +241,11 @@ func (r *run) startProcess(c *call, st string) bool {
 	if len(prog)+1+len(args) >= cmdLineMax && chars(cmdLineMax, prog, args)+1 >= cmdLineMax {
 		return fail("The filename or extension is too long.")
 	}
+	// The start fails for the program alone. What it prints when it runs, its errors too, is its
+	// own output, and its exit code is not the cmdlet's.
+	if msg := r.startFailure(prog); msg != "" {
+		return fail(msg)
+	}
 	// Start-Process hands the program its command line with no cmd.exe between: the emulator's cmd
 	// parse must not read &, |, < or > in it, so they go quoted or escaped. cmd.exe reads its own.
 	line := quoteArg(prog)
@@ -256,14 +261,7 @@ func (r *run) startProcess(c *call, st string) bool {
 	bg := r.bg
 	r.bg = !wait
 	o, e := r.line(line, "")
-	r.bg = bg
-	msg := nativeFailure(e)
-	if strings.Contains(e, "is not recognized as an internal or external command") {
-		msg = "The system cannot find the file specified."
-	}
-	if msg != "" {
-		return fail(msg)
-	}
+	r.bg, r.last = bg, 0
 	for _, f := range [][2]string{{rso, o}, {rse, e}} {
 		if f[0] == "" {
 			continue
@@ -283,10 +281,50 @@ func (r *run) startProcess(c *call, st string) bool {
 	if rso == "" && console {
 		c.out.WriteString(o)
 	}
-	if rse == "" {
+	if rse == "" && console {
 		c.err.WriteString(e)
 	}
 	return true
+}
+
+// startFailure is the Win32 message for a program Start-Process cannot start, or "": it is not
+// found (the lookup cmd uses: the current folder, PATH, PATHEXT), AppLocker blocks it, or it is
+// not a program for this machine. The checks are tool's and implant's, in their order.
+// shortcut: a program on a share is checked only for being there; a document is not opened with
+// the program its type is registered to, it is not found.
+func (r *run) startFailure(prog string) string {
+	const notFound = "The system cannot find the file specified."
+	p, ok := r.lookPath(prog)
+	if !ok {
+		if p, ok = r.remoteProgram(prog); ok {
+			return ""
+		}
+		return notFound
+	}
+	lp := strings.ToLower(p)
+	switch {
+	case strings.HasSuffix(lp, ".bat") || strings.HasSuffix(lp, ".cmd"):
+		return ""
+	case !strings.HasSuffix(lp, ".exe") && !strings.HasSuffix(lp, ".com"):
+		return notFound
+	}
+	inf, known := r.h.Info[p]
+	if !known { // a program of the world
+		return ""
+	}
+	var t *Tool
+	for i := range r.tools {
+		if inf.Tool != "" && r.tools[i].Name == inf.Tool {
+			t = &r.tools[i]
+		}
+	}
+	if (t == nil || t.Detect == "") && !r.appLockerAllows(p) {
+		return strings.TrimSuffix(blocked, "\n")
+	}
+	if x := inf.Exe; t == nil && (x == nil || x.Kind != "pe" || x.Arch != "x86-64" && x.Arch != "i386") {
+		return "The specified executable is not a valid application for this OS platform."
+	}
+	return ""
 }
 
 func (r *run) profile() string {
