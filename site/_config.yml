@@ -1,5 +1,5 @@
 title: La Brea
-description: A tarpit for attack bots.
+description: A honeypot and tarpit for attack bots.
 url: "https://labrea.langguard.ai"
 permalink: pretty
 markdown: kramdown
@@ -7,6 +7,7 @@ kramdown:
   input: GFM
   hard_wrap: false
   syntax_highlighter_opts: {disable: true}
+  smart_quotes: [apos, apos, quot, quot] # straight quotes in the output
 defaults:
   - scope: {path: ""}
     values: {layout: default}
@@ -16,9 +17,11 @@ exclude: [README.md, Gemfile, Gemfile.lock, vendor, test, denylist.txt]
 nav:
   - {url: /, title: Home}
   - {url: /quickstart/, title: Quickstart}
-  - {url: /docs/, title: Documentation}
+  - {url: /docs/, title: Docs}
   - {url: /architecture/, title: Architecture}
   - {url: /deploy/, title: Deploy}
+  - {url: /lures/, title: Lures}
+  - {url: /plugins/, title: Plug-ins}
   - {url: /network/, title: LaBrea Network}
 
 # The docs page, rendered at build time from the repository's own markdown (_plugins/labrea.rb):

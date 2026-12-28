@@ -217,14 +217,15 @@ module LaBrea
       rescue ArgumentError => e
         raise "#{d['file']}: #{e.message}"
       end.join
-      doc = Kramdown::Document.new(md, input: "GFM", hard_wrap: false, auto_ids: true, syntax_highlighter: nil)
+      doc = Kramdown::Document.new(md, input: "GFM", hard_wrap: false, auto_ids: true, syntax_highlighter: nil,
+                                                  smart_quotes: %w[apos apos quot quot])
       dropped = filter(doc.root, rules)
       unlink(doc.root)
       html = doc.to_html
       toc = html.scan(%r{<h2 id="([^"]+)">(.*?)</h2>}).map { |id, t| %(<li><a href="##{id}">#{t}</a></li>) }.join
       [<<~HTML + html, dropped]
         <h1>Documentation</h1>
-        <p class="lead">This page is built from the operator docs in the La Brea source each time the site is built, so it matches the code. It shows only the parts that are safe to publish. Lines that would help someone spot a running La Brea are left out, and so are whole sections such as ports, timings and the default company. The full manual ships with the source.</p>
+        <p class="lead">Everything below comes straight from the operator docs in the La Brea source and is rebuilt with the site, so it matches the code. It is only part of them. Anything that would help someone spot a running La Brea is left out, including whole sections on ports, timings and the default company. The full manual ships with the source.</p>
         <nav aria-label="On this page" class="toc"><h2 class="toc-title">On this page</h2><ul>#{toc}</ul></nav>
       HTML
     end
