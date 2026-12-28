@@ -324,12 +324,22 @@ func siteStep(k *LureKit) string {
 	return fmt.Sprintf("Port: La Brea serves the back office at %s, on tcp 80, the site's planned\n   port (an installed host's -listen, compose's port 80 line). No certificate is needed. Do not add\n   another -listen.", k.LoginURL)
 }
 
-// WriteLureKit writes k's kit into dir: the leak, robots.txt lines, snippets that serve the leak
-// from the operator's web server or app, and the steps.
+// WriteLureKit writes k's kit into dir.
 func WriteLureKit(dir string, k *LureKit) error {
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return err
 	}
+	for f, body := range k.Files() {
+		if err := os.WriteFile(filepath.Join(dir, f), []byte(body), 0o644); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// Files are k's kit, by file name: the leak, robots.txt lines, snippets that serve the leak from the
+// operator's web server or app, and the steps.
+func (k *LureKit) Files() map[string]string {
 	n := k.Name
 	quoted := `"` + strings.Join(lurePaths, `", "`) + `"`
 	files := map[string]string{
@@ -440,8 +450,8 @@ nowhere.
 1. DNS: point %[4]s at La Brea's public IP address (an A record).
 2. %[7]s
 3. La Brea: set the same $LABREA_LURE_KEY you made this kit with, keep the same -seed-file,
-   -persona and -plugins, and add -lures %[1]s (comma-separate several kits). Remove the name to
-   retire this lure. Add lure_used to -webhook-events to be alerted.
+   -persona and -plugins, and add -lures %[1]s (comma-separate several kits), or add it under Lures
+   in the status page's Settings. Remove the name to retire this lure. Add lure_used to -webhook-events to be alerted.
 4. Your site: copy env where the snippet for your server says, and add that snippet:
    nginx.conf, apache.htaccess, Caddyfile, express.js, aspnetcore.cs or flask_lure.py. Each serves the
    leak on %[5]s
@@ -453,12 +463,7 @@ nowhere.
 %[6]s
 Do not put the real $LABREA_LURE_KEY anywhere near your site: it is only needed where La Brea runs.
 `, n, k.LoginURL, ssh, k.Host, strings.Join(lurePaths, " "), api, siteStep(k))
-	for f, body := range files {
-		if err := os.WriteFile(filepath.Join(dir, f), []byte(body), 0o644); err != nil {
-			return err
-		}
-	}
-	return nil
+	return files
 }
 
 var dnsName = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$`)

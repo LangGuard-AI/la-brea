@@ -170,9 +170,54 @@ type Activity struct {
 	At     time.Time `json:"at"`
 	Recent []Action  `json:"recent,omitempty"` // its last actionsN actions, oldest first
 
-	kind string // which field of the event named Where: host, vhost, pod, service, listener, or site
-	path []Hop  // where it has been (Path); kept out of the status list, which would carry every path on each poll
-	cut  int    // places dropped from path to keep it within pathMax
+	kind  string // which field of the event named Where: host, vhost, pod, service, listener, or site
+	path  []Hop  // where it has been (Path); kept out of the status list, which would carry every path on each poll
+	cut   int    // places dropped from path to keep it within pathMax
+	creds []Cred // the credentials it tried (Creds); out of the status list, as path is
+}
+
+// Cred is a user name and password (or NT hash) an adversary tried, as its cred_tried events logged
+// it: in clear on purpose, as a tried password is an IOC (README, Credentials).
+type Cred struct {
+	Realm    string    `json:"realm"`
+	User     string    `json:"user"`
+	Password string    `json:"password,omitempty"`
+	NTHash   string    `json:"nt_hash,omitempty"`
+	OK       bool      `json:"ok"` // accepted at least once
+	N        int       `json:"n"`
+	First    time.Time `json:"first"`
+	Last     time.Time `json:"last"`
+}
+
+// credsN bounds the credentials kept per adversary; past it, the one tried longest ago goes.
+const credsN = 64
+
+// addCred counts c with the same realm, user and secret tried before, or adds it.
+func (a *Activity) addCred(c Cred) {
+	for i := range a.creds {
+		x := &a.creds[i]
+		if x.Realm == c.Realm && x.User == c.User && x.Password == c.Password && x.NTHash == c.NTHash {
+			x.N += c.N
+			x.OK = x.OK || c.OK
+			if c.First.Before(x.First) {
+				x.First = c.First
+			}
+			if c.Last.After(x.Last) {
+				x.Last = c.Last
+			}
+			return
+		}
+	}
+	if len(a.creds) >= credsN {
+		old := 0
+		for i, x := range a.creds {
+			if x.Last.Before(a.creds[old].Last) {
+				old = i
+			}
+		}
+		a.creds = slices.Delete(a.creds, old, old+1)
+	}
+	a.creds = append(a.creds, c)
 }
 
 // Action is one thing an adversary did, for the admin page's last actions.
@@ -389,6 +434,9 @@ func (t *Telemetry) note(id, event string, f map[string]any) {
 			r := slices.Concat(a.Recent, b.Recent)
 			slices.SortStableFunc(r, func(x, y Action) int { return x.At.Compare(y.At) })
 			a.Recent = slices.Clone(r[max(0, len(r)-actionsN):]) // a copy: the actions cut off are not kept behind it
+			for _, c := range b.creds {
+				a.addCred(c)
+			}
 			delete(t.act, str("merged"))
 		}
 		return
@@ -423,6 +471,11 @@ func (t *Telemetry) note(id, event string, f map[string]any) {
 		a.addHop(Hop{World: world, Node: hopNode(kind, where), Kind: kind, From: hopNode("host", from), Via: event}, now)
 		a.Where, a.World, a.kind = where, world, kind
 	}
+	if event == "cred_tried" {
+		ok, _ := f["ok"].(bool)
+		a.addCred(Cred{Realm: strings.Clone(str("realm")), User: strings.Clone(str("user")), Password: strings.Clone(str("password")),
+			NTHash: strings.Clone(str("nt_hash")), OK: ok, N: 1, First: now, Last: now})
+	}
 	// edr events repeat a command's processes; the command's own event carries what was typed
 	if c := str("cmd", "cmdline", "sql", "arg"); c != "" && event != "edr" {
 		a.Cmd, a.CmdVia, a.CmdOn, a.CmdAt = strings.Clone(truncate(c, 1024)), event, where, now
@@ -455,10 +508,29 @@ func (t *Telemetry) Activity(id string) *Activity {
 	defer t.mu.Unlock()
 	if a := t.act[id]; a != nil {
 		x := *a
-		x.Recent, x.path = slices.Clone(a.Recent), nil // the caller encodes it after the lock is gone
+		x.Recent, x.path, x.creds = slices.Clone(a.Recent), nil, nil // the caller encodes it after the lock is gone
 		return &x
 	}
 	return nil
+}
+
+// Creds is a copy of the credentials adversary id tried, the latest first; nil if it tried none.
+func (t *Telemetry) Creds(id string) []Cred {
+	if t == nil {
+		return nil
+	}
+	for t.up != nil {
+		t = t.up
+	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	a := t.act[id]
+	if a == nil || len(a.creds) == 0 {
+		return nil
+	}
+	c := slices.Clone(a.creds)
+	slices.SortStableFunc(c, func(x, y Cred) int { return y.Last.Compare(x.Last) })
+	return c
 }
 
 // Path is where adversary id has been: the places it reached in the order it first reached them, and
@@ -519,6 +591,7 @@ type actRec struct {
 	Kind   string    `json:"kind,omitempty"`
 	Path   []Hop     `json:"path,omitempty"`
 	Cut    int       `json:"cut,omitempty"`
+	Creds  []Cred    `json:"creds,omitempty"`
 }
 
 // ExportActivity copies the Activity of each of ids that has one. It takes only t.mu.
@@ -535,7 +608,7 @@ func (t *Telemetry) ExportActivity(ids []string) map[string]*actRec {
 	for _, id := range ids {
 		if a := t.act[id]; a != nil {
 			out[id] = &actRec{Cmd: a.Cmd, CmdVia: a.CmdVia, CmdOn: a.CmdOn, CmdAt: a.CmdAt, Where: a.Where, World: a.World, At: a.At,
-				Recent: slices.Clone(a.Recent), Kind: a.kind, Path: slices.Clone(a.path), Cut: a.cut}
+				Recent: slices.Clone(a.Recent), Kind: a.kind, Path: slices.Clone(a.path), Cut: a.cut, Creds: slices.Clone(a.creds)}
 		}
 	}
 	return out
@@ -576,6 +649,10 @@ func (t *Telemetry) ImportActivity(id string, r *actRec) {
 	}
 	for _, h := range p {
 		a.path = append(a.path, Hop{World: s(h.World), Node: s(h.Node), Kind: s(h.Kind), From: s(h.From), Via: s(h.Via), First: h.First, Last: h.Last, N: h.N})
+	}
+	for _, c := range r.Creds[max(0, len(r.Creds)-credsN):] {
+		a.creds = append(a.creds, Cred{Realm: s(c.Realm), User: cut(c.User, credMax), Password: cut(c.Password, credMax), NTHash: cut(c.NTHash, credMax),
+			OK: c.OK, N: max(c.N, 1), First: c.First, Last: c.Last})
 	}
 	t.act[id] = a
 }
