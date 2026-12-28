@@ -268,9 +268,9 @@
           <h3 id="keys-h">Lookup keys</h3>
           <p class="note">Optional. The lookups on an adversary's page run in this browser, straight to each service; La Brea never makes them. Keys stay in this browser and go only to their own service. Reverse DNS goes to Cloudflare's resolver and WHOIS to the address's registry over RDAP. GreyNoise and AbuseIPDB do not answer lookups from other web pages, so their tabs only link to them.</p>
           <form id="keys" class="keys">
-            <label for="k-ipinfo">IPinfo token</label><input id="k-ipinfo" type="password" autocomplete="off" spellcheck="false">
-            <label for="k-otx">AlienVault OTX key</label><input id="k-otx" type="password" autocomplete="off" spellcheck="false">
-            <label for="k-vt">VirusTotal key</label><input id="k-vt" type="password" autocomplete="off" spellcheck="false">
+            <label for="k-ipinfo">IPinfo token</label><input id="k-ipinfo" type="password" autocomplete="new-password" spellcheck="false">
+            <label for="k-otx">AlienVault OTX key</label><input id="k-otx" type="password" autocomplete="new-password" spellcheck="false">
+            <label for="k-vt">VirusTotal key</label><input id="k-vt" type="password" autocomplete="new-password" spellcheck="false">
           </form>
         </section>
       </div>
@@ -279,7 +279,7 @@
 
   <section data-view="settings" aria-labelledby="set-h" hidden>
     <h2 id="set-h" class="headline">Settings</h2>
-    <p class="lede">Changes here are saved beside -seed-file and take effect when La Brea restarts, over the flags it was started with (labrea.conf, or compose.yaml's command:). A restart drops the connections it holds. If La Brea does not start with a change, the start after drops the change.</p>
+    <p class="lede">Flags changed here are saved beside -seed-file and take effect when La Brea restarts (the Model fallback card applies at once), over the flags it was started with (labrea.conf, or compose.yaml's command:). A restart drops the connections it holds. If La Brea does not start with a change, the start after drops the change.</p>
     <div id="set-pending" class="card banner" role="status" hidden>
       <p id="set-pending-text"></p>
       <button id="set-restart" type="button">Restart La Brea</button>
@@ -298,6 +298,38 @@
         </section>
       </div>
       <div>
+        <section id="model-sec" class="card" aria-labelledby="model-h">
+          <h3 id="model-h">Model fallback</h3>
+          <p class="note">A language model answers the shell commands and uploaded tools the emulator does not cover. Settings saved here apply at once, with no restart, and take the place of the model flags (-model-url and the others) until you pick Use the start flags. With -seed-file, La Brea keeps them in model.json beside the seed file, the key included, readable by La Brea's user only, so they stay after a restart. The key is never shown again: leave its field empty to keep it for the same host. Test makes one call with the settings in the form and changes nothing. The host firewall must let La Brea reach the URL's host.</p>
+          <p id="m-now"></p>
+          <form id="m-form" class="keys">
+            <label for="m-url">Provider URL</label><input id="m-url" required autocomplete="off" spellcheck="false" placeholder="e.g. https://bedrock-mantle.us-east-1.api.aws/v1">
+            <label for="m-model">Model</label><input id="m-model" required autocomplete="off" spellcheck="false" placeholder="e.g. nvidia.nemotron-nano-3-30b">
+            <label for="m-api">API</label>
+            <select id="m-api">
+              <option value="chat">Chat Completions (OpenAI-compatible)</option>
+              <option value="messages">Anthropic Messages</option>
+            </select>
+            <label for="m-auth">Auth method</label>
+            <select id="m-auth">
+              <option value="bearer">Bearer token (Authorization: Bearer)</option>
+              <option value="x-api-key">x-api-key header</option>
+              <option value="api-key">api-key header (Azure OpenAI)</option>
+              <option value="other">Other header</option>
+              <option value="none">No key</option>
+            </select>
+            <label for="m-header" hidden>Header name</label><input id="m-header" hidden autocomplete="off" spellcheck="false">
+            <label for="m-key">API key</label><input id="m-key" type="password" autocomplete="new-password" spellcheck="false">
+            <label for="m-body">Extra request fields (JSON)</label><input id="m-body" autocomplete="off" spellcheck="false" placeholder='e.g. {"reasoning_effort":"none"}'>
+          </form>
+          <div class="mbtn">
+            <button form="m-form">Save and use</button>
+            <button type="button" id="m-test">Test</button>
+            <button type="button" id="m-off">Turn off</button>
+            <button type="button" id="m-flags" hidden>Use the start flags</button>
+          </div>
+          <p id="m-msg" role="status"></p>
+        </section>
         <section class="card" aria-labelledby="lure-h">
           <h3 id="lure-h">Lure kit</h3>
           <p class="note">A leaked .env for your own site that points scanners at this deployment, and snippets to serve it. Every credential in it logs in only here, and its use is logged as lure_used. The zip's README.txt has the steps. The kit uses the flags La Brea runs with now.</p>

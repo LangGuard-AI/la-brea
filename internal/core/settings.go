@@ -34,7 +34,7 @@ var settingGroups = []struct {
 	{"Tarpit", []string{"floor", "worlds-max", "enable-plugins", "ssh-host"}},
 	{"Company", []string{"phone", "domain-tld", "dns-zone"}},
 	{"Threat intelligence feed", []string{"feed-tlp", "feed-ignore", "operator-nets"}},
-	{"Webhook and model", []string{"webhook-events", "webhook-format", "model", "model-api", "model-body", "model-key-header"}},
+	{"Webhook", []string{"webhook-events", "webhook-format"}}, // the model has its own panel (modelcfg.go)
 	{"Lures", []string{"lures"}},
 }
 
@@ -47,7 +47,6 @@ var fixedFlags = []string{"listen", "tls-cert", "tls-key", "ssh-listen", "rdp-li
 var settingChoices = map[string][]string{
 	"feed-tlp":       {"white", "green", "amber", "amber+strict", "red"},
 	"webhook-format": {"json", "text", "pagerduty", "teams"},
-	"model-api":      {"", "chat", "messages"},
 }
 
 const settingMax = 2048
@@ -207,11 +206,6 @@ func checkSetting(n, v string, lures bool) error {
 			if v != "" && !LureName.MatchString(l) {
 				err = fmt.Errorf("%q: use lowercase letters, digits and -", l)
 			}
-		}
-	case "model-body":
-		var o map[string]any
-		if v != "" && json.Unmarshal([]byte(v), &o) != nil {
-			err = errors.New(`give a JSON object, such as {"temperature":0}`)
 		}
 	case "enable-plugins", "webhook-events":
 		if v != "" && !nameList.MatchString(v) {

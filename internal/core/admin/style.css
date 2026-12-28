@@ -162,6 +162,9 @@ form.inline { display:flex; flex-wrap:wrap; gap:8px; align-items:center; margin-
 .crumbs button[aria-pressed=true] { border-color:var(--acc); font-weight:600; }
 ol.hops { margin:8px 0 0; padding-left:32px; }
 ol.hops li { margin:2px 0; }
+#m-form { grid-template-columns:max-content minmax(0, 480px); }
+.mbtn { display:flex; flex-wrap:wrap; gap:8px; margin-top:12px; }
+#m-msg .status { white-space:normal; word-break:break-word; }
 
 /* narrow screens: the menu becomes a row, and the adversary table a list of cards */
 @media (max-width: 800px) {
