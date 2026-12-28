@@ -722,7 +722,20 @@ function render(s) {
   const ls = $("listeners");
   ls.replaceChildren();
   for (const l of sorted("listeners", s.listeners || [])) row(ls, [td(l.name), td(l.addr, "mono")]);
-  $("plugins").textContent = (s.plugins || []).join(", ") || "None";
+  const PLUGIN_STATE = { serving: ["good", "✓", "Serving"], refused: ["critical", "✕", "Refused"], off: ["", "–", "Off"] };
+  const pt = $("plugins");
+  pt.replaceChildren();
+  // an older server sends only the serving names
+  const shipped = s.shipped || (s.plugins || []).map((name) => ({ name, state: "serving", about: "" }));
+  for (const p of sorted("plugins", shipped)) {
+    const st = td("");
+    st.append(status(...(PLUGIN_STATE[p.state] || ["", "", p.state])));
+    if (p.why) st.title = p.why;
+    const about = td(p.about);
+    if (p.why) about.append(el("div", p.why, "note"));
+    row(pt, [td(p.name, "mono nowrap"), st, about]);
+  }
+  if (!shipped.length) row(pt, [Object.assign(td("None", "muted"), { colSpan: 3 })]);
   const ts = s.tracker_store;
   const store = $("store");
   if (!ts) store.replaceChildren(el("span", "Not kept (no -seed-file)", "muted"));
@@ -805,7 +818,8 @@ function route() {
     na.hidden = false;
     if (state.s) refresh().catch(() => {});
   }
-  state.view = id ? "adv" : ["map", "networks", "system"].includes(h) ? h : "overview";
+  state.view = id ? "adv" : ["map", "networks", "system", "settings"].includes(h) ? h : "overview";
+  if (state.view === "settings" && state.s) loadSettings().catch(() => {});
   for (const v of document.querySelectorAll("[data-view]")) v.hidden = v.dataset.view !== state.view;
   for (const a of $("nav").querySelectorAll("a")) {
     if (a.getAttribute("href") === "#" + (id ? "adv/" + encodeURIComponent(id) : state.view)) a.setAttribute("aria-current", "page");
@@ -843,6 +857,7 @@ async function refresh() {
   $("nav").hidden = false;
   $("logout").hidden = false;
   checkWorld(s);
+  if (state.view === "settings" && !set.v) loadSettings().catch(() => {});
 }
 async function poll() {
   try {
@@ -852,6 +867,158 @@ async function poll() {
   }
   setTimeout(poll, 5000);
 }
+
+// The Settings view (settings.go): flags saved for the next start, the restart that applies them, and
+// lure kits. It is drawn when opened and after each change, not on every poll, so edits stay put.
+const set = { v: null };
+async function postJSON(url, body) {
+  const r = await fetch(url, { method: "POST", credentials: "same-origin", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+  if (!r.ok) throw new Error((await r.text()).trim() || "HTTP " + r.status);
+  return r;
+}
+async function loadSettings() {
+  const r = await fetch("/api/settings", { credentials: "same-origin" });
+  if (!r.ok) throw new Error("HTTP " + r.status);
+  set.v = await r.json();
+  renderSettings();
+}
+const allSettings = () => (set.v.groups || []).flatMap((g) => g.settings);
+// what to save: each setting's value for the next start, changed by change, where it differs from labrea.conf's
+function savedMap(change) {
+  const m = {};
+  for (const x of allSettings()) {
+    const v = x.name in change ? change[x.name] : x.next ?? x.now;
+    if (v !== x.conf) m[x.name] = v;
+  }
+  return m;
+}
+async function saveSettings(m) {
+  set.v = await (await postJSON("/api/settings", { settings: m })).json();
+  renderSettings();
+}
+function field(x, on) {
+  const d = el("div", undefined, "field");
+  const id = "s-" + x.name;
+  const lab = el("label");
+  lab.htmlFor = id;
+  lab.append(el("code", "-" + x.name));
+  let input;
+  if (x.choices) {
+    input = el("select");
+    for (const c of x.choices.includes(x.conf) ? x.choices : [...x.choices, x.conf]) input.append(Object.assign(el("option", c || "(default)"), { value: c }));
+  } else {
+    input = Object.assign(el("input"), { autocomplete: "off", spellcheck: false });
+  }
+  Object.assign(input, { id, disabled: !on });
+  input.dataset.name = x.name;
+  input.value = x.next ?? x.now;
+  const conf = el("p", undefined, "conf");
+  const showConf = () => {
+    conf.hidden = input.value === x.conf;
+    const use = el("button", "Use it");
+    use.type = "button";
+    use.disabled = !on;
+    use.onclick = () => { input.value = x.conf; showConf(); };
+    conf.replaceChildren(document.createTextNode("labrea.conf: " + (x.conf === "" ? "(empty)" : x.conf)), use);
+  };
+  showConf();
+  input.oninput = showConf;
+  d.append(lab, input, conf, el("p", x.usage, "note"));
+  return d;
+}
+function renderSettings() {
+  const v = set.v;
+  const on = !!v.path;
+  $("set-err").textContent = "";
+  $("set-none").hidden = on;
+  const n = allSettings().filter((x) => x.next !== undefined && x.next !== x.now).length;
+  $("set-pending").hidden = !v.pending;
+  $("set-pending-text").textContent = (n === 1 ? "1 change waits" : n + " changes wait") + " for a restart." + (v.restart ? "" : " Restart La Brea yourself: it is not run by systemd or Docker here, so this page cannot.");
+  $("set-restart").hidden = !v.restart;
+  $("set-failed").hidden = !v.failed;
+  if (v.failed) {
+    const now = Object.fromEntries(allSettings().map((x) => [x.name, x.now]));
+    const d = Object.entries(v.dropped || {}).filter(([k, x]) => now[k] !== x).map(([k, x]) => "-" + k + "=" + x).join(" ");
+    $("set-failed").replaceChildren(...status("", "✕", " La Brea did not start with the changes saved here, so the start at " + when(v.failed) + " dropped them" + (d ? ": " + d : "") + ". The service log says why (journalctl -u labrea).").childNodes);
+  }
+  $("set-fields").replaceChildren(...(v.groups || []).map((g) => {
+    const f = el("fieldset");
+    f.append(el("legend", g.group), ...g.settings.map((x) => field(x, on)));
+    return f;
+  }));
+  $("set-save").disabled = !on;
+  $("set-fixed").replaceChildren(...(v.fixed || []).flatMap((x) => {
+    const dt = el("dt", undefined);
+    dt.append(el("code", "-" + x.name));
+    dt.title = x.usage;
+    return [dt, el("dd", x.value, "mono")];
+  }));
+  $("lure-off").hidden = v.lure;
+  for (const i of $("lure-form").querySelectorAll("input, button")) i.disabled = !v.lure;
+}
+$("set-form").onsubmit = async (e) => {
+  e.preventDefault();
+  $("set-err").textContent = "";
+  const m = {};
+  for (const x of allSettings()) {
+    const v = $("s-" + x.name).value.trim();
+    if (v !== x.conf) m[x.name] = v;
+  }
+  try { await saveSettings(m); } catch (err) { $("set-err").textContent = " " + err.message; }
+};
+$("set-discard").onclick = async () => {
+  const m = {};
+  for (const x of allSettings()) if (x.now !== x.conf) m[x.name] = x.now;
+  try { await saveSettings(m); } catch (err) { $("set-err").textContent = " " + err.message; }
+};
+$("set-restart").onclick = async () => {
+  if (!confirm("Restart La Brea now? It drops the connections it holds, and is back in a few seconds.")) return;
+  const before = set.v.started;
+  $("set-restart").disabled = true;
+  $("set-pending-text").textContent = "Restarting…";
+  try {
+    await postJSON("/api/restart", {});
+    for (let i = 0; i < 90; i++) { // about 2 minutes
+      await new Promise((ok) => setTimeout(ok, 1500));
+      const r = await fetch("/api/settings", { credentials: "same-origin" }).catch(() => null);
+      if (r && r.ok && (await r.json()).started !== before) {
+        await loadSettings();
+        refresh().catch(() => {});
+        return;
+      }
+    }
+    $("set-pending-text").textContent = "La Brea is not back yet: check the service (systemctl status labrea, journalctl -u labrea).";
+  } catch (err) {
+    $("set-pending-text").textContent = "Restart failed: " + err.message;
+  } finally {
+    $("set-restart").disabled = false;
+  }
+};
+$("lure-host").value = localStorage.getItem("labrea.lureHost") || "";
+$("lure-form").onsubmit = async (e) => {
+  e.preventDefault();
+  const name = $("lure-name").value.trim(), host = $("lure-host").value.trim().toLowerCase();
+  const msg = (t, level) => { $("lure-msg").textContent = t; $("lure-msg").className = "status wrap " + (level || ""); };
+  msg("Making the kit…");
+  try {
+    const r = await postJSON("/api/lure", { name, host });
+    const url = URL.createObjectURL(await r.blob());
+    const a = Object.assign(el("a"), { href: url, download: "lure-" + name + ".zip" });
+    document.body.append(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 60000);
+    localStorage.setItem("labrea.lureHost", host);
+    let t = "Downloaded lure-" + name + ".zip.";
+    const l = allSettings().find((x) => x.name === "lures");
+    const cur = l ? (l.next ?? l.now).split(",").filter(Boolean) : [];
+    if ($("lure-accept").checked && l && !cur.includes(name)) {
+      await saveSettings(savedMap({ lures: [...cur, name].join(",") }));
+      t += " " + name + " is added to Lures: restart to accept its credentials.";
+    }
+    msg(t, "ok");
+  } catch (err) { msg(err.message, "critical"); }
+};
 
 for (const f of ["f-group", "f-cluster", "f-wl", "f-scan", "f-op"]) $(f).onchange = () => {
   if (f === "f-group" && $(f).checked) $("f-cluster").checked = false; // two groupings exclude each other

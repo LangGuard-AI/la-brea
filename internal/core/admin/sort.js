@@ -31,6 +31,7 @@ const SORTS = {
   },
   wl: { entry: ["ip", (p) => p] },
   listeners: { name: ["text", (l) => l.name], addr: ["ip", (l) => l.addr] },
+  plugins: { name: ["text", (p) => p.name], state: ["text", (p) => p.state], about: ["text", (p) => p.about] },
   sinks: { // a row is [name, stats]; stats is null for a sink that is not configured
     sink: ["text", ([n]) => n],
     host: ["text", ([, k]) => k && k.host],
