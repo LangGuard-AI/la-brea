@@ -50,7 +50,7 @@ Docker forwards container traffic past the host firewall, which is why `deploy/d
 
 ### Size and cost
 
-The script launches a `t4g.small` unless you set `INSTANCE_TYPE`: 2 vCPUs and 2 GiB of memory on arm64 (Graviton). That is enough. The service is capped at 1 GiB of memory, and in a test run La Brea used about 300 MiB after start-up, its sandbox processes included. It spends most of its time holding replies, which costs almost no CPU.
+The script launches a `t4g.small` unless you set `INSTANCE_TYPE`: 2 vCPUs and 2 GiB of memory on arm64 (Graviton). That is enough. The service is capped at 1 GiB of memory, and in a test run La Brea used about 300 MiB after start-up, its sandbox processes included. Each company it loads inside the maze added 5 to 10 MiB more in a test, and at most 16 stay loaded (`-worlds-max`). It spends most of its time holding replies, which costs almost no CPU.
 
 A 1 GiB instance is too small for that cap. A bigger one only helps if you raise the cap too (`MemoryMax` and `GOMEMLIMIT` in the systemd unit). For x86, set `INSTANCE_TYPE` to an x86 type such as `t3.small`; the script builds the package for the type's architecture.
 

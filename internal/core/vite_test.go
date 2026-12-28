@@ -42,7 +42,16 @@ func personaWith(t testing.TB, names ...string) (persona, plugins string) {
 	}
 	persona = filepath.Join(dir, "persona.yaml")
 	b, _ := os.ReadFile(persona)
-	b = []byte(strings.Replace(string(b), "plugins: [", "plugins: ["+strings.Join(names, ", ")+", ", 1))
+	list := regexp.MustCompile(`(?m)^plugins: \[([^\]]*)\]`).FindSubmatch(b)
+	var add []string
+	for _, n := range names { // the shipped list may hold it already (worlds does)
+		if list == nil || !strings.Contains(", "+string(list[1])+", ", ", "+n+", ") {
+			add = append(add, n)
+		}
+	}
+	if len(add) > 0 {
+		b = []byte(strings.Replace(string(b), "plugins: [", "plugins: ["+strings.Join(add, ", ")+", ", 1))
+	}
 	os.WriteFile(persona, b, 0o644)
 	plugins = filepath.Join(tmp, "plugins")
 	os.Mkdir(plugins, 0o755)
