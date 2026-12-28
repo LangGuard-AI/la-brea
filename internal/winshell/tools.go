@@ -31,10 +31,10 @@ func FileInfo(tools []Tool, name string, data []byte) shell.Change {
 // keptText is s as the overlay keeps it as text, and false (with "") for a binary: bytes with NUL
 // or another control character but backspace, tab, LF, FF and CR. Bytes that are not UTF-8 (a
 // comment in a code page such as GBK or cp1252) become U+FFFD, one for each run of them, so the
-// text can be about twice as long as s; its writer pays the quota for the text as kept. JSON writes kept text in at most twice its length (a quote, a
-// backslash, those five control characters, U+2028), so the session's kept text
-// (world.OverlayCap, 8 MiB) is at most 16 MiB in a run view; another control character would take
-// 6 bytes.
+// text can be about twice as long as s; its writer pays the quota for the text as kept. JSON
+// writes kept text in at most twice its length (a quote, a backslash, those five control
+// characters, U+2028), so the session's kept text (world.OverlayCap, 8 MiB) is at most 16 MiB in a
+// run view; another control character would take 6 bytes.
 func keptText(s string) (string, bool) {
 	for i := 0; i < len(s); i++ {
 		if c := s[i]; c < 0x20 && c != '\b' && c != '\t' && c != '\n' && c != '\f' && c != '\r' {
