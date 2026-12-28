@@ -58,6 +58,7 @@ func (s *Server) SelfTest() []Refusal {
 			}
 		}
 		if len(bad) == 0 {
+			s.refused = refused // for the status page
 			return refused
 		}
 		s.enabled = slices.DeleteFunc(s.enabled, func(p *Plugin) bool { _, b := bad[p]; return b })
