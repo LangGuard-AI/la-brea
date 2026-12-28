@@ -17,14 +17,14 @@ import (
 // the tests.
 var advCap = 20000
 
-// spoofable reports whether a fingerprint key is the DNS or Kerberos listener's, whose UDP source
-// can be forged (their TCP clients share the key).
+// spoofable reports whether a fingerprint key's source can be forged: the DNS or Kerberos
+// listener's UDP source (their TCP clients share the key), or a seep site's attested client.
 func spoofable(fpIP string) bool {
-	return strings.HasPrefix(fpIP, "dns|") || strings.HasPrefix(fpIP, "krb|")
+	return strings.HasPrefix(fpIP, "dns|") || strings.HasPrefix(fpIP, "krb|") || strings.HasPrefix(fpIP, "seep|")
 }
 
 // newAdversaryLocked makes an adversary in a cluster of its own. Its operator flag and its ann.ops
-// entry are set here, before any event of it is logged. Caller holds t.mu.
+// and ann.seep entries are set here, before any event of it is logged. Caller holds t.mu.
 func (t *Tracker) newAdversaryLocked(id, first, ip string, created time.Time, op bool) *Adversary {
 	a := &Adversary{ID: id, Overlay: &world.Overlay{}, issued: map[string]string{}, sem: make(chan struct{}, t.budget.Concurrent),
 		first: first, ip: ip, created: created, operator: op}
@@ -33,9 +33,14 @@ func (t *Tracker) newAdversaryLocked(id, first, ip string, created time.Time, op
 	a.cl = newCluster(id, created)
 	t.nlive++
 	t.gen++
-	if op {
+	if site := seepKeySite(first); op || site != "" {
 		t.ann.mu.Lock()
-		t.ann.ops[id] = true
+		if op {
+			t.ann.ops[id] = true
+		}
+		if site != "" {
+			t.ann.seep[id] = site
+		}
 		t.ann.mu.Unlock()
 	}
 	return a
@@ -50,8 +55,9 @@ func evictBatch() int { return max(advCap/100, 1) }
 func (t *Tracker) shareNear() bool { return t.nlive >= advCap-evictBatch() }
 
 // evictLocked forgets the oldest idle adversaries to make room under advCap, a hundredth of it at a
-// time: first those with nothing held open; among them first those only DNS or Kerberos made, then
-// the others still at recon, then those past it; in each, the longest idle first. Caller holds t.mu.
+// time: first those with nothing held open; among them first those still at recon, then those past
+// it; at each, first those a source that can be forged made (spoofable); in each, the longest idle
+// first. Caller holds t.mu.
 func (t *Tracker) evictLocked() {
 	var all []*Adversary
 	seen := map[*Adversary]bool{}
@@ -71,10 +77,10 @@ func (t *Tracker) evictLocked() {
 		if a.open > 0 {
 			r += 4
 		}
-		switch {
-		case a.Stage > 0:
+		if a.Stage > 0 {
 			r += 2
-		case !spoofable(a.first):
+		}
+		if !spoofable(a.first) {
 			r++
 		}
 		return r

@@ -1,6 +1,7 @@
 package core
 
 import (
+	"context"
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/hmac"
@@ -24,6 +25,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -355,4 +357,194 @@ func seepCert(crt, key, id string, ip netip.Addr) (*x509.Certificate, error) {
 		return nil, err
 	}
 	return x509.ParseCertificate(der)
+}
+
+// Limits of the seep listener, per site: all its generations share them.
+const (
+	seepInFlight = 64  // requests in flight; more wait for a slot
+	seepNetNew   = 16  // new adversaries one /24 (IPv6 /48) makes in an hour; its next addresses share one
+	seepNew      = 256 // new adversaries in an hour; past them a new source gets cap
+)
+
+// seepHeaders are the request headers a seep request keeps, so that no cookie or trace header
+// reaches Resolve or a module.
+var seepHeaders = map[string]bool{"User-Agent": true, "Accept": true, "Accept-Language": true, "Content-Type": true, "Content-Length": true}
+
+// seepState is a site's share of the seep listener. A reload keeps it.
+type seepState struct {
+	slots  chan struct{} // requests in flight
+	mu     sync.Mutex
+	hour   time.Time      // when the budget's hour began
+	n      int            // new adversaries in it
+	nets   map[string]int // and per /24 or /48 (seepPrefixFP)
+	health time.Time      // the app's last health check
+	pkg    string         // its User-Agent there: the package and its version
+}
+
+func (s *Server) seepState(site string) *seepState {
+	v, ok := s.seepBy.Load(site)
+	if !ok {
+		v, _ = s.seepBy.LoadOrStore(site, &seepState{slots: make(chan struct{}, seepInFlight)})
+	}
+	return v.(*seepState)
+}
+
+// seepReq is a verified seep request as handle sees it: its header, and the key it resolves to.
+type seepReq struct {
+	*seepAuth
+	fp string
+}
+
+type seepKey struct{}
+
+func seepOf(r *http.Request) *seepReq {
+	q, _ := r.Context().Value(seepKey{}).(*seepReq)
+	return q
+}
+
+// seepKeySite is the site of a seep key (seepFP, seepPrefixFP), "" for any other key.
+func seepKeySite(fpIP string) string {
+	rest, ok := strings.CutPrefix(fpIP, "seep|")
+	if !ok {
+		return ""
+	}
+	site, _, _ := strings.Cut(rest, "/")
+	return site
+}
+
+// Ignore lists the sites' addresses and domains for IOCs.SetIgnore: the feed never reports them.
+func (g *SeepSites) Ignore() string {
+	var l []string
+	for _, s := range g.list {
+		for _, p := range s.nets {
+			l = append(l, p.String())
+		}
+		l = append(l, s.domains...)
+	}
+	slices.Sort(l)
+	return strings.Join(slices.Compact(l), ",")
+}
+
+// SetSeepSites puts g in use on the seep listener, at start and at each SIGHUP. The feed withdraws
+// what only the seep adversaries of a site g does not list showed.
+func (s *Server) SetSeepSites(g *SeepSites) {
+	s.seepSites.Store(g)
+	s.T.IOC.DropSeep(func(site string) bool {
+		return slices.ContainsFunc(g.list, func(x *seepSite) bool { return x.name == site })
+	})
+}
+
+// SeepHealth is site's last health check and the User-Agent it came with, for the status page.
+func (s *Server) SeepHealth(site string) (time.Time, string) {
+	st := s.seepState(site)
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	return st.health, st.pkg
+}
+
+// seepReject logs a seep_reject event, one per peer, site and reason a window. site is the peer's
+// (peerSite), not the one a header names.
+func (s *Server) seepReject(peer, site, why string) {
+	ok, held := s.seepLim.allowN(peer+"|"+site+"|"+why, time.Now())
+	if !ok {
+		return
+	}
+	ev := map[string]any{"peer": peer, "site": site, "reason": why}
+	if held > 0 {
+		ev["suppressed"] = held
+	}
+	s.Tel.Log("seep_reject", ev)
+}
+
+// known says whether fpIP resolves to an adversary already.
+func (t *Tracker) known(fpIP string) bool {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return t.keys["f:"+fpIP] != nil
+}
+
+// budget is the Resolve key of site's client ip. A new one counts against the site's hour: past
+// seepNetNew in its /24 (/48) it shares that network's key, and past seepNew it gets "".
+func (st *seepState) budget(t *Tracker, site string, ip netip.Addr, now time.Time) string {
+	fp := seepFP(site, ip)
+	if t.known(fp) {
+		return fp
+	}
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	if now.Sub(st.hour) >= time.Hour {
+		st.hour, st.n, st.nets = now, 0, map[string]int{}
+	}
+	pfx := seepPrefixFP(site, ip)
+	if st.nets[pfx] >= seepNetNew {
+		if fp = pfx; t.known(fp) {
+			return fp
+		}
+	}
+	if st.n >= seepNew {
+		return ""
+	}
+	st.n++
+	st.nets[pfx]++
+	return fp
+}
+
+// Seep serves the seep listener: the route misses that seep sites relay. A request that fails a
+// check gets 401, or 404 once its site's budget of new adversaries is spent, and makes no adversary
+// and no request event. A health check gets the listener's settings. Any other request is served as
+// the site's web traffic from the client it attests.
+func (s *Server) Seep() http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		g := s.seepSites.Load()
+		if g == nil {
+			g = &SeepSites{}
+		}
+		ap, _ := netip.ParseAddrPort(r.RemoteAddr)
+		peer := ap.Addr().Unmap()
+		a, why := g.verify(r, peer, time.Now())
+		if why != "" {
+			s.seepReject(peer.String(), g.peerSite(peer), why)
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		st := s.seepState(a.site.name)
+		if !a.ip.IsValid() {
+			s.seepHealth(w, r, st)
+			return
+		}
+		select {
+		case st.slots <- struct{}{}:
+		case <-r.Context().Done():
+			return
+		}
+		defer func() { <-st.slots }() // deferred before handle, which aborts a killed request with a panic
+		fp := seepFP(a.site.name, a.ip)
+		if !s.T.isOpAddr(a.ip.String()) { // the operator's tests spend no budget and never share a key
+			if fp = st.budget(s.T, a.site.name, a.ip, time.Now()); fp == "" {
+				s.seepReject(peer.String(), a.site.name, "cap")
+				http.NotFound(w, r)
+				return
+			}
+		}
+		for k := range r.Header {
+			if !seepHeaders[k] {
+				delete(r.Header, k)
+			}
+		}
+		r.RemoteAddr = net.JoinHostPort(a.ip.String(), "0")
+		ctx := context.WithValue(r.Context(), listenerKey{}, "seep")
+		s.handle(w, r.WithContext(context.WithValue(ctx, seepKey{}, &seepReq{a, fp})))
+	})
+}
+
+// seepHealth answers a site's health check with what its app needs to hold and relay misses as La
+// Brea does. The manifest and the credential field names are empty: the quiet profile has neither.
+func (s *Server) seepHealth(w http.ResponseWriter, r *http.Request, st *seepState) {
+	now := time.Now()
+	st.mu.Lock()
+	st.health, st.pkg = now, truncate(r.UserAgent(), 256)
+	st.mu.Unlock()
+	w.Header().Set("Content-Type", "application/json")
+	json.NewEncoder(w).Encode(map[string]any{"protocol": "v1", "state": "on", "floor_ms": s.Lim.Floor().Milliseconds(),
+		"jitter": s.Lim.Jitter, "time": now.Unix(), "manifest": []any{}, "user_fields": []string{}, "pass_fields": []string{}})
 }
