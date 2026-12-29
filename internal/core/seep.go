@@ -28,6 +28,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"labrea/internal/world"
 )
 
 // A seep site is a customer web app whose route misses a package relays to La Brea over the private
@@ -47,7 +49,8 @@ const (
 type seepSite struct {
 	name    string
 	gen     int
-	profile string
+	profile string // quiet or bait
+	state   string // on, hold-only or off: what the health check tells the app to do
 	nets    []netip.Prefix
 	domains []string
 	key     []byte           // K_site
@@ -90,9 +93,11 @@ func netsOverlap(a, b []netip.Prefix) bool {
 }
 
 // LoadSeepSites reads -seep-sites: one site per line, "NAME@GEN PROFILE ADDR[,ADDR] DOMAIN[,DOMAIN]
-// [dedicated]", for example "acme-www@3 quiet 198.51.100.7 acme.example.com". An address is one host
-// unless the line ends in dedicated. Two generations of a site may share addresses; sites of other
-// names may not, nor may a site share one with ops, the operator's nets.
+// [dedicated] [hold-only|off]", for example "acme-www@3 quiet 198.51.100.7 acme.example.com". PROFILE
+// is quiet or bait; bait needs -domain-tld (world.PublicTLD). An address is one host unless the line
+// has dedicated. hold-only or off is the state the health check gives the app (on when neither is
+// there). Two generations of a site may share addresses; sites of other names may not, nor may a
+// site share one with ops, the operator's nets.
 func LoadSeepSites(path string, root []byte, ops []netip.Prefix) (*SeepSites, error) {
 	b, err := os.ReadFile(path)
 	if err != nil {
@@ -153,23 +158,37 @@ func parseSeepSites(text string, root []byte, ops []netip.Prefix) (*SeepSites, e
 			return nil, fmt.Errorf("-seep-sites line %d: %s", i+1, fmt.Sprintf(format, a...))
 		}
 		name, gen, ok := seepID(f[0])
+		if len(f) < 4 || len(f) > 6 {
+			return bad("give NAME@GEN PROFILE ADDR[,ADDR] DOMAIN[,DOMAIN] [dedicated] [hold-only|off]")
+		}
+		dedicated, state := false, "on"
+		for _, x := range f[4:] {
+			switch {
+			case x == "dedicated" && !dedicated:
+				dedicated = true
+			case (x == "hold-only" || x == "off") && state == "on":
+				state = x
+			default:
+				return bad("%q: after the domains give dedicated, and hold-only or off, once each", x)
+			}
+		}
 		switch {
-		case len(f) < 4 || len(f) > 5 || len(f) == 5 && f[4] != "dedicated":
-			return bad("give NAME@GEN PROFILE ADDR[,ADDR] DOMAIN[,DOMAIN] [dedicated]")
 		case !ok:
 			return bad("%q: give NAME@GEN, a name of lowercase letters, digits and - and a generation number", f[0])
 		case g.byID[f[0]] != nil:
 			return bad("%s is listed twice", f[0])
-		case f[1] != "quiet":
-			return bad("profile %q: only quiet is served", f[1])
+		case f[1] != "quiet" && f[1] != "bait":
+			return bad("profile %q: give quiet or bait", f[1])
+		case f[1] == "bait" && world.PublicTLD == "":
+			return bad("%s: profile bait needs -domain-tld: without it the persona's domain can belong to someone else", f[0])
 		}
 		nets, names, err := hostList(strings.Split(f[2], ","))
 		if err != nil || len(names) > 0 || len(nets) == 0 {
 			return bad("%q: give addresses", f[2])
 		}
 		for _, p := range nets {
-			if p.Bits() < p.Addr().BitLen() && len(f) < 5 {
-				return bad("%s: one address (/32 or /128) only, unless the line ends in dedicated", p)
+			if p.Bits() < p.Addr().BitLen() && !dedicated {
+				return bad("%s: one address (/32 or /128) only, unless the line has dedicated", p)
 			}
 		}
 		dnets, domains, err := hostList(strings.Split(f[3], ","))
@@ -184,7 +203,7 @@ func parseSeepSites(text string, root []byte, ops []netip.Prefix) (*SeepSites, e
 		if netsOverlap(nets, ops) {
 			return bad("%s's addresses overlap -operator-nets", f[0])
 		}
-		s := &seepSite{name: name, gen: gen, profile: f[1], nets: nets, domains: domains, key: seepSiteKey(root, name, gen)}
+		s := &seepSite{name: name, gen: gen, profile: f[1], state: state, nets: nets, domains: domains, key: seepSiteKey(root, name, gen)}
 		g.list = append(g.list, s)
 		g.byID[f[0]] = s
 	}
@@ -473,6 +492,7 @@ func (g *SeepSites) Ignore() string {
 func (s *Server) SetSeepSites(g *SeepSites) {
 	s.seepSites.Store(g)
 	s.T.IOC.DropSeep(s.seepServes)
+	s.seepBaitCheck(g)
 }
 
 // seepServes says whether the sites in use list a generation of site.
@@ -559,7 +579,7 @@ func (s *Server) Seep() http.Handler {
 		}
 		st := s.seepState(a.site.name)
 		if !a.ip.IsValid() {
-			s.seepHealth(w, r, st)
+			s.seepHealth(w, r, st, a.site)
 			return
 		}
 		select {
@@ -587,16 +607,29 @@ func (s *Server) Seep() http.Handler {
 	})
 }
 
+// seepHealthReply is the health check's JSON, its fields in this order.
+type seepHealthReply struct {
+	Protocol   string         `json:"protocol"`
+	State      string         `json:"state"`
+	FloorMS    int64          `json:"floor_ms"`
+	Jitter     float64        `json:"jitter"`
+	Time       int64          `json:"time"`
+	Manifest   []seepManifest `json:"manifest"`
+	UserFields []string       `json:"user_fields"`
+	PassFields []string       `json:"pass_fields"`
+}
+
 // seepHealth answers a site's health check with what its app needs to hold and relay misses as La
-// Brea does. The manifest and the credential field names are empty: the quiet profile has neither.
-func (s *Server) seepHealth(w http.ResponseWriter, r *http.Request, st *seepState) {
+// Brea does: the site's state, the floor, its bait manifest (empty on a quiet site) and the
+// credential field names the sinks look for (seepenv.go).
+func (s *Server) seepHealth(w http.ResponseWriter, r *http.Request, st *seepState, site *seepSite) {
 	now := time.Now()
 	st.mu.Lock()
 	st.health, st.pkg = now, truncate(r.UserAgent(), 256)
 	st.mu.Unlock()
 	w.Header().Set("Content-Type", "application/json")
-	json.NewEncoder(w).Encode(map[string]any{"protocol": "v1", "state": "on", "floor_ms": s.Lim.Floor().Milliseconds(),
-		"jitter": s.Lim.Jitter, "time": now.Unix(), "manifest": []any{}, "user_fields": []string{}, "pass_fields": []string{}})
+	json.NewEncoder(w).Encode(seepHealthReply{Protocol: "v1", State: site.state, FloorMS: s.Lim.Floor().Milliseconds(), Jitter: s.Lim.Jitter,
+		Time: now.Unix(), Manifest: s.seepManifest(site), UserFields: seepUserFields, PassFields: seepPassFields})
 }
 
 // The seep listener's connections, per site (all its generations) and per peer address. Their total,

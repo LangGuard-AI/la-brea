@@ -341,6 +341,25 @@
             <span></span><p class="actions"><button id="lure-make">Make and download</button> <span id="lure-msg" class="status wrap" role="status"></span></p>
           </form>
         </section>
+        <section class="card" aria-labelledby="seep-h">
+          <h3 id="seep-h">404 seep</h3>
+          <p class="note">labrea-seep is a package for your own web app on Node.js, Bun or Deno, with Express, Connect, Koa or Hono. It sends the app's route misses to this deployment over the private seep listener, which gives scanners bait files and credential sinks. Copy the file into the app's folder and install it from there: no registry is used. Make each site's file with labrea -seep-kit, put it in the app's SEEP_SITE variable, and add the site to -seep-sites.</p>
+          <p class="actions"><a id="seep-dl" class="btn" href="/api/seep/package" download>Download <span id="seep-file">the package</span></a></p>
+          <p class="note">Install it in the app's folder:</p>
+          <pre id="seep-cmd" class="cmd"></pre>
+          <p id="seep-err" class="status critical wrap" role="alert" hidden></p>
+          <p id="seep-off" class="status warning wrap" hidden><span aria-hidden="true">!</span> No seep sites: start La Brea with -seep-listen and -seep-sites.</p>
+          <div id="seep-table" class="scroll" hidden><table data-sort="seep">
+            <thead><tr>
+              <th data-col="site"><button type="button" class="sort">Site<span class="arrow" aria-hidden="true"></span></button></th>
+              <th data-col="profile"><button type="button" class="sort">Profile<span class="arrow" aria-hidden="true"></span></button></th>
+              <th data-col="state"><button type="button" class="sort">State<span class="arrow" aria-hidden="true"></span></button></th>
+              <th data-col="health"><button type="button" class="sort">Last health check<span class="arrow" aria-hidden="true"></span></button></th>
+              <th data-col="package"><button type="button" class="sort">Package<span class="arrow" aria-hidden="true"></span></button></th>
+            </tr></thead>
+            <tbody id="seep-rows"></tbody>
+          </table></div>
+        </section>
         <section class="card" aria-labelledby="fixed-h">
           <h3 id="fixed-h">Set on the command line</h3>
           <p class="note">Listeners, TLS files, paths and outbound URLs change only where La Brea is started: /etc/labrea/labrea.conf, then systemctl restart labrea; or compose.yaml's command:, then docker compose up -d. Outbound URLs are not shown: the System view shows their hosts.</p>
