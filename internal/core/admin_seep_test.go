@@ -149,6 +149,10 @@ func TestAdminSeepEditor(t *testing.T) {
 		inUse() != "acme-www@1, shop@1, shop@2" || g.cert("shop") != g.byID["shop@1"].cert || !s.SeepAdmin.hasKit("shop@2") {
 		t.Fatalf("new generation: file %q, in use %s", file(), inUse())
 	}
+	// no third generation while the rotation runs: the listener still presents shop@1's certificate
+	for _, id := range []string{"shop@1", "shop@2"} {
+		post(`{"action":"generation","site":"`+id+`"}`, 400, "shop has more than one generation")
+	}
 	post(`{"action":"remove","site":"shop@1"}`, 200, `"done":"shop@1"`)
 	if file() != head+"shop@2 quiet 198.51.100.9 shop.example.com off\n"+acme || inUse() != "acme-www@1, shop@2" {
 		t.Fatalf("remove: file %q, in use %s", file(), inUse())
@@ -270,8 +274,14 @@ func TestSeepRootKey(t *testing.T) {
 		t.Fatalf("the variable, no file: %v", err)
 	}
 
-	// -seep-sites' default: made once, with the header install.sh writes
-	p, made, err := SeepSitesFile(dir)
+	// -seep-sites' default: made once, with the header install.sh writes; never offline
+	if p, made, err := SeepSitesFile(dir, false); err != nil || made || p != filepath.Join(dir, "seep-sites") {
+		t.Fatalf("offline sites file: %v %v %s", err, made, p)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "seep-sites")); err == nil {
+		t.Fatal("offline made the sites file")
+	}
+	p, made, err := SeepSitesFile(dir, true)
 	b, _ := os.ReadFile(p)
 	if fi, _ := os.Stat(p); err != nil || !made || p != filepath.Join(dir, "seep-sites") || string(b) != SeepSitesHeader || fi.Mode().Perm() != 0o600 {
 		t.Fatalf("sites file: %v %v %q", err, made, b)
@@ -279,7 +289,7 @@ func TestSeepRootKey(t *testing.T) {
 	if err := os.WriteFile(p, []byte(SeepSitesHeader+"shop@1 quiet 198.51.100.8 shop.example.com\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if p2, made, err := SeepSitesFile(dir); err != nil || made || p2 != p {
+	if p2, made, err := SeepSitesFile(dir, true); err != nil || made || p2 != p {
 		t.Fatalf("again: %v %v", err, made)
 	}
 	if g, err := parseSeepSites(SeepSitesHeader, seepTestRoot, nil); err != nil || len(g.list) != 0 {

@@ -428,8 +428,9 @@ const SeepKeyFile = "seep.key"
 
 // SeepRootKey is the root key of the seep site keys: env, $LABREA_SEEP_KEY, when it is set (it wins
 // over the file), else the key in dir's seep.key. With create (the service), a missing seep.key is
-// made: random, mode 0600. The offline -seep-kit never makes it: run as root, it would leave a file
-// the service cannot read. note is a line for the log, "" for none; it never holds the key.
+// made: random, mode 0600. An offline mode (-seep-kit, -feed-export) never makes it: run as root, it
+// would leave a file the service cannot read. note is a line for the log, "" for none; it never
+// holds the key.
 func SeepRootKey(env, dir string, create bool) (key []byte, note string, err error) {
 	path := filepath.Join(dir, SeepKeyFile)
 	if env != "" {
@@ -477,10 +478,14 @@ const SeepSitesHeader = "# seep sites, one per line: NAME@GEN PROFILE ADDR[,ADDR
 	"# the status page edits this file (Settings, 404 seep). After an edit by hand, send La Brea SIGHUP:\n" +
 	"# sudo kill -HUP \"$(systemctl show -p MainPID --value labrea)\", or docker compose kill -s HUP labrea\n"
 
-// SeepSitesFile is -seep-sites when -seep-listen has none: seep-sites in dir, made (mode 0600, with
-// SeepSitesHeader) when it is missing. made says it was.
-func SeepSitesFile(dir string) (path string, made bool, err error) {
+// SeepSitesFile is -seep-sites when -seep-listen has none: seep-sites in dir. With create (the
+// service), a missing file is made (mode 0600, with SeepSitesHeader), and made says it was. An
+// offline mode never makes it, as SeepRootKey never makes seep.key.
+func SeepSitesFile(dir string, create bool) (path string, made bool, err error) {
 	path = filepath.Join(dir, "seep-sites")
+	if !create {
+		return path, false, nil
+	}
 	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
 	if errors.Is(err, fs.ErrExist) {
 		return path, false, nil

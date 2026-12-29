@@ -444,7 +444,8 @@ func TestASNVerifyBinary(t *testing.T) {
 }
 
 // With LABREA_SEEP=1, install.sh checks the tarpit address before it changes the host, then adds the
-// seep listener's flags, a sites file and LABREA_SEEP_KEY. ec2.sh opens tcp 9443 to each
+// seep listener's flags, a sites file and LABREA_SEEP_KEY, the key only when La Brea has made no
+// seep.key (the variable would win and change every site key). ec2.sh opens tcp 9443 to each
 // LABREA_SEEP_ADDRS address only and passes LABREA_SEEP=1 on; compose.yaml names the key and the port.
 func TestSeepWiring(t *testing.T) {
 	read := func(f string) string {
@@ -461,7 +462,7 @@ func TestSeepWiring(t *testing.T) {
 	}{
 		{"install.sh", in, []string{`if ! flag_has "$conf" seep-listen; then`, `flag_set "$conf" seep-listen "$pub:9443"`,
 			`sf=/var/lib/labrea/seep-sites`, `flag_set "$conf" seep-sites "$sf"`, `seep_sites_move "$conf" /etc/labrea/seep-sites "$sf"`,
-			`[ ! -f "$sf" ] || { chown labrea:labrea "$sf" && chmod 600 "$sf"; }`, `grep -q '^LABREA_SEEP_KEY=' /etc/labrea/secrets.env ||`,
+			`[ ! -f "$sf" ] || { chown labrea:labrea "$sf" && chmod 600 "$sf"; }`, `[ -f /var/lib/labrea/seep.key ] || grep -q '^LABREA_SEEP_KEY=' /etc/labrea/secrets.env ||`,
 			`LABREA_SEEP_KEY=%s\n`, `>>/etc/labrea/secrets.env`}},
 		{"ec2.sh", ec, []string{`for sa in $(echo "${LABREA_SEEP_ADDRS:-}" | tr ',' ' '); do`,
 			`\"FromPort\":9443,\"ToPort\":9443,\"IpRanges\":[{\"CidrIp\":\"$sa/32\"}]`, `env="$env LABREA_SEEP=1"`}},
@@ -545,7 +546,8 @@ func TestSeepSitesMove(t *testing.T) {
 	}
 }
 
-// labrea -seep-kit writes a site's kit beside -seed-file and prints no key. With -seep-listen, each
+// labrea -seep-kit writes a site's kit beside -seed-file and prints no key. No offline mode makes
+// seep.key or the sites file. With -seep-listen, each
 // SIGHUP reloads -seep-sites with no restart, and a file that fails the checks keeps the sites in use.
 func TestSeepBinary(t *testing.T) {
 	gobin, err := exec.LookPath("go")
@@ -572,6 +574,15 @@ func TestSeepBinary(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(dir, "seep.key")); err == nil {
 		t.Error("-seep-kit made seep.key") // run as root, it would leave a key the service cannot read
+	}
+	// another offline mode with -seep-listen: no sites file, so no sites, and it makes neither file
+	if out, err := run(nil, "-seep-listen", "127.0.0.1:9443", "-feed-export", filepath.Join(dir, "feed.json")); err != nil || !strings.Contains(out, "wrote the feed") {
+		t.Errorf("-feed-export with -seep-listen: %v %s", err, out)
+	}
+	for _, f := range []string{"seep.key", "seep-sites"} {
+		if _, err := os.Stat(filepath.Join(dir, f)); err == nil {
+			t.Errorf("-feed-export made %s", f)
+		}
 	}
 	for _, id := range []string{"acme-www@1", "shop@1"} {
 		out, err := run([]string{"LABREA_SEEP_KEY=" + key}, "-seep-kit", id, "-seep-endpoint", "192.0.2.10:9443")

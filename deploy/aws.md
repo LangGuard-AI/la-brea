@@ -204,8 +204,10 @@ page step are the other way.
   public pool, a port another listener uses, and the status page's address.
   Other way: run `install.sh` with `LABREA_SEEP=1` (`ec2.sh` passes it when `LABREA_SEEP_ADDRS` is
   set). It adds `-seep-listen=<tarpit address>:9443 -seep-sites=/var/lib/labrea/seep-sites`, an
-  empty sites file and a new `LABREA_SEEP_KEY` in `secrets.env`. An older install has the sites
-  file at `/etc/labrea/seep-sites`, which La Brea cannot write: each `install.sh` run moves it to
+  empty sites file and a new `LABREA_SEEP_KEY` in `secrets.env`. It adds no key when La Brea made
+  `seep.key` already: the variable wins over that file, so it would change every site key and
+  every kit would stop working. An older install has the sites file at
+  `/etc/labrea/seep-sites`, which La Brea cannot write: each `install.sh` run moves it to
   `/var/lib/labrea/seep-sites`, keeps its content and changes `-seep-sites`. Until then, the 404
   seep card lists the sites but cannot change them, and says why.
 - Choose the profile. `quiet` gives credential sinks only. `bait` also gives bait files: a leaked
@@ -263,7 +265,8 @@ page step are the other way.
   and reload). Then give the app both kits, `@1` and `@2` (comma-separated in `SEEP_SITE`): it signs
   with the newer key and trusts both certificates. While both lines are listed, the listener
   presents the oldest generation's certificate, so an app that has only the `@2` kit cannot connect.
-  When the app runs with both, remove `@1`; after that the app can drop the `@1` kit.
+  When the app runs with both, remove `@1`; after that the app can drop the `@1` kit. The card
+  makes a new generation only when the site has one line: finish a rotation before the next.
 - Remove a site: press Remove on each of its rows (other way: delete its lines and reload). The feed
   withdraws what only that site's clients showed. Then delete its security group rule.
 

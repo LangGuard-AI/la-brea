@@ -266,13 +266,15 @@ func (e *seepEdit) line(id string) (string, error) {
 // apply makes e in text, a sites file: comment lines and the other lines stay as they are. It returns
 // the new text and the NAME@GEN the change is about. A new site gets the generation after any it had
 // (lastKit); a new generation goes after the site's last line, and the old ones stay, as a rotation
-// needs (docs/node-lure-design.md, section 5).
+// needs (docs/node-lure-design.md, section 5). A site in a rotation gets no new generation: the
+// listener presents its oldest generation's certificate, which an app given the two newest kits
+// would not trust.
 func (a *SeepAdmin) apply(text string, e *seepEdit) (string, string, error) {
 	var lines []string
 	if text != "" {
 		lines = strings.Split(strings.TrimSuffix(text, "\n"), "\n")
 	}
-	at, last, gens := -1, map[string]int{}, map[string]int{} // e.Site's line; each name's last line and highest generation
+	at, last, gens, n := -1, map[string]int{}, map[string]int{}, map[string]int{} // e.Site's line; each name's last line, highest generation and lines
 	for i, l := range lines {
 		f := strings.Fields(l)
 		if len(f) == 0 || strings.HasPrefix(f[0], "#") {
@@ -280,6 +282,7 @@ func (a *SeepAdmin) apply(text string, e *seepEdit) (string, string, error) {
 		}
 		if name, gen, ok := seepID(f[0]); ok {
 			last[name], gens[name] = i, max(gens[name], gen)
+			n[name]++
 			if f[0] == e.Site {
 				at = i
 			}
@@ -325,6 +328,9 @@ func (a *SeepAdmin) apply(text string, e *seepEdit) (string, string, error) {
 		lines = slices.Delete(lines, at, at+1)
 	case "generation":
 		name, _, _ := seepID(e.Site)
+		if n[name] > 1 {
+			return "", "", fmt.Errorf("%s has more than one generation: when its app runs with the newest kit, remove the older ones, then make a new generation", name)
+		}
 		id := next(name)
 		lines = slices.Insert(lines, last[name]+1, id+" "+strings.Join(strings.Fields(lines[at])[1:], " "))
 		return join(), id, nil

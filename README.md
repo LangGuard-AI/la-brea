@@ -2139,16 +2139,19 @@ In the two deployments above:
 - **Installed host.** Turn seep on in the status page (step 1), or run `install.sh` with
   `LABREA_SEEP=1`, which adds `-seep-listen` on port 9443 of the tarpit address,
   `-seep-sites=/var/lib/labrea/seep-sites` (an empty file, owned by the labrea user) and the key in
-  `secrets.env`. `ec2.sh` does this when `LABREA_SEEP_ADDRS` lists the sites' egress addresses, and
-  adds one security group rule for each. [deploy/aws.md](deploy/aws.md), Seep sites, has the steps.
+  `secrets.env`. It adds no key when La Brea made `seep.key` already: the variable wins over that
+  file, so it would change every site key. `ec2.sh` does this when `LABREA_SEEP_ADDRS` lists the
+  sites' egress addresses, and adds one security group rule for each.
+  [deploy/aws.md](deploy/aws.md), Seep sites, has the steps.
 
 To rotate a site key, press New generation on the site's row: the card adds the next generation
 (`shop@2`, a new key and kit) beside `shop@1`. Or make a kit for `shop@2`, add its line beside
 `shop@1` and reload. Give the app both kits: with both in `SEEP_SITE` (comma-separated), the package
 signs with the newer key and trusts both certificates. While both lines are listed, La Brea presents
 the older certificate, so an app that has only the new kit cannot connect. When the app runs with
-both, remove `shop@1`. The card never gives a generation twice, even to a site added again after
-its removal.
+both, remove `shop@1`. The card makes a new generation only when the site has one line: finish a
+rotation before you start the next. The card never gives a generation twice, even to a site added
+again after its removal.
 
 To remove a site, press Remove on each of its rows (or delete its lines and reload), then close its
 security group rule. The feed revokes the
@@ -2263,7 +2266,7 @@ Environment variables. Secrets are read only from the environment, never from fl
 | `LABREA_PUBLIC_REPLAN` | install.sh | `1` on an upgrade: write the seed's listener flags again, keep every other flag |
 | `LABREA_FLOOR` | install.sh, ec2.sh | Writes `-floor` to `labrea.conf` (first install and upgrade); unset changes nothing |
 | `LABREA_SENSOR` | install.sh, ec2.sh | Writes `-sensor` to `labrea.conf` (first install and upgrade): letters, digits, `.`, `_` and `-`, at most 64; unset changes nothing |
-| `LABREA_SEEP` | install.sh | `1`: adds the seep listener on TCP 9443 of the tarpit address, an empty sites file (`/var/lib/labrea/seep-sites`) and `LABREA_SEEP_KEY` |
+| `LABREA_SEEP` | install.sh | `1`: adds the seep listener on TCP 9443 of the tarpit address, an empty sites file (`/var/lib/labrea/seep-sites`) and `LABREA_SEEP_KEY` (not when La Brea made `seep.key`) |
 | `LABREA_SEEP_ADDRS` | ec2.sh | The seep sites' egress IPv4 addresses: one TCP 9443 security group rule each, and `LABREA_SEEP=1` |
 | `ARCHES` | package.sh | Architectures to build (default `amd64 arm64`) |
 | `ASN_DB` | package.sh, ec2.sh | An IP-to-ASN table (`ip2asn-combined.tsv.gz`) to put in the package; `install.sh` installs it and adds `-asn-db` when `labrea.conf` has none |
