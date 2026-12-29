@@ -973,36 +973,164 @@ async function loadSettings() {
   loadSeep().catch((err) => { $("seep-err").hidden = false; $("seep-err").textContent = "404 seep: " + err.message; });
 }
 // The 404 seep card: the package (labrea-seep) to download, and each seep site with its app's last
-// health check and the package version that check came with.
-const seepCard = { v: null };
+// health check and the package version that check came with. With seep on, it is also the sites
+// editor (/api/seep/sites): add, change and remove a site, make a new generation of one (a new key
+// beside the old), and download a site's kit. Every value from the server goes in as text.
+// v is /api/seep; f is /api/seep/sites (null: no editor); edit is the site the form changes (null: add).
+const seepCard = { v: null, f: null, edit: null };
 async function loadSeep() {
   const r = await fetch("/api/seep", { credentials: "same-origin" });
   if (!r.ok) throw new Error("HTTP " + r.status);
-  seepCard.v = await r.json();
+  const v = await r.json();
+  let f = null;
+  if (v.on) {
+    const e = await fetch("/api/seep/sites", { credentials: "same-origin" });
+    if (e.ok) f = await e.json();
+  }
+  seepCard.v = v;
+  seepCard.f = f;
   renderSeep();
+}
+function seepMsg(t, level) {
+  $("seep-msg").textContent = t;
+  $("seep-msg").className = "status wrap " + (level || "");
+}
+// seepRows are the rows of the sites table: the sites file's lines with each one's last health check,
+// or, with no editor, the sites in use as /api/seep lists them.
+function seepRows(v, f) {
+  if (!f) return v.sites;
+  const health = new Map(v.sites.map((x) => [x.site, x]));
+  return f.sites.map((l) => {
+    const h = health.get(l.site) || {};
+    return { site: l.site, profile: l.profile, state: l.mode, addrs: l.addrs, health: h.health, package: h.package, bait: h.bait, line: l };
+  });
+}
+// seepActions is a row's last cell: its kit to download and, when La Brea can write the sites file,
+// Edit, New generation and Remove.
+function seepActions(l, edit) {
+  const c = el("td");
+  if (!l) return c;
+  const d = el("div", undefined, "rowbtn");
+  if (l.kit) {
+    const a = el("a", "Download kit", "btn");
+    a.href = "/api/seep/kit?" + new URLSearchParams({ site: l.site });
+    a.download = "seep-" + l.site + ".json";
+    a.setAttribute("aria-label", "Download the kit of " + l.site);
+    d.append(a);
+  } else {
+    d.append(el("span", "no kit", "muted"));
+  }
+  const button = (text, label, fn) => {
+    const b = el("button", text);
+    b.type = "button";
+    b.setAttribute("aria-label", label + " " + l.site);
+    b.onclick = fn;
+    d.append(b);
+  };
+  if (edit) {
+    button("Edit", "Edit", () => seepEditStart(l));
+    button("New generation", "Make a new generation of", () => {
+      if (confirm("Make a new generation of " + l.name + ", with a new key, beside " + l.site + "?")) seepPost({ action: "generation", site: l.site });
+    });
+    button("Remove", "Remove", () => {
+      if (confirm("Remove " + l.site + "? Its app can no longer reach La Brea with this kit.")) seepPost({ action: "remove", site: l.site });
+    });
+  }
+  c.append(d);
+  return c;
 }
 function renderSeep() {
   const v = seepCard.v;
   if (!v) return;
-  $("seep-err").hidden = !v.error;
-  $("seep-err").textContent = v.error ? "The package cannot be served: " + v.error : "";
+  const f = seepCard.f;
+  const err = v.error ? "The package cannot be served: " + v.error : f && f.error ? "The sites file fails the checks: " + f.error : "";
+  $("seep-err").hidden = !err;
+  $("seep-err").textContent = err;
   $("seep-file").textContent = v.file || "the package";
   $("seep-dl").download = v.file || "";
   $("seep-cmd").textContent = v.file ? "npm install ./" + v.file : "";
   // seep off (no -seep-listen), or on with a sites file that lists no site: each has its own steps
+  const rows = seepRows(v, f);
   $("seep-off").hidden = v.on;
-  $("seep-empty").hidden = !v.on || v.sites.length > 0;
-  for (const e of document.querySelectorAll("#seep-empty .seep-sf")) e.textContent = v.sites_file || "-seep-sites";
-  $("seep-port").textContent = v.port || "9443";
-  $("seep-table").hidden = !v.on || !v.sites.length;
-  $("seep-rows").replaceChildren(...sorted("seep", v.sites).map((x) => row(null, [
+  $("seep-empty").hidden = !v.on || rows.length > 0;
+  const edit = !!f && f.writable;
+  $("seep-ro").hidden = !f || f.writable;
+  if (f && !f.writable) {
+    $("seep-ro").replaceChildren(...status("", "!", " La Brea cannot write " + f.file + " (" + f.why + "), so you cannot change the sites here. " +
+      "Run install.sh again: it moves the file to /var/lib/labrea/seep-sites, which La Brea can write. " +
+      "Or move the file there yourself, set -seep-sites to that path in /etc/labrea/labrea.conf, and restart La Brea.").childNodes);
+  }
+  $("seep-table").hidden = !v.on || !rows.length;
+  $("seep-rows").replaceChildren(...sorted("seep", rows).map((x) => row(null, [
     td(x.site, "mono"),
-    td(x.profile === "bait" && !x.bait ? "bait (no bait files: -enable-plugins seep-bait)" : x.profile),
+    td(x.profile === "bait" && x.bait === 0 ? "bait (no bait files: -enable-plugins seep-bait)" : x.profile),
     td(x.state),
+    td((x.addrs || []).join(", "), "mono"),
     td(x.health ? when(x.health) : "never", "time"),
     td(x.package || "", "mono"),
+    seepActions(x.line, edit),
   ])));
+  // the security group rules each site needs, one per address; two generations often share them
+  const seen = new Set(), allow = [];
+  for (const l of f ? f.sites : []) {
+    const cmds = (l.allow || []).filter((c) => !seen.has(c));
+    cmds.forEach((c) => seen.add(c));
+    if (cmds.length) allow.push("# " + l.site, ...cmds);
+  }
+  $("seep-allow").hidden = !allow.length;
+  $("seep-allow-cmd").textContent = allow.join("\n");
+  $("seep-port").textContent = (f && f.port) || v.port || "9443";
+  $("seep-form").hidden = !edit;
+  $("seep-ep").hidden = !edit || !f.endpoint_ok;
+  $("seep-ep-bad").hidden = !edit || f.endpoint_ok;
+  $("seep-ep-addr").textContent = f ? f.endpoint : "";
 }
+function seepEditStart(l) {
+  seepCard.edit = l.site;
+  $("seep-name").value = l.site;
+  $("seep-name").disabled = true;
+  $("seep-profile").value = l.profile;
+  $("seep-addrs").value = l.addrs.join(", ");
+  $("seep-domains").value = l.domains.join(", ");
+  $("seep-dedicated").checked = l.dedicated;
+  $("seep-mode").value = l.mode;
+  $("seep-save").textContent = "Save " + l.site;
+  $("seep-cancel").hidden = false;
+  seepMsg("");
+  $("seep-addrs").focus();
+}
+function seepEditEnd() {
+  seepCard.edit = null;
+  $("seep-form").reset();
+  $("seep-name").disabled = false;
+  $("seep-save").textContent = "Add site";
+  $("seep-cancel").hidden = true;
+}
+async function seepPost(body) {
+  seepMsg("Saving…");
+  try {
+    const r = await postJSON("/api/seep/sites", body);
+    seepCard.f = await r.json();
+    const id = seepCard.f.done;
+    seepEditEnd();
+    renderSeep();
+    seepMsg({
+      add: "Added " + id + ". Download its kit and give it to the app's owners as a secret.",
+      change: "Saved " + id + ".",
+      remove: "Removed " + id + ".",
+      generation: "Made " + id + ". Download its kit and give the app both kits (comma-separated in SEEP_SITE). When the app runs with both, remove " + body.site + ".",
+    }[body.action], "ok");
+    loadSeep().catch(() => {}); // the sites in use now, and their health checks
+  } catch (err) { seepMsg(err.message, "critical"); }
+}
+$("seep-form").onsubmit = (e) => {
+  e.preventDefault();
+  const body = { profile: $("seep-profile").value, addrs: $("seep-addrs").value.trim(), domains: $("seep-domains").value.trim(), dedicated: $("seep-dedicated").checked, mode: $("seep-mode").value };
+  if (seepCard.edit) Object.assign(body, { action: "change", site: seepCard.edit });
+  else Object.assign(body, { action: "add", name: $("seep-name").value.trim() });
+  seepPost(body);
+};
+$("seep-cancel").onclick = () => { seepEditEnd(); seepMsg(""); };
 const allSettings = () => (set.v.groups || []).flatMap((g) => g.settings);
 // what to save: each setting's value for the next start, changed by change, where it differs from the command line's
 function savedMap(change) {

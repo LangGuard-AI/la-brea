@@ -56,10 +56,11 @@ const SORTS = {
     stage: ["stage", (r) => r.stage],
     seen: ["time", (r) => r.seen],
   },
-  seep: { // a row is a seep site, as /api/seep sends it
+  seep: { // a row is a seep site, as /api/seep sends it, with its addresses from /api/seep/sites (app.js, seepRows)
     site: ["text", (x) => x.site],
     profile: ["text", (x) => x.profile],
     state: ["text", (x) => x.state],
+    addrs: ["ip", (x) => (x.addrs || [])[0]],
     health: ["time", (x) => x.health],
     package: ["text", (x) => x.package],
   },

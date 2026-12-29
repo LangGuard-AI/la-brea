@@ -42,7 +42,7 @@ On your machine, in a checkout of this repository:
 | `LABREA_FLOOR` | no | The floor (`-floor`): no reply, error, reset or close on a tarpit listener comes sooner. A Go duration, more than 0 s and at most 10 s, e.g. `1s`. Default `750ms` (750 ms to 937.5 ms with jitter). The script checks it before it creates anything. |
 | `LABREA_SENSOR` | no | This sensor's name (`-sensor`), e.g. `eu-west-1a`: the `sensor` field of every telemetry event and the feed's identity name. Letters, digits, `.`, `_` and `-`, at most 64. The script checks it before it creates anything. |
 | `ASN_DB` | no | The IP-to-ASN table you downloaded, `ip2asn-combined.tsv.gz` (The ASN table, below). The package holds it, and `install.sh` installs it and adds `-asn-db`. The script checks that it is a whole gzip file before it creates anything. |
-| `LABREA_SEEP_ADDRS` | no | The seep sites' egress IPv4 addresses, comma separated (aws.md, Seep sites). One `<NAME>-tarpit` rule each for TCP 9443, the private seep listener, and `LABREA_SEEP=1` for `install.sh`. |
+| `LABREA_SEEP_ADDRS` | no | The seep sites' egress IPv4 addresses, comma separated (aws.md, Seep sites). One `<NAME>-tarpit` rule each for TCP 9443, the private seep listener, and `LABREA_SEEP=1` for `install.sh`. Unset, turn seep on later on the status page (Settings, Seep) and add the security group rules it shows. |
 
 To change the floor on a running instance, edit `-floor` in `LABREA_FLAGS` in
 `/etc/labrea/labrea.conf` (add `-floor=1s` if it is not there), then run
@@ -159,7 +159,9 @@ they are. TTL alone does not pass p0f or `nmap -O`: the window size, MSS, TCP op
 timestamps still show Linux (IMPROVEMENTS.md).
 
 TCP 9443 is not in the pool. It is the private seep listener (aws.md, Seep sites): `<NAME>-tarpit`
-opens it only to the seep sites' egress addresses (`LABREA_SEEP_ADDRS`).
+opens it only to the seep sites' egress addresses (`LABREA_SEEP_ADDRS`). For a site added later on
+the status page, the 404 seep card shows the `aws ec2 authorize-security-group-ingress` command for
+each address; the page cannot change the security group itself.
 
 To see the plan of an instance:
 

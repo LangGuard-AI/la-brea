@@ -11,6 +11,7 @@ import (
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"encoding/pem"
 	"errors"
@@ -52,6 +53,7 @@ type seepSite struct {
 	profile string // quiet or bait
 	state   string // on, hold-only or off: what the health check tells the app to do
 	nets    []netip.Prefix
+	wide    bool // the line has dedicated: its addresses may be prefixes
 	domains []string
 	key     []byte           // K_site
 	cert    *tls.Certificate // the listener's certificate for it (LoadSeep)
@@ -203,7 +205,7 @@ func parseSeepSites(text string, root []byte, ops []netip.Prefix) (*SeepSites, e
 		if netsOverlap(nets, ops) {
 			return bad("%s's addresses overlap -operator-nets", f[0])
 		}
-		s := &seepSite{name: name, gen: gen, profile: f[1], state: state, nets: nets, domains: domains, key: seepSiteKey(root, name, gen)}
+		s := &seepSite{name: name, gen: gen, profile: f[1], state: state, nets: nets, wide: dedicated, domains: domains, key: seepSiteKey(root, name, gen)}
 		g.list = append(g.list, s)
 		g.byID[f[0]] = s
 	}
@@ -350,7 +352,7 @@ func SeepKit(root []byte, id, endpoint, dir string) (string, error) {
 		return "", fmt.Errorf("-seep-kit %q: give NAME@GEN, such as acme-www@1", id)
 	}
 	ep, err := netip.ParseAddrPort(endpoint)
-	if err != nil || ep.Port() == 0 || ep.Addr().Zone() != "" {
+	if err != nil || ep.Port() == 0 || ep.Addr().Zone() != "" || ep.Addr().IsUnspecified() {
 		return "", fmt.Errorf("-seep-endpoint %q: give the IP:PORT the app connects to", endpoint)
 	}
 	ip := ep.Addr().Unmap()
@@ -419,6 +421,78 @@ func seepCert(crt, key, id string, ip netip.Addr) (*x509.Certificate, error) {
 		return nil, err
 	}
 	return x509.ParseCertificate(der)
+}
+
+// SeepKeyFile is the root key's file beside -seed-file, for when $LABREA_SEEP_KEY is not set.
+const SeepKeyFile = "seep.key"
+
+// SeepRootKey is the root key of the seep site keys: env, $LABREA_SEEP_KEY, when it is set (it wins
+// over the file), else the key in dir's seep.key. With create (the service), a missing seep.key is
+// made: random, mode 0600. The offline -seep-kit never makes it: run as root, it would leave a file
+// the service cannot read. note is a line for the log, "" for none; it never holds the key.
+func SeepRootKey(env, dir string, create bool) (key []byte, note string, err error) {
+	path := filepath.Join(dir, SeepKeyFile)
+	if env != "" {
+		if len(env) < SeepKeyMin {
+			return nil, "", fmt.Errorf("seep sites need $LABREA_SEEP_KEY, at least %d characters", SeepKeyMin)
+		}
+		if _, err := os.Stat(path); err == nil {
+			note = "seep: $LABREA_SEEP_KEY is set, so " + path + " is not used"
+		}
+		return []byte(env), note, nil
+	}
+	b, err := os.ReadFile(path)
+	switch {
+	case errors.Is(err, fs.ErrNotExist) && create:
+		r := make([]byte, 32)
+		rand.Read(r) // never fails: it ends the process instead
+		k := hex.EncodeToString(r)
+		f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+		if err != nil {
+			return nil, "", err
+		}
+		_, err = f.WriteString(k + "\n")
+		if e := f.Close(); err == nil {
+			err = e
+		}
+		if err != nil {
+			os.Remove(path)
+			return nil, "", err
+		}
+		return []byte(k), "seep: made the root key of the site keys, " + path + ": keep it, as every site key comes from it", nil
+	case errors.Is(err, fs.ErrNotExist):
+		return nil, "", fmt.Errorf("seep sites need $LABREA_SEEP_KEY (at least %d characters) or %s, which La Brea makes at its first start with -seep-listen", SeepKeyMin, path)
+	case err != nil:
+		return nil, "", err
+	}
+	k := strings.TrimSpace(string(b))
+	if len(k) < SeepKeyMin {
+		return nil, "", fmt.Errorf("%s: at least %d characters", path, SeepKeyMin)
+	}
+	return []byte(k), "", nil
+}
+
+// SeepSitesHeader opens a sites file that La Brea or install.sh makes.
+const SeepSitesHeader = "# seep sites, one per line: NAME@GEN PROFILE ADDR[,ADDR] DOMAIN[,DOMAIN] [dedicated] [hold-only|off] (aws.md, Seep sites)\n" +
+	"# the status page edits this file (Settings, 404 seep). After an edit by hand, send La Brea SIGHUP:\n" +
+	"# sudo kill -HUP \"$(systemctl show -p MainPID --value labrea)\", or docker compose kill -s HUP labrea\n"
+
+// SeepSitesFile is -seep-sites when -seep-listen has none: seep-sites in dir, made (mode 0600, with
+// SeepSitesHeader) when it is missing. made says it was.
+func SeepSitesFile(dir string) (path string, made bool, err error) {
+	path = filepath.Join(dir, "seep-sites")
+	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	if errors.Is(err, fs.ErrExist) {
+		return path, false, nil
+	}
+	if err != nil {
+		return "", false, err
+	}
+	_, err = f.WriteString(SeepSitesHeader)
+	if e := f.Close(); err == nil {
+		err = e
+	}
+	return path, err == nil, err
 }
 
 // Limits of the seep listener, per site: all its generations share them.

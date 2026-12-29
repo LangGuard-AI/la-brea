@@ -25,8 +25,9 @@ services:
       - -seed-file=/var/lib/labrea/deploy_seed # this deployment's company: names, addresses and IDs no other deployment shares
       # - -admin-listen=:9090                   # operator status page; needs LABREA_ADMIN_TOKEN and the 127.0.0.1:9090 port below
       # - -lures=shop                           # accept the credentials of these lure kits; needs LABREA_LURE_KEY
-      # - -seep-listen=:9443                    # seep sites (deploy/aws.md, Seep sites); needs LABREA_SEEP_KEY and the 9443 port line below
-      # - -seep-sites=/var/lib/labrea/seep-sites # reload it with: docker compose kill -s HUP labrea
+      # - -seep-listen=:9443                    # seep sites (README, The 404 seep), or set it on the status page (Settings, Seep); needs the 9443 port line below
+      # - -seep-endpoint=203.0.113.10:9443      # the host's public address and port that the sites' apps connect to, which their kits name
+      # - -seep-sites=/var/lib/labrea/seep-sites # the default; the status page edits it. After an edit by hand: docker compose kill -s HUP labrea
       # - -asn-db=/var/lib/labrea/ip2asn-combined.tsv.gz # the feed's AS and hosting provider (iptoasn.com), read from disk
     environment:
       # read only if the matching flags are set; never put keys on the command line
@@ -42,7 +43,7 @@ services:
       LABREA_FEED_PUSH_USER: ${LABREA_FEED_PUSH_USER:-} # or HTTP Basic, with the password below
       LABREA_FEED_PUSH_PASSWORD: ${LABREA_FEED_PUSH_PASSWORD:-}
       LABREA_LURE_KEY: ${LABREA_LURE_KEY:-} # with -lures: the key your apps' lure leaks are signed with (labrea -lure)
-      LABREA_SEEP_KEY: ${LABREA_SEEP_KEY:-} # with -seep-listen and -seep-kit: the root key of the seep site keys
+      LABREA_SEEP_KEY: ${LABREA_SEEP_KEY:-} # with -seep-listen and -seep-kit: the root key of the seep site keys; unset, La Brea makes seep.key on the state volume
       LABREA_DOMAIN_TLD: ${LABREA_DOMAIN_TLD:-} # the TLD of the company's domain you registered (-domain-tld); unset, one is picked
       LABREA_DNS_ZONE: ${LABREA_DNS_ZONE:-}     # the AD zone you delegate to -dns-listen, as labels under the domain (-dns-zone, e.g. ad); unset, corp
       GOMEMLIMIT: 640MiB # the Go runtime collects harder near this, under mem_limit (shared with the sandbox children), instead of being killed at it

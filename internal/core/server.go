@@ -59,6 +59,9 @@ type Server struct {
 	// (-plugin-listen), by name. Seep bait uses it. nil: the site on http and no service.
 	PublicURLs func(host string) (site string, services map[string]string)
 
+	// SeepAdmin is what the status page's seep sites editor needs (admin_seep.go); nil: seep is off.
+	SeepAdmin *SeepAdmin
+
 	llmSet  atomic.Pointer[modelSet] // the model client the admin page put in use; nil: Model applies
 	llmMu   sync.Mutex               // one change of the model settings at a time
 	llmTest sync.Mutex               // one test call from the admin page at a time
@@ -93,6 +96,7 @@ type Server struct {
 	seepSites atomic.Pointer[SeepSites]
 	seepBy    sync.Map // site name -> *seepState
 	seepLim   eventLimit
+	seepMu    sync.Mutex // one edit of -seep-sites, or one reload, at a time (ReloadSeep)
 
 	// A world inside the maze is served by a server of its own (worlds.go): top is the root
 	// company's, which keeps the state that outlives the world's eviction; nil at the root.

@@ -96,6 +96,79 @@ func TestSettingsFile(t *testing.T) {
 	}
 }
 
+// The seep listener is the one listener the page sets: an IP:PORT on no port of the public pool, on
+// no port another listener uses there or on every address, and not on the status page's address.
+// The endpoint is the IP:PORT the apps connect to.
+func TestSeepSettings(t *testing.T) {
+	conf := map[string]string{"listen": ":80", "ssh-listen": "192.0.2.10:2222", "smb-listen": "192.0.2.10:4450",
+		"admin-listen": "192.0.2.20:8443", "dns-listen": "127.0.0.1:5353", "plugin-listen": "redis=192.0.2.10:6379,pg=:5432"}
+	for _, v := range []string{"", "192.0.2.10:9443", "0.0.0.0:9443", "[2001:db8::10]:9443", "192.0.2.11:2222", "192.0.2.10:5353", "127.0.0.1:8443"} {
+		if err := checkSetting("seep-listen", v, false, conf); err != nil {
+			t.Errorf("seep-listen %q: %v", v, err)
+		}
+	}
+	for _, c := range [][2]string{
+		{"192.0.2.10", "give IP:PORT"}, {"192.0.2.10:0", "give IP:PORT"}, {"192.0.2.10:70000", "give IP:PORT"},
+		{"tarpit.example.com:9443", "give IP:PORT"}, {"[fe80::1%eth0]:9443", "give IP:PORT"}, {":9443", "give IP:PORT"},
+		{"192.0.2.10:443", "port 443 is in the public pool"}, {"192.0.2.10:3389", "public pool"}, {"192.0.2.10:22", "public pool"},
+		{"192.0.2.10:2222", "-ssh-listen uses port 2222"}, {"0.0.0.0:4450", "-smb-listen uses port 4450"},
+		{"192.0.2.10:6379", "-plugin-listen redis uses port 6379"}, {"192.0.2.99:5432", "-plugin-listen pg uses port 5432"},
+		{"192.0.2.20:8443", "-admin-listen uses port 8443"}, {"192.0.2.20:9443", "is the status page's address"},
+		{"192.0.2.10:9443\n", "on one line"},
+	} {
+		if err := checkSetting("seep-listen", c[0], false, conf); err == nil || !strings.Contains(err.Error(), c[1]) {
+			t.Errorf("seep-listen %q: %v, want %q", c[0], err, c[1])
+		}
+	}
+	for _, v := range []string{"", "203.0.113.10:9443", "[2001:db8::10]:9443"} {
+		if err := checkSetting("seep-endpoint", v, false, conf); err != nil {
+			t.Errorf("seep-endpoint %q: %v", v, err)
+		}
+	}
+	for _, v := range []string{"203.0.113.10", "0.0.0.0:9443", "seep.example.com:9443", "203.0.113.10:0"} {
+		if err := checkSetting("seep-endpoint", v, false, conf); err == nil {
+			t.Errorf("seep-endpoint %q: accepted", v)
+		}
+	}
+	if err := checkSetting("seep-sites", "/tmp/x", false, conf); err == nil || !strings.Contains(err.Error(), "command line") {
+		t.Errorf("seep-sites: %v", err)
+	}
+	if !slices.Contains(fixedFlags, "seep-sites") || isSetting("seep-sites") {
+		t.Error("-seep-sites is a setting")
+	}
+
+	// saved, the listener is tried at the next start; the sites file main.go fills in shows as in use
+	fs := settingsFlags()
+	fs.String("seep-listen", "", "seep listener")
+	fs.String("seep-endpoint", "", "seep endpoint")
+	fs.String("seep-sites", "", "seep sites")
+	fs.Parse(nil)
+	dir := t.TempDir()
+	set, err := LoadSettings(fs, dir, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := set.Save(map[string]string{"seep-listen": "192.0.2.10:443"}, false); err == nil {
+		t.Fatal("saved a pool port")
+	}
+	if err := set.Save(map[string]string{"seep-listen": "192.0.2.10:9443"}, false); err != nil {
+		t.Fatal(err)
+	}
+	fs = settingsFlags()
+	seepL := fs.String("seep-listen", "", "seep listener")
+	fs.String("seep-sites", "", "seep sites")
+	fs.Parse(nil)
+	if set, err = LoadSettings(fs, dir, true); err != nil || *seepL != "192.0.2.10:9443" {
+		t.Fatalf("next start: %q %v", *seepL, err)
+	}
+	fs.Set("seep-sites", filepath.Join(dir, "seep-sites"))
+	fixed := set.View(fs)["fixed"].([]map[string]string)
+	sf := filepath.Join(dir, "seep-sites")
+	if !slices.ContainsFunc(fixed, func(m map[string]string) bool { return m["name"] == "seep-sites" && m["value"] == sf }) {
+		t.Errorf("fixed: %v", fixed)
+	}
+}
+
 func TestAdminSettings(t *testing.T) {
 	const tok = "admin-token-0123456789"
 	fs := settingsFlags()

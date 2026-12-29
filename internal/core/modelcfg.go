@@ -282,7 +282,8 @@ func (s *Server) modelTest(ctx context.Context, c *model.Client) map[string]any 
 // modelHint says in plain words why a call did not reach the model: La Brea could not get the
 // address of the URL's host, or could not connect to it. A host set up by install.sh makes no DNS
 // queries and reaches only the addresses its firewall allows (deploy/nftables.conf), so on such a
-// host this is what a provider's public API gives. "" for any other error.
+// host this is what a provider's public API gives until its addresses are pinned and allowed. "" for
+// any other error.
 func modelHint(err error, rawURL string) string {
 	_, target, _ := strings.Cut(outbound.Target(rawURL), "://")
 	var dns *net.DNSError
@@ -293,7 +294,7 @@ func modelHint(err error, rawURL string) string {
 		}
 		return "La Brea cannot get the address of " + host + ". On a host set up by install.sh, La Brea makes no DNS queries: " +
 			"a host name works only when /etc/hosts gives it an address that the firewall allows. " +
-			"So a provider's public API does not work on such a host. " +
+			"A provider's public API works when you pin its addresses in /etc/hosts and allow them in /etc/nftables.conf and the security group, but its addresses can change. " +
 			"Use Bedrock through a VPC endpoint, or a gateway at a fixed address (deploy/ec2.md, Model fallback on Bedrock)."
 	}
 	var op *net.OpError

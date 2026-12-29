@@ -94,10 +94,10 @@ func main() {
 	publicSSH := flag.Bool("public-ssh", false, "for -public-plan, -public-ports and -identity: the SSH listener may serve on the tarpit address (install.sh's LABREA_SSH=1, which moves the host's own sshd to the management address)")
 	publicDNS := flag.String("public-dns", "", "for -public-plan and -identity: the public address DNS gives for the DC (-dns-dc-addr); the DNS listener may serve only with one (a private address breaks the delegation)")
 	publicPorts := flag.Bool("public-ports", false, "offline: print the ports the listener flags serve on -public-addr, the public pool's ports they leave unused there (install.sh drops those in nftables) and the served ports whose listener poses as a Windows host (install.sh gives their replies TTL 128), and exit; needs the -seed-file, -persona, -plugins and -enable-plugins the deployment runs with")
-	seepL := flag.String("seep-listen", "", "serve seep sites on this private address, e.g. 10.0.1.10:9443: customer web apps that relay their route misses here (docs/node-lure-design.md). Only the sites' egress addresses may reach it (a security group); any other peer gets no byte. Needs -seep-sites, $LABREA_SEEP_KEY and -seed-file, beside which -seep-kit writes each site's certificate. SIGHUP reloads -seep-sites")
-	seepSites := flag.String("seep-sites", "", "for -seep-listen: the sites, one per line: NAME@GEN PROFILE ADDR[,ADDR] DOMAIN[,DOMAIN] [dedicated] [hold-only|off], e.g. acme-www@1 quiet 198.51.100.7 acme.example.com: the site's egress addresses (one host each unless dedicated) and its public domains, which the feed never reports. PROFILE is quiet (credential sinks only) or bait (sinks and bait files; needs -domain-tld and -enable-plugins seep-bait). hold-only or off is the state the site's health check gives its app (on when neither is there)")
-	seepKit := flag.String("seep-kit", "", "offline: write seep site NAME@GEN's kit beside -seed-file (the key, certificate, pin and endpoint the site's app is set up with; the certificate is made once) and exit; needs $LABREA_SEEP_KEY and -seep-endpoint")
-	seepEndpoint := flag.String("seep-endpoint", "", "for -seep-kit: the IP:PORT the site's app connects to, -seep-listen as the app reaches it (on EC2 the Elastic IP)")
+	seepL := flag.String("seep-listen", "", "serve seep sites on this private IP:PORT, e.g. 10.0.1.10:9443: customer web apps that relay their route misses here (docs/node-lure-design.md). Only the sites' egress addresses may reach it (a security group); any other peer gets no byte. Needs -seed-file, beside which each site's kit lives. The root key of the site keys is $LABREA_SEEP_KEY, else seep.key beside -seed-file, which La Brea makes at the first start that needs it; the variable wins when both exist. The status page edits -seep-sites; SIGHUP reloads it")
+	seepSites := flag.String("seep-sites", "", "for -seep-listen: the sites, one per line: NAME@GEN PROFILE ADDR[,ADDR] DOMAIN[,DOMAIN] [dedicated] [hold-only|off], e.g. acme-www@1 quiet 198.51.100.7 acme.example.com: the site's egress addresses (one host each unless dedicated) and its public domains, which the feed never reports. PROFILE is quiet (credential sinks only) or bait (sinks and bait files; needs -domain-tld and -enable-plugins seep-bait). hold-only or off is the state the site's health check gives its app (on when neither is there). Empty: seep-sites beside -seed-file, made when missing")
+	seepKit := flag.String("seep-kit", "", "offline: write seep site NAME@GEN's kit beside -seed-file (the key, certificate, pin and endpoint the site's app is set up with; the certificate is made once) and exit; needs $LABREA_SEEP_KEY or the seep.key beside -seed-file (the variable wins), and -seep-endpoint or the -seep-listen the service runs with (the status page makes kits too)")
+	seepEndpoint := flag.String("seep-endpoint", "", "the IP:PORT the seep sites' apps connect to, which their kits name (-seep-kit and the status page): -seep-listen as the apps reach it. Empty: -public-ip (on EC2 the Elastic IP) with -seep-listen's port, else -seep-listen")
 	floor := core.FloorFlag(core.DefaultLimits.Floor())
 	flag.Var(&floor, "floor", fmt.Sprintf("no reply, error, reset or close on a tarpit listener comes sooner than this, with up to %g%% jitter on top: a Go duration above 0s and at most %v, e.g. 750ms or 1s", core.DefaultLimits.Jitter*100, core.FloorMax))
 	var sensor core.SensorFlag
@@ -112,7 +112,7 @@ func main() {
 	}
 	// the status page's settings, over these flags. Only the service start tries the ones saved since
 	// the last start. shortcut: a new offline mode must join this list, or its runs would mark them tried.
-	offline := *buildIn != "" || *replay != "" || *dnsRecords || *showIdentity || *lure != "" || *feedExport != "" || *publicPlan || *publicPorts
+	offline := *buildIn != "" || *replay != "" || *dnsRecords || *showIdentity || *lure != "" || *feedExport != "" || *publicPlan || *publicPorts || *seepKit != ""
 	settingsDir := ""
 	if *seedFile != "" {
 		settingsDir = filepath.Dir(*seedFile)
@@ -378,19 +378,38 @@ func main() {
 		return
 	}
 	var seepKey []byte
+	seepEP := *seepEndpoint // the IP:PORT the sites' apps connect to, which their kits name
 	if *seepKit != "" || *seepL != "" {
-		if seepKey = []byte(os.Getenv("LABREA_SEEP_KEY")); len(seepKey) < core.SeepKeyMin {
-			log.Fatalf("seep sites need $LABREA_SEEP_KEY, at least %d characters", core.SeepKeyMin)
-		}
 		if *seedFile == "" {
 			log.Fatal("-seep-kit and -seep-listen need the -seed-file this deployment runs with: the sites' certificates live beside it")
 		}
-		if *seepL != "" && *seepSites == "" {
-			log.Fatal("-seep-listen needs -seep-sites")
+		dir := filepath.Dir(*seedFile)
+		var note string // the service makes seep.key when it needs one; -seep-kit only reads it
+		if seepKey, note, err = core.SeepRootKey(os.Getenv("LABREA_SEEP_KEY"), dir, *seepKit == ""); err != nil {
+			log.Fatal(err)
+		}
+		if note != "" {
+			log.Print(note)
+		}
+		if seepEP == "" && *seepL != "" { // -public-ip with the listener's port, else the listener itself
+			seepEP = *seepL
+			if _, port, err := net.SplitHostPort(*seepL); err == nil && *publicIP != "" {
+				seepEP = net.JoinHostPort(*publicIP, port)
+			}
+		}
+		if *seepL != "" && *seepSites == "" && *seepKit == "" {
+			path, made, err := core.SeepSitesFile(dir)
+			if err != nil {
+				log.Fatal(err)
+			}
+			if made {
+				log.Printf("seep: made the sites file %s", path)
+			}
+			flag.Set("seep-sites", path) // the status page shows the file in use
 		}
 	}
 	if *seepKit != "" {
-		site, err := core.SeepKit(seepKey, *seepKit, *seepEndpoint, filepath.Dir(*seedFile))
+		site, err := core.SeepKit(seepKey, *seepKit, seepEP, filepath.Dir(*seedFile))
 		if err != nil {
 			log.Fatal(err)
 		}
@@ -778,23 +797,33 @@ func main() {
 		go func() { log.Fatal(ws.Serve(s.Floor(s.Steady("winrm", ln)))) }()
 	}
 	if *seepL != "" {
-		ln, err := net.Listen("tcp", *seepL)
+		ln, err := net.Listen("tcp", *seepL) // fails the start before settings.Started, so a bad -seep-listen saved on the page is dropped
 		if err != nil {
 			log.Fatal(err)
 		}
-		hup := make(chan os.Signal, 1)
-		signal.Notify(hup, syscall.SIGHUP) // before the log line that says the listener is up: unhandled, SIGHUP ends the process
-		go func() {
-			for range hup {
+		_, port, _ := net.SplitHostPort(*seepL)
+		// SIGHUP and the status page's sites editor reload the sites the same way, one at a time
+		s.SeepAdmin = &core.SeepAdmin{Sites: *seepSites, Dir: filepath.Dir(*seedFile), Key: seepKey, Ops: opNets, Endpoint: seepEP, Port: port,
+			Reload: func() (*core.SeepSites, error) {
 				g, err := loadSeep()
 				if err == nil {
 					err = iocs.SetIgnore(g.Ignore())
 				}
 				if err != nil {
+					return nil, err
+				}
+				s.SetSeepSites(g) // requests in flight finish under the sites they came in with
+				return g, nil
+			}}
+		hup := make(chan os.Signal, 1)
+		signal.Notify(hup, syscall.SIGHUP) // before the log line that says the listener is up: unhandled, SIGHUP ends the process
+		go func() {
+			for range hup {
+				g, err := s.ReloadSeep()
+				if err != nil {
 					log.Printf("seep sites reload: %v; the sites in use stay", err)
 					continue
 				}
-				s.SetSeepSites(g) // requests in flight finish under the sites they came in with
 				log.Printf("seep sites reloaded: %v", g)
 			}
 		}()
@@ -826,9 +855,6 @@ func main() {
 	} else {
 		log.Printf("public services: %s", core.PublicLine(served))
 	}
-	if err := settings.Started(); err != nil { // every tarpit listener is up
-		log.Printf("settings: %v", err)
-	}
 	if *adminL != "" {
 		tok := os.Getenv("LABREA_ADMIN_TOKEN")
 		if len(tok) < 16 {
@@ -857,6 +883,11 @@ func main() {
 		go func() { log.Fatal(as.Serve(s.Steady("admin", aln))) }()
 	} else if os.Getenv("LABREA_FEED_TOKEN") != "" {
 		log.Print("warning: $LABREA_FEED_TOKEN is set but -admin-listen is not: the feed is served on the admin listener only")
+	}
+	// every listener is up, the status page's too: a saved -seep-listen that shares its address
+	// (CheckAdminAddr) has stopped the start before this, so the start after drops it
+	if err := settings.Started(); err != nil {
+		log.Printf("settings: %v", err)
 	}
 	log.Fatal(s.ServeIIS(s.Floor(s.Steady("web", ln)), srv, webTLS))
 }

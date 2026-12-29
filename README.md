@@ -801,7 +801,8 @@ shows the model's host, name and API.
 
 On a host set up by `install.sh`, La Brea makes no DNS queries and reaches only the addresses that
 the firewall allows (`deploy/nftables.conf`). A model host name works only when `/etc/hosts` gives
-it such an address, so a provider's public API, whose addresses change, does not work there. Use
+it such an address. A provider's public API works when you pin its addresses in `/etc/hosts` and
+allow them in `/etc/nftables.conf` and the security group, but its addresses can change. Use
 Bedrock through a VPC endpoint at a fixed private address
 ([deploy/ec2.md, Model fallback on Bedrock](deploy/ec2.md#model-fallback-on-bedrock-optional)), or
 a gateway at a fixed address.
@@ -1284,11 +1285,18 @@ package has Go fuzz targets (`go test -fuzz`).
   key while La Brea runs (The model fallback, On the status page), also as `GET` and
   `POST /api/model`. Its **404 seep** card lists the seep sites with their last health check, also
   as `GET /api/seep`, and downloads the app package, `GET /api/seep/package`
-  ([the 404 seep](#the-404-seep-1)). With seep off (`on` false), the card says how to turn it on
-  at install (`install.sh` with `LABREA_SEEP=1`) or in `compose.yaml`: the seep listener is a start
-  flag, not one of the Settings flags. With the listener on and no site in the sites file, it gives
-  the steps to add a site, with the file (`sites_file`) and the port (`port`), and points to the
-  documented `-seep-kit` command. Every POST takes JSON only. It is plain HTTP: keep it on loopback
+  ([the 404 seep](#the-404-seep-1)). With seep off (`on` false), the card says to set
+  `-seep-listen` in the Settings view's Seep group and restart. With seep on, the card edits the
+  sites: `GET /api/seep/sites` gives the sites file's lines (`sites`: `site`, `name`, `gen`,
+  `profile`, `addrs`, `domains`, `dedicated`, `mode`, `kit`, and `allow`, the security group
+  commands), the file (`file`), whether La Brea can write it (`writable`, and `why` when not), the
+  endpoint new kits name (`endpoint`) and the port (`port`). `POST /api/seep/sites` with
+  `{"action": "add", "name": "shop", "profile": "quiet", "addrs": "198.51.100.7", "domains":
+  "shop.example.com", "dedicated": false, "mode": "on"}` adds a site; `change` takes `site` (its
+  `NAME@GEN`) in place of `name`, and `remove` and `generation` take `site` alone. The answer is
+  the `GET` answer with `done`, the `NAME@GEN` the change is about. `GET /api/seep/kit?site=NAME@GEN`
+  downloads a site's kit; the log names the site and the client, never the kit. Every POST takes
+  JSON only. It is plain HTTP: keep it on loopback
   or a management address. La Brea refuses an admin IP that a tarpit listener is bound to. It only
   warns when the listeners or the admin page listen on every address.
 
@@ -1297,7 +1305,8 @@ package has Go fuzz targets (`go test -fuzz`).
 The status page's Settings view changes these flags without editing `labrea.conf` or
 `compose.yaml`: `-floor`,
 `-worlds-max`, `-enable-plugins`, `-ssh-host`, `-phone`, `-domain-tld`, `-dns-zone`, `-feed-tlp`,
-`-feed-ignore`, `-operator-nets`, `-webhook-events`, `-webhook-format` and `-lures`; its Model
+`-feed-ignore`, `-operator-nets`, `-webhook-events`, `-webhook-format`, `-lures`, and in the
+Seep group `-seep-listen` and `-seep-endpoint` ([the 404 seep](#the-404-seep)); its Model
 fallback card sets the model, at once (see [the model fallback](#the-model-fallback)). A change is saved in `settings.json` beside
 `-seed-file` (without `-seed-file` nothing is saved) and takes effect at the next start, over the
 command line's value; the start log lists each one. The page's Restart button ends La Brea, which
@@ -1307,10 +1316,16 @@ holds. If a start with a change does not finish, the start after drops the chang
 settings before it and says so on the page. The offline modes (`-lure`, `-identity`,
 `-public-plan` and the others) use the settings in effect, never those waiting for a restart.
 
-Listener addresses, TLS files, paths (`-persona`, `-plugins`, `-telemetry` and the others) and the
-outbound URLs (`-export-url`, `-webhook-url`, `-model-url`, `-feed-push-url`) change only on the
-command line: they open ports, write files, or would send the tokens of `secrets.env` to another
-host. The view lists their values. Delete `settings.json` to go back to the command line's flags.
+Listener addresses, TLS files, paths (`-persona`, `-plugins`, `-telemetry`, `-seep-sites` and the
+others) and the outbound URLs (`-export-url`, `-webhook-url`, `-model-url`, `-feed-push-url`)
+change only on the command line: they open ports, write files, or would send the tokens of
+`secrets.env` to another host. The view lists their values. The seep listener is the one listener
+that is a setting: it is private, as the security group lets only each seep site's egress address
+reach it, and the seep gate gives any other peer no byte. The page refuses a `-seep-listen` that is
+not `IP:PORT`, whose port is in the public pool or used by another listener on the same address or
+on every address, or that is on the status page's address. If its address cannot be opened, the
+start fails before it finishes, so the start after drops it. Delete `settings.json` to go back to
+the command line's flags.
 
 Under Docker, `settings.json` is on the `state` volume (`/var/lib/labrea`, beside `deploy_seed`), so
 it outlasts a restart, `docker compose up -d` with a changed `compose.yaml`, and `down` then `up`;
@@ -1324,7 +1339,9 @@ flags La Brea runs with now (see [the lure kit](#the-lure-kit)). It needs `LABRE
 start.
 
 The view's 404 seep card downloads the app package of the 404 seep and lists each seep site with its
-profile, its state and its app's last health check (see [the 404 seep](#the-404-seep)).
+profile, its state, its addresses and its app's last health check. With seep on, it adds, changes
+and removes sites, makes a new generation of one, downloads each site's kit and shows the security
+group commands each site needs, with no restart (see [the 404 seep](#the-404-seep)).
 
 ### Threat intelligence feed (STIX 2.1 / TAXII 2.1)
 
@@ -1694,8 +1711,9 @@ What `compose.yaml` sets up:
   Vite dev server 5173 (`-plugin-listen`) and the status page 9090 are off. To turn one on, uncomment
   its flag in `command:` and its port lines in `ports:`. The status page is published on
   `LABREA_ADMIN_IP` (default host loopback). DNS also needs `-dns-dc-addr=<public IP>`. The seep
-  listener 9443 (`-seep-listen`) is off too. It is private: publish it only behind a firewall that
-  admits the seep sites' egress addresses alone ([deploy/aws.md](deploy/aws.md), Seep sites).
+  listener 9443 (`-seep-listen`) is off too: set it on the status page (Settings, Seep) or uncomment
+  its line, and uncomment its port line. It is private: publish it only behind a firewall that
+  admits the seep sites' egress addresses alone ([the 404 seep](#the-404-seep)).
   Only ports a company commonly leaves open to the internet are published: the DC's SMB, Kerberos,
   LDAP and WinRM, and the Kubernetes API and kubelet, get no listener. One address that shows them
   all reads as a honeypot. From inside, `ssh -L` (with `-ssh-listen`) reaches the DC's, and the
@@ -1703,7 +1721,8 @@ What `compose.yaml` sets up:
 - **The `state` volume** at `/var/lib/labrea` holds the deployment seed (`deploy_seed`), the SSH host
   key seed (`ssh_host_seed`), the DNS registry (`dns-hosts`), the threat intelligence feed's store
   (`iocs.json`), the tracked adversaries (`tracker.jsonl`), the model settings saved on the status
-  page with their key (`model.json`), the telemetry spool (`spool/`) and crash inputs (`crashes/`). Keep it: it is what makes this deployment the same company after a
+  page with their key (`model.json`), the settings saved there (`settings.json`), the seep root key,
+  sites file and kits (`seep.key`, `seep-sites`, `seep-*`), the telemetry spool (`spool/`) and crash inputs (`crashes/`). Keep it: it is what makes this deployment the same company after a
   restart. In Docker, requests from the Docker host come from the bridge gateway, which the default
   `-operator-nets=own` does not hold: add it to `-operator-nets` to tag them as the operator's.
 - **Confinement.** Read-only root filesystem, all capabilities dropped, `no-new-privileges`, 512
@@ -2007,15 +2026,19 @@ package ([clients/node/seep/README.md](clients/node/seep/README.md)): Node.js 22
 Deno (Bun is not tested in this release), on Express 4/5, Connect 3, Koa 2/3 or Hono 4/5.
 
 First get from the app's owners the egress addresses of every instance of the app and the app's
-public domain names. Then:
+public domain names. Then, on the status page (Settings view):
 
-1. Choose a `LABREA_SEEP_KEY` of 32 characters or more and keep it: every site key is derived from
-   it. `install.sh` makes one with `LABREA_SEEP=1`.
-2. Run La Brea with `-seep-listen` on a private address (port 9443 in `compose.yaml` and
-   `install.sh`), `-seep-sites FILE` and `-seed-file`. The sites file must exist; it may be empty.
-   Let only the sites' egress addresses reach that port. Any other peer gets no byte and logs
-   `seep_reject` with reason `peer`.
-3. Choose the site's profile:
+1. Turn seep on. Under Flags, Seep, set `-seep-listen` to a private address and a port outside the
+   public pool: on EC2, the tarpit address and port 9443, for example `10.0.1.10:9443`. Leave
+   `-seep-endpoint` empty: the kits then name `-public-ip` (on EC2, the Elastic IP) with that port,
+   or `-seep-listen` itself when La Brea runs with no `-public-ip`. Save, then press Restart La
+   Brea. At this start La Brea makes two files beside the seed file: `seep.key`, the root key of
+   the site keys (mode 0600; the start log names the file, never the key), and `seep-sites`, the
+   sites file. Keep `seep.key`: every site key comes from it. When `LABREA_SEEP_KEY` is set (32
+   characters or more), La Brea uses it and not `seep.key`, and the start log says so. When
+   `-seep-sites` names a file, La Brea uses that file. Let only the sites' egress addresses reach
+   the port. Any other peer gets no byte and logs `seep_reject` with reason `peer`.
+2. Choose the site's profile:
    - `quiet`: credential sinks only. Nothing else is needed.
    - `bait`: credential sinks and bait files. It needs `-domain-tld` (a domain you registered for
      the company, see [DNS for a real domain](#dns-for-a-real-domain); on an installed host, add it
@@ -2024,33 +2047,56 @@ public domain names. Then:
      (`-dns-records`): the bait's back-office URL is the app portal under that domain, `http://`,
      or `https://` when La Brea runs with `-tls-cert`, as in a lure kit. La Brea refuses to start, and a SIGHUP keeps the sites in use, when a bait site has
      no `-domain-tld`. Without the plug-in, a bait site serves as `quiet` and the log says so.
-4. Make each site's kit with the same key and seed file. `-seep-endpoint` is the address the app
-   connects to (on EC2, the Elastic IP):
+3. Add the site in the 404 seep card: its name (lowercase letters, digits and `-`), its profile,
+   its egress addresses, its domains, Dedicated (when the addresses are networks that only this
+   site uses) and its state (`on`, or `hold-only` or `off`, the kill switch below). The domains
+   are the site's public names. The feed never reports a site's addresses or domains. La Brea
+   checks the new sites file as a reload does, makes the site's kit, writes the file and reloads
+   it, with no restart. If a check fails, the card shows why and the file does not change. The
+   kit, beside the seed file, is `seep-shop@1.json`, the site file for the app (the site key, the
+   listener's certificate and pin, and the endpoint), and the listener's certificate and key for
+   that site.
+4. Let the site reach the seep port. The card shows one command per egress address under the
+   table, for example:
 
    ```
-   LABREA_SEEP_KEY=... labrea -seed-file deploy_seed -seep-kit shop@1 -seep-endpoint 203.0.113.10:9443
+   aws ec2 authorize-security-group-ingress --group-id <security group of the tarpit interface> --protocol tcp --port 9443 --cidr 198.51.100.7/32
    ```
 
-   Beside the seed file this writes `seep-shop@1.json`, the site file for the app (the site key,
-   the listener's certificate and pin, and the endpoint), and the listener's certificate and key for
-   that site. The certificate is made once; a second run with the same endpoint address reuses
-   it (for a new address, make a new generation).
-5. Add the site to the sites file, one line per site:
-   `NAME@GEN PROFILE ADDR[,ADDR] DOMAIN[,DOMAIN] [dedicated] [hold-only|off]`, for example
-   `shop@1 quiet 198.51.100.7 shop.example.com`. The domains are the site's public names. The feed
-   never reports a site's addresses or domains. `hold-only` and `off` are the kill switch (below).
-6. Send La Brea SIGHUP. The log shows `seep sites reloaded: ...`, or `seep sites reload: <error>;
-   the sites in use stay`.
-7. Give the app's owners three things: the package, the site file and the profile. Download the
-   package on the status page: Settings, the 404 seep card, Download `labrea-seep-0.1.0.tgz` (or
+   The page cannot change AWS: run each command with the AWS CLI, with your security group ID. With
+   Docker, also publish the port in `compose.yaml`.
+5. Give the app's owners three things: the package, the kit and the profile. In the card, press
+   Download kit on the site's row, and Download `labrea-seep-0.1.0.tgz` (or
    `curl -fsS -H "Authorization: Bearer $LABREA_ADMIN_TOKEN" -o labrea-seep-0.1.0.tgz
-   http://<admin address>:9090/api/seep/package`). The file is the same on every deployment of a
-   release. Hand the site file over as a secret. The package's README, inside the file, has the
-   app's steps: install it from the file, set `SEEP_SITE` to the base64 of the site file, add one
-   line to the app, start in dry-run, then turn it on.
-8. Watch the 404 seep card. Each site row shows its profile, its state, the app's last health check
-   and the package version it reported (`labrea-seep/0.1.0`). "never" means that no app has reached
-   La Brea with this site yet: check the egress address and the firewall rule.
+   http://<admin address>:9090/api/seep/package`). The package is the same on every deployment of
+   a release. Hand the kit over as a secret; the log names each kit download and the client, never
+   the kit. The package's README, inside the file, has the app's steps: install it from the file,
+   set `SEEP_SITE` to the base64 of the kit, add one line to the app, start in dry-run, then turn
+   it on.
+6. Watch the 404 seep card. Each site row shows its profile, its state, its addresses, the app's
+   last health check and the package version it reported (`labrea-seep/0.1.0`). "never" means that
+   no app has reached La Brea with this site yet: check the egress address and the security group.
+
+The card edits the sites file only when La Brea can write it. On an installed host the file is
+`/var/lib/labrea/seep-sites`. If La Brea cannot write the file, the card lists the sites, says why
+it cannot change them, and still downloads the kits: run `install.sh` again, which moves an older
+install's `/etc/labrea/seep-sites` there, or move the file yourself, set `-seep-sites` to the new
+path in `labrea.conf`, and restart.
+
+**Without the status page.** Each step has a shell form. Turn seep on with `-seep-listen` and
+`-seed-file` in `labrea.conf` or `compose.yaml`'s `command:` (`install.sh` with `LABREA_SEEP=1`
+does it). Make each kit with the same key and seed file, as the labrea user:
+
+```
+labrea -seed-file deploy_seed -seep-kit shop@1 -seep-endpoint 203.0.113.10:9443
+```
+
+It reads `LABREA_SEEP_KEY` or `seep.key` (the variable wins); it never makes `seep.key`. The
+certificate is made once; a second run with the same endpoint address reuses it (for a new
+address, make a new generation). Then add the site's line to the sites file,
+`NAME@GEN PROFILE ADDR[,ADDR] DOMAIN[,DOMAIN] [dedicated] [hold-only|off]`, for example
+`shop@1 quiet 198.51.100.7 shop.example.com`, and send La Brea SIGHUP. The log shows
+`seep sites reloaded: ...`, or `seep sites reload: <error>; the sites in use stay`.
 
 A relayed request is a `request` event with `listener` `seep`, `seep` (the site name), `rid`, and
 the visitor's address in `ip`. A credential sink also logs `cred_tried` (realm `seep`, the password
@@ -2062,8 +2108,8 @@ from a public address with `curl` (a browser counts as a real user, so its reque
 app). An address in `-operator-nets` makes an operator adversary, which the status page hides by
 default.
 
-**The kill switch.** Add `hold-only` or `off` to a site's line, in any order with `dedicated`, and
-send SIGHUP:
+**The kill switch.** In the 404 seep card, press Edit on the site and set its state to `hold-only`
+or `off`. Or add the word to a site's line, in any order with `dedicated`, and send SIGHUP:
 
 ```
 shop@1 quiet 198.51.100.7 shop.example.com off
@@ -2072,40 +2118,40 @@ shop@1 quiet 198.51.100.7 shop.example.com off
 The site's health reply then gives that state, and the app reads it within about a minute, with no
 change on its side: with `hold-only` it forwards nothing and holds suspects for a short time before
 the app's 404; with `off` it forwards nothing and holds nothing. La Brea still answers what reaches
-it. Take the word out and reload to turn the site on again.
+it. Take the word out and reload (or set the state to `on`) to turn the site on again.
 
 In the two deployments above:
 
-- **Docker.** Set `LABREA_SEEP_KEY` (compose reads it from the shell or `.env`) and run
-  `docker compose up -d`. Then make the kit on the state volume, copy it out, and copy the sites file
-  in:
-
-  ```
-  docker compose exec labrea /app/labrea -seed-file /var/lib/labrea/deploy_seed -seep-kit shop@1 -seep-endpoint 203.0.113.10:9443
-  docker compose cp labrea:/var/lib/labrea/seep-shop@1.json ./seep-shop@1.json
-  docker compose cp ./seep-sites labrea:/var/lib/labrea/seep-sites
-  ```
-
-  Uncomment the `-seep-listen`, `-seep-sites` and 9443 port lines in `compose.yaml` and run
-  `docker compose up -d`. Publish 9443 only behind a firewall that admits the sites' addresses.
+- **Docker.** The status page needs `-admin-listen=:9090`, its `9090` port line in `compose.yaml`
+  and `LABREA_ADMIN_TOKEN`. On the page, set `-seep-listen` to `0.0.0.0:9443` and `-seep-endpoint`
+  to the host's public address and port 9443 (for example `203.0.113.10:9443`): with no
+  `-public-ip`, the kits cannot name `0.0.0.0`. Uncomment the 9443 port line in `compose.yaml`,
+  run `docker compose up -d`, then press Restart La Brea. `seep.key`, the sites file and the kits
+  are on the state volume. Publish 9443 only behind a firewall that admits the sites' addresses.
   For a `bait` site, also set `LABREA_DOMAIN_TLD` and add `- -enable-plugins=seep-bait` to the
-  `command` list. After a later change to the sites file, copy it in again and run
-  `docker compose kill -s HUP labrea`. The download needs the status page: uncomment
-  `-admin-listen=:9090` and its `9090` port line in `compose.yaml` and set `LABREA_ADMIN_TOKEN`.
-  To download without a browser:
+  `command` list. Without the page, uncomment the `-seep-listen`, `-seep-endpoint` and 9443 port
+  lines instead, make kits with
+  `docker compose exec labrea /app/labrea -seed-file /var/lib/labrea/deploy_seed -seep-kit shop@1 -seep-endpoint 203.0.113.10:9443`,
+  copy them out with `docker compose cp labrea:/var/lib/labrea/seep-shop@1.json ./seep-shop@1.json`,
+  copy the sites file in with `docker compose cp ./seep-sites labrea:/var/lib/labrea/seep-sites`,
+  and run `docker compose kill -s HUP labrea`. To download the package without a browser:
   `curl -fsS -H "Authorization: Bearer $LABREA_ADMIN_TOKEN" -o labrea-seep-0.1.0.tgz http://127.0.0.1:9090/api/seep/package`.
-- **Installed host.** `install.sh` with `LABREA_SEEP=1` adds `-seep-listen` on port 9443 of the
-  tarpit address, an empty `/etc/labrea/seep-sites` and the key in `secrets.env`. `ec2.sh` does this
-  when `LABREA_SEEP_ADDRS` lists the sites' egress addresses, and adds one security group rule for
-  each. [deploy/aws.md](deploy/aws.md), Seep sites, has the kit and reload commands.
+- **Installed host.** Turn seep on in the status page (step 1), or run `install.sh` with
+  `LABREA_SEEP=1`, which adds `-seep-listen` on port 9443 of the tarpit address,
+  `-seep-sites=/var/lib/labrea/seep-sites` (an empty file, owned by the labrea user) and the key in
+  `secrets.env`. `ec2.sh` does this when `LABREA_SEEP_ADDRS` lists the sites' egress addresses, and
+  adds one security group rule for each. [deploy/aws.md](deploy/aws.md), Seep sites, has the steps.
 
-To rotate a site key, make a kit for the next generation (`shop@2`), add its line beside `shop@1`
-and reload. Give the app both site files: with both in `SEEP_SITE` (comma-separated), the package
+To rotate a site key, press New generation on the site's row: the card adds the next generation
+(`shop@2`, a new key and kit) beside `shop@1`. Or make a kit for `shop@2`, add its line beside
+`shop@1` and reload. Give the app both kits: with both in `SEEP_SITE` (comma-separated), the package
 signs with the newer key and trusts both certificates. While both lines are listed, La Brea presents
-the older certificate, so an app that has only the new file cannot connect. When the app runs with
-both, remove the `shop@1` line and reload.
+the older certificate, so an app that has only the new kit cannot connect. When the app runs with
+both, remove `shop@1`. The card never gives a generation twice, even to a site added again after
+its removal.
 
-To remove a site, delete its lines and reload, then close its firewall rule. The feed revokes the
+To remove a site, press Remove on each of its rows (or delete its lines and reload), then close its
+security group rule. The feed revokes the
 indicators that came only from that site's visitors: it sends those objects again, marked as
 revoked. If La Brea starts without `-seep-listen`, the feed revokes the indicators from every
 earlier site.
@@ -2184,10 +2230,10 @@ All flags, from `labrea -h`:
 | | `-lure-host NAME` | For `-lure`: the DNS name pointed at this deployment |
 | | `-lure-out DIR` | For `-lure`: the kit's folder (default `./lure-NAME`) |
 | | `-lures LIST` | Accept the credentials of these kits |
-| Seep sites | `-seep-listen ADDR` | Serve seep sites, customer web apps that relay their route misses here ([docs/node-lure-design.md](docs/node-lure-design.md)), on this private address, e.g. `10.0.1.10:9443`. Needs `-seep-sites`, `LABREA_SEEP_KEY` and `-seed-file`. SIGHUP reloads the sites |
-| | `-seep-sites FILE` | The sites, one per line: `NAME@GEN PROFILE ADDR[,ADDR] DOMAIN[,DOMAIN] [dedicated] [hold-only\|off]`. PROFILE is `quiet` (credential sinks) or `bait` (sinks and bait files; needs `-domain-tld` and the bait plug-in turned on). `hold-only` or `off` is the state the site's app gets from its health check |
-| | `-seep-kit NAME@GEN` | Write a site's kit beside `-seed-file` (its key, the listener's certificate and pin, the endpoint), and exit |
-| | `-seep-endpoint IP:PORT` | For `-seep-kit`: the address the site's app connects to |
+| Seep sites | `-seep-listen IP:PORT` | Serve seep sites, customer web apps that relay their route misses here ([docs/node-lure-design.md](docs/node-lure-design.md)), on this private address, e.g. `10.0.1.10:9443`. Needs `-seed-file`. The root key of the site keys is `LABREA_SEEP_KEY`, else `seep.key` beside `-seed-file`, which La Brea makes at the first start that needs it; the variable wins. A status page setting. The status page edits the sites; SIGHUP reloads them |
+| | `-seep-sites FILE` | The sites, one per line: `NAME@GEN PROFILE ADDR[,ADDR] DOMAIN[,DOMAIN] [dedicated] [hold-only\|off]`. PROFILE is `quiet` (credential sinks) or `bait` (sinks and bait files; needs `-domain-tld` and the bait plug-in turned on). `hold-only` or `off` is the state the site's app gets from its health check. Empty: `seep-sites` beside `-seed-file`, made when missing |
+| | `-seep-kit NAME@GEN` | Write a site's kit beside `-seed-file` (its key, the listener's certificate and pin, the endpoint), and exit. Reads `LABREA_SEEP_KEY` or `seep.key`, never makes `seep.key` |
+| | `-seep-endpoint IP:PORT` | The address the sites' apps connect to, which their kits name. Empty: `-public-ip` with `-seep-listen`'s port, else `-seep-listen`. A status page setting |
 | Offline | `-replay FILE` | Run a fixture against the persona in memory, and exit |
 | | `-build-world FILE` | Sanitize a captured world YAML into `-world-out`, and exit |
 | | `-world-map FILE` | Renaming table for `-build-world` |
@@ -2206,7 +2252,7 @@ Environment variables. Secrets are read only from the environment, never from fl
 | `LABREA_FEED_PUSH_TOKEN` | labrea | Bearer token for `-feed-push-url` |
 | `LABREA_FEED_PUSH_USER`, `LABREA_FEED_PUSH_PASSWORD` | labrea | HTTP Basic credentials for `-feed-push-url`, in place of the token |
 | `LABREA_LURE_KEY` | labrea | Signs lure kits, 16 characters or more |
-| `LABREA_SEEP_KEY` | labrea | Derives the seep site keys (`-seep-listen`, `-seep-kit`), 32 characters or more |
+| `LABREA_SEEP_KEY` | labrea | Derives the seep site keys (`-seep-listen`, `-seep-kit`), 32 characters or more. Unset, La Brea uses `seep.key` beside `-seed-file`; set, it wins over that file |
 | `LABREA_DOMAIN_TLD` | labrea, install.sh | Used when `-domain-tld` is unset |
 | `LABREA_DNS_ZONE` | labrea, install.sh | Used when `-dns-zone` is unset |
 | `LABREA_MODEL_BODY` | labrea | Used when `-model-body` is unset |
@@ -2217,7 +2263,7 @@ Environment variables. Secrets are read only from the environment, never from fl
 | `LABREA_PUBLIC_REPLAN` | install.sh | `1` on an upgrade: write the seed's listener flags again, keep every other flag |
 | `LABREA_FLOOR` | install.sh, ec2.sh | Writes `-floor` to `labrea.conf` (first install and upgrade); unset changes nothing |
 | `LABREA_SENSOR` | install.sh, ec2.sh | Writes `-sensor` to `labrea.conf` (first install and upgrade): letters, digits, `.`, `_` and `-`, at most 64; unset changes nothing |
-| `LABREA_SEEP` | install.sh | `1`: adds the seep listener on TCP 9443 of the tarpit address, an empty sites file and `LABREA_SEEP_KEY` |
+| `LABREA_SEEP` | install.sh | `1`: adds the seep listener on TCP 9443 of the tarpit address, an empty sites file (`/var/lib/labrea/seep-sites`) and `LABREA_SEEP_KEY` |
 | `LABREA_SEEP_ADDRS` | ec2.sh | The seep sites' egress IPv4 addresses: one TCP 9443 security group rule each, and `LABREA_SEEP=1` |
 | `ARCHES` | package.sh | Architectures to build (default `amd64 arm64`) |
 | `ASN_DB` | package.sh, ec2.sh | An IP-to-ASN table (`ip2asn-combined.tsv.gz`) to put in the package; `install.sh` installs it and adds `-asn-db` when `labrea.conf` has none |

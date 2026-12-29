@@ -460,7 +460,8 @@ func TestSeepWiring(t *testing.T) {
 		wants   []string
 	}{
 		{"install.sh", in, []string{`if ! flag_has "$conf" seep-listen; then`, `flag_set "$conf" seep-listen "$pub:9443"`,
-			`flag_set "$conf" seep-sites /etc/labrea/seep-sites`, `grep -q '^LABREA_SEEP_KEY=' /etc/labrea/secrets.env ||`,
+			`sf=/var/lib/labrea/seep-sites`, `flag_set "$conf" seep-sites "$sf"`, `seep_sites_move "$conf" /etc/labrea/seep-sites "$sf"`,
+			`[ ! -f "$sf" ] || { chown labrea:labrea "$sf" && chmod 600 "$sf"; }`, `grep -q '^LABREA_SEEP_KEY=' /etc/labrea/secrets.env ||`,
 			`LABREA_SEEP_KEY=%s\n`, `>>/etc/labrea/secrets.env`}},
 		{"ec2.sh", ec, []string{`for sa in $(echo "${LABREA_SEEP_ADDRS:-}" | tr ',' ' '); do`,
 			`\"FromPort\":9443,\"ToPort\":9443,\"IpRanges\":[{\"CidrIp\":\"$sa/32\"}]`, `env="$env LABREA_SEEP=1"`}},
@@ -477,6 +478,70 @@ func TestSeepWiring(t *testing.T) {
 	}
 	if strings.Contains(ec, "tcp:9443") || strings.Count(ec, `\"FromPort\":9443`) != 1 {
 		t.Error("ec2.sh opens 9443 more widely than to the seep sites")
+	}
+	// the sites file moves out of /etc (after useradd and the state folder), then goes to the labrea user
+	u, m, c := strings.Index(in, "install -d -o labrea -g labrea -m 0700 /var/lib/labrea"), strings.Index(in, `seep_sites_move "$conf"`), strings.Index(in, `chown labrea:labrea "$sf"`)
+	if u < 0 || m < u || c < m || strings.Contains(in, `>/etc/labrea/seep-sites`) {
+		t.Error("install.sh does not move the sites file as it should")
+	}
+}
+
+// seep_sites_move (flags.sh) moves an older install's /etc/labrea/seep-sites beside the seed, its
+// content kept, and changes -seep-sites; run again, or on a conf that names another file, it changes
+// nothing.
+func TestSeepSitesMove(t *testing.T) {
+	dir := t.TempDir()
+	conf, old, nw := filepath.Join(dir, "labrea.conf"), filepath.Join(dir, "etc-seep-sites"), filepath.Join(dir, "lib-seep-sites")
+	move := func() string {
+		t.Helper()
+		b, err := exec.Command("sh", "-c", `. ./flags.sh && seep_sites_move "$1" "$2" "$3"`, "sh", conf, old, nw).CombinedOutput()
+		if err != nil {
+			t.Fatalf("%v: %s", err, b)
+		}
+		return string(b)
+	}
+	const head = "# -seep-sites=OLD in a comment\n"
+	text := "# seep sites\nshop@1 quiet 198.51.100.8 shop.example.com\n"
+	for _, form := range []string{"-seep-sites=" + old, "-seep-sites " + old, "--seep-sites=" + old} {
+		writeFile(t, conf, []byte(head+`LABREA_FLAGS="-listen=192.0.2.10:80 `+form+` -seep-listen=192.0.2.10:9443"`+"\n"))
+		writeFile(t, old, []byte(text))
+		os.Remove(nw)
+		if out := move(); !strings.Contains(out, "moved from "+old) {
+			t.Errorf("%s: %s", form, out)
+		}
+		b, _ := os.ReadFile(conf)
+		got, _ := os.ReadFile(nw)
+		if _, err := os.Stat(old); err == nil || string(got) != text || strings.Contains(string(b), old) ||
+			string(b) != head+`LABREA_FLAGS="-listen=192.0.2.10:80 -seep-listen=192.0.2.10:9443 -seep-sites=`+nw+`"`+"\n" {
+			t.Errorf("%s: conf %q, file %q", form, b, got)
+		}
+		if out := move(); out != "" { // again: nothing to move
+			t.Errorf("%s again: %s", form, out)
+		}
+		if b2, _ := os.ReadFile(conf); string(b2) != string(b) {
+			t.Errorf("%s again: conf %q", form, b2)
+		}
+	}
+	// the flag names OLD but the file is gone: the flag still moves, so the service starts with the new path
+	writeFile(t, conf, []byte(`LABREA_FLAGS="-seep-sites=`+old+`"`+"\n"))
+	move()
+	if b, _ := os.ReadFile(conf); string(b) != `LABREA_FLAGS="-seep-sites=`+nw+`"`+"\n" {
+		t.Errorf("no old file: %q", b)
+	}
+	// another file, or a longer path that starts with OLD: not touched
+	for _, flags := range []string{"-seep-sites=" + filepath.Join(dir, "mine"), "-seep-sites=" + old + ".bak", "-listen=192.0.2.10:80"} {
+		c := `LABREA_FLAGS="` + flags + `"` + "\n"
+		writeFile(t, conf, []byte(c))
+		writeFile(t, old, []byte(text))
+		if out := move(); out != "" {
+			t.Errorf("%s: %s", flags, out)
+		}
+		if b, _ := os.ReadFile(conf); string(b) != c {
+			t.Errorf("%s: conf %q", flags, b)
+		}
+		if _, err := os.Stat(old); err != nil {
+			t.Errorf("%s: moved the file", flags)
+		}
 	}
 }
 
@@ -504,6 +569,9 @@ func TestSeepBinary(t *testing.T) {
 	}
 	if out, err := run(nil, "-seep-kit", "acme-www@1", "-seep-endpoint", "192.0.2.10:9443"); err == nil || !strings.Contains(out, "$LABREA_SEEP_KEY") {
 		t.Errorf("-seep-kit with no key: %v %s", err, out)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "seep.key")); err == nil {
+		t.Error("-seep-kit made seep.key") // run as root, it would leave a key the service cannot read
 	}
 	for _, id := range []string{"acme-www@1", "shop@1"} {
 		out, err := run([]string{"LABREA_SEEP_KEY=" + key}, "-seep-kit", id, "-seep-endpoint", "192.0.2.10:9443")
