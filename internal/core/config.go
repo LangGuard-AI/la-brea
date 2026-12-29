@@ -222,7 +222,7 @@ var outcomes = map[string][]string{
 
 // listeners are the core's own-address services besides the web server; a module names one, or a
 // service of its plug-in, to answer there instead of on the web.
-var listeners = map[string]bool{"": true, "k8s-api": true, "kubelet": true, "winrm": true}
+var listeners = map[string]bool{"": true, "k8s-api": true, "kubelet": true, "winrm": true, "seep": true}
 
 type Respond struct {
 	Kind        string              `yaml:"kind"`
@@ -613,11 +613,14 @@ func (m *Module) prepare(p *Persona) error {
 	if m.Match.Path, err = expand(m.Match.Path, p.Vars); err != nil {
 		return err
 	}
-	if p.Server.CaseInsensitive {
+	if p.Server.CaseInsensitive && m.Match.Listener != "seep" { // route() keeps a seep app's paths as sent
 		m.Match.Path = strings.ToLower(m.Match.Path)
 	}
 	if (m.Match.Path == "") == (m.Match.PathRegex == "") {
 		return fmt.Errorf("match needs exactly one of path or path_regex")
+	}
+	if m.Match.Listener == "seep" && (m.Match.PathRegex != "" || len(m.Match.Methods) == 0) { // a site's manifest lists exact (method, path) pairs
+		return fmt.Errorf("a module on the seep listener needs path and methods")
 	}
 	if m.Match.PathRegex != "" {
 		if m.re, err = regexp.Compile(m.Match.PathRegex); err != nil {

@@ -42,6 +42,11 @@
 #                     -floor in labrea.conf and keeps the other flags. Unset, it writes or changes nothing.
 #                     To change it later, edit -floor in labrea.conf and systemctl restart labrea; the
 #                     start log (journalctl -u labrea) shows it: floor 750ms (to 937.5ms with jitter).
+#   LABREA_SEEP=1     serve seep sites (docs/node-lure-design.md) on tcp 9443 of the tarpit address, a
+#                     private port the security group opens only to each site's egress address (aws.md,
+#                     Seep sites). Adds -seep-listen=<tarpit address>:9443 -seep-sites=/etc/labrea/seep-sites
+#                     to labrea.conf when it has no -seep-listen, an empty /etc/labrea/seep-sites when there
+#                     is none, and a new LABREA_SEEP_KEY to secrets.env when it has none. Unset, it changes nothing.
 # The ASN table (optional): a package built with ASN_DB=<ip2asn-combined.tsv.gz> (package.sh) holds
 #   the IP-to-ASN table. install.sh checks it with labrea's own parser before it changes anything,
 #   installs it as /var/lib/labrea/ip2asn.tsv.gz (an upgrade replaces it only with a newer one) and
@@ -102,6 +107,9 @@ else
 fi
 if [ "$ssh" != 0 ] && { [ -z "$adm" ] || [ "$adm" = 127.0.0.1 ]; }; then
 	die "the tarpit's SSH needs a management interface for the host's own sshd (LABREA_ADMIN_IP)"
+fi
+if [ "${LABREA_SEEP:-}" = 1 ] && [ -z "$pub" ]; then
+	die "LABREA_SEEP=1: $conf has no -listen=<tarpit address>:<port>; name the address with LABREA_PUBLIC_IP"
 fi
 pssh= # the plan may serve SSH (labrea -public-plan, -public-ports and -identity)
 [ "$ssh" = 0 ] || pssh=-public-ssh
@@ -170,6 +178,18 @@ LABREA_ADMIN_TOKEN=$(od -An -tx1 -N24 /dev/urandom | tr -d ' \n')
 LABREA_LURE_KEY=$(od -An -tx1 -N32 /dev/urandom | tr -d ' \n')
 EOF
 	)
+fi
+if [ "${LABREA_SEEP:-}" = 1 ]; then # the seep listener, on the tarpit address but outside the public pool
+	if ! flag_has "$conf" seep-listen; then
+		flag_set "$conf" seep-listen "$pub:9443"
+		flag_set "$conf" seep-sites /etc/labrea/seep-sites
+		echo "$conf: -seep-listen=$pub:9443 -seep-sites=/etc/labrea/seep-sites"
+	fi
+	[ -f /etc/labrea/seep-sites ] || printf '%s\n' '# seep sites, one per line: NAME@GEN PROFILE ADDR[,ADDR] DOMAIN[,DOMAIN] [dedicated] (aws.md, Seep sites)' \
+		'# after an edit: sudo kill -HUP "$(systemctl show -p MainPID --value labrea)"' >/etc/labrea/seep-sites
+	grep -q '^LABREA_SEEP_KEY=' /etc/labrea/secrets.env ||
+		printf '# derives each seep site key (labrea -seep-kit); keep it, or every site needs a new kit\nLABREA_SEEP_KEY=%s\n' \
+			"$(od -An -tx1 -N32 /dev/urandom | tr -d ' \n')" >>/etc/labrea/secrets.env
 fi
 install -m 0644 labrea.service /etc/systemd/system/labrea.service
 

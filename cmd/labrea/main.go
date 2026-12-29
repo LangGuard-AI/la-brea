@@ -94,6 +94,10 @@ func main() {
 	publicSSH := flag.Bool("public-ssh", false, "for -public-plan, -public-ports and -identity: the SSH listener may serve on the tarpit address (install.sh's LABREA_SSH=1, which moves the host's own sshd to the management address)")
 	publicDNS := flag.String("public-dns", "", "for -public-plan and -identity: the public address DNS gives for the DC (-dns-dc-addr); the DNS listener may serve only with one (a private address breaks the delegation)")
 	publicPorts := flag.Bool("public-ports", false, "offline: print the ports the listener flags serve on -public-addr, and the public pool's ports they leave unused there (install.sh drops those in nftables), and exit")
+	seepL := flag.String("seep-listen", "", "serve seep sites on this private address, e.g. 10.0.1.10:9443: customer web apps that relay their route misses here (docs/node-lure-design.md). Only the sites' egress addresses may reach it (a security group); any other peer gets no byte. Needs -seep-sites, $LABREA_SEEP_KEY and -seed-file, beside which -seep-kit writes each site's certificate. SIGHUP reloads -seep-sites")
+	seepSites := flag.String("seep-sites", "", "for -seep-listen: the sites, one per line: NAME@GEN PROFILE ADDR[,ADDR] DOMAIN[,DOMAIN] [dedicated], e.g. acme-www@1 quiet 198.51.100.7 acme.example.com: the site's egress addresses (one host each unless dedicated) and its public domains, which the feed never reports")
+	seepKit := flag.String("seep-kit", "", "offline: write seep site NAME@GEN's kit beside -seed-file (the key, certificate, pin and endpoint the site's app is set up with; the certificate is made once) and exit; needs $LABREA_SEEP_KEY and -seep-endpoint")
+	seepEndpoint := flag.String("seep-endpoint", "", "for -seep-kit: the IP:PORT the site's app connects to, -seep-listen as the app reaches it (on EC2 the Elastic IP)")
 	floor := core.FloorFlag(core.DefaultLimits.Floor())
 	flag.Var(&floor, "floor", fmt.Sprintf("no reply, error, reset or close on a tarpit listener comes sooner than this, with up to %g%% jitter on top: a Go duration above 0s and at most %v, e.g. 750ms or 1s", core.DefaultLimits.Jitter*100, core.FloorMax))
 	sandbox.MaybeChild() // a parser sandbox child never gets past this line
@@ -366,6 +370,26 @@ func main() {
 		fmt.Print(p.PublicZoneFor(ip.String(), tarpit().Served("")))
 		return
 	}
+	var seepKey []byte
+	if *seepKit != "" || *seepL != "" {
+		if seepKey = []byte(os.Getenv("LABREA_SEEP_KEY")); len(seepKey) < core.SeepKeyMin {
+			log.Fatalf("seep sites need $LABREA_SEEP_KEY, at least %d characters", core.SeepKeyMin)
+		}
+		if *seedFile == "" {
+			log.Fatal("-seep-kit and -seep-listen need the -seed-file this deployment runs with: the sites' certificates live beside it")
+		}
+		if *seepL != "" && *seepSites == "" {
+			log.Fatal("-seep-listen needs -seep-sites")
+		}
+	}
+	if *seepKit != "" {
+		site, err := core.SeepKit(seepKey, *seepKit, *seepEndpoint, filepath.Dir(*seedFile))
+		if err != nil {
+			log.Fatal(err)
+		}
+		fmt.Printf("wrote seep site %s to %s: give it to the site's app, add %s to -seep-sites, then send La Brea SIGHUP\n", *seepKit, site, *seepKit)
+		return
+	}
 	iocPath := ""
 	if *seedFile != "" { // the feed's store lives beside the seed too, so the feed survives restarts
 		iocPath = filepath.Join(filepath.Dir(*seedFile), "iocs.json")
@@ -378,7 +402,7 @@ func main() {
 		log.Fatal(err)
 	}
 	own := []string{*dnsAddr, *publicIP} // the tarpit's own addresses
-	for _, l := range []string{*listen, *sshL, *smbL, *krbL, *ldapL, *gcL, *dnsL, *rdpL, *winrmL, *k8sAPI, *kubelet} {
+	for _, l := range []string{*listen, *sshL, *smbL, *krbL, *ldapL, *gcL, *dnsL, *rdpL, *winrmL, *k8sAPI, *kubelet, *seepL} {
 		if h, _, err := net.SplitHostPort(l); err == nil {
 			own = append(own, h)
 		}
@@ -402,6 +426,19 @@ func main() {
 	// a value holding one of these addresses names the sensor: never an IOC. The sensor's own come
 	// before -feed-ignore's, so a long -feed-ignore never pushes them out.
 	iocs.SetSelf(own, *feedIgnore)
+	// the seep sites: their addresses stay out of own, so they never reach SetSelf
+	loadSeep := func() (*core.SeepSites, error) {
+		return core.LoadSeep(*seepSites, filepath.Dir(*seedFile), seepKey, opNets)
+	}
+	var seepG *core.SeepSites
+	if *seepL != "" {
+		if seepG, err = loadSeep(); err != nil {
+			log.Fatal(err)
+		}
+		if err := iocs.SetIgnore(seepG.Ignore()); err != nil {
+			log.Fatal(err)
+		}
+	}
 
 	iocs.Fresh = 30 * time.Second // a platform paging through the feed reads one build
 	iocs.ASN = asn                // the feed's AS data, and the AS scope of the cluster rules
@@ -571,6 +608,7 @@ func main() {
 		store.Store(st)
 		go st.Run(nil)
 	}
+	s.SetSeepSites(seepG) // with seep off (nil), this withdraws what earlier seep sites showed
 	if *feedPush != "" {
 		if s.Push, err = iocs.NewFeedPush(*feedPush, os.Getenv("LABREA_FEED_PUSH_USER"), os.Getenv("LABREA_FEED_PUSH_PASSWORD"), os.Getenv("LABREA_FEED_PUSH_TOKEN")); err != nil {
 			log.Fatal(err)
@@ -717,6 +755,31 @@ func main() {
 		log.Printf("winrm listening on %s", *winrmL)
 		up = append(up, core.Listening{Name: "winrm", Addr: *winrmL})
 		go func() { log.Fatal(ws.Serve(s.Floor(s.Steady("winrm", ln)))) }()
+	}
+	if *seepL != "" {
+		ln, err := net.Listen("tcp", *seepL)
+		if err != nil {
+			log.Fatal(err)
+		}
+		hup := make(chan os.Signal, 1)
+		signal.Notify(hup, syscall.SIGHUP) // before the log line that says the listener is up: unhandled, SIGHUP ends the process
+		go func() {
+			for range hup {
+				g, err := loadSeep()
+				if err == nil {
+					err = iocs.SetIgnore(g.Ignore())
+				}
+				if err != nil {
+					log.Printf("seep sites reload: %v; the sites in use stay", err)
+					continue
+				}
+				s.SetSeepSites(g) // requests in flight finish under the sites they came in with
+				log.Printf("seep sites reloaded: %v", g)
+			}
+		}()
+		log.Printf("seep listening on %s for sites %v", *seepL, seepG)
+		up = append(up, core.Listening{Name: "seep", Addr: *seepL})
+		go func() { log.Fatal(s.ServeSeep(ln)) }()
 	}
 	srv := server(*listen, s)
 	srv.Handler = s.HTTPFront("web", srv.Handler) // OPTIONS * closes, as net/http's own 200 is a Go tell
