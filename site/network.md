@@ -13,8 +13,14 @@ permalink: /network/
 
 Only what the feed already reports about hostile adversaries:
 
-- IOCs, meaning source addresses, unusual user agents and SSH clients, hashes of dropped programs, and the URLs and domains read out of those programs.
+- IOCs:
+  - source addresses
+  - unusual user agents, SSH clients and RDP clients, and fingerprints of HTTP clients with a false browser User-Agent
+  - hashes of dropped programs and attack requests
+  - URLs, domains, addresses and wallets from programs, scripts and exploit commands
+  - the fingerprints and comments of SSH keys that attackers plant
 - The MITRE ATT&CK technique IDs those adversaries showed.
+- The CVE IDs those adversaries exploited.
 
 Nothing else.
 

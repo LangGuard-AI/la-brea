@@ -27,7 +27,7 @@ The screenshots below are from a test run with sample traffic. The script that t
 ## Overview
 
 <figure class="shot">
-<a href="{{ '/assets/status-overview.webp' | relative_url }}"><img src="{{ '/assets/status-overview.webp' | relative_url }}" width="1600" height="2270" loading="lazy" alt="The Overview: counts of active and tracked adversaries, clusters, events and time slowed; a map of the company with columns for the internet, public services, the company network by subnet, and maze tiers; bars for how far adversaries got by stage; event counts by type; and the adversary table with its filters."></a>
+<a href="{{ '/assets/status-overview.webp' | relative_url }}"><img src="{{ '/assets/status-overview.webp' | relative_url }}" width="1600" height="2488" loading="lazy" alt="The Overview: counts of active and tracked adversaries, clusters, events and time slowed; a map of the company with columns for the internet, public services, the company network by subnet, and maze tiers; bars for how far adversaries got by stage; event counts by type; and the adversary table with its filters."></a>
 <figcaption>Overview, with two sample adversaries at the web site.</figcaption>
 </figure>
 
@@ -35,16 +35,16 @@ The first view has the counts, the map, how far the adversaries got by stage, th
 
 The map is the company as an attacker meets it, from the internet inward: its public services, its own servers by subnet, the maze's generated hosts by role and tier, and the other companies inside the maze. A coloured service is open to the internet. A plain one is reached only from inside. The number on a place is how many adversaries are there now. Click it to list them.
 
-Each row of the adversary table has the adversary's addresses, its stage, where it is, the last command it ran and how long La Brea slowed it down. One address can be several adversaries, because each client it uses starts as its own until something links them, and related adversaries share a cluster. Group by cluster, Hide whitelisted, Hide scanners and Hide operator are on by default. Click any column header to sort.
+Each row of the adversary table has the adversary's addresses, its stage, where it is, the last command it ran and how long La Brea slowed it down. With an AS table loaded with `-asn-db`, the first address also shows its AS number, network name and country. The row shows only the first 48 characters of this text, and the adversary's page shows all of it. Without the AS table, or for an address that is not in it, the row does not show this data. One address can be several adversaries, because each client it uses starts as its own until something links them, and related adversaries share a cluster. Group by cluster, Hide whitelisted, Hide scanners and Hide operator are on by default. Click any column header to sort.
 
 ## An adversary's page
 
 <figure class="shot">
-<a href="{{ '/assets/status-adversary.webp' | relative_url }}"><img src="{{ '/assets/status-adversary.webp' | relative_url }}" width="1600" height="1818" loading="lazy" alt="One adversary's page: its facts (stage, where it is, addresses, first contact, time engaged and slowed down, requests held, issued secrets), its last five actions, an empty credentials table, and its path drawn on the map of the company."></a>
-<figcaption>A sample scanner's page. It reached the web site and got no further.</figcaption>
+<a href="{{ '/assets/status-adversary.webp' | relative_url }}"><img src="{{ '/assets/status-adversary.webp' | relative_url }}" width="1600" height="1981" loading="lazy" alt="One adversary's page: its facts (stage, where it is, network, addresses, first contact, time engaged and slowed down, requests held, issued secrets), its last five actions, an empty credentials table, and its path drawn on the map of the company."></a>
+<figcaption>A sample adversary's page. It made attack attempts at the web site and got no further.</figcaption>
 </figure>
 
-Open an adversary to see its facts, its last five actions, the credentials it tried and its path drawn on the map. The credentials show in clear on purpose, since a tried password is an IOC. The page keeps the latest 64, each once per service, user and password, with how often it was tried and whether it worked.
+Open an adversary to see its facts, its last five actions, the credentials it tried and its path drawn on the map. With `-asn-db`, the facts include Network: the AS number, network name and country of the address picked in the Address list. Without the AS table, or for an address that is not in it, there is no Network row. The credentials show in clear on purpose, since a tried password is an IOC. The page keeps the latest 64, each once per service, user and password, with how often it was tried and whether it worked.
 
 Below that, lookup tabs check each address in WHOIS, IPinfo, Shodan InternetDB, SANS ISC, AlienVault OTX and VirusTotal, each only when you pick its tab. Your browser makes those requests, straight to each service; La Brea never does. Keys you enter for IPinfo, OTX or VirusTotal stay in your browser.
 
@@ -52,13 +52,13 @@ Below that, lookup tabs check each address in WHOIS, IPinfo, Shodan InternetDB, 
 
 Networks counts the adversaries by the network (AS) each address belongs to, with its name and country. It needs an AS table loaded with `-asn-db`.
 
-System has the listeners, every plug-in with whether it is serving, off, or was refused at start, when the state was last saved, and the outbound sinks (the export, the webhook and the feed push) with what they have queued or dropped. Here you also whitelist an address or CIDR, which keeps it out of the threat intelligence feed, and enter the lookup keys.
+System has the listeners, every plug-in with whether it is serving, off, or was refused at start, when the state was last saved (with how many cluster and key pins the save left out, if any), and the outbound sinks (the export, the webhook and the feed push) with what they have queued or dropped. Here you also whitelist an address or CIDR, which keeps it out of the threat intelligence feed, and enter the lookup keys.
 
 ## Settings
 
 <figure class="shot">
-<a href="{{ '/assets/status-settings.webp' | relative_url }}"><img src="{{ '/assets/status-settings.webp' | relative_url }}" width="1600" height="1422" loading="lazy" alt="The Settings view: flag fields grouped under Tarpit and Company, the Model fallback card with provider URL, model, API, auth method and key, and the Lure kit card with a kit name, a DNS name and a Make and download button."></a>
-<figcaption>Settings: flags for the next start on the left, the model and lure kit cards on the right.</figcaption>
+<a href="{{ '/assets/status-settings.webp' | relative_url }}"><img src="{{ '/assets/status-settings.webp' | relative_url }}" width="1600" height="2836" loading="lazy" alt="The Settings view: flag fields grouped under Tarpit, Company, Threat intelligence feed, Webhook, Lures and Seep; the Model fallback card with provider URL, model, API, auth method and key; the Lure kit card; and the 404 seep card with the package download, a sample site, the security group commands and the form to add a site."></a>
+<figcaption>Settings: flags for the next start on the left; the model, lure kit and 404 seep cards on the right.</figcaption>
 </figure>
 
 Settings changes flags without editing `labrea.conf` or `compose.yaml`: the delay floor, which plug-ins are on, how many companies inside the maze stay loaded, the host the SSH listener poses as, the company's phone number and domain, the internal DNS zone, the feed's TLP marking and ignore list, your own networks, the webhook's events and format, which lure kits are accepted, and the 404 seep's private listener and the address its kits name. They are saved beside the seed file (without `-seed-file` nothing is saved) and apply at the next start. The Restart button stops La Brea so that systemd or Docker starts it again; run another way, there is no Restart button. A restart drops the connections La Brea holds. If La Brea doesn't start with a change, the start after drops it.

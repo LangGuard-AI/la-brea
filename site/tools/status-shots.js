@@ -8,7 +8,7 @@
 //   (send it some requests, then)
 //   node tools/status-shots.js http://127.0.0.1:19090 "$LABREA_ADMIN_TOKEN" ADVERSARY_ID
 //
-// Needs Playwright with Chromium, Python 3 with Pillow (for WebP), and the site's bundle.
+// Needs Playwright with Chromium (which also encodes the WebP files) and the site's bundle.
 const { chromium } = require("playwright");
 const { execFileSync } = require("child_process");
 const fs = require("fs");
@@ -41,6 +41,10 @@ function redact() {
     [/\b750 ?ms\b/g, (s) => (s.includes(" ") ? "1 s" : "1s")],
     [/\b937\.5 ?ms\b/g, "1.25 s"],
     [/\bcorp\b/g, "ad"],
+    // the emulated product's listener names (vcenter, vcenter-vami); the plug-in's name may stay
+    [/\bvcenter\b(?!-vmdir)/gi, (s) => (s[0] === "V" ? "Appliance" : "appliance")],
+    // the seep listener's usual port, in flag help and examples
+    [/\b9443\b/g, "18443"],
     [/A leaked \.env/g, "A leaked config file"],
     [/CVE-\d{4}-\d{4,}/g, "a known CVE"],
   ];
@@ -69,6 +73,22 @@ function rename(words) {
   return document.body.innerText + "\n" + svg + "\n" + fields;
 }
 
+// Runs in a blank page: scale the PNG src to w pixels wide and encode it as WebP at quality 0.82.
+// Returns the data URL and the height.
+async function toWebp({ src, w }) {
+  const img = new Image();
+  img.src = src;
+  await img.decode();
+  const h = Math.round((img.height * w) / img.width);
+  const c = document.createElement("canvas");
+  c.width = w;
+  c.height = h;
+  const x = c.getContext("2d");
+  x.imageSmoothingQuality = "high";
+  x.drawImage(img, 0, 0, w, h);
+  return [c.toDataURL("image/webp", 0.82), h];
+}
+
 // The rules the text breaks, by the site build's own check.
 function hits(text) {
   const f = path.join(tmp, "text.txt");
@@ -82,6 +102,7 @@ function hits(text) {
 (async () => {
   const browser = await chromium.launch();
   const page = await browser.newPage({ viewport: { width: 1280, height: 900 }, deviceScaleFactor: 2, colorScheme: "dark" });
+  const encoder = await browser.newPage();
   await page.goto(base + "/");
   await page.fill("#token", token);
   await Promise.all([page.waitForNavigation(), page.press("#token", "Enter")]);
@@ -94,7 +115,7 @@ function hits(text) {
         await page.locator("#events").evaluate((e) => e.closest("section, .card").remove());
       } },
     { name: "adversary", hash: "adv/" + adv, until: "#d-path" },
-    { name: "settings", hash: "settings", until: "#lure-h" },
+    { name: "settings", hash: "settings", until: "#seep-h" },
   ];
   let failed = false;
   for (const s of shots) {
@@ -117,13 +138,12 @@ function hits(text) {
       const c = e.closest("section, .card") || e;
       return c.getBoundingClientRect().bottom + window.scrollY;
     });
-    const png = path.join(tmp, s.name + ".png");
-    await page.screenshot({ path: png, fullPage: true, clip: { x: 0, y: 0, width: 1280, height: Math.ceil(end + 16) } });
+    const png = await page.screenshot({ fullPage: true, clip: { x: 0, y: 0, width: 1280, height: Math.ceil(end + 16) } });
     const webp = path.join(site, "assets", "status-" + s.name + ".webp");
-    execFileSync("python3", ["-I", "-c",
-      "import sys; from PIL import Image; i = Image.open(sys.argv[1]); w = 1600; " +
-      "i.resize((w, round(i.height * w / i.width)), Image.LANCZOS).save(sys.argv[2], 'WEBP', quality=82); " +
-      "print(sys.argv[2], round(i.height * w / i.width))", png, webp], { stdio: "inherit" });
+    const [data, h] = await encoder.evaluate(toWebp, { src: "data:image/png;base64," + png.toString("base64"), w: 1600 });
+    if (!data.startsWith("data:image/webp;base64,")) throw new Error("this Chromium cannot encode WebP");
+    fs.writeFileSync(webp, Buffer.from(data.slice(data.indexOf(",") + 1), "base64"));
+    console.log(webp, h);
   }
   await browser.close();
   fs.rmSync(tmp, { recursive: true, force: true });
