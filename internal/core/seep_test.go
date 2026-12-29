@@ -513,6 +513,46 @@ func TestSeepEventFields(t *testing.T) {
 	if got := asAddr("ua:x|192.0.2.5", "192.0.2.5"); got != "192.0.2.5" {
 		t.Errorf("asAddr of a direct key: %q", got)
 	}
+	for in, want := range map[string]string{"198.51.100.7": "198.51.100.7", "2001:db8::7": "2001:db8::7",
+		"acme-www/203.0.113.9": "203.0.113.9", "acme-www/2001:db8:5::": "2001:db8:5::", "acme-www/203.0.113.0/24": "203.0.113.0",
+		"acme-www/2001:db8:1::/48": "2001:db8:1::", "203.0.113.0/24": "203.0.113.0"} {
+		if got := listedAddr(in); got != want {
+			t.Errorf("listedAddr(%q) = %q, want %q", in, got, want)
+		}
+	}
+
+	// The status page's asn map has the AS of a seep adversary's entry (SITE/ADDR), so its Network
+	// row and the Networks view show it; the page shows the adversary's own asn, as_name and country
+	// in no raw rows.
+	const tok = "admin-token-0123456789"
+	get := func(path string) []byte {
+		req := httptest.NewRequest("GET", path, nil)
+		req.Header.Set("Authorization", "Bearer "+tok)
+		rec := httptest.NewRecorder()
+		s.Admin(tok, "", &[]Listening{}).ServeHTTP(rec, req)
+		return rec.Body.Bytes()
+	}
+	var st struct {
+		ASN map[string]struct {
+			AS      uint32 `json:"as"`
+			Name    string `json:"name"`
+			Country string `json:"country"`
+		} `json:"asn"`
+	}
+	if err := json.Unmarshal(get("/api/status"), &st); err != nil {
+		t.Fatal(err)
+	}
+	for k, want := range map[string]uint32{"acme-www/203.0.113.9": 64500, "acme-www/2001:db8:5::": 64501} {
+		if st.ASN[k].AS != want {
+			t.Errorf("/api/status asn[%q] = %+v, want AS%d", k, st.ASN[k], want)
+		}
+	}
+	if x := st.ASN["acme-www/203.0.113.9"]; x.Name != "EXAMPLE-NET" || x.Country != "ZZ" {
+		t.Errorf("/api/status asn of the IPv4 seep entry: %+v", x)
+	}
+	if js := string(get("/app.js")); !strings.Contains(js, `"asn", "as_name", "country"]`) {
+		t.Error("the status page lists an adversary's asn, as_name and country as raw facts")
+	}
 }
 
 // Modules never see the app's other headers: no Seep-Auth, cookie, forwarded address or trace

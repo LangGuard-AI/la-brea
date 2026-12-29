@@ -174,9 +174,23 @@ func asAddr(first, ip string) string {
 	if !ok {
 		return ip
 	}
-	_, a, _ := strings.Cut(rest, "/")
-	a, _, _ = strings.Cut(a, "/")
-	return a
+	return listedAddr(rest)
+}
+
+// listedAddr is the address whose AS the status page shows for an entry of AdversaryView.IPs: the
+// entry itself, or for a seep client (SITE/ADDR or SITE/PREFIX) the address after the site. A prefix
+// (a seep site's shared /24 or /48, or a forgeable source's) counts by its first address.
+func listedAddr(ip string) string {
+	if _, err := netip.ParseAddr(ip); err == nil {
+		return ip
+	}
+	if site, rest, ok := strings.Cut(ip, "/"); ok && !strings.ContainsAny(site, ".:") { // a site name has no . or :
+		ip = rest
+	}
+	if p, err := netip.ParsePrefix(ip); err == nil {
+		return p.Addr().String()
+	}
+	return ip
 }
 
 // asFields puts the AS of address ip on ev: asn (its number), as_name and country, each when the
