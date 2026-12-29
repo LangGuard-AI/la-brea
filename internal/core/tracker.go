@@ -456,14 +456,7 @@ func (t *Tracker) Pending(a *Adversary, realm, user, secret string) string {
 // nothing is minted or kept until a reply shows it. A secret derived cannot make is Peek's.
 func (t *Tracker) PeekDerived(a *Adversary, realm, user string) string {
 	t.mu.Lock()
-	r, k := root(a), realm+t.suffix+"\x00"+user
-	s, ok := r.issued[k]
-	if !ok {
-		s, ok = r.pending[k]
-	}
-	if !ok {
-		s = t.derived(r, k)
-	}
+	s := t.peekDerived(root(a), realm+t.suffix+"\x00"+user)
 	t.mu.Unlock()
 	if s == "" {
 		return t.Peek(a, realm, user)
@@ -471,10 +464,31 @@ func (t *Tracker) PeekDerived(a *Adversary, realm, user string) string {
 	return s
 }
 
-// derived is root adversary a's machine key secret for k (realm\x00user) before any reply shows
-// it, "" for another realm or a canary: the hex of an HMAC of k and a's ID under a key from the
-// world's seed, as many digits as the key's form has (secretFor). A page derives its state from it
-// with nothing kept, and the web.config a reply shows later holds the same key. Caller holds t.mu.
+// PeekDerivedOwn is PeekDerived for a itself, not its root: a merge leaves a's own secrets as they
+// were, so it is the secret a's pages derived their work from while a was a root. "" for a secret
+// only Peek makes. Nothing is minted or kept.
+func (t *Tracker) PeekDerivedOwn(a *Adversary, realm, user string) string {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return t.peekDerived(a, realm+t.suffix+"\x00"+user)
+}
+
+// peekDerived is a's issued or pending secret for k (realm\x00user), else derived's. Caller holds
+// t.mu.
+func (t *Tracker) peekDerived(a *Adversary, k string) string {
+	if s, ok := a.issued[k]; ok {
+		return s
+	}
+	if s, ok := a.pending[k]; ok {
+		return s
+	}
+	return t.derived(a, k)
+}
+
+// derived is adversary a's machine key secret for k (realm\x00user) before any reply shows it, ""
+// for another realm or a canary: the hex of an HMAC of k and a's ID under a key from the world's
+// seed, as many digits as the key's form has (secretFor). A page derives its state from it with
+// nothing kept, and the web.config a reply shows later holds the same key. Caller holds t.mu.
 func (t *Tracker) derived(a *Adversary, k string) string {
 	realm, user, _ := strings.Cut(k, "\x00")
 	if realm, _ = realmWorld(realm); realm != "machinekey" {

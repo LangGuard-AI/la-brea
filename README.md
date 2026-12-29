@@ -920,7 +920,9 @@ package has Go fuzz targets (`go test -fuzz`).
   the IIS site that posts back `__VIEWSTATE` (in a POST's urlencoded form, a multipart form the page
   reads, or a GET's query, as ASP.NET reads a postback) carries `viewstate`: `len`, the value's
   length, and `mac_valid`, whether its MAC is good for that page under the session's machine key.
-  The value is never decrypted or read. A value that runs past the part of the body read (8 KiB of
+  That is the key the session had when the request came: a logon in the same request that merges
+  the session into another one (a secret issued to that one) does not change it. The value is never
+  decrypted or read. A value that runs past the part of the body read (8 KiB of
   a POST to a page) has `cut: true` and no `mac_valid`. Credentials an attacker tries are logged
   in plaintext, in `cred_tried` and the protocol events (`vcenter_logon`, `listener`), as
   `user` and `password`, cleaned of control characters and cut at 256 bytes. A logon that a guess
