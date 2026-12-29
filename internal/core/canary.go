@@ -27,8 +27,8 @@ const canaryUsesMax = 256
 
 var (
 	canaryName  = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,39}$`)
-	canaryRealm = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,39}$`)
-	canaryUser  = regexp.MustCompile(`^[a-z0-9_.$:@-]{1,128}$`) // a lower-case ${issued:realm:user} user
+	canaryRealm = regexp.MustCompile(`^[a-z0-9][a-z0-9:-]{0,39}$`) // : as in web:admin, a back office's realm
+	canaryUser  = regexp.MustCompile(`^[a-z0-9_.$:@-]{1,128}$`)    // a lower-case ${issued:realm:user} user
 )
 
 // checkCanaries checks pl's canaries: their names, realms and users, and, with seen shared by every
@@ -39,7 +39,7 @@ func (pl *Plugin) checkCanaries(file string, seen map[string]bool) error {
 		case !canaryName.MatchString(c.Name) || strings.Contains(c.Name, "crown"):
 			return fmt.Errorf("%s: canary name %q: use 1 to 40 lowercase letters, digits and -", file, c.Name)
 		case !canaryRealm.MatchString(c.Realm):
-			return fmt.Errorf("%s: canary %s: realm %q: use 1 to 40 lowercase letters, digits and -", file, c.Name, c.Realm)
+			return fmt.Errorf("%s: canary %s: realm %q: use 1 to 40 lowercase letters, digits, - and :", file, c.Name, c.Realm)
 		case !canaryUser.MatchString(c.User):
 			return fmt.Errorf("%s: canary %s: user %q: give a lower-case user name, as the logon looks it up", file, c.Name, c.User)
 		case seen["name\x00"+c.Name]:
