@@ -95,7 +95,7 @@ func main() {
 	publicDNS := flag.String("public-dns", "", "for -public-plan and -identity: the public address DNS gives for the DC (-dns-dc-addr); the DNS listener may serve only with one (a private address breaks the delegation)")
 	publicPorts := flag.Bool("public-ports", false, "offline: print the ports the listener flags serve on -public-addr, and the public pool's ports they leave unused there (install.sh drops those in nftables), and exit")
 	seepL := flag.String("seep-listen", "", "serve seep sites on this private address, e.g. 10.0.1.10:9443: customer web apps that relay their route misses here (docs/node-lure-design.md). Only the sites' egress addresses may reach it (a security group); any other peer gets no byte. Needs -seep-sites, $LABREA_SEEP_KEY and -seed-file, beside which -seep-kit writes each site's certificate. SIGHUP reloads -seep-sites")
-	seepSites := flag.String("seep-sites", "", "for -seep-listen: the sites, one per line: NAME@GEN PROFILE ADDR[,ADDR] DOMAIN[,DOMAIN] [dedicated], e.g. acme-www@1 quiet 198.51.100.7 acme.example.com: the site's egress addresses (one host each unless dedicated) and its public domains, which the feed never reports")
+	seepSites := flag.String("seep-sites", "", "for -seep-listen: the sites, one per line: NAME@GEN PROFILE ADDR[,ADDR] DOMAIN[,DOMAIN] [dedicated] [hold-only|off], e.g. acme-www@1 quiet 198.51.100.7 acme.example.com: the site's egress addresses (one host each unless dedicated) and its public domains, which the feed never reports. PROFILE is quiet (credential sinks only) or bait (sinks and bait files; needs -domain-tld and -enable-plugins seep-bait). hold-only or off is the state the site's health check gives its app (on when neither is there)")
 	seepKit := flag.String("seep-kit", "", "offline: write seep site NAME@GEN's kit beside -seed-file (the key, certificate, pin and endpoint the site's app is set up with; the certificate is made once) and exit; needs $LABREA_SEEP_KEY and -seep-endpoint")
 	seepEndpoint := flag.String("seep-endpoint", "", "for -seep-kit: the IP:PORT the site's app connects to, -seep-listen as the app reaches it (on EC2 the Elastic IP)")
 	floor := core.FloorFlag(core.DefaultLimits.Floor())
@@ -535,6 +535,16 @@ func main() {
 	s.Settings, s.Flags = settings, flag.CommandLine
 	if len(lureKey) >= core.LureKeyMin && *seedFile != "" {
 		s.Lure = makeLure
+	}
+	s.PublicURLs = func(host string) (string, map[string]string) { // seep bait's addresses: a lure kit's (makeLure)
+		site := "http://" + host
+		if *cert != "" {
+			site = "https://" + host
+		}
+		svcL, _ := core.ParsePairs(*pluginL) // checked at start
+		svcTLS, _ := core.ParsePairs(*pluginTLS)
+		urls, _ := core.LureURLs(svcL, svcTLS, host)
+		return site, urls
 	}
 	if os.Getenv("INVOCATION_ID") != "" || exists("/.dockerenv") || exists("/run/.containerenv") { // systemd or a container starts it again
 		s.Restart = func() { syscall.Kill(os.Getpid(), syscall.SIGTERM) } // the SIGTERM handler saves state first

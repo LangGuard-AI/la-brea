@@ -182,8 +182,9 @@ func TestSeepSitesRefused(t *testing.T) {
 		"acme-www@3 quiet 192.0.2.0/24 acme.example.com dedicated",                                 // a prefix that holds one
 		"acme-www@3 quiet 198.51.100.0/29 acme.example.com",                                        // a prefix with no dedicated
 		"acme-www@3 quiet 2001:db8::/64 acme.example.com",                                          // the same in IPv6
-		"acme-www@3 bait 198.51.100.7 acme.example.com",                                            // not served in this phase
-		"acme-www@3 quiet 198.51.100.7 acme.example.com shared",                                    // only dedicated may follow
+		"acme-www@3 bait 198.51.100.7 acme.example.com",                                            // bait with no -domain-tld
+		"acme-www@3 loud 198.51.100.7 acme.example.com",                                            // no such profile
+		"acme-www@3 quiet 198.51.100.7 acme.example.com shared",                                    // only dedicated and a state may follow
 		"acme-www@3 quiet 198.51.100.7",                                                            // no domain
 		"acme-www@3 quiet 198.51.100.7 acme_www.example.com",                                       // not a domain
 		"acme-www@3 quiet 198.51.100.7 198.51.100.9",                                               // an address for a domain
@@ -369,7 +370,8 @@ func TestSeepKit(t *testing.T) {
 }
 
 // seepServer is the shipped persona's server with no delay, a feed store, sites in use and one
-// module on the seep listener: GET /probe.txt, a static 200 at stage 1.
+// module on the seep listener: GET /probe.txt, a static 200 at stage 1. prepare refuses a static
+// module on the seep listener (only seep-env loads there), so the test probe is built without it.
 func seepServer(t *testing.T, sites string) (*Server, *evBuf) {
 	t.Helper()
 	docReportable(t)
@@ -379,9 +381,6 @@ func seepServer(t *testing.T, sites string) (*Server, *evBuf) {
 	pl := &Plugin{Name: "probe-test", StageMap: map[string]int{"probe.hit": 1}}
 	m := &Module{Name: "probe", Match: Match{Listener: "seep", Methods: []string{"GET"}, Path: "/probe.txt"},
 		Respond: Respond{Kind: "static", ContentType: "text/plain", body: []byte("probe\n")}, Trigger: "probe.hit", plugin: pl}
-	if err := m.prepare(s.P); err != nil {
-		t.Fatal(err)
-	}
 	pl.Modules = []*Module{m}
 	s.enabled = append(s.enabled, pl)
 	return s, buf
@@ -870,8 +869,8 @@ func TestSeepHealth(t *testing.T) {
 		m    Match
 		path string // after prepare; "" for a refusal
 	}{
-		{Match{Listener: "seep", Methods: []string{"GET"}, Path: "/Probe.TXT"}, "/Probe.TXT"},
-		{Match{Methods: []string{"GET"}, Path: "/Probe.TXT"}, "/probe.txt"}, // the web's: lower case
+		{Match{Listener: "seep", Methods: []string{"GET"}, Path: "/Probe.TXT"}, ""}, // only seep-env answers on the seep listener
+		{Match{Methods: []string{"GET"}, Path: "/Probe.TXT"}, "/probe.txt"},         // the web's: lower case
 		{Match{Listener: "seep", Path: "/x"}, ""},
 		{Match{Listener: "seep", Methods: []string{"GET"}, PathRegex: "^/x"}, ""},
 	} {
