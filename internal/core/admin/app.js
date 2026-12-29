@@ -926,7 +926,11 @@ async function modelAction(body, busy, done) {
     const v = await modelPost(body);
     if (body.action === "test") {
       if (v.ok) modelMsg("good", "✓", "The model replied (" + v.tokens + " tokens): " + cut(v.reply || "", 200));
-      else modelMsg("critical", "✕", "Test failed: " + (v.err || "no reply"));
+      else {
+        // the hint (why La Brea could not reach the model) first, then the error as it came
+        modelMsg("critical", "✕", "Test failed: " + (v.hint || v.err || "no reply"));
+        if (v.hint) $("m-msg").append(el("span", "Error: " + v.err, "small muted detail"));
+      }
     } else {
       showModel(v);
       modelMsg("good", "✓", done);
@@ -985,7 +989,12 @@ function renderSeep() {
   $("seep-file").textContent = v.file || "the package";
   $("seep-dl").download = v.file || "";
   $("seep-cmd").textContent = v.file ? "npm install ./" + v.file : "";
+  // seep off (no -seep-listen), or on with a sites file that lists no site: each has its own steps
   $("seep-off").hidden = v.on;
+  $("seep-empty").hidden = !v.on || v.sites.length > 0;
+  for (const e of document.querySelectorAll("#seep-empty .seep-sf")) e.textContent = v.sites_file || "-seep-sites";
+  $("seep-kit-cmd").textContent = "labrea -seep-kit NAME@1 -seep-endpoint <public IP>:" + (v.port || "9443");
+  $("seep-port").textContent = v.port || "9443";
   $("seep-table").hidden = !v.on || !v.sites.length;
   $("seep-rows").replaceChildren(...sorted("seep", v.sites).map((x) => row(null, [
     td(x.site, "mono"),
