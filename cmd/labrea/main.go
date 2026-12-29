@@ -582,9 +582,7 @@ func main() {
 		store.Store(st)
 		go st.Run(nil)
 	}
-	if seepG != nil {
-		s.SetSeepSites(seepG)
-	}
+	s.SetSeepSites(seepG) // with seep off (nil), this withdraws what earlier seep sites showed
 	if *feedPush != "" {
 		if s.Push, err = iocs.NewFeedPush(*feedPush, os.Getenv("LABREA_FEED_PUSH_USER"), os.Getenv("LABREA_FEED_PUSH_PASSWORD"), os.Getenv("LABREA_FEED_PUSH_TOKEN")); err != nil {
 			log.Fatal(err)

@@ -576,8 +576,13 @@ func TestSeepFeed(t *testing.T) {
 		t.Fatalf("%s is not reported even without the site", dom)
 	}
 	s.SetSeepSites(g)
-	if err := c.SetIgnore(g.Ignore()); err != nil {
-		t.Fatal(err)
+	for range 2 { // a second reload adds no copies
+		if err := c.SetIgnore(g.Ignore()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if len(c.Ignore) != 2 || len(c.IgnoreDN) != 2 {
+		t.Fatalf("ignore lists after two reloads: %v %v", c.Ignore, c.IgnoreDN)
 	}
 	for _, target := range []string{"/probe.txt", "/x?next=https://" + dom + "/x&cb=https://c2.bad-domain.net/y"} {
 		seepServe(s, seepNow("GET", target, "203.0.113.9"))

@@ -110,7 +110,16 @@ func (c *IOCs) SetIgnore(s string) error {
 	defer c.buildMu.Unlock()
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	c.Ignore, c.IgnoreDN = append(c.Ignore, nets...), append(c.IgnoreDN, names...)
+	for _, n := range nets { // each SIGHUP sends every site again
+		if !slices.Contains(c.Ignore, n) {
+			c.Ignore = append(c.Ignore, n)
+		}
+	}
+	for _, n := range names {
+		if !slices.Contains(c.IgnoreDN, n) {
+			c.IgnoreDN = append(c.IgnoreDN, n)
+		}
+	}
 	return nil
 }
 
