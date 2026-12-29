@@ -1,6 +1,6 @@
 # 404 seep: a route-miss relay to La Brea for JavaScript and Java apps
 
-Status: P1 (the La Brea side: channel and identity) and P2 (the JavaScript package `labrea-seep` 0.1.0 in `clients/node/seep`, credential sinks and bait files) are built; D4 is deferred; the P2 run on the operator's own site, P3 and P4 are not started. P2 deviations are in section 16. Decisions applied 2026-12-25; D17-D19 added 2026-12-25; D20-D21 added 2026-12-28. Date: 2026-12-25. Branch: `feat/node-lure`, from origin/main 2fd54cd. All path:line anchors refer to that commit. "seep" is a working code name; the package is `labrea-seep` (unscoped) for now, and its final name is still open (section 18). The app owner's guide is `clients/node/seep/README.md`.
+Status: P1 (the La Brea side: channel and identity), P2 (the JavaScript package `labrea-seep` 0.1.0 in `clients/node/seep`, credential sinks and bait files), D4 (the site's HTTPS on 443 for the bait's back office) and the `seep-routes` backfill are built; the P2 run on the operator's own site, P3 and P4 are not started. P2 deviations, and D4 and the backfill as built, are in section 16. Decisions applied 2026-12-25; D17-D19 added 2026-12-25; D20-D21 added 2026-12-28; D4 and the backfill built 2026-12-29. Date: 2026-12-25. Branch: `feat/node-lure`, from origin/main 2fd54cd. All path:line anchors refer to that commit. "seep" is a working code name; the package is `labrea-seep` (unscoped) for now, and its final name is still open (section 18). The app owner's guide is `clients/node/seep/README.md`.
 
 ## 1. Verdict
 
@@ -184,7 +184,7 @@ An attested IP in `-operator-nets` makes an operator adversary, so the operator 
   - net/http then does not see a `*tls.Conn`, so it serves HTTP/1.1 only. Do not use `TLSListener` (it stores the app's JA4 and applies handshake caps) or `iisConn`.
 - **HTTP.** HTTP/1.1 keep-alive, IdleTimeout 300 s. Health every 60 s ± jitter keeps one connection open (JavaScript and JDK 17). On JDK 21, the pool closes an idle connection after 30 s, so the next forward does a new TLS handshake.
 - **Why not port 80 with a header.** Cleartext, no reply integrity, and a check on every public request.
-- **Why not 443 with mTLS.** La Brea has no client-certificate code, and a CertificateRequest is visible to scanners. 443 belongs to vCenter on EC2 today (install.sh:63-64) and to the IIS site on bait deployments (D4).
+- **Why not 443 with mTLS.** La Brea has no client-certificate code, and a CertificateRequest is visible to scanners. 443 belongs to vCenter on EC2, or to the IIS site's HTTPS listener (`-tls-listen`) when the site serves HTTPS there (D4).
 
 ## 7. La Brea changes
 
@@ -224,7 +224,12 @@ An attested IP in `-operator-nets` makes an operator adversary, so the operator 
 9. **config.go:222.** Add `seep` to `listeners`. **config.go:605-607.** Do not lowercase paths on `seep`, because `route()` lowercases the request path only when `lis == ""` (server.go:387). **config.go:608-615.** Refuse `path_regex` and empty `methods` on `seep`, because empty methods match every method (config.go:771-779).
 10. **server.go `route()` (400-401), respond.go:36-65 (P2).** Sink fallback (D14). For a `seep` POST that no module matched, read the body (64 KiB at most) as JSON or a form. With a user-like and a password-like field, answer through one built-in `json-login` module (trigger `seep.sink`, outcome `fail`). `Module.trigger` gives `seep.sink.fail` (config.go:763-768), and `s.trigger` looks that key up exactly (attack.go:112-116). So the built-in plug-in record maps `seep.sink.fail` to stage 1, with its ATT&CK entry under the same key (attack.go:92-95). It logs `cred_tried` through `credEvent` (guess.go:45) with the password in clear and replies 401 JSON. `resp.mod` is set, so change 8 adds the marker. Otherwise, restore the body and return the core miss; `readUnmatched` still logs it.
 11. **internal/core/seepenv.go (new, P2).** New kind `seep-env` (section 8). One predicate `siteServes(site, module)` drives the responder and the manifest.
-12. **Deploy.** install.sh writes the flags and secret to secrets.env. ec2.sh adds one SG rule per site address on tcp/9443. On bait deployments (D4), vCenter moves off 443 (install.sh:63-64), and the IIS site serves 443 with a public persona certificate issued off-host with DNS-01. `-listen` takes one address (main.go:38-40), so this needs a second web listener. Update compose, README and the aws.md port tables.
+12. **Deploy.** install.sh writes the flags and secret to secrets.env. ec2.sh adds one SG rule per site address on tcp/9443. D4 (built, section 16):
+    - A second web listener, `-tls-listen ADDR`, serves the IIS site over HTTPS with `-tls-cert` and `-tls-key`. `-listen` stays plain HTTP. Both listeners share one `http.Server` and one path, `ServeIIS(Floor(Steady("web", ln)))`.
+    - With the site's HTTPS on tcp 443 (`-public-site-tls`; at start and in `-identity` also `-tls-listen` on that port), the public plan does not offer vCenter. 443 is vCenter's only public port, so vCenter gets no public port and stays inside the world.
+    - The certificate is one wildcard for the persona domain (`*.<domain>` and `<domain>`), issued off-host with DNS-01 by `deploy/cert.sh`. La Brea reads the files again after a change, with no restart.
+    - install.sh `LABREA_SITE_TLS=1` writes `-tls-listen=<tarpit address>:443`, `-tls-cert` and `-tls-key`, and removes `vcenter=<tarpit address>:443` from `-plugin-listen`.
+    - compose.yaml, README and aws.md (HTTPS site on 443) describe it.
 
 Unchanged: delay.go, iissite.go, node.go, lure.go, stix.go.
 
@@ -247,7 +252,13 @@ Rebase after these merge.
 All modules use the one listener `seep`. A plug-in module on that listener must be `seep-env`: `Module.prepare` refuses any other respond kind, so the app never serves other content (a dump, a page, a shell) from the customer's site. The package also serves a 200 hit only for a (method, path) pair of the manifest; any other gets the local hold and the native 404. The profile is in the request context. For a path that the site does not serve, `seep-env` returns the core miss (server.go:400-401), and the manifest leaves it out. One file per site avoids a set of byte-identical dotenv files.
 
 **Bait contents.**
-- The provider block from `envLeak` (lure.go:221-239). The back-office URL is `https://<app portal name><login path>` on the IIS site's 443 listener (D4).
+- The provider block from `envLeak` (lure.go:221-239). The back-office URL is the site URL at the app portal's name, plus the login path. The app portal's name (`seepHost`) is the web host's first public name in the persona domain other than the apex, www and api; www when there is none. One `siteURL(host)` in cmd/labrea/main.go gives the site URL to seep bait and lure kits alike:
+  - `https://<host>` with `-tls-listen` on port 443 (D4)
+  - `https://<host>:<port>` with `-tls-listen` on another port
+  - `https://<host>` with `-tls-cert` and no `-tls-listen` (taken to be on 443)
+  - else `http://<host>`, tcp 80 in the plan
+
+  With `http://`, La Brea logs one warning at start and at each SIGHUP while bait sites serve bait (`seepBaitCheck`). The sites still serve it.
 - The back-office account is an existing service row of the table that the back-office login module names, not lure_user. `checkLogin` accepts only table rows (respond.go:119-140), and no plug-in field adds rows. `plugins/seep-bait/plugin.yaml` puts a sealed canary on that row (`sealed: true`, plug-in enabled). Three of 16 canary slots are in use (canary.go:22).
 - Side effect: SQL dumps and page views also mint that canary for direct attackers (tracker.go:358, canary.go:102-107). So `lure_used` does not prove seep origin. The owner's request events (listener `seep` or web) do.
 - When the rules service is public, an issued API key for realm `rules`. node.go:159-160 checks it with `CheckIssued`.
@@ -264,6 +275,7 @@ Never served through the app: the IIS site, Drupal, vCenter, and the rules runne
 - Customer zone: no change. The package never sends the customer Host.
 - Operator zone: register the persona domain with `-domain-tld`. Publish `-dns-records` once (it needs `-public-ip`). It lists A records for @, www, api, the app portal name and plug-in public names, plus SPF, DMARC, the AD delegation, and an MX placeholder to fill in.
 - The bait profile refuses to start without `-domain-tld`. Without it, the domain is a persona pick that can belong to someone else.
+- For an `https://` back office (D4), the operator issues one wildcard certificate, `*.<domain>` and `<domain>`, with DNS-01 in the operator zone (`deploy/cert.sh`, section 16). Every name the site serves, the app portal included, is one label under the domain.
 - Do not set `-domain-tld` to a customer domain. Child worlds inherit it (worlds.go:98-108).
 - One deployment per customer or customer group (D11).
 
@@ -565,7 +577,12 @@ Dry-run runs health, counts scope decisions, and forwards and holds nothing. Eve
 - **`seep-routes check`** exits non-zero and prints a diff (text, or JSON with `--json`) when a route appeared or disappeared and the ledger was not updated.
 - **`seep-routes update`** marks removed routes `retired` with the last release that shipped them and its date, adds new routes as `live`, and keeps `drop` flags.
 - **`seep-routes emit`** writes `retiredPaths` and `clientRoutes` for the build. Each `retiredPaths` entry carries its expiry date (last-release date + 3 months). It leaves out rows with `drop` and rows already past expiry. The package checks the expiry date at match time, so an entry expires with no new build (D19).
-- **Backfill, once.** `seep-routes backfill` reads route declarations from past release tags (static scan) and access-log paths that returned 2xx to signed-in users in the last 180 days and are not live. A person reviews the result once.
+- **Backfill, once (built).** A person runs it once and reviews the result; it is not a CI step. `seep-routes backfill [--days N] [--log FILE]... [--log-format auto|combined|json] [--user-field NAME] [--out FILE] [--today YYYY-MM-DD]` finds past routes that are not live and not in the ledger (any status), in a window of the last N days (default 180) up to `--today`:
+  - Static scan: each tag of the `git` release source whose date is in the window, with the date rule of `update`. It reads the `.js`, `.mjs`, `.cjs`, `.ts`, `.mts`, `.cts`, `.jsx` and `.tsx` blobs under the config file's folder at that tag (`git cat-file`, no checkout, no code runs). It skips `node_modules/`, `dist/`, `build/`, `coverage/`, test folders and files, symlinks, blobs over 1 MiB and comments. It finds server routes (method calls with a literal path, also with a Koa route name or a path array; `.route()` chains), JSX `<Route path>` client routes and client route objects. Mount calls (`use`, `route`, `basePath`, `prefix:`) go into the row's notes; their prefixes are not added to the pattern, but they are used to leave out a row that a live or ledger route already has under the prefix. The `version` release source has no tags, so it gives no scan.
+  - Access logs: `--log`, once per file, `.gz` included. The format (combined or common, or JSON lines) is found per file unless `--log-format` sets it; `--user-field` names the JSON user field. Only lines with a 2xx status, a user and a time in the window count. The path loses its query and is canonicalized as the package does (section 4); a refused path is skipped. Id-like segments become `:id`, and static files are skipped.
+  - It writes only the review file, `seep-routes.backfill.json` beside the config (`--out` for another), `{version, generated, days, candidates[]}`, and prints a summary. Each row has `pattern`, `methods`, `origin`, `source` (`scan`, `log` or `scan+log`), `firstRelease`, `lastRelease`, `lastReleaseDate`, `hits`, `lastSeen`, `files`, `notes` and `accept: false`. The file can hold access-log paths, so the package README says not to commit it.
+  - The reviewer sets `accept: true` on the rows to keep, and fixes the pattern of a row found under a mount prefix. A pattern with no literal segment needs `"broad": true` too. `seep-routes backfill --apply [FILE]` adds each accepted row to `seep-routes.json` as a `retired` row. It skips a pattern that the ledger already has, and it changes no existing row. `emit` then works as usual.
+  - Log-only rows: no tag declared the path. The row has `log` as its first and last release, and the date of its last matching log line as its last-release date, so D19's 3 months run from that date.
 - **Java.** The package writes the live route snapshot at start when `SEEP_ROUTES_SNAPSHOT` names a file; a test that starts the app is enough. The jar's main class (`java -jar <jar> check|update|emit`) uses that snapshot, the same ledger format and the same release source (git tags, or the project version). `emit` writes the emit file into `src/main/resources`, where the package reads it from the classpath.
 - **Runtime report.** Dry-run and `on` list misses that real-user-looking clients keep hitting. The list is for review only. The package never adds these paths, because real-user signals can be forged, and an automatic add would let an attacker hide paths.
 
@@ -668,8 +685,7 @@ Test data: peer 198.51.100.7, attested 203.0.113.9, forger 192.0.2.5, IPv6 in 20
 - The package is plain JavaScript (ES modules, JSDoc, hand-written `.d.ts` files), not TypeScript. There is no build step, and the tarball holds the source as written.
 - The name is the unscoped `labrea-seep`, version 0.1.0, not a scoped name (section 18 stays open).
 - Delivery is a file, not a private registry: the status page's 404 seep card downloads `labrea-seep-0.1.0.tgz` (`GET /api/seep/package`, admin token), which the binary embeds. The app commits the file and installs from its path. A package manager that does not install a `file:` tarball uses `file:` on a folder that holds the unpacked file (the package README lists each runtime's command).
-- D4 is deferred. The bait's back-office URL uses the lure kit's scheme logic (`http://`, or `https://` with `-tls-cert`) through a `Server.PublicURLs` closure set in `cmd/labrea/main.go`. Its host is the app portal's name in the persona domain, so a `bait` site needs `-domain-tld`.
-- The backfill is skipped.
+- The bait's back-office URL comes from the `Server.PublicURLs` closure set in `cmd/labrea/main.go`, which uses the lure kits' `siteURL` (section 8). Its host is the app portal's name in the persona domain, so a `bait` site needs `-domain-tld`.
 - The Bun test lane has not run; the Node.js and Deno lanes have.
 - The package is licensed Apache-2.0 (`clients/node/seep/LICENSE`, shipped in the tarball). La Brea itself stays SSPL. The Java package (P3) gets the same licence.
 - The kill switch is a word on the site line (`hold-only` or `off`). It changes only the health state; La Brea still serves what reaches it, and the package acts on the state.
@@ -680,6 +696,28 @@ Test data: peer 198.51.100.7, attested 203.0.113.9, forger 192.0.2.5, IPv6 in 20
 - Route misses that are not: an Express route that matched and called `next()` (Express keeps `req.route`), an Express `OPTIONS` request (Express answers it after the last middleware when a route has the path), and a Hono route handler that calls `c.notFound()` get the native 404 at once and are not relayed. Routes on all methods, on a `*` path, and Hono middleware (a handler that takes `next`) do not count.
 - The Hono adapter reads a body only when `Content-Length` gives its size (at most 64 KiB) and there is no `Transfer-Encoding`: `c.req.arrayBuffer()` has no size limit. Another body is `bs=none`.
 - `onResult` and `isRealUser` are synchronous. The package catches the rejection of a promise that either returns; a promise from `isRealUser` counts as a real user.
+
+**D4 as built (2026-12-29).**
+
+- **Listener.** A new flag, `-tls-listen ADDR`, adds a second web listener that serves the site over HTTPS with `-tls-cert` and `-tls-key`. The start fails with `-tls-listen needs -tls-cert and -tls-key` when either is missing. With `-tls-listen`, `-listen` stays plain HTTP. Without it, `-tls-cert` keeps HTTPS on `-listen`, as before. Both listeners use one `http.Server` and the same path (`ServeIIS(Floor(Steady("web", ln)))`), so the floor, the TLS front and the IIS rewriter apply to both. Both are service `web` in telemetry; the admin listener list names the second `web https`.
+- **Conflict check.** The start, `-public-ports` and `-identity` refuse two TCP listener flags on one address and port (for example `-tls-listen` and `vcenter=` in `-plugin-listen`, both on 443) with one line that names both. A listener on every address conflicts on each address.
+- **vCenter not public with the site on 443.** A new flag, `-public-site-tls`, for `-public-plan`, `-public-ports` and `-identity`, says that the site serves HTTPS on tcp 443 of the tarpit address. At start and in `-identity`, `-tls-listen` on port 443 has the same effect. The plan then does not offer vCenter. 443 is vCenter's only public port (another port would look unusual), so vCenter gets no public port and stays inside the world. `-public-ports` counts the `-tls-listen` port as `site-tls`, so install.sh and the service start do not drop 443. With `-public-site-tls`, `-public-ports` fails when no `-tls-listen` serves `<address>:443`.
+- **Certificate.** One wildcard, `*.<domain>` and `<domain>`, from Let's Encrypt with a DNS-01 challenge through lego. Every served public name and the bait host are one label under the domain; a test checks this over 4 seeds. The AD DC glue name is deeper, but it is not served over TLS. `deploy/cert.sh issue|renew|push DOMAIN` runs on the operator's machine and refuses to run on a La Brea host. `issue` needs `LABREA_CERT_ACCEPT_TOS=1`. `renew` gets a new certificate when 30 days or fewer are left. `push` sends the pair through `ec2.sh ssh` to `/etc/labrea/tls/site.crt` (0644) and `site.key` (0640, root:labrea), through temporary files and a rename, and never prints the key; it stops on a host with no `labrea` group. The Route 53 permission (aws.md) covers one zone, and its condition limits changes to the TXT record `_acme-challenge.<domain>`. Only `issue` and `renew` use it; `push` uses the `ec2.sh ssh` credentials.
+- **Reload by file change.** `LoadCertFiles` reads the pair at start and logs its DNS names and end date. On a handshake, at most once a minute (`CertCheckEvery`), it checks the modification time and size of both files and reads them again when either changed. A pair that does not load leaves the pair in use, and each new failure logs one line. A renewal needs no restart and no SIGHUP.
+- **Install.** `LABREA_SITE_TLS=1` is for an installed host (an upgrade). Before any change it checks that `labrea.conf` exists, that the two files exist and the `labrea` user can read the key, and that labrea accepts a copy of `labrea.conf` with the new flags (`-public-ports`: the pair loads, and no other listener takes 443). It writes `-tls-listen=<tarpit address>:443`, `-tls-cert` and `-tls-key` (only when they differ), removes `vcenter=<tarpit address>:443` or `vcenter=:443` from `-plugin-listen`, and passes `-public-site-tls` to the plan, port and identity calls. It also passes it when `labrea.conf` already has `-tls-listen` on 443. A second run changes nothing. compose.yaml has the lines commented, with a `./tls` volume.
+- **URLs.** One `siteURL(host)` gives the site URL to lure kits and seep bait (section 8). With `-tls-listen`, the URL is `https://` only when the `-tls-cert` certificate names the host; otherwise it is `http://`, and for seep bait La Brea logs a warning. The start reads the pair once, before the URLs are made, and fails on a pair that does not load.
+- **Not run live.** `cert.sh` and `LABREA_SITE_TLS=1` are tested with a fake lego, a fake `ec2.sh` and temporary folders. They have not run against Let's Encrypt, Route 53 or an EC2 host.
+
+**Backfill as built (2026-12-29).** `seep-routes backfill` and `backfill --apply`, as section 14 describes, in `clients/node/seep/src/routes/backfill.js`. It adds to the design:
+- the `--days`, `--log-format`, `--user-field`, `--out` and `--today` options;
+- the review file with an `accept` field per row, and `--apply`, which adds only the accepted rows;
+- log-only rows, with `log` as the release and the last log date as the last-release date;
+- more scan forms: Koa route names (`.get('name', '/x', h)`), path arrays (`.get(['/a', '/b'], h)`) and client route objects (`{ path: '/x', component: X }` and the like);
+- a scan row is left out when a live or ledger pattern matches it with the path of a mount call of the same tag before it, or when a live or ledger pattern ends with its segments. A row whose files have no mount call gets the mount calls of the other files at the same tags as notes;
+- id grouping keeps the first segment literal and also groups generated ids (cuid, ULID, nanoid) and ids with a file extension. A pattern with no literal segment (`/:id`) gets a note, and `--apply` refuses it unless the row has `"broad": true`;
+- log times without an offset are UTC, epoch times are read in s, ms, µs or ns by size, and the summary counts lines in the format, lines whose time does not read, and the 5000-row cap of the log step.
+
+Otherwise mount prefixes are not composed: the reviewer fixes such a pattern by hand.
 
 ## 17. Risks that remain
 
@@ -696,6 +734,7 @@ Test data: peer 198.51.100.7, attested 203.0.113.9, forger 192.0.2.5, IPv6 in 20
 - **Indexing.** Unverified crawlers and archive bots can fetch and publish bait. All readers then share one secret and merge into the crawler's adversary.
 - **Budget exhaustion.** An attacker with many /24s or /48s can spend a site's 256 new adversaries per hour; new sources then get the native 404.
 - **Canary origin.** After the 6 h sweep, a canary use proves La Brea origin, not the site.
+- **Persona domain in public view (D4).** Certificate Transparency logs show `*.<domain>` and `<domain>` within minutes of issue, and scanners then try the apex and common names. A client that sends no SNI gets the same certificate, so a scan of the address alone finds the persona domain. The wildcard keeps the app portal's name out of the logs.
 - **Privacy.** Attested IP, UA, path, query and suspect JSON or urlencoded bodies (passwords in clear, by design) leave the customer app. The customer is the controller; the operator is a processor under one standard DPA (D12).
 - **Retired-path timing.** A retired path gets the native 404 at once, but other suspect misses wait the floor. A scanner can find recently removed routes by timing. D19 limits the list to 3 months.
 
@@ -706,7 +745,7 @@ Test data: peer 198.51.100.7, attested 203.0.113.9, forger 192.0.2.5, IPv6 in 20
 | D1 | Floor through the app | Yes, for every reply to a suspect request. Requests that are not suspects (exclusions, retired paths, fallback-hook non-bait GET and HEAD without `clientRoutes`, real-user signals on non-bait paths) are never held. Exceptions: hard-cap overflow and Next.js. |
 | D2 | Channel | tcp/9443 outside the port pool; the SG admits only site egress /32s; no TLS bytes to an unknown peer; pinned TLS. |
 | D3 | Bait for customers | Opt-in per site. No written acceptance. Scanner IP exclusion list optional. |
-| D4 | Back-office URL | IIS site on 443 with a public certificate for the persona names (DNS-01, off-host). vCenter off 443 on bait deployments. |
+| D4 | Back-office URL | IIS site on 443 with a public certificate for the persona names (DNS-01, off-host). vCenter off 443 on bait deployments. Built: `-tls-listen` beside `-listen`, a wildcard certificate from `deploy/cert.sh`, and no public port for vCenter while the site serves 443 (section 16). |
 | D5 | Feed | Attested IPs published as source indicators at the direct confidence. No site name, peer IP, customer host, rid or "seep". |
 | D6 | Scope | Forward every suspect miss. Exceptions: Next.js forwards bait paths only; in fallback-hook mode without `clientRoutes`, a non-bait GET or HEAD is not a suspect (no forward, no hold). Local hold when no reply is usable or a suspect is not forwarded. Bait paths ignore real-user signals. |
 | D7 | Browser rule | Any `Sec-Fetch-Site` means a real user (non-bait paths). |
@@ -730,7 +769,6 @@ Test data: peer 198.51.100.7, attested 203.0.113.9, forger 192.0.2.5, IPv6 in 20
 - Maven group (a neutral domain that the operator owns, as D8 asks for a neutral npm scope) and the private Maven repository (D21).
 - Sink field-name lists and the `cred_tried` realm label (D14). P2 uses the lists in section 4 and realm `seep`.
 - Next.js forwards bait paths only, so D6 and D14 do not apply there (section 12). The owner accepts this limit or asks for a miss-hook design.
-- vCenter's new port, the IIS 443 listener beside 80, and off-host DNS-01 renewal (D4).
 - The standard region, retention period and DPA text (D12), and the domain and seed plan per customer group (D11).
 - The `-floor` value (750 ms planned, not committed).
 - Bun and Deno minimum versions, set by the first matrix pass (D17).
