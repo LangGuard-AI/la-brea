@@ -591,7 +591,7 @@ https://bedrock-mantle.us-east-1.api.aws/v1 (chat API, key in Authorization: Bea
 saved on the status page, the line ends with `, as saved on the admin page
 (/var/lib/labrea/model.json)` after the next restart, and the flags' line says `model flags not in
 use`. The status page's Outbound table shows the Model row with
-`(nvidia.nemotron-nano-3-30b, chat API)`, and its Model fallback section shows `In use:
+`(nvidia.nemotron-nano-3-30b, chat API)`, and the Model fallback card in Settings shows `In use:
 nvidia.nemotron-nano-3-30b at https://bedrock-mantle.us-east-1.api.aws/v1 (chat API, key in
 Authorization: Bearer)`.
 

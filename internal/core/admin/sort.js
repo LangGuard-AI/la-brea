@@ -31,6 +31,7 @@ const SORTS = {
   },
   wl: { entry: ["ip", (p) => p] },
   listeners: { name: ["text", (l) => l.name], addr: ["ip", (l) => l.addr] },
+  plugins: { name: ["text", (p) => p.name], state: ["text", (p) => p.state], about: ["text", (p) => p.about] },
   sinks: { // a row is [name, stats]; stats is null for a sink that is not configured
     sink: ["text", ([n]) => n],
     host: ["text", ([, k]) => k && k.host],
@@ -45,6 +46,23 @@ const SORTS = {
     event: ["text", (e) => e.event],
     adversary: ["text", (e) => e.adversary],
     details: ["text", (e) => details(e)],
+  },
+  asn: { // a row is one network: {as (0 none known), name, country, advs and ips (sets), stage, seen}
+    as: ["num", (r) => r.as || null],
+    name: ["text", (r) => r.name],
+    country: ["text", (r) => r.country],
+    advs: ["num", (r) => r.advs.size],
+    addrs: ["num", (r) => r.ips.size],
+    stage: ["stage", (r) => r.stage],
+    seen: ["time", (r) => r.seen],
+  },
+  creds: { // a row is a credential tried, as /api/status?adv= sends it
+    realm: ["text", (c) => c.realm],
+    user: ["text", (c) => c.user],
+    secret: ["text", (c) => c.password || c.nt_hash],
+    result: ["text", (c) => (c.ok ? "Accepted" : "Refused")],
+    tries: ["num", (c) => c.n],
+    last: ["time", (c) => c.last],
   },
 };
 
