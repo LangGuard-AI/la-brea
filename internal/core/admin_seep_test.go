@@ -111,4 +111,18 @@ func TestAdminSeep(t *testing.T) {
 		!strings.Contains(page, "SIGHUP") || !strings.Contains(js, `$("seep-empty").hidden = !v.on || v.sites.length > 0`) || !strings.Contains(js, "v.sites_file") {
 		t.Fatal("the 404 seep card does not tell seep off from no sites")
 	}
+	// seep off names the Docker steps too; no site names the documented kit command (as the labrea
+	// user, with the key loaded), not a short one that cannot run as shown
+	para := func(id string) string {
+		_, p, _ := strings.Cut(page, `<p id="`+id+`"`)
+		p, _, _ = strings.Cut(p, "</p>")
+		return p
+	}
+	if off := para("seep-off"); !strings.Contains(off, "compose.yaml") || !strings.Contains(off, "LABREA_SEEP_KEY") {
+		t.Errorf("seep off has no Docker steps: %s", off)
+	}
+	if empty := para("seep-empty"); strings.Contains(empty, "labrea -seep-kit") || !strings.Contains(empty, "labrea user") ||
+		!strings.Contains(empty, "deploy/aws.md, Seep sites") || strings.Contains(js, "seep-kit-cmd") {
+		t.Errorf("no seep site: %s", empty)
+	}
 }

@@ -1285,9 +1285,10 @@ package has Go fuzz targets (`go test -fuzz`).
   `POST /api/model`. Its **404 seep** card lists the seep sites with their last health check, also
   as `GET /api/seep`, and downloads the app package, `GET /api/seep/package`
   ([the 404 seep](#the-404-seep-1)). With seep off (`on` false), the card says how to turn it on
-  at install: the seep listener is a start flag, not one of the Settings flags. With the listener on
-  and no site in the sites file, it gives the steps to add a site, with the file (`sites_file`) and
-  the port (`port`). Every POST takes JSON only. It is plain HTTP: keep it on loopback
+  at install (`install.sh` with `LABREA_SEEP=1`) or in `compose.yaml`: the seep listener is a start
+  flag, not one of the Settings flags. With the listener on and no site in the sites file, it gives
+  the steps to add a site, with the file (`sites_file`) and the port (`port`), and points to the
+  documented `-seep-kit` command. Every POST takes JSON only. It is plain HTTP: keep it on loopback
   or a management address. La Brea refuses an admin IP that a tarpit listener is bound to. It only
   warns when the listeners or the admin page listen on every address.
 
