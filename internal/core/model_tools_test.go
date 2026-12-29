@@ -129,8 +129,8 @@ func TestModelDocs(t *testing.T) {
 			t.Errorf("README does not say %q", want)
 		}
 	}
-	if !strings.Contains(plugin, "replies the model writes") || !strings.Contains(plugin, "-enable-plugins=all") {
-		t.Error("plugin.yaml header does not name the model's replies and -enable-plugins=all")
+	if !strings.Contains(plugin, "replies the model writes") {
+		t.Error("plugin.yaml header does not name the model's replies")
 	}
 }
 

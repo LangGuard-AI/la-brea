@@ -216,8 +216,8 @@ func TestShippedPlugins(t *testing.T) {
 	if r := got["worlds"]; r["state"] != "serving" || !strings.HasPrefix(r["about"], "Worlds inside the maze:") {
 		t.Errorf("worlds: %v", r)
 	}
-	if r := got["iis-nemesiis"]; r["state"] != "off" || !strings.HasPrefix(r["about"], "IIS and ASP.NET") {
-		t.Errorf("iis-nemesiis: %v", r)
+	if r := got["drupal-newsroom"]; r["state"] != "off" || !strings.HasPrefix(r["about"], "Drupal newsroom") {
+		t.Errorf("drupal-newsroom: %v", r)
 	}
 	if len(got) != 15 {
 		t.Errorf("%d plug-ins, want the folder's 15", len(got))
