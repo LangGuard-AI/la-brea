@@ -13,13 +13,14 @@
 Dmin
 Dmax
 23 s
-# the status page's port and API, and the plug-in services' ports
+# the status page's port and API, the plug-in services' ports and the seep listener's port
 9090
 /api/status
 /api/world
 /api/whitelist
 3000
 5173
+9443
 # the default AD zone label
 corp
 # banners, headers and cookies the tarpit sends
