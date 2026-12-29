@@ -13,6 +13,7 @@ import (
 	"encoding/json"
 	"encoding/pem"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -637,6 +638,44 @@ func TestSeepFeed(t *testing.T) {
 	}
 }
 
+// seepRevoke is a request body that runs f on its first read.
+type seepRevoke struct {
+	io.Reader
+	f func()
+}
+
+func (r *seepRevoke) Read(b []byte) (int, error) {
+	if r.f != nil {
+		r.f()
+		r.f = nil
+	}
+	return r.Reader.Read(b)
+}
+
+// A request in flight when its site is removed leaves nothing of that site in the store.
+func TestSeepRevokeInFlight(t *testing.T) {
+	s, _ := seepServer(t, seepTestSites)
+	body := "cb=https://c2.bad-domain.net/y"
+	r := seepNow("POST", "/x", "203.0.113.9")
+	r.Body = io.NopCloser(&seepRevoke{strings.NewReader(body), func() { // the reload lands while the body arrives
+		s.SetSeepSites(must(parseSeepSites("shop@1 quiet 198.51.100.8 shop.example.com", seepTestRoot, nil)))
+	}})
+	r.ContentLength = int64(len(body))
+	seepServe(s, r)
+	sa := seepAdv(s.T, "seep|acme-www/203.0.113.9")
+	c := s.T.IOC
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if sa == "" || c.adv[sa] != nil {
+		t.Errorf("adversary %q: the store keeps it", sa)
+	}
+	for _, o := range c.obs {
+		if slices.Contains(o.Advs, sa) || strings.Contains(o.Value, "bad-domain") {
+			t.Errorf("the store keeps %s %s", o.Kind, o.Value)
+		}
+	}
+}
+
 // The 65th request in flight waits and runs when a slot frees; one whose client leaves while it
 // waits is never served; a killed one gives its slot back.
 func TestSeepInFlight(t *testing.T) {
@@ -684,7 +723,7 @@ type seepAbort struct{ *httptest.ResponseRecorder }
 func (seepAbort) WriteHeader(int) { panic(http.ErrAbortHandler) }
 
 // A site's 17th new address in one /24 an hour joins that network's adversary, and its 257th new
-// adversary gets cap. Known clients keep working.
+// adversary gets cap. Known clients keep working, in a later hour too.
 func TestSeepBudget(t *testing.T) {
 	s, buf := seepServer(t, seepTestSites)
 	get := func(ip, path string) int { return seepServe(s, seepNow("GET", path, ip)).Code }
@@ -717,6 +756,13 @@ func TestSeepBudget(t *testing.T) {
 	}
 	if get("203.0.113.1", "/probe.txt") != 200 || get("203.0.113.19", "/probe.txt") != 200 {
 		t.Error("a known client was refused once the budget was spent")
+	}
+	st := s.seepState("acme-www")
+	st.mu.Lock()
+	st.hour, st.n, st.nets = time.Now(), seepNew, map[string]int{} // a new hour, its budget spent
+	st.mu.Unlock()
+	if get("203.0.113.18", "/probe.txt") != 200 || seepLast(buf, "request")["adversary"] != pfx {
+		t.Error("in a new hour, an address that shared its /24's adversary lost it")
 	}
 }
 
@@ -765,6 +811,25 @@ func TestSeepOperator(t *testing.T) {
 	tr2.Advance(b, 1)
 	if ev := seepLast(buf2, "stage"); ev["seep"] != "acme-www" || ev["attested"] != true {
 		t.Errorf("stage event: %v", ev)
+	}
+
+	// An IPv6 key holds the /64: only an operator net of /64 or wider makes it the operator's, in the
+	// budget check as in Resolve.
+	s, _ := seepServer(t, seepTestSites)
+	s.T.SetOperatorNets(netsOf(t, "2001:db8:1:2::5/128", "2001:db8:5::/112", "2001:db8:6::/48"))
+	st := s.seepState("acme-www")
+	for ip, want := range map[string]bool{"2001:db8:1:2::5": false, "2001:db8:5::1:1": false, "2001:db8:6::1": true} {
+		st.mu.Lock()
+		n := st.n
+		st.mu.Unlock()
+		seepServe(s, seepNow("GET", "/x", ip))
+		a := advByID(s.T, seepAdv(s.T, seepFP("acme-www", netip.MustParseAddr(ip))))
+		st.mu.Lock()
+		spent := st.n > n
+		st.mu.Unlock()
+		if op := a != nil && a.operator; a == nil || op != want || spent == want {
+			t.Errorf("%s: adversary %v, operator %v, budget spent %v; want operator %v", ip, a != nil, op, spent, want)
+		}
 	}
 }
 

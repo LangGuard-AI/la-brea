@@ -472,9 +472,13 @@ func (g *SeepSites) Ignore() string {
 // what only the seep adversaries of a site g does not list showed.
 func (s *Server) SetSeepSites(g *SeepSites) {
 	s.seepSites.Store(g)
-	s.T.IOC.DropSeep(func(site string) bool {
-		return slices.ContainsFunc(g.list, func(x *seepSite) bool { return x.name == site })
-	})
+	s.T.IOC.DropSeep(s.seepServes)
+}
+
+// seepServes says whether the sites in use list a generation of site.
+func (s *Server) seepServes(site string) bool {
+	g := s.seepSites.Load()
+	return g != nil && slices.ContainsFunc(g.list, func(x *seepSite) bool { return x.name == site })
 }
 
 // SeepHealth is site's last health check and the User-Agent it came with, for the status page.
@@ -512,6 +516,9 @@ func (st *seepState) budget(t *Tracker, site string, ip netip.Addr, now time.Tim
 	fp := seepFP(site, ip)
 	if t.known(fp) {
 		return fp
+	}
+	if pfx := seepPrefixFP(site, ip); t.known(pfx) { // it may have joined it in an earlier hour
+		return pfx
 	}
 	st.mu.Lock()
 	defer st.mu.Unlock()
@@ -562,7 +569,7 @@ func (s *Server) Seep() http.Handler {
 		}
 		defer func() { <-st.slots }() // deferred before handle, which aborts a killed request with a panic
 		fp := seepFP(a.site.name, a.ip)
-		if !s.T.isOpAddr(a.ip.String()) { // the operator's tests spend no budget and never share a key
+		if !s.T.isOpAddr(strings.TrimPrefix(fp, "seep|")) { // as Resolve checks it; the operator's tests spend no budget and never share a key
 			if fp = st.budget(s.T, a.site.name, a.ip, time.Now()); fp == "" {
 				s.seepReject(peer.String(), a.site.name, "cap")
 				http.NotFound(w, r)

@@ -340,6 +340,9 @@ func (s *Server) handle(w http.ResponseWriter, r *http.Request) *Adversary {
 	s.Tel.Log("request", ev)
 	s.T.See("ip", ip, svc, a.ID, ip, "", "")
 	s.T.See("ua", r.UserAgent(), svc, a.ID, ip, "", "")
+	if sq != nil && !s.seepServes(sq.site.name) { // its site was removed while it ran: withdraw what it recorded
+		s.T.IOC.DropSeep(s.seepServes)
+	}
 
 	h, release, ok := s.T.Admit(a, len(resp.Body), done)
 	if !ok {
