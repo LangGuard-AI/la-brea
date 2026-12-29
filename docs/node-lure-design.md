@@ -1,6 +1,6 @@
 # 404 seep: a route-miss relay to La Brea for JavaScript and Java apps
 
-Status: P1 (the La Brea side: channel and identity) is built; P2-P4 are not started. Decisions applied 2026-12-25; D17-D19 added 2026-12-25; D20-D21 added 2026-12-28. Date: 2026-12-25. Branch: `feat/node-lure`, from origin/main 2fd54cd. All path:line anchors refer to that commit. "seep" is a working code name; the package scope and name are still open (section 18).
+Status: P1 (the La Brea side: channel and identity) and P2 (the JavaScript package `labrea-seep` 0.1.0 in `clients/node/seep`, credential sinks and bait files) are built; D4 is deferred; the P2 run on the operator's own site, P3 and P4 are not started. P2 deviations are in section 16. Decisions applied 2026-12-25; D17-D19 added 2026-12-25; D20-D21 added 2026-12-28. Date: 2026-12-25. Branch: `feat/node-lure`, from origin/main 2fd54cd. All path:line anchors refer to that commit. "seep" is a working code name; the package is `labrea-seep` (unscoped) for now, and its final name is still open (section 18). The app owner's guide is `clients/node/seep/README.md`.
 
 ## 1. Verdict
 
@@ -87,9 +87,9 @@ The package decides in this order:
 
 **Bodies.** For a POST, PUT or PATCH, the package sends a JSON or urlencoded body up to 64 KiB (`bs=raw` or `rebuilt`), and no other body (`bs=none`). It reads the whole body (idle 2 s, total 5 s) before it takes a slot.
 
-**Canonicalization.** Start from `req.originalUrl` (Express, Connect), `getRequestURI()` plus `getQueryString()` (Java), or the raw incoming URL. Decode escapes of unreserved characters, merge repeated slashes, and remove `.` segments. Refuse `..` and any `%` that remains. The canonical path then equals Go's decoded `r.URL.Path` (server.go:386). The package sends the canonical target and signs the raw one in `raw`.
+**Canonicalization.** Start from `req.originalUrl` (Express, Connect), `getRequestURI()` plus `getQueryString()` (Java), or the raw incoming URL. Decode escapes of unreserved characters, merge repeated slashes, and remove `.` segments. Refuse `..` and any `%` that remains. The canonical path then equals Go's decoded `r.URL.Path` (server.go:386). The package sends the canonical target and signs the raw one in `raw`. A target refused only for a remaining `%` is still checked against `excludePaths`, retired paths and client routes, with every escape decoded; a match passes it to the native 404 at once, and no match gives the shape hold. The decoded path is never forwarded.
 
-**Credential sinks (D14).** La Brea decides from the body (change 10). There is no path list, no per-path opt-in and no learning threshold. A browser user's typo POST never leaves the app, because a real-user signal stops it at step 5.
+**Credential sinks (D14).** La Brea decides from the body (change 10). There is no path list, no per-path opt-in and no learning threshold. A browser user's typo POST never leaves the app, because a real-user signal stops it at step 5. The field-name lists (P2): user `username`, `user`, `user_name`, `userid`, `user_id`, `email`, `e-mail`, `mail`, `login`, `login_id`, `loginid`, `account`, `uid`, `usr`, `identifier`, `log` (WordPress), `name` (Drupal); password `password`, `passwd`, `pass`, `pwd`, `pw`, `passphrase`, `user_password`, `userpassword`. The first user field in that order is the logged user, so `email` comes before `login` (many forms name the submit button `login`). A form body is parsed as body parsers do: pairs split on `&` only, and a part with a bad `%` escape stays as sent. The package's dry-run check uses the same rules; both sides read `internal/core/testdata/seep-creds-vectors.json`.
 
 **Fallback-hook mode (D17, JavaScript).** Some apps answer every unmatched path with an SPA shell and 200, so no 404 hook fires. In this mode the adapter wraps the app's fallback handler (the last catch-all route or middleware). A suspect is a request that reaches the fallback with no real-user signal; steps 2-7 apply. In step 3, a GET or HEAD that matches `clientRoutes` (the client router's live routes, from `seep-routes`, D18) gets the fallback answer at once. Without `clientRoutes`, step 3 also excludes every GET or HEAD that is not on a bait path: the fallback answer at once, no forward, no hold. These requests are not suspects (D6). After a La Brea miss or a local hold, the native 404 is what the fallback sends today. No pre-route matcher is planned: the fallback hook covers these apps, and Next.js keeps its bait-only mode.
 
@@ -105,7 +105,7 @@ Next.js (P4) forwards bait paths only: no other suspect miss, no sinks and no lo
 **App side, JavaScript.** The package never uses `req.ip`: with Express `trust proxy: true`, it is the leftmost X-Forwarded-For entry, which the attacker sets. The package reads the socket address. When the peer is in `trustedProxies`, it walks X-Forwarded-For from right to left and stops at the first address that is not a trusted proxy.
 - Presets (`proxy`, `SEEP_PROXY`) set the walk for known layouts: `aws-alb`, `cloudfront+alb`, `gcp-alb` (skip the trailing forwarding-rule address), `cloudflare` (`CF-Connecting-IP` only when the peer is in Cloudflare's ranges).
 - The package ships the Cloudflare, CloudFront and Fastly edge ranges, updated each release. A peer that is private, or in those ranges, and not covered by `trustedProxies`, gets one warning and no forwards.
-- Concentration guard: if one /24 (IPv6 /48) gives more than 20% of the last 1000 suspects, the package stops forwarding, applies local holds, and logs once.
+- Concentration guard: if one /24 (IPv6 /48) gives more than 20% of the last 1000 suspects, the package stops forwarding that network's requests, applies local holds to them, and logs once. Other networks still forward, so one scanner run cannot turn relaying off. A wrong proxy setting makes every client one network, so then every request is held.
 - Canonical IPv6 text comes from `new URL('http://[' + ip + ']').hostname`. IPv4-mapped addresses are unmapped. Each runtime gives the peer in its own form (section 12); the package canonicalizes all of them the same way.
 
 **App side, Java (D21).** The package reads `getRemoteAddr()`. Behind a proxy, the operator turns on Tomcat's RemoteIpValve (Spring Boot 3: `server.forward-headers-strategy=native`, the default on cloud platforms that Spring Boot detects).
@@ -244,7 +244,7 @@ Rebase after these merge.
 | quiet (default) | the core miss (404, no marker) for every path; the credential sink fallback (change 10, trigger `seep.sink.fail`, stage 1) | P1 core miss, P2 sinks |
 | bait (opt-in per site, D3) | quiet, plus `seep-env` on the site's subset: one dotenv name from lurePaths (lure.go:309) and at most one of `/config.json`, `/config/default.json`, `/config/production.json`, picked from the seed per site | P2 own site (D16), P3 customers |
 
-All modules use the one listener `seep`. The profile is in the request context. For a path that the site does not serve, `seep-env` returns the core miss (server.go:400-401), and the manifest leaves it out. One file per site avoids a set of byte-identical dotenv files.
+All modules use the one listener `seep`. A plug-in module on that listener must be `seep-env`: `Module.prepare` refuses any other respond kind, so the app never serves other content (a dump, a page, a shell) from the customer's site. The package also serves a 200 hit only for a (method, path) pair of the manifest; any other gets the local hold and the native 404. The profile is in the request context. For a path that the site does not serve, `seep-env` returns the core miss (server.go:400-401), and the manifest leaves it out. One file per site avoids a set of byte-identical dotenv files.
 
 **Bait contents.**
 - The provider block from `envLeak` (lure.go:221-239). The back-office URL is `https://<app portal name><login path>` on the IIS site's 443 listener (D4).
@@ -663,6 +663,24 @@ Test data: peer 198.51.100.7, attested 203.0.113.9, forger 192.0.2.5, IPv6 in 20
 - **P3: first customer.** Standard data terms (D12), its own deployment (D11), static /32 egress, an SG rule, a kill-switch drill, the private-registry package, and a dry-run period (`SEEP_MODE=dry-run`). Bait opt-in per site (D3) needs the CDN bypass rule. The Java package (D21, with D20) ships in P3, before the first customer that runs Java; P2 proves the protocol on the JavaScript package first.
 - **P4.** Fastify, NestJS, Next.js and raw node:http adapters with their snapshot helpers, and the per-site admin view.
 
+**P2 deviations (2026-12-29).** P2 as built differs from this design in these points:
+
+- The package is plain JavaScript (ES modules, JSDoc, hand-written `.d.ts` files), not TypeScript. There is no build step, and the tarball holds the source as written.
+- The name is the unscoped `labrea-seep`, version 0.1.0, not a scoped name (section 18 stays open).
+- Delivery is a file, not a private registry: the status page's 404 seep card downloads `labrea-seep-0.1.0.tgz` (`GET /api/seep/package`, admin token), which the binary embeds. The app commits the file and installs from its path. A package manager that does not install a `file:` tarball uses `file:` on a folder that holds the unpacked file (the package README lists each runtime's command).
+- D4 is deferred. The bait's back-office URL uses the lure kit's scheme logic (`http://`, or `https://` with `-tls-cert`) through a `Server.PublicURLs` closure set in `cmd/labrea/main.go`. Its host is the app portal's name in the persona domain, so a `bait` site needs `-domain-tld`.
+- The backfill is skipped.
+- The Bun test lane has not run; the Node.js and Deno lanes have.
+- The package is licensed Apache-2.0 (`clients/node/seep/LICENSE`, shipped in the tarball). La Brea itself stays SSPL. The Java package (P3) gets the same licence.
+- The kill switch is a word on the site line (`hold-only` or `off`). It changes only the health state; La Brea still serves what reaches it, and the package acts on the state.
+- `seep-bait` is opt-in: it is off in the shipped persona, which does not list it, and it serves only with `-enable-plugins seep-bait` (or `all`). A `bait` site without it serves as `quiet` and logs a warning.
+- The canary `seep-backoffice` is on the back office's shared support row (`au_support`, realm `web:admin`), not on the lure kits' account (`lure_user`). The canary-realm pattern accepts `:` for this realm.
+- The bait API URL and key name the node service's public URL under the app portal's host, as a lure kit does.
+- The credential sink is module `core/seep-sink` in realm `seep`. Its reply is 401 with `{"error":"Invalid username or password"}`; the package replaces the body with `sinkReply`. It does not parse `multipart/form-data`. The field-name lists are in section 4 (D14).
+- Route misses that are not: an Express route that matched and called `next()` (Express keeps `req.route`), an Express `OPTIONS` request (Express answers it after the last middleware when a route has the path), and a Hono route handler that calls `c.notFound()` get the native 404 at once and are not relayed. Routes on all methods, on a `*` path, and Hono middleware (a handler that takes `next`) do not count.
+- The Hono adapter reads a body only when `Content-Length` gives its size (at most 64 KiB) and there is no `Transfer-Encoding`: `c.req.arrayBuffer()` has no size limit. Another body is `bs=none`.
+- `onResult` and `isRealUser` are synchronous. The package catches the rejection of a promise that either returns; a promise from `isRealUser` counts as a real user.
+
 ## 17. Risks that remain
 
 - **Persona burn.** All sites on one deployment name one persona domain. If one attacker or indexer links it to La Brea, all those sites are exposed. D11 limits the loss to one customer or group.
@@ -710,7 +728,7 @@ Test data: peer 198.51.100.7, attested 203.0.113.9, forger 192.0.2.5, IPv6 in 20
 **Still open.**
 - Package scope and name (D8).
 - Maven group (a neutral domain that the operator owns, as D8 asks for a neutral npm scope) and the private Maven repository (D21).
-- Sink field-name lists and the `cred_tried` realm label (D14).
+- Sink field-name lists and the `cred_tried` realm label (D14). P2 uses the lists in section 4 and realm `seep`.
 - Next.js forwards bait paths only, so D6 and D14 do not apply there (section 12). The owner accepts this limit or asks for a miss-hook design.
 - vCenter's new port, the IIS 443 listener beside 80, and off-host DNS-01 renewal (D4).
 - The standard region, retention period and DPA text (D12), and the domain and seed plan per customer group (D11).
