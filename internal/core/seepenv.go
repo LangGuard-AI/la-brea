@@ -275,15 +275,27 @@ func (s *Server) seepManifest(site *seepSite) []seepManifest {
 }
 
 // seepBaitCheck logs each bait site that gets no bait: no serving plug-in has a seep-env module
-// with an account for it. Such a site serves as a quiet one.
+// with an account for it. Such a site serves as a quiet one. When bait sites serve bait and no web
+// TLS listener serves the site (-tls-listen, or -tls-cert), or its certificate does not name the
+// bait's host, it logs one warning: the bait's back-office URL is http://.
 func (s *Server) seepBaitCheck(g *SeepSites) {
 	if g == nil {
 		return
 	}
+	var plain []string
 	for _, x := range g.list {
-		if x.profile == "bait" && len(s.seepManifest(x)) == 0 {
-			log.Printf("seep site %s@%d: profile bait, but no serving plug-in gives it bait files (-enable-plugins seep-bait); it serves as quiet", x.name, x.gen)
+		if x.profile != "bait" {
+			continue
 		}
+		if len(s.seepManifest(x)) == 0 {
+			log.Printf("seep site %s@%d: profile bait, but no serving plug-in gives it bait files (-enable-plugins seep-bait); it serves as quiet", x.name, x.gen)
+		} else {
+			plain = append(plain, x.name+"@"+strconv.Itoa(x.gen))
+		}
+	}
+	if _, base, _ := s.seepURLs(); len(plain) > 0 && strings.HasPrefix(base, "http://") {
+		log.Printf("warning: seep bait sites %s: the bait's back-office URL is %s: no web TLS listener, or its certificate does not name that host (-tls-listen, deploy/aws.md HTTPS site on 443); the sites serve bait all the same",
+			strings.Join(plain, ", "), base)
 	}
 }
 
@@ -304,11 +316,7 @@ func (s *Server) seepEnv(m *Module, a *Adversary, r *http.Request, out outFn) *R
 // portal's address, with a's issued password for the canary's account, and the API key of a
 // public node service.
 func (s *Server) seepBaitKit(a *Adversary, acct *seepAcct) *LureKit {
-	host := s.seepHost()
-	base, services := "http://"+host, map[string]string(nil)
-	if s.PublicURLs != nil {
-		base, services = s.PublicURLs(host)
-	}
+	host, base, services := s.seepURLs()
 	k := &LureKit{Host: host, LoginPath: acct.login, LoginURL: base + acct.login, Realm: acct.realm, User: acct.user,
 		Pass: s.T.Issue(a, acct.realm, acct.user)}
 	for _, pl := range s.enabled {
@@ -320,6 +328,17 @@ func (s *Server) seepBaitKit(a *Adversary, acct *seepAcct) *LureKit {
 		}
 	}
 	return k
+}
+
+// seepURLs are the bait's back-office host (seepHost), the site's base URL there (https on a web TLS
+// listener: Server.PublicURLs, set in cmd/labrea; http without one) and the plug-in services' URLs.
+func (s *Server) seepURLs() (host, base string, services map[string]string) {
+	host = s.seepHost()
+	if s.PublicURLs == nil {
+		return host, "http://" + host, nil
+	}
+	base, services = s.PublicURLs(host)
+	return host, base, services
 }
 
 // seepHost is the app portal's name: the first public name of the web host other than the apex,

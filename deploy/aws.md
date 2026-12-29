@@ -197,7 +197,10 @@ security group opens it only to each site's egress address (/32). Any other peer
   - the `seep-bait` plug-in on: `install.sh` sets `-enable-plugins=all`, which includes it. Without
     it the site serves as `quiet`, and the log says so.
   - the company's DNS records published (DNS, below): the bait's back-office URL is the app portal
-    under the company's domain, `http://` (`https://` only with `-tls-cert`), as in a lure kit.
+    under the company's domain, as in a lure kit. It is `https://` when the site serves HTTPS on 443
+    (HTTPS site on 443, below), and `http://` without a web TLS listener. A plain `http://`
+    back office is a weak point in the bait, so La Brea logs a warning at start and at each reload
+    while a `bait` site has one. The sites serve bait all the same.
 - Add a site, for example the line `acme-www@1 quiet 198.51.100.7 acme.example.com`:
   1. Make its kit:
      `sudo sh -c 'set -a; . /etc/labrea/secrets.env; . /etc/labrea/labrea.conf; cd /opt/labrea && runuser -u labrea -- bin/labrea $LABREA_FLAGS -seep-kit acme-www@1 -seep-endpoint <Elastic IP>:9443'`.
@@ -283,6 +286,142 @@ Risks to weigh:
   they arrive within minutes. That is often the point, but it dates the site to the certificate.
 - The address belongs to Amazon (its ASN in whois, and its default PTR until step 4), while the
   persona's servers are Azure VMs. A careful attacker can notice; most never look.
+
+## HTTPS site on 443
+
+The site can serve HTTPS on tcp 443 of the tarpit address, with a certificate a browser trusts. Plain
+HTTP on the plan's port stays as it is. With it, the bait's back-office URL is `https://<app portal
+host>` (Seep sites, above), and the lure kits' site URL is `https://` too. This is true only for a
+host name that the certificate names: for another host (for example a `-lure-host` outside the
+domain), the URL stays `http://`. 443 then serves the site, not vCenter: the plan never gives
+vCenter 443 or any other public port, and vCenter stays reachable from inside only.
+
+One wildcard certificate, `*.<domain>` and `<domain>`, covers every name the site serves: the apex,
+www, api and the app portal (the bait's back office) are each one label under the domain. The
+certificate comes from Let's Encrypt with a DNS-01 challenge (a TXT record), as only DNS-01 gives a
+wildcard. `deploy/cert.sh` gets it, renews it and puts it on the host. Run it on your own machine,
+never on the La Brea host: the host has no egress, and the DNS credentials stay with you. It refuses
+to run where `/etc/labrea/labrea.conf` exists.
+
+1. **The domain.** Register the company's domain and publish its records first (DNS, above). The
+   hosted zone must be in Route 53, or at another DNS provider that lego supports
+   (`LABREA_CERT_DNS`, the lego provider name; lego reads that provider's credentials from your
+   environment).
+2. **The DNS permission.** `issue` and `renew` use DNS credentials (for example an `AWS_PROFILE`
+   on your machine); `push` uses the credentials of `deploy/ec2.sh ssh`, not these. Give the DNS
+   credentials only this policy, with your hosted zone's ID and domain:
+
+   ```json
+   {
+     "Version": "2012-10-17",
+     "Statement": [
+       {"Effect": "Allow", "Action": "route53:GetChange", "Resource": "arn:aws:route53:::change/*"},
+       {"Effect": "Allow", "Action": "route53:ListHostedZonesByName", "Resource": "*"},
+       {"Effect": "Allow", "Action": "route53:ListResourceRecordSets", "Resource": "arn:aws:route53:::hostedzone/<ZONE ID>"},
+       {"Effect": "Allow", "Action": "route53:ChangeResourceRecordSets", "Resource": "arn:aws:route53:::hostedzone/<ZONE ID>",
+        "Condition": {"ForAllValues:StringEquals": {
+          "route53:ChangeResourceRecordSetsNormalizedRecordNames": ["_acme-challenge.<domain>"],
+          "route53:ChangeResourceRecordSetsRecordTypes": ["TXT"]}}}
+     ]
+   }
+   ```
+
+   The condition lets it change only the challenge's TXT record. lego needs no other permission.
+3. **Get the certificate.** Install lego (https://go-acme.github.io/lego/installation/). Read the
+   Let's Encrypt subscriber agreement (https://letsencrypt.org/repository/). Then:
+
+   ```
+   LABREA_CERT_EMAIL=ops@<domain> LABREA_CERT_ACCEPT_TOS=1 AWS_PROFILE=<profile> deploy/cert.sh issue <domain>
+   ```
+
+   `LABREA_CERT_ACCEPT_TOS=1` accepts the agreement for you; without it `issue` stops. The
+   certificate and its key go to `~/.labrea-cert` (`LABREA_CERT_DIR`), readable by you only.
+4. **Put it on the host.** With the variables of `deploy/ec2.sh ssh` (`AWS_REGION`, `KEY_FILE`,
+   `NAME`):
+
+   ```
+   AWS_REGION=<region> KEY_FILE=<key> deploy/cert.sh push <domain>
+   ```
+
+   It sends the pair over `ec2.sh ssh` on standard input. The host gets
+   `/etc/labrea/tls/site.crt` (0644) and `/etc/labrea/tls/site.key` (0640, root:labrea). Each file
+   goes to a temporary name first, then a rename puts it in place. `cert.sh` never prints the key.
+   The host must have La Brea installed (the `labrea` group); `push` stops on a host without it.
+
+   For a host that you reach through a bastion, not `ec2.sh`, copy the pair by hand:
+
+   ```
+   scp -J bastion ~/.labrea-cert/certificates/_.<domain>.crt ~/.labrea-cert/certificates/_.<domain>.key ubuntu@10.0.2.10:
+   ssh -J bastion ubuntu@10.0.2.10 'sudo install -d -m 0755 /etc/labrea/tls &&
+     sudo install -m 0644 _.<domain>.crt /etc/labrea/tls/site.crt &&
+     sudo install -o root -g labrea -m 0640 _.<domain>.key /etc/labrea/tls/site.key &&
+     rm _.<domain>.crt _.<domain>.key'
+   ```
+
+5. **Turn it on.** On an installed host, run the `install.sh` of a package of this release or later
+   (ec2.md, Upgrade, shows how to put one there) with `LABREA_SITE_TLS=1`. Put the variable after
+   `sudo`: sudo drops a variable that comes before it, and an older package ignores it. This is an
+   upgrade only: a first install without it comes first, then `push`.
+
+   ```
+   sudo LABREA_SITE_TLS=1 labrea-<version>-linux-<arch>/install.sh
+   ```
+
+   It stops before any change if the two files are missing, if the `labrea` user cannot read the
+   key, if the key does not match the certificate, or if another listener in `labrea.conf` uses
+   443. It adds `-tls-listen=<tarpit address>:443 -tls-cert=/etc/labrea/tls/site.crt
+   -tls-key=/etc/labrea/tls/site.key` to `labrea.conf`, removes `vcenter=<tarpit address>:443`
+   from `-plugin-listen` (it says so), and stops dropping tcp 443. The last lines then show
+   `https:     the site on tcp 443 with /etc/labrea/tls/site.crt`. `labrea-tarpit` opens 443
+   already (the whole public pool). On a host whose plan gave vCenter 443, the plan without vCenter
+   can differ in its other services; the log and `-identity` say so. To write the new plan, run:
+
+   ```
+   sudo LABREA_SITE_TLS=1 LABREA_PUBLIC_REPLAN=1 labrea-<version>-linux-<arch>/install.sh
+   ```
+
+   A second run changes nothing.
+6. **Renew.** Let's Encrypt certificates last 90 days or less. Renew each week from cron or CI on
+   your machine, then push:
+
+   ```
+   0 4 * * 1  cd <checkout> && AWS_PROFILE=<dns profile> deploy/cert.sh renew <domain> && AWS_PROFILE=<ec2 profile> deploy/cert.sh push <domain>
+   ```
+
+   The job's environment also needs `LABREA_CERT_EMAIL`, and `LABREA_CERT_DIR` and
+   `LABREA_CERT_DNS` if you set them, for `renew`; and `AWS_REGION`, `KEY_FILE` and `NAME` for
+   `push`. `renew` gets a new certificate when 30 days or fewer are left, and does nothing
+   otherwise. La Brea reads the files again within a minute of a change, with no restart. If the
+   new pair does not load, the certificate in use stays and the log shows one warning.
+7. **Check.** From outside:
+
+   ```
+   openssl s_client -connect <Elastic IP>:443 -servername <app portal host> </dev/null 2>/dev/null | openssl x509 -noout -subject -ext subjectAltName -enddate
+   ```
+
+   It shows `*.<domain>`, `<domain>` and the end date. `curl https://<app portal host>/` gets the
+   fake site with no certificate warning.
+
+With Docker, uncomment `-tls-listen=:443`, `-tls-cert`, `-tls-key`, the 443 port line and the `tls`
+volume in `compose.yaml`, and copy the pair to `./tls` so that the container user (uid 65532) can
+read the key:
+
+```
+install -d -m 0755 tls
+install -m 0644 ~/.labrea-cert/certificates/_.<domain>.crt tls/site.crt
+sudo install -g 65532 -m 0640 ~/.labrea-cert/certificates/_.<domain>.key tls/site.key
+```
+
+Run the two `install` lines again after each renewal. 443 serves vCenter or the site, not both:
+leave `vcenter=:443` out of `-plugin-listen`.
+
+Risks to weigh:
+
+- Certificate Transparency logs show `*.<domain>` and `<domain>` within minutes, and scanners then try
+  the apex and common names. The wildcard does not put the app portal's name in those logs. The
+  name is still in the company's public DNS records.
+- A client that sends no server name (SNI) gets the same certificate, which names the domain. A scan
+  of the address alone therefore finds the company's domain.
 
 ## Checks after deploying
 

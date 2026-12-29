@@ -18,6 +18,9 @@ services:
       - -rdp-listen=:3389
       # - -plugin-listen=rules=:3000,vite=:5173 # a node API and a Vite dev server left on their dev ports; and the 3000 and 5173 port lines below
       #   add vcenter=:443 to -plugin-listen, with the 443 port line below, for vCenter's web client
+      # - -tls-listen=:443                      # or the site over HTTPS on 443 with the domain's wildcard certificate (aws.md,
+      # - -tls-cert=/etc/labrea/tls/site.crt    #   HTTPS site on 443), with the 443 port line and the tls volume below. 443 serves
+      # - -tls-key=/etc/labrea/tls/site.key     #   vCenter or the site, not both. A renewed pair is read within a minute
       - -telemetry-spool=/var/lib/labrea/spool # used only with -export-url / -webhook-url
       - -crash-dir=/var/lib/labrea/crashes
       # - -ssh-listen=:22                       # and the 22 port line below
@@ -51,7 +54,7 @@ services:
       - "${LABREA_PUBLIC_IP:-0.0.0.0}:3389:3389"
       # - "${LABREA_PUBLIC_IP:-0.0.0.0}:3000:3000"  # with -plugin-listen
       # - "${LABREA_PUBLIC_IP:-0.0.0.0}:5173:5173"
-      # - "${LABREA_PUBLIC_IP:-0.0.0.0}:443:443"    # with vcenter=:443
+      # - "${LABREA_PUBLIC_IP:-0.0.0.0}:443:443"    # with vcenter=:443 or -tls-listen=:443, not both
       # - "${LABREA_PUBLIC_IP:-0.0.0.0}:22:22"      # with -ssh-listen
       # - "${LABREA_PUBLIC_IP:-0.0.0.0}:53:53/udp"  # with -dns-listen
       # - "${LABREA_PUBLIC_IP:-0.0.0.0}:53:53/tcp"
@@ -62,6 +65,7 @@ services:
     read_only: true
     volumes:
       - state:/var/lib/labrea
+      # - ./tls:/etc/labrea/tls:ro # with -tls-listen: site.crt and site.key (deploy/cert.sh), site.key readable by uid 65532
     cap_drop: [ALL]
     security_opt: [no-new-privileges:true]
     pids_limit: 512
