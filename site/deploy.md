@@ -108,6 +108,18 @@ On AWS, `ec2.sh` already gives the installer the Elastic IP as the DC's address 
 
 Back up `dns-hosts`, beside the seed file. It lists the maze hosts that DNS already answers for, which are only the ones the maze has shown to a real adversary. UDP replies are rate limited for each source and in total. Real resolvers fall back to TCP, and the listener is no use for reflection attacks.
 
+## HTTPS for the site
+
+The site can also serve HTTPS on port 443, with a certificate that you issue for the company's domain. Plain HTTP stays on its own port. Lure kits and 404 seep bait then give HTTPS login URLs for each host name that the certificate names. Other host names keep HTTP URLs.
+
+- `-tls-listen <tarpit address>:443`, with `-tls-cert` and `-tls-key`, turns it on. The start fails if another listener takes the same address and port.
+- One wildcard certificate, for the domain and `*.<domain>`, covers every name the site serves.
+- `deploy/cert.sh` gets the certificate from Let's Encrypt with a DNS challenge, renews it, and copies it to the host. Run it on your own machine. The host has no outbound access, and your DNS credentials stay with you.
+- On a host already set up with `install.sh`, copy the certificate to the host, then run the installer of this release or later again as `sudo LABREA_SITE_TLS=1 ./install.sh`. It checks the certificate and the key before it changes anything. Then it adds the flags and lets port 443 through the host firewall.
+- La Brea reads a renewed certificate within a minute, with no restart.
+
+Certificate Transparency logs show the domain within minutes of the first certificate. `deploy/aws.md` in the source has the steps, the smallest DNS permission and the risks.
+
 ## Threat intelligence feed
 
 The feed is served from the management address, next to the status page, and stays off until you give it a token.
