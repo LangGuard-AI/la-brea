@@ -1,0 +1,10 @@
+# The project site (site/). Netlify builds it from the whole checkout: the build reads the
+# repository's README, personas and plug-ins. A fingerprint hit fails the build, so nothing is
+# published (site/README.md, The fingerprint check).
+[build]
+  base = "site"
+  command = "bundle exec ruby test/labrea_test.rb && bundle exec jekyll build"
+  publish = "_site"
+
+[build.environment]
+  JEKYLL_ENV = "production"
