@@ -1,8 +1,10 @@
 # The project site
 
 The site for labrea.langguard.ai: a Jekyll site, with one plugin of its own (`_plugins/labrea.rb`).
-`.github/workflows/site.yml` tests and builds it on every change and keeps the built site as the
-`site` artifact. Publishing it to the host is not wired up yet.
+Netlify builds and hosts it: `netlify.toml` at the repository's root sets the folder, the build
+command (the tests, then the build) and the output, and `.ruby-version` here sets Ruby.
+`.github/workflows/site.yml` also tests and builds it and keeps the built site as the `site`
+artifact.
 
 ```
 cd site
