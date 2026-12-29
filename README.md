@@ -1252,11 +1252,13 @@ package has Go fuzz targets (`go test -fuzz`).
   whitelisted addresses as before. `GET /api/status` with
   `Authorization: Bearer` gives the page's data as JSON (`shipped` lists the plug-ins in `-plugins`
   with `name`, `about` and `state`: `serving`, `refused` with `why`, or `off`; `?adv=ID` adds that adversary's `path` and
-  `creds`; with `-asn-db`, `asn` gives each listed address's `as`, `name` and `country`;
+  `creds`; with `-asn-db`, `asn` gives each listed address's `as`, `name` and `country` (a seep
+  address, `SITE/ADDR`, by the address its site attests, a shared prefix by its first address);
   `operator_counts`, `operator_nets` and `tracker_store` give the operator's event counts, the
   operator addresses and the saved state, whose `pins_dropped` counts the live cluster and key
   pins the last save left out; each adversary has `cluster_id`, `cluster_size`,
-  `cluster_rules` and `operator`),
+  `cluster_rules` and `operator`, and with `-asn-db` the `asn`, `as_name` and `country` of its
+  first address (Telemetry)),
   `GET /api/world` the map's places, and `POST /api/whitelist` with
   `{"entry": "198.51.100.7", "on": true}` edits the whitelist. Settings has `GET /api/settings`,
   `POST /api/settings` with `{"settings": {"floor": "1s"}}` (every setting that is to differ from

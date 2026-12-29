@@ -323,7 +323,8 @@ const state = { s: null, view: "overview", sel: null, ip: null, tab: null, path:
 // KNOWN are the adversary fields the page shows in its own words; facts lists any other as it came, so
 // a field a newer server sends shows without a change here.
 const KNOWN = new Set(["id", "stage", "steps", "first", "created", "last_seen", "held", "issued", "model_calls", "model_tokens", "lures", "depth",
-  "ips", "n_ips", "slowed_ms", "held_ms", "holds", "last", "at", "whitelisted", "scanner", "cluster_id", "cluster_size", "cluster_rules", "operator"]);
+  "ips", "n_ips", "slowed_ms", "held_ms", "holds", "last", "at", "whitelisted", "scanner", "cluster_id", "cluster_size", "cluster_rules", "operator",
+  "asn", "as_name", "country"]); // the AS of its first address: the Network row shows it from s.asn
 // asText is an address's network from the AS table (-asn-db), or "" without one.
 function asText(ip) {
   const x = state.s && state.s.asn && state.s.asn[ip];
