@@ -578,6 +578,7 @@ function initSort() {
         saveSort(localStorage, name, sortState[name]);
         showSort(t);
         if (state.s) render(state.s);
+        if (name === "seep") renderSeep(); // drawn with the Settings view, not by render
       };
     }
     showSort(t);
@@ -964,6 +965,34 @@ async function loadSettings() {
   if (!r.ok) throw new Error("HTTP " + r.status);
   set.v = await r.json();
   renderSettings();
+  loadSeep().catch((err) => { $("seep-err").hidden = false; $("seep-err").textContent = "404 seep: " + err.message; });
+}
+// The 404 seep card: the package (labrea-seep) to download, and each seep site with its app's last
+// health check and the package version that check came with.
+const seepCard = { v: null };
+async function loadSeep() {
+  const r = await fetch("/api/seep", { credentials: "same-origin" });
+  if (!r.ok) throw new Error("HTTP " + r.status);
+  seepCard.v = await r.json();
+  renderSeep();
+}
+function renderSeep() {
+  const v = seepCard.v;
+  if (!v) return;
+  $("seep-err").hidden = !v.error;
+  $("seep-err").textContent = v.error ? "The package cannot be served: " + v.error : "";
+  $("seep-file").textContent = v.file || "the package";
+  $("seep-dl").download = v.file || "";
+  $("seep-cmd").textContent = v.file ? "npm install ./" + v.file : "";
+  $("seep-off").hidden = v.on;
+  $("seep-table").hidden = !v.on || !v.sites.length;
+  $("seep-rows").replaceChildren(...sorted("seep", v.sites).map((x) => row(null, [
+    td(x.site, "mono"),
+    td(x.profile === "bait" && !x.bait ? "bait (no bait files: -enable-plugins seep-bait)" : x.profile),
+    td(x.state),
+    td(x.health ? when(x.health) : "never", "time"),
+    td(x.package || "", "mono"),
+  ])));
 }
 const allSettings = () => (set.v.groups || []).flatMap((g) => g.settings);
 // what to save: each setting's value for the next start, changed by change, where it differs from the command line's

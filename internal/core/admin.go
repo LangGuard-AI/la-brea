@@ -101,6 +101,7 @@ func (s *Server) Admin(token, feedToken string, listeners *[]Listening) http.Han
 		s.feed(mux, feedToken)
 	}
 	s.settingsAPI(mux, authed, started)
+	s.seepAPI(mux, authed)
 	s.modelAPI(mux, authed)
 	mux.HandleFunc("POST /logout", func(w http.ResponseWriter, r *http.Request) {
 		http.SetCookie(w, &http.Cookie{Name: "labrea_admin", Path: "/", MaxAge: -1})
