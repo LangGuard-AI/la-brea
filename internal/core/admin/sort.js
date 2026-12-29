@@ -56,6 +56,13 @@ const SORTS = {
     stage: ["stage", (r) => r.stage],
     seen: ["time", (r) => r.seen],
   },
+  seep: { // a row is a seep site, as /api/seep sends it
+    site: ["text", (x) => x.site],
+    profile: ["text", (x) => x.profile],
+    state: ["text", (x) => x.state],
+    health: ["time", (x) => x.health],
+    package: ["text", (x) => x.package],
+  },
   creds: { // a row is a credential tried, as /api/status?adv= sends it
     realm: ["text", (c) => c.realm],
     user: ["text", (c) => c.user],

@@ -1,0 +1,79 @@
+# Seep bait files. A seep site with profile bait (-seep-sites) gets one dotenv file and at most one
+# config JSON file at its own paths, picked from the seed per site; its app relays a miss for them
+# here (docs/node-lure-design.md, section 8). Each file gives away the back-office account of the
+# canary below, with each session's own sealed password, and the API key of a public node service.
+# Turn it on with -enable-plugins seep-bait; a bait site also needs -domain-tld.
+name: seep-bait
+category: attack-type
+stage_map:
+  seep.env: 1
+# MITRE ATT&CK techniques each trigger shows (attack.go)
+attack:
+  seep.env: [T1552.001]
+# The shared support account of the back office: a row of the table the login module checks that
+# is not the lure kits' account (lure_user). Its use logs lure_used; SQL dumps and the Users page
+# show it too, so the request events tell where a session got it.
+canaries:
+  - {name: seep-backoffice, realm: "web:admin", user: '{%template "au_support"%}', sealed: true}
+# One module per path a site can get: the site's bait subset is served, any other path is the
+# core miss, and only a seep request of a bait site is served.
+modules:
+  - name: env
+    match: {listener: seep, methods: [GET, HEAD], path: /.env}
+    trigger: seep.env
+    respond: {kind: seep-env}
+  - name: env-bak
+    match: {listener: seep, methods: [GET, HEAD], path: /.env.bak}
+    trigger: seep.env
+    respond: {kind: seep-env}
+  - name: env-backup
+    match: {listener: seep, methods: [GET, HEAD], path: /.env.backup}
+    trigger: seep.env
+    respond: {kind: seep-env}
+  - name: env-local
+    match: {listener: seep, methods: [GET, HEAD], path: /.env.local}
+    trigger: seep.env
+    respond: {kind: seep-env}
+  - name: env-old
+    match: {listener: seep, methods: [GET, HEAD], path: /.env.old}
+    trigger: seep.env
+    respond: {kind: seep-env}
+  - name: env-prod
+    match: {listener: seep, methods: [GET, HEAD], path: /.env.prod}
+    trigger: seep.env
+    respond: {kind: seep-env}
+  - name: env-production
+    match: {listener: seep, methods: [GET, HEAD], path: /.env.production}
+    trigger: seep.env
+    respond: {kind: seep-env}
+  - name: env-save
+    match: {listener: seep, methods: [GET, HEAD], path: /.env.save}
+    trigger: seep.env
+    respond: {kind: seep-env}
+  - name: config-json
+    match: {listener: seep, methods: [GET, HEAD], path: /config.json}
+    trigger: seep.env
+    respond: {kind: seep-env}
+  - name: config-default
+    match: {listener: seep, methods: [GET, HEAD], path: /config/default.json}
+    trigger: seep.env
+    respond: {kind: seep-env}
+  - name: config-production
+    match: {listener: seep, methods: [GET, HEAD], path: /config/production.json}
+    trigger: seep.env
+    respond: {kind: seep-env}
+tests:
+  - name: a bait path with no bait site is the core miss
+    steps:
+      - request: {listener: seep, path: /.env}
+        expect: {status: 404, stage: 0}
+      - request: {listener: seep, path: /config.json}
+        expect: {status: 404, stage: 0}
+  - name: a logon POST with a user and a password field gets the credential sink
+    steps:
+      - request: {listener: seep, path: /api/login, form: {username: admin, password: Winter2026!}}
+        expect: {status: 401, header: {Content-Type: application/json}, stage: 1}
+  - name: a POST without a password field is the core miss
+    steps:
+      - request: {listener: seep, path: /api/login, form: {username: admin}}
+        expect: {status: 404, stage: 0}

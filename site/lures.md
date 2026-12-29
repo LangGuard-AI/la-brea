@@ -1,11 +1,11 @@
 ---
 title: Lures
-description: "Lure kits plant fake leaked credentials on your web site. The 404 seep will relay scans of your web app to La Brea."
+description: "Lure kits plant fake leaked credentials on your web site. The 404 seep relays scans of your web app to La Brea."
 permalink: /lures/
 ---
 # Lures
 
-La Brea has two kinds of lure. A lure kit plants fake leaked credentials on your own web site. The [404 seep](#the-404-seep) will relay the scans that hit your web app to La Brea; this release has La Brea's side of it.
+La Brea has two kinds of lure. A lure kit plants fake leaked credentials on your own web site. The [404 seep](#the-404-seep) relays the scans that hit your web app to La Brea, through a package in the app.
 
 A lure kit is a fake leaked config file that you serve from your own web site, on paths that only scanners ask for. The credentials in it point at La Brea under a DNS name you control, and they work nowhere else.
 
@@ -71,12 +71,20 @@ Each visitor that probes a seep site becomes an adversary at La Brea, tied to th
 
 The relay is private. The app reaches La Brea over TLS on a port that only the app's own address can reach, signs each relay with a key of its own, and checks La Brea's certificate against a pin. A stolen key is no use from any other address.
 
-**Status.** La Brea's side is in this release. In it, every relayed request gets a miss, so visitors always see your app's own 404. Next comes the JavaScript package, for Node.js, Bun and Deno apps on Express, Connect, Koa and Hono (Fastify, NestJS and Next.js later), with credential sinks and bait files. Then the Java package, for Tomcat 10.1/11 and Spring Boot 3.2+. The plan is that setup takes one package, one environment variable and at most one line of code.
+La Brea answers a relayed request in one of three ways:
+
+- **Credential sink** (every site). When the app relays a login attempt, La Brea logs the user name and the password.
+- **Bait file** (sites with the `bait` profile). The scanner gets a leaked configuration file. The back-office login in it works only at La Brea, with values of its own for each visitor, so the scanner's next steps happen there.
+- **Miss.** Anything else: the visitor gets your app's own 404.
+
+Real users of your app send nothing to La Brea in normal use. The app side is `labrea-seep`, a JavaScript package for Node.js, Bun and Deno apps on Express, Connect, Koa and Hono (Bun is not tested in this release). The least setup is one package file, one environment variable (`SEEP_SITE`) and one line of code. A Java package, for Tomcat 10.1/11 and Spring Boot 3.2+, and adapters for Fastify, NestJS and Next.js come later.
 
 ### What it needs
 
 - Fixed egress addresses for the app: the addresses its relays come from. Serverless functions, edge workers and platforms with shared or changing egress addresses are not supported.
 - A private port on La Brea that only those addresses can reach, through a security group or a firewall.
+- An app on Node.js 22.12 or later, Bun or Deno (Bun is not tested in this release), with Express 4 or 5, Connect 3, Koa 2 or 3, or Hono 4 or 5.
+- For the `bait` profile: `-domain-tld`, set to the TLD of a domain you registered for the company, its DNS records published, and the bait plug-in turned on (`install.sh` turns on every plug-in). The bait's login URL names a host in that domain.
 
 ### Set up La Brea's side
 
@@ -88,9 +96,10 @@ The relay is private. The app reaches La Brea over TLS on a port that only the a
    LABREA_SEEP_KEY=... labrea -seed-file deploy_seed -seep-kit shop@1 -seep-endpoint <address>:<port>
    ```
 
-   The kit is three files beside the seed file: `seep-shop@1.json` for the app (the site key, La Brea's certificate and pin, and the endpoint), and the listener's certificate and key, which must stay there. Give the JSON file to the app's owners as a secret.
-4. Add one line for the site to the sites file, `NAME@GEN PROFILE ADDR DOMAIN`, for example `shop@1 quiet 198.51.100.7 shop.example.com`: the site's name and key generation, the profile, its egress address and its public domain.
+   The kit is three files beside the seed file: `seep-shop@1.json` for the app (the site key, La Brea's certificate and pin, and the endpoint), and the listener's certificate and key, which must stay there.
+4. Add one line for the site to the sites file, `NAME@GEN PROFILE ADDR[,ADDR] DOMAIN[,DOMAIN]`, for example `shop@1 quiet 198.51.100.7 shop.example.com`: the site's name and key generation, the profile (`quiet` or `bait`), its egress addresses and its public domains.
 5. Open the private port to the site's addresses, and send La Brea `SIGHUP` to read the sites file again. The log says `seep sites reloaded`.
+6. Get the package. On the status page, open Settings and, on the 404 seep card, download `labrea-seep-0.1.0.tgz`. Give the app's owners the package file, the site file (as a secret) and the site's profile.
 
 In Docker, set `LABREA_SEEP_KEY` in the shell or `.env` and run `docker compose up -d` first, so the container has the key. The root filesystem is read-only, so make the kit on the state volume, copy it out, and copy the sites file in:
 
@@ -100,14 +109,52 @@ docker compose cp labrea:/var/lib/labrea/seep-shop@1.json ./seep-shop@1.json
 docker compose cp ./seep-sites labrea:/var/lib/labrea/seep-sites
 ```
 
-Then uncomment the `-seep-listen`, `-seep-sites` and seep port lines in `compose.yaml`, run `docker compose up -d`, and reload later with `docker compose kill -s HUP labrea`. On a host set up with `install.sh`, `LABREA_SEEP=1` adds the listener, an empty `/etc/labrea/seep-sites` and the key.
+Then uncomment the `-seep-listen`, `-seep-sites` and seep port lines in `compose.yaml`, run `docker compose up -d`, and reload later with `docker compose kill -s HUP labrea`. To download the package, also turn on the status page: uncomment the `-admin-listen` and admin port lines and set `LABREA_ADMIN_TOKEN`. For a `bait` site, also set `LABREA_DOMAIN_TLD` and turn on the bait plug-in in the status page's Settings view, or with an `-enable-plugins` line (the README's list of shipped plug-ins gives its name). On a host set up with `install.sh`, `LABREA_SEEP=1` adds the listener, an empty `/etc/labrea/seep-sites` and the key.
+
+### Set up the app
+
+The app's owners do these steps. The full guide is `README.md` inside the package file.
+
+1. Put the package file in the app's repository, for example in `vendor/`, commit it, and install from the file. Always give the path: the bare name can install somebody else's package from the public registry.
+
+   | Package manager | Install |
+   |---|---|
+   | npm | `npm install ./vendor/labrea-seep-0.1.0.tgz` |
+   | pnpm | `pnpm add ./vendor/labrea-seep-0.1.0.tgz` |
+   | Yarn | `"labrea-seep": "file:vendor/labrea-seep-0.1.0.tgz"` in `package.json`, then `yarn install` |
+   | Bun | `"labrea-seep": "file:vendor/labrea-seep-0.1.0.tgz"` in `package.json`, then `bun install` |
+   | Deno | unpack the file into `vendor/labrea-seep`, put `"labrea-seep": "file:./vendor/labrea-seep"` in `package.json`, then `deno install` |
+
+2. Set `SEEP_SITE` to the site file as one line of base64 (`base64 -w0 seep-shop@1.json`), from the platform's secret store. Without `SEEP_SITE` the package is off, so development machines need no change.
+3. Add one line:
+
+   | Framework | Import | Line |
+   |---|---|---|
+   | Express | `import { seep } from 'labrea-seep/express';` | `app.use(seep());` after the routes, before the error handler |
+   | Connect | `import { seep } from 'labrea-seep/connect';` | `app.use(seep());` last |
+   | Koa | `import { seep } from 'labrea-seep/koa';` | `app.use(seep());` first |
+   | Hono | `import { seep } from 'labrea-seep/hono';` | `app.notFound(seep());` |
+
+   An app that answers every unknown path with a single-page-app shell wraps the handler that sends the shell instead: `fallback(handler)`, from the same import. Behind a load balancer or CDN, set `SEEP_PROXY` (`aws-alb`, `cloudfront+alb`, `gcp-alb` or `cloudflare`) or `SEEP_TRUSTED_PROXIES`, so the package finds the client's real address.
+4. Deploy with `SEEP_MODE=dry-run`. The package checks the link to La Brea and logs a regular report of what it would send, but it sends nothing. Fix what the report shows; the package's guide says how to read it.
+5. Remove `SEEP_MODE` and deploy again.
+
+### Check that it works
+
+- The app logs one line at start that names the site, and no line that says the health check fails.
+- The 404 seep card on the status page shows the site's last health check and the package version that the app reported. "never" means that no app has reached La Brea with this site: check the egress address and the firewall.
+- After the test request in the package's guide, La Brea logs a `request` event whose `seep` field names the site.
+
+### Stop a site
+
+Add `hold-only` or `off` to the site's line and reload. The app reads the new state at its next check, with no change on the app's side, and then sends nothing to La Brea. Take the word out and reload to turn the site on again. The app's owners can also set `SEEP_MODE=off`.
 
 ### What gets logged
 
-Every relayed request is a `request` event whose `seep` field names the site. A refused relay logs `seep_reject` with a reason: `peer` (not an address of the site the relay names), `conns` (too many connections), `auth` (a missing or malformed header, or an unknown site), `skew` (the app's clock is off), `sig` (a bad signature), `ip` (an attested address that is private or a site's own) or `cap` (the site's hourly limit of new adversaries). A run of `peer` or `sig` usually means a wrong address or key. Add `seep_reject` to `-webhook-events` if you want an alert.
+Every relayed request is a `request` event whose `seep` field names the site. A credential sink also logs `cred_tried`, with the password in clear. A logon with a bait file's back-office login logs `lure_used`. A refused relay logs `seep_reject` with a reason: `peer` (not an address of the site the relay names), `conns` (too many connections), `auth` (a missing or malformed header, or an unknown site), `skew` (the app's clock is off), `sig` (a bad signature), `ip` (an attested address that is private or a site's own) or `cap` (the site's hourly limit of new adversaries). A run of `peer` or `sig` usually means a wrong address or key. Add `seep_reject` to `-webhook-events` if you want an alert.
 
 ### Rotate or remove a site
 
-To rotate a site key, make a kit for the next generation (`shop@2`), add its line beside `shop@1`, and reload. Give the app both kits: the app packages, when released, sign with the newer key and trust both certificates. Then remove the `shop@1` line and reload.
+To rotate a site key, make a kit for the next generation (`shop@2`), add its line beside `shop@1`, and reload. Give the app both site files: with both in `SEEP_SITE`, separated by a comma, the package signs with the newer key and trusts both certificates. When the app runs with both, remove the `shop@1` line and reload.
 
 To remove a site, delete its lines, reload, and close its port. The feed revokes the indicators that came only from that site's visitors: it sends those objects again, marked as revoked.
