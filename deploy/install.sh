@@ -49,9 +49,12 @@
 #                     Unset, it writes or changes nothing.
 #   LABREA_SEEP=1     serve seep sites (docs/node-lure-design.md) on tcp 9443 of the tarpit address, a
 #                     private port the security group opens only to each site's egress address (aws.md,
-#                     Seep sites). Adds -seep-listen=<tarpit address>:9443 -seep-sites=/etc/labrea/seep-sites
-#                     to labrea.conf when it has no -seep-listen, an empty /etc/labrea/seep-sites when there
-#                     is none, and a new LABREA_SEEP_KEY to secrets.env when it has none. Unset, it changes nothing.
+#                     Seep sites). Adds -seep-listen=<tarpit address>:9443 -seep-sites=/var/lib/labrea/seep-sites
+#                     to labrea.conf when it has no -seep-listen, an empty sites file there when there is
+#                     none, and a new LABREA_SEEP_KEY to secrets.env when it has none. Unset, it changes
+#                     nothing; the status page can turn seep on too (Settings, Seep). Each run moves the
+#                     /etc/labrea/seep-sites of an older install to /var/lib/labrea/seep-sites, where the
+#                     service can write it and the status page edits it, and changes -seep-sites.
 # The ASN table (optional): a package built with ASN_DB=<ip2asn-combined.tsv.gz> (package.sh) holds
 #   the IP-to-ASN table. install.sh checks it with labrea's own parser before it changes anything,
 #   installs it as /var/lib/labrea/ip2asn.tsv.gz (an upgrade replaces it only with a newer one) and
@@ -193,18 +196,22 @@ LABREA_LURE_KEY=$(od -An -tx1 -N32 /dev/urandom | tr -d ' \n')
 EOF
 	)
 fi
+sf=/var/lib/labrea/seep-sites # beside the seed: the service can write it (/etc is read-only to it), so the status page edits it
+seep_sites_move "$conf" /etc/labrea/seep-sites "$sf"
 if [ "${LABREA_SEEP:-}" = 1 ]; then # the seep listener, on the tarpit address but outside the public pool
 	if ! flag_has "$conf" seep-listen; then
 		flag_set "$conf" seep-listen "$pub:9443"
-		flag_set "$conf" seep-sites /etc/labrea/seep-sites
-		echo "$conf: -seep-listen=$pub:9443 -seep-sites=/etc/labrea/seep-sites"
+		flag_set "$conf" seep-sites "$sf"
+		echo "$conf: -seep-listen=$pub:9443 -seep-sites=$sf"
 	fi
-	[ -f /etc/labrea/seep-sites ] || printf '%s\n' '# seep sites, one per line: NAME@GEN PROFILE ADDR[,ADDR] DOMAIN[,DOMAIN] [dedicated] [hold-only|off] (aws.md, Seep sites)' \
-		'# after an edit: sudo kill -HUP "$(systemctl show -p MainPID --value labrea)"' >/etc/labrea/seep-sites
+	[ -f "$sf" ] || printf '%s\n' '# seep sites, one per line: NAME@GEN PROFILE ADDR[,ADDR] DOMAIN[,DOMAIN] [dedicated] [hold-only|off] (aws.md, Seep sites)' \
+		'# the status page edits this file (Settings, 404 seep). After an edit by hand, send La Brea SIGHUP:' \
+		'# sudo kill -HUP "$(systemctl show -p MainPID --value labrea)", or docker compose kill -s HUP labrea' >"$sf"
 	grep -q '^LABREA_SEEP_KEY=' /etc/labrea/secrets.env ||
 		printf '# derives each seep site key (labrea -seep-kit); keep it, or every site needs a new kit\nLABREA_SEEP_KEY=%s\n' \
 			"$(od -An -tx1 -N32 /dev/urandom | tr -d ' \n')" >>/etc/labrea/secrets.env
 fi
+[ ! -f "$sf" ] || { chown labrea:labrea "$sf" && chmod 600 "$sf"; }
 install -m 0644 labrea.service /etc/systemd/system/labrea.service
 
 # the firewall goes where this system's nftables service reads it (Ubuntu: /etc/nftables.conf,

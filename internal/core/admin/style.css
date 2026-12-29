@@ -165,6 +165,9 @@ form.inline { display:flex; flex-wrap:wrap; gap:8px; align-items:center; margin-
 ol.hops { margin:8px 0 0; padding-left:32px; }
 ol.hops li { margin:2px 0; }
 #m-form { grid-template-columns:max-content minmax(0, 480px); }
+.rowbtn { display:flex; flex-wrap:wrap; gap:4px; }
+.rowbtn button, .rowbtn a.btn { padding:1px 8px; font-size:12.5px; }
+#seep-allow, #seep-form { margin-top:12px; }
 .mbtn { display:flex; flex-wrap:wrap; gap:8px; margin-top:12px; }
 #m-msg .status { white-space:normal; word-break:break-word; }
 #m-msg .detail { display:block; margin-top:4px; word-break:break-word; }
