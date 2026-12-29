@@ -1,0 +1,86 @@
+{
+  "name": "labrea-seep",
+  "version": "0.1.0",
+  "description": "Relays a web app's route misses to La Brea over a pinned TLS channel (the 404 seep).",
+  "license": "Apache-2.0",
+  "type": "module",
+  "main": "./src/index.js",
+  "types": "./index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./index.d.ts",
+      "default": "./src/index.js"
+    },
+    "./express": {
+      "types": "./express.d.ts",
+      "default": "./src/adapters/express.js"
+    },
+    "./connect": {
+      "types": "./connect.d.ts",
+      "default": "./src/adapters/connect.js"
+    },
+    "./koa": {
+      "types": "./koa.d.ts",
+      "default": "./src/adapters/koa.js"
+    },
+    "./hono": {
+      "types": "./hono.d.ts",
+      "default": "./src/adapters/hono.js"
+    },
+    "./routes": {
+      "types": "./routes.d.ts",
+      "default": "./src/routes/index.js"
+    },
+    "./package.json": "./package.json"
+  },
+  "bin": {
+    "seep-routes": "bin/seep-routes.js"
+  },
+  "files": [
+    "src/",
+    "bin/",
+    "*.d.ts"
+  ],
+  "engines": {
+    "node": ">=22.12"
+  },
+  "sideEffects": false,
+  "scripts": {
+    "test": "node --test --unhandled-rejections=strict \"test/*.test.js\"",
+    "test:deno": "deno test -A --no-check test/"
+  },
+  "peerDependencies": {
+    "connect": "^3.7.0",
+    "express": "^4.17.0 || ^5.0.0",
+    "hono": "^4.0.0 || ^5.0.0",
+    "koa": "^2.13.0 || ^3.0.0"
+  },
+  "peerDependenciesMeta": {
+    "connect": {
+      "optional": true
+    },
+    "express": {
+      "optional": true
+    },
+    "hono": {
+      "optional": true
+    },
+    "koa": {
+      "optional": true
+    }
+  },
+  "devDependencies": {
+    "@hono/node-server": "^2.2.0",
+    "@koa/bodyparser": "^6.1.0",
+    "@koa/router": "^16.0.0",
+    "body-parser": "^1.20.9",
+    "connect": "^3.7.0",
+    "express4": "npm:express@^4.22.3",
+    "express5": "npm:express@^5.3.0",
+    "hono": "^5.0.6",
+    "hono4": "npm:hono@^4.13.28",
+    "koa-bodyparser": "^4.4.1",
+    "koa2": "npm:koa@^2.16.4",
+    "koa3": "npm:koa@^3.3.1"
+  }
+}
