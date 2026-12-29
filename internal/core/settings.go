@@ -44,13 +44,13 @@ var settingGroups = []struct {
 }
 
 // fixedFlags are shown on the page, and changed only on the command line.
-var fixedFlags = []string{"listen", "tls-cert", "tls-key", "ssh-listen", "rdp-listen", "winrm-listen", "smb-listen",
+var fixedFlags = []string{"listen", "tls-listen", "tls-cert", "tls-key", "ssh-listen", "rdp-listen", "winrm-listen", "smb-listen",
 	"kerberos-listen", "ldap-listen", "gc-listen", "dns-listen", "dns-dc-addr", "k8s-api-listen", "kubelet-listen",
 	"plugin-listen", "plugin-tls", "admin-listen", "public-ip", "persona", "plugins", "seed-file", "ssh-key",
 	"telemetry", "telemetry-spool", "crash-dir", "asn-db", "seep-sites"}
 
 // listenFlags are the listener flags seep-listen must not share a port with.
-var listenFlags = []string{"listen", "ssh-listen", "rdp-listen", "winrm-listen", "smb-listen", "kerberos-listen",
+var listenFlags = []string{"listen", "tls-listen", "ssh-listen", "rdp-listen", "winrm-listen", "smb-listen", "kerberos-listen",
 	"ldap-listen", "gc-listen", "dns-listen", "k8s-api-listen", "kubelet-listen", "admin-listen"}
 
 var settingChoices = map[string][]string{

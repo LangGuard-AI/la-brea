@@ -2,6 +2,7 @@ package core
 
 import (
 	"fmt"
+	"maps"
 	"math/rand/v2"
 	"net"
 	"net/netip"
@@ -169,10 +170,13 @@ func (p *Persona) publicHost(name string) (string, int) {
 }
 
 // PublicPlan is this persona's plan from key: ssh says the SSH listener may serve (install.sh's
-// LABREA_SSH=1), dns that the DNS listener may (its address is public).
-func (p *Persona) PublicPlan(key [32]byte, ssh, dns bool) []PublicSvc {
+// LABREA_SSH=1), dns that the DNS listener may (its address is public), siteTLS that the site serves
+// HTTPS on tcp 443 (-tls-listen, install.sh's LABREA_SITE_TLS=1). With siteTLS vCenter is not on
+// offer: 443 is its only public port, and a vCenter web client on another port looks unusual. It
+// stays inside the world.
+func (p *Persona) PublicPlan(key [32]byte, ssh, dns, siteTLS bool) []PublicSvc {
 	return PlanPublic(key, func(name string) bool {
-		if (name == "ssh" && !ssh) || (name == "dns" && !dns) {
+		if (name == "ssh" && !ssh) || (name == "dns" && !dns) || (name == "vcenter" && siteTLS) {
 			return false
 		}
 		h, _ := p.publicHost(name)
@@ -213,10 +217,15 @@ func PublicDNSOK(addr string) bool {
 // ListenFlags are the tarpit listeners' addresses as their flags give them.
 type ListenFlags struct {
 	Web, RDP, SSH, DNS string            // -listen, -rdp-listen, -ssh-listen, -dns-listen
+	TLSWeb             string            // -tls-listen: the site over HTTPS, a second web listener
 	DNSAddr            string            // -dns-dc-addr
 	Plugins            map[string]string // -plugin-listen
 	Others             map[string]string // the other listeners by name: smb, kerberos, ldap, gc, winrm, k8s-api, kubelet
 }
+
+// SiteTLS is the name Served gives the site's HTTPS listener (-tls-listen). It is not a pool service,
+// so PublicDiffers does not count it.
+const SiteTLS = "site-tls"
 
 // PublicListen is the listener flags that serve plan on addr; dnsAddr is what DNS gives for the DC.
 func PublicListen(plan []PublicSvc, addr, dnsAddr string) ListenFlags {
@@ -304,6 +313,7 @@ func (lf ListenFlags) Served(addr string) []PublicSvc {
 		out = append(out, PublicSvc{Name: name, Port: port, UDP: udp})
 	}
 	add("site", lf.Web, false)
+	add(SiteTLS, lf.TLSWeb, false)
 	add("rdp", lf.RDP, false)
 	add("ssh", lf.SSH, false)
 	add("dns", lf.DNS, true)
@@ -330,6 +340,47 @@ func sameAddr(a, b string) bool {
 	return err1 == nil && err2 == nil && x.Unmap() == y.Unmap()
 }
 
+// Conflict is an error when two of lf's TCP listeners take the same port on the same address. A
+// listener on every address takes its port on each address. Port 0 (a free port) takes none. labrea
+// checks it before any listener starts, so the start fails with one clear line, not with the second
+// listener's "address already in use".
+func (lf ListenFlags) Conflict() error {
+	type tcpL struct {
+		name, host string
+		port       int
+	}
+	var ls []tcpL
+	add := func(flag, a, shown string) {
+		h, p, err := net.SplitHostPort(a)
+		if err != nil {
+			return
+		}
+		if port, err := strconv.Atoi(p); err == nil && port > 0 {
+			ls = append(ls, tcpL{flag + " " + shown, h, port})
+		}
+	}
+	add("-listen", lf.Web, lf.Web)
+	add("-tls-listen", lf.TLSWeb, lf.TLSWeb)
+	add("-rdp-listen", lf.RDP, lf.RDP)
+	add("-ssh-listen", lf.SSH, lf.SSH)
+	add("-dns-listen", lf.DNS, lf.DNS)
+	for _, n := range lf.pluginOrder() {
+		add("-plugin-listen", lf.Plugins[n], n+"="+lf.Plugins[n])
+	}
+	for _, n := range slices.Sorted(maps.Keys(lf.Others)) {
+		add("-"+n+"-listen", lf.Others[n], lf.Others[n])
+	}
+	every := func(h string) bool { ip := net.ParseIP(h); return h == "" || ip != nil && ip.IsUnspecified() }
+	for i, x := range ls {
+		for _, y := range ls[:i] {
+			if x.port == y.port && (every(x.host) || every(y.host) || x.host == y.host || sameAddr(x.host, y.host)) {
+				return fmt.Errorf("%s and %s take the same port on the same address: remove one, or give it another port", y.name, x.name)
+			}
+		}
+	}
+	return nil
+}
+
 // PublicPoolPorts are the ports of the pool: tcp, and udp (DNS). tcp 22 is the pool's only when the
 // SSH listener may serve (ssh): without it the host's own sshd may be on that address.
 func PublicPoolPorts(ssh bool) (tcp, udp []int) {
@@ -348,9 +399,9 @@ func PublicPoolPorts(ssh bool) (tcp, udp []int) {
 	return tcp, udp
 }
 
-// PublicPorts are the ports lf serves on addr (tcp and udp, every listener's), and the pool ports it
-// does not serve there, which install.sh drops: tcp 22 only when ssh says the SSH listener may serve
-// or lf serves SSH.
+// PublicPorts are the ports lf serves on addr (tcp and udp, every listener's, -tls-listen's too), and
+// the pool ports it does not serve there, which install.sh drops: tcp 22 only when ssh says the SSH
+// listener may serve or lf serves SSH.
 func PublicPorts(lf ListenFlags, addr string, ssh bool) (tcp, udp, dropTCP, dropUDP []int) {
 	for _, v := range lf.Served(addr) {
 		if !slices.Contains(tcp, v.Port) {
@@ -377,16 +428,17 @@ func PublicPorts(lf ListenFlags, addr string, ssh bool) (tcp, udp, dropTCP, drop
 }
 
 // listenHost is the world host the listener name (a Served name) poses as: a pool service's host
-// (publicHost), the web server for SMB and WinRM, the first DC for Kerberos, LDAP and the global
-// catalog, and a plug-in service's host for the other -plugin-listen names. "" for a listener that
-// poses as no world host: the Kubernetes API and kubelet answer as the cluster's Linux nodes.
+// (publicHost), the web server for the site's HTTPS (-tls-listen), SMB and WinRM, the first DC for
+// Kerberos, LDAP and the global catalog, and a plug-in service's host for the other -plugin-listen
+// names. "" for a listener that poses as no world host: the Kubernetes API and kubelet answer as the
+// cluster's Linux nodes.
 func (p *Persona) listenHost(name string) string {
 	if h, _ := p.publicHost(name); h != "" {
 		return h
 	}
 	w := p.world
 	switch name {
-	case "smb", "winrm":
+	case SiteTLS, "smb", "winrm":
 		return w.Web.Host
 	case "kerberos", "ldap", "gc":
 		if w.AD != nil && len(w.AD.DCs) > 0 {

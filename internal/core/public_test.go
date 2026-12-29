@@ -136,7 +136,7 @@ func TestPublicPlanHostsInWorld(t *testing.T) {
 				t.Errorf("seed %d: %s is not on offer", i, name)
 			}
 		}
-		plan := p.PublicPlan(salt.Key(PublicPlanKey), true, true)
+		plan := p.PublicPlan(salt.Key(PublicPlanKey), true, true, false)
 		if !slices.Equal(plan, PlanPublic(salt.Key(PublicPlanKey), offering())) {
 			t.Errorf("seed %d: the persona's plan %v is not the pool's", i, plan)
 		}
@@ -152,6 +152,124 @@ func TestPublicPlanHostsInWorld(t *testing.T) {
 		}
 		if h, port := p.publicHost("rules"); !strings.HasSuffix(h, "-rules01") || port != 3000 { // the seed's initials, then -rules01
 			t.Errorf("rules on %s:%d, want <initials>-rules01:3000 inside", h, port)
+		}
+	}
+}
+
+// With the site's HTTPS on 443 (-public-site-tls), no seed's plan gives vCenter 443 or any other
+// port, and none serves 443 at all; vCenter stays a host of the world. A seed whose plan left vCenter
+// out has the same plan with site TLS. Each plan still has at least 2 services besides the site.
+func TestPublicPlanSiteTLS(t *testing.T) {
+	defer salt.Set(nil)
+	salt.Set([]byte("public-site-tls"))
+	p, err := LoadPersona(personaWith(t, "vcenter-vmdir"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	vcOn := 0
+	for i := 0; i < 50; i++ {
+		k := planKey(i)
+		plan, tlsPlan := p.PublicPlan(k, true, true, false), p.PublicPlan(k, true, true, true)
+		hadVC := slices.ContainsFunc(plan, func(v PublicSvc) bool { return v.Name == "vcenter" })
+		if hadVC {
+			vcOn++
+		} else if !slices.Equal(plan, tlsPlan) {
+			t.Errorf("seed %d: no vCenter, yet another plan with site TLS: %v, %v", i, plan, tlsPlan)
+		}
+		for _, v := range tlsPlan {
+			if v.Name == "vcenter" || v.Port == 443 {
+				t.Errorf("seed %d: %v in the plan with site TLS: %v", i, v, tlsPlan)
+			}
+		}
+		if len(tlsPlan)-1 < 2 {
+			t.Errorf("seed %d: %v: fewer than 2 services besides the site", i, tlsPlan)
+		}
+	}
+	if vcOn == 0 {
+		t.Error("vCenter is on in no seed's plan without site TLS: the test proves nothing")
+	}
+	if h, _ := p.publicHost("vcenter"); h == "" || p.world.Host(h) == nil && p.world.WinHost(h) == nil {
+		t.Errorf("vCenter's host %q is not in the world", h)
+	}
+}
+
+// -tls-listen counts as served: PublicPorts keeps tcp 443 open on its address, Served names it
+// site-tls, and the plan's comparison does not count it. On another address, 443 is dropped.
+func TestPublicPortsSiteTLS(t *testing.T) {
+	plan := []PublicSvc{{Name: "site", Port: 80}, {Name: "rdp", Port: 3389}, {Name: "rules", Port: 3000}}
+	lf := PublicListen(plan, "192.0.2.10", "")
+	lf.TLSWeb = "192.0.2.10:443"
+	served := lf.Served("192.0.2.10")
+	if !slices.Contains(served, PublicSvc{Name: SiteTLS, Port: 443}) || PublicDiffers(plan, served) {
+		t.Errorf("served %v, plan %v", served, plan)
+	}
+	tcp, _, dt, _ := PublicPorts(lf, "192.0.2.10", false)
+	if PortList(tcp) != "80 443 3000 3389" || PortList(dt) != "53 5173 8080" {
+		t.Errorf("tcp %v, drop %v", tcp, dt)
+	}
+	if got := strings.Join(lf.Args(), " "); strings.Contains(got, "tls") {
+		t.Errorf("the plan's flags name the TLS listener: %s", got)
+	}
+	lf.TLSWeb = ":443" // every address
+	if _, _, dt, _ := PublicPorts(lf, "192.0.2.10", false); slices.Contains(dt, 443) {
+		t.Errorf("-tls-listen on every address, drop %v", dt)
+	}
+	lf.TLSWeb = "198.51.100.1:443"
+	if _, _, dt, _ := PublicPorts(lf, "192.0.2.10", false); !slices.Contains(dt, 443) {
+		t.Errorf("-tls-listen on another address, drop %v", dt)
+	}
+}
+
+// Two listeners on one address and port fail the start with one error that names both flags; a
+// listener on every address takes its port on each one; port 0 takes none.
+func TestListenConflict(t *testing.T) {
+	plan := PublicListen([]PublicSvc{{Name: "site", Port: 80}, {Name: "vcenter", Port: 443}, {Name: "dns", Port: 53, UDP: true}}, "192.0.2.10", "203.0.113.10")
+	if err := plan.Conflict(); err != nil {
+		t.Errorf("the plan: %v", err)
+	}
+	for _, c := range []struct {
+		lf   ListenFlags
+		want string // "" for no conflict
+	}{
+		{ListenFlags{Web: "192.0.2.10:80", TLSWeb: "192.0.2.10:443", Plugins: map[string]string{"vcenter": "192.0.2.10:443"}},
+			"-tls-listen 192.0.2.10:443 and -plugin-listen vcenter=192.0.2.10:443 take the same port"},
+		{ListenFlags{Web: ":8080", TLSWeb: ":443", Plugins: map[string]string{"vcenter": "192.0.2.10:443"}}, "-tls-listen :443 and -plugin-listen vcenter"},
+		{ListenFlags{TLSWeb: "[::]:443", Plugins: map[string]string{"vcenter": "192.0.2.10:443"}}, "-tls-listen [::]:443"},
+		{ListenFlags{Web: "192.0.2.10:80", Others: map[string]string{"winrm": "[::ffff:192.0.2.10]:80"}}, "-listen 192.0.2.10:80 and -winrm-listen"},
+		{ListenFlags{Web: "192.0.2.10:443", TLSWeb: "192.0.2.10:443"}, "-listen 192.0.2.10:443 and -tls-listen 192.0.2.10:443"},
+		{ListenFlags{Web: "192.0.2.10:80", TLSWeb: "192.0.2.10:443", Plugins: map[string]string{"vcenter": "198.51.100.1:443"}}, ""},
+		{ListenFlags{Web: "127.0.0.1:0", TLSWeb: "127.0.0.1:0"}, ""},
+		{ListenFlags{Web: "192.0.2.10:80", TLSWeb: "[2001:db8::10]:80"}, ""},
+	} {
+		err := c.lf.Conflict()
+		if (err == nil) != (c.want == "") || err != nil && !strings.Contains(err.Error(), c.want) {
+			t.Errorf("%+v: %v, want %q", c.lf, err, c.want)
+		}
+	}
+}
+
+// One wildcard certificate (*.<domain> and <domain>) covers every name the site serves: the bait's
+// back-office host and each published name are one label under the company's domain, in each world.
+func TestPublicNamesOneLabel(t *testing.T) {
+	defer salt.Set(nil)
+	for i := 0; i < 4; i++ {
+		salt.Set([]byte(fmt.Sprintf("site-names-%d", i)))
+		s := load(t)
+		dom := strings.ToLower(s.P.world.Domain)
+		n := 0
+		for _, pn := range s.P.world.DNSConf.Public {
+			if !pn.Internal && pn.Name != "@" {
+				n++
+				if strings.Contains(pn.Name, ".") {
+					t.Errorf("seed %d: %s.%s is more than one label under the domain", i, pn.Name, dom)
+				}
+			}
+		}
+		if label, ok := strings.CutSuffix(s.seepHost(), "."+dom); !ok || label == "" || strings.Contains(label, ".") {
+			t.Errorf("seed %d: the back-office host %s is not one label under %s", i, s.seepHost(), dom)
+		}
+		if n < 3 {
+			t.Errorf("seed %d: %d published names", i, n)
 		}
 	}
 }
@@ -172,7 +290,7 @@ func TestPublicPlanOffers(t *testing.T) {
 	if h, _ := p.publicHost("vcenter"); h != "" {
 		t.Errorf("vcenter on offer on %s without its plug-in", h)
 	}
-	for _, v := range p.PublicPlan(planKey(1), false, false) {
+	for _, v := range p.PublicPlan(planKey(1), false, false, false) {
 		if v.Name == "vcenter" || v.Name == "ssh" || v.Name == "dns" {
 			t.Errorf("%v in the plan", v)
 		}
@@ -217,9 +335,10 @@ func TestPublicListenAndPorts(t *testing.T) {
 }
 
 // The served ports whose listener poses as a Windows host of the world (install.sh gives their
-// replies TTL 128): the site and RDP, DNS, SMB, Kerberos (tcp and udp), LDAP, the global catalog,
-// WinRM and a plug-in service on a Windows host; not SSH, the plug-ins on Linux hosts (vCenter, its
-// VAMI, the rules API, Vite), the Kubernetes API or kubelet, and nothing on another address.
+// replies TTL 128): the site over HTTP and HTTPS and RDP, DNS, SMB, Kerberos (tcp and udp), LDAP, the
+// global catalog, WinRM and a plug-in service on a Windows host; not SSH, the plug-ins on Linux hosts
+// (vCenter, its VAMI, the rules API, Vite), the Kubernetes API or kubelet, and nothing on another
+// address.
 func TestPublicWindows(t *testing.T) {
 	p, err := LoadPersona(personaWith(t, "vcenter-vmdir"))
 	if err != nil {
@@ -227,13 +346,13 @@ func TestPublicWindows(t *testing.T) {
 	}
 	// a plug-in service on the web server, as a mail front would be
 	p.plugins = append(p.plugins, &Plugin{Name: "test-owa", Services: []*Service{{Name: "owa", Host: p.world.Web.Host, Ports: []int{443}}}})
-	lf := ListenFlags{Web: "192.0.2.10:80", RDP: "192.0.2.10:3389", SSH: "192.0.2.10:22", DNS: "192.0.2.10:53",
+	lf := ListenFlags{Web: "192.0.2.10:80", TLSWeb: "192.0.2.10:4443", RDP: "192.0.2.10:3389", SSH: "192.0.2.10:22", DNS: "192.0.2.10:53",
 		Plugins: map[string]string{"vcenter": "192.0.2.10:443", "vcenter-vami": "192.0.2.10:5480", "rules": "192.0.2.10:8080",
 			"vite": "192.0.2.10:3000", "owa": "192.0.2.10:8443"},
 		Others: map[string]string{"smb": "192.0.2.10:445", "kerberos": "192.0.2.10:88", "ldap": "192.0.2.10:389", "gc": "192.0.2.10:3268",
 			"winrm": "192.0.2.10:5985", "k8s-api": "192.0.2.10:6443", "kubelet": "192.0.2.10:10250"}}
 	tcp, udp := p.PublicWindows(lf, "192.0.2.10")
-	if PortList(tcp) != "53 80 88 389 445 3268 3389 5985 8443" || PortList(udp) != "53 88" {
+	if PortList(tcp) != "53 80 88 389 445 3268 3389 4443 5985 8443" || PortList(udp) != "53 88" {
 		t.Errorf("Windows: tcp %v, udp %v", tcp, udp)
 	}
 	if tcp, udp := p.PublicWindows(lf, "198.51.100.1"); len(tcp)+len(udp) != 0 {

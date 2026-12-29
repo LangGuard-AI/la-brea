@@ -72,8 +72,15 @@ func LurePassword(key []byte, lure, realm, user string) string {
 }
 
 // SiteAt puts the back office at base, the site's public base URL when it is not the planned
-// http://host on tcp 80 (https://host with -tls-cert). Call it before WriteLureKit.
-func (k *LureKit) SiteAt(base string) { k.LoginURL = base + k.LoginPath }
+// http://host on tcp 80 (https://host on the site's HTTPS). The leaked file names the new URL too.
+// Call it before WriteLureKit.
+func (k *LureKit) SiteAt(base string) {
+	old := k.LoginURL
+	k.LoginURL = base + k.LoginPath
+	if old != "" && old != k.LoginURL {
+		k.Env = strings.ReplaceAll(k.Env, old, k.LoginURL)
+	}
+}
 
 // LureKit is what one lure leaks.
 type LureKit struct {

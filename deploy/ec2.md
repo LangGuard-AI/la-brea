@@ -133,7 +133,7 @@ on the Elastic IP (`<NAME>-tarpit` opens all of it, from anywhere):
 |---|---|---|
 | TCP 80 | web site (`-listen`) | always |
 | TCP 3389 | Remote Desktop Protocol, RDP (`-rdp-listen`) | in about 70% of deployments |
-| TCP 443 | vCenter web client, TLS (`-plugin-listen vcenter=`, vcenter-vmdir) | about 50% |
+| TCP 443 | vCenter web client, TLS (`-plugin-listen vcenter=`, vcenter-vmdir); or the site's HTTPS (`-tls-listen`, `LABREA_SITE_TLS=1`) | vCenter: about 50%, never with the site's HTTPS; the site's HTTPS: always when it is on |
 | TCP and UDP 53 | DNS for the AD zone (`-dns-listen`) | about 65%, only with a public `LABREA_DNS_ADDR` (`ec2.sh` gives the Elastic IP) |
 | TCP 22 | SSH (`-ssh-listen`) | about 70%, only with `LABREA_SSH=1` |
 | TCP 3000 or 8080 | the payout rules API, Node.js (`rules=`, node-rules-runner) | about 55%; 3000 more often |
@@ -148,8 +148,8 @@ and the firewall file includes it. It never touches the management address or ou
 company each service keeps its own port: the rules API listens on 3000 on its host, and a public
 8080 is a NAT forward to it; a Vite dev server on public 3000 names 3000 as its HMR port.
 
-The instance's own TCP/IP stack is Linux's, with TTL 64. The site and RDP pose as the Windows web
-server and DNS as the Windows DC, so the same file also has an output chain (type filter, hook
+The instance's own TCP/IP stack is Linux's, with TTL 64. The site (also its HTTPS on 443, with
+`LABREA_SITE_TLS=1`) and RDP pose as the Windows web server and DNS as the Windows DC, so the same file also has an output chain (type filter, hook
 output, priority mangle) that sets `ip ttl` (on IPv6 `ip6 hoplimit`) to 128, Windows' value, on the
 replies from those ports on the tarpit address, tcp and udp. SSH, vCenter, the rules API and Vite
 pose as Linux hosts and keep 64. The ports come from `labrea -public-ports` (`windows-tcp=`,
