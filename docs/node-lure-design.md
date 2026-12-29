@@ -1,6 +1,6 @@
 # 404 seep: a route-miss relay to La Brea for JavaScript and Java apps
 
-Status: draft for owner review (phase 1, design only). Decisions applied 2026-12-25; D17-D19 added 2026-12-25; D20-D21 added 2026-12-28. Date: 2026-12-25. Branch: `feat/node-lure`, from origin/main 2fd54cd. All path:line anchors refer to that commit. "seep" is a working code name; the package scope and name are still open (section 18).
+Status: P1 (the La Brea side: channel and identity) is built; P2-P4 are not started. Decisions applied 2026-12-25; D17-D19 added 2026-12-25; D20-D21 added 2026-12-28. Date: 2026-12-25. Branch: `feat/node-lure`, from origin/main 2fd54cd. All path:line anchors refer to that commit. "seep" is a working code name; the package scope and name are still open (section 18).
 
 ## 1. Verdict
 

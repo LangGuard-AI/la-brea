@@ -1310,6 +1310,29 @@ address of its own, the kit also advertises it: the leak names its URL and API k
 script for one of your pages shows crawlers a Node.js 26.15.0 JSON service with CVE-2026-143945 at
 La Brea. See [Deploy: the lure kit](#the-lure-kit-1).
 
+### The 404 seep
+
+A lure kit works only after a scanner finds the leak. The 404 seep uses the requests that scanners
+already send to your real web app. A package in the app relays the route misses that look like a scan to La Brea,
+over a private TLS channel, and writes La Brea's answer through the app's own response, so the
+visitor sees one site and no redirect. When La Brea has nothing for the path, the visitor gets the
+app's own 404.
+
+Each visitor of a seep site is its own adversary at La Brea, keyed by the site and the client
+address the app attests (an IPv6 address by its /64). Its request events name the site in `seep`.
+The app signs each relay with its site key, and La Brea takes a relay only from that site's egress
+address, so a stolen key is of no use from any other address. Attested addresses go into the threat
+intelligence feed at the same confidence as an address seen on a socket; the site's name, addresses
+and domains never do. Removing a site revokes the feed indicators that came only from its visitors.
+
+This release has La Brea's side: the private listener, the site kits, the per-site adversaries and
+limits. It answers every relayed request with a miss, so visitors always get the app's own 404. Next comes
+the JavaScript package, for Node.js, Bun and Deno apps on Express, Connect, Koa and Hono (Fastify,
+NestJS and Next.js later), with credential sinks and bait files; then the Java package, for Tomcat
+10.1/11 and Spring Boot 3.2+. The design is in
+[docs/node-lure-design.md](docs/node-lure-design.md); the setup is in
+[Deploy: the 404 seep](#the-404-seep-1).
+
 ## Architecture
 
 ```mermaid
@@ -1416,8 +1439,8 @@ A request, end to end:
 
 | Path | What |
 |---|---|
-| `cmd/labrea` | The binary: flags, listeners, offline tools (`-identity`, `-dns-records`, `-lure`, `-replay`, `-build-world`) |
-| `internal/core` | Front end, tracker, delay scheduler, responders, plug-in loader and self-test, SSH server and tunnels, plug-in services, lure kit, telemetry, status page, egress guard |
+| `cmd/labrea` | The binary: flags, listeners, offline tools (`-identity`, `-dns-records`, `-lure`, `-seep-kit`, `-replay`, `-build-world`) |
+| `internal/core` | Front end, tracker, delay scheduler, responders, plug-in loader and self-test, SSH server and tunnels, plug-in services, lure kit, seep listener, telemetry, status page, egress guard |
 | `internal/world` | World store, per-session overlay, identity rewriter and seeded choices, the maze and its crumbs |
 | `internal/salt` | The deployment seed |
 | `internal/dnsz` | The world's DNS zones and its one resolver |
@@ -1755,6 +1778,78 @@ HTTPS) to the `-lure` command, as La Brea runs with it: on an installed host, th
 
 A request carrying the key (`X-Api-Key`) logs `lure_used`. The API never requires the key, as the
 real app checks none.
+
+### The 404 seep
+
+A seep site needs fixed egress addresses: one or more IPv4 or IPv6 host addresses, or wider
+prefixes marked `dedicated` when the whole prefix is the site's. Apps behind shared or changing egress (serverless
+functions, edge workers, most PaaS) cannot be seep sites. The app packages are not released yet
+(see [the 404 seep](#the-404-seep)), so these steps set up La Brea's side only.
+
+1. Choose a `LABREA_SEEP_KEY` of 32 characters or more and keep it: every site key is derived from
+   it. `install.sh` makes one with `LABREA_SEEP=1`.
+2. Run La Brea with `-seep-listen` on a private address (port 9443 in `compose.yaml` and
+   `install.sh`), `-seep-sites FILE` and `-seed-file`. The sites file must exist; it may be empty.
+   Let only the sites' egress addresses reach that port. Any other peer gets no byte and logs
+   `seep_reject` with reason `peer`.
+3. Make each site's kit with the same key and seed file. `-seep-endpoint` is the address the app
+   connects to (on EC2, the Elastic IP):
+
+   ```
+   LABREA_SEEP_KEY=... labrea -seed-file deploy_seed -seep-kit shop@1 -seep-endpoint 203.0.113.10:9443
+   ```
+
+   Beside the seed file this writes `seep-shop@1.json`, the site file for the app (the site key,
+   the listener's certificate and pin, and the endpoint), and the listener's certificate and key for
+   that site. The certificate is made once; a second run with the same endpoint address reuses
+   it (for a new address, make a new generation). Hand the JSON file over as a
+   secret.
+4. Add the site to the sites file, one line per site:
+   `NAME@GEN PROFILE ADDR[,ADDR] DOMAIN[,DOMAIN] [dedicated]`, for example
+   `shop@1 quiet 198.51.100.7 shop.example.com`. `quiet` is the only profile so far. The domains are
+   the site's public names. The feed never reports a site's addresses or domains.
+5. Send La Brea SIGHUP. The log shows `seep sites reloaded: ...`, or `seep sites reload: <error>;
+   the sites in use stay`.
+
+In the two deployments above:
+
+- **Docker.** Set `LABREA_SEEP_KEY` (compose reads it from the shell or `.env`) and run
+  `docker compose up -d`. Then make the kit on the state volume, copy it out, and copy the sites file
+  in:
+
+  ```
+  docker compose exec labrea /app/labrea -seed-file /var/lib/labrea/deploy_seed -seep-kit shop@1 -seep-endpoint 203.0.113.10:9443
+  docker compose cp labrea:/var/lib/labrea/seep-shop@1.json ./seep-shop@1.json
+  docker compose cp ./seep-sites labrea:/var/lib/labrea/seep-sites
+  ```
+
+  Uncomment the `-seep-listen`, `-seep-sites` and 9443 port lines in `compose.yaml` and run
+  `docker compose up -d`. Publish 9443 only behind a firewall that admits the sites' addresses.
+  After a later change to the sites file, copy it in again and run
+  `docker compose kill -s HUP labrea`.
+- **Installed host.** `install.sh` with `LABREA_SEEP=1` adds `-seep-listen` on port 9443 of the
+  tarpit address, an empty `/etc/labrea/seep-sites` and the key in `secrets.env`. `ec2.sh` does this
+  when `LABREA_SEEP_ADDRS` lists the sites' egress addresses, and adds one security group rule for
+  each. [deploy/aws.md](deploy/aws.md), Seep sites, has the kit and reload commands.
+
+To rotate a site key, make a kit for the next generation (`shop@2`), add its line beside `shop@1`
+and reload. Give the app both site files: the app packages, when released, sign with the newer key
+and trust both certificates. While both lines are listed, La Brea presents the older certificate, so an app that has only the new
+file cannot connect. Then remove the `shop@1` line and reload.
+
+To remove a site, delete its lines and reload, then close its firewall rule. The feed revokes the
+indicators that came only from that site's visitors: it sends those objects again, marked as
+revoked. If La Brea starts without `-seep-listen`, the feed revokes the indicators from every
+earlier site.
+
+Each site has its own limits: 64 connections (16 from one address) and 64 requests at the same
+time (more wait for a slot). New adversaries are counted per hour. Past 16 new addresses in one /24
+in an hour (IPv6: 16 new /64s in one /48), that prefix's new addresses share one adversary from then
+on. Past 256 new adversaries in an hour, a new visitor gets the app's own 404 and `seep_reject` with
+reason `cap`. The other reasons: `conns` (the connection limit), `auth` (a
+missing or malformed header, or an unknown site), `skew` (the app's clock is more than 30 s off),
+`sig` (a bad signature) and `ip` (an attested address that is private, reserved or a site's own).
+Add `seep_reject` to `-webhook-events` to be alerted.
 
 ## Configuration reference
 
@@ -2255,6 +2350,8 @@ don't have or kept on purpose, with the reason. The main ones:
 - `-kerberos-listen` always serves TCP and UDP. UDP can be used for reflection, up to 2048 replies
   waiting, about 4,000 a second; DNS has a global limit, Kerberos does not. `compose.yaml` and
   `deploy/install.sh` do not serve Kerberos on the internet; if you do, leave 88 UDP unpublished.
+- The 404 seep has La Brea's side only: the app packages that relay route misses are not released,
+  and every relayed request gets a miss, with no bait files or credential sinks yet.
 
 Decisions taken while building:
 
