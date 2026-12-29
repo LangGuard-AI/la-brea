@@ -1,6 +1,7 @@
 title: La Brea
 description: A honeypot and tarpit for attack bots.
 url: "https://labrea.langguard.ai"
+repo_url: https://github.com/LangGuard-AI/la-brea
 permalink: pretty
 markdown: kramdown
 kramdown:

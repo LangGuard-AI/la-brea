@@ -30,6 +30,9 @@ main:focus { outline: none; }
 .brand img { display: block; }
 .bar { flex-wrap: wrap; padding-bottom: 0.3rem; }
 .bar-actions { display: flex; align-items: center; gap: 0.6rem; margin-left: auto; }
+.gh { display: flex; color: var(--fg); padding: 0.2rem; border-radius: 6px; }
+.gh:hover, .gh:focus-visible { color: var(--accent); }
+.gh svg { fill: currentColor; }
 .btn-sm { padding: 0.3rem 0.85rem; font-size: 0.9rem; border-radius: 999px; }
 .nav { list-style: none; display: flex; flex-wrap: wrap; gap: 0.15rem 1.1rem; margin: 0; padding: 0.45rem 0 0.6rem; }
 .nav a { color: var(--muted); text-decoration: none; font-size: 0.95rem; padding: 0.2rem 0; display: inline-block; border-bottom: 2px solid transparent; }
