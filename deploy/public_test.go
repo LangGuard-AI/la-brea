@@ -337,7 +337,12 @@ func TestPublicBinary(t *testing.T) {
 	}
 	flags := strings.Fields(flagsOut)
 	flags = slices.DeleteFunc(flags, func(f string) bool { return strings.HasPrefix(f, "-asn-db=") }) // no table here
-	ports, _ := run(nil, append(flags, "-public-ports", "-public-addr=192.0.2.10", "-public-ssh")...)
+	// install.sh runs -public-ports as root too (LABREA_SITE_TLS=1): it makes no telemetry file
+	events := filepath.Join(dir, "events.jsonl")
+	ports, _ := run(nil, append(flags, "-public-ports", "-public-addr=192.0.2.10", "-public-ssh", "-telemetry="+events)...)
+	if _, err := os.Stat(events); err == nil {
+		t.Errorf("-public-ports made the telemetry file %s", events)
+	}
 	nft, err := pubSh(`public_nft 192.0.2.10 "$(public_port_list "$1" drop-tcp)" "$(public_port_list "$1" drop-udp)"`+
 		` "$(public_port_list "$1" windows-tcp)" "$(public_port_list "$1" windows-udp)"`, ports)
 	if err != nil {
