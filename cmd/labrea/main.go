@@ -213,19 +213,17 @@ func main() {
 
 	core.BlockEgress()
 
-	var out io.Writer = os.Stdout
-	if *telPath != "-" {
-		f, err := os.OpenFile(*telPath, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
-		if err != nil {
-			log.Fatal(err)
-		}
-		defer f.Close()
-		out = f
-	}
-	tel := core.NewTelemetry(out)
-
 	if *replay == "" { // a replay fixture names the shipped company, so it runs without a seed
-		seed, err := salt.Load(*seedFile)
+		path := *seedFile
+		// install.sh runs -public-ports as root to check LABREA_SITE_TLS=1, and reads only its exit
+		// status. A seed made as root is a file the service cannot read, so run as root it makes none:
+		// with no seed file, its Windows ports are a guess. Run as the service's user (public-start.sh,
+		// install.sh's firewall file), it makes the seed as the service would.
+		if *publicPorts && path != "" && os.Geteuid() == 0 && !exists(path) {
+			log.Printf("warning: no seed file %s: -public-ports run as root makes none, so its windows-tcp and windows-udp are a guess", path)
+			path = ""
+		}
+		seed, err := salt.Load(path)
 		if err != nil {
 			log.Fatal(err)
 		}
@@ -263,6 +261,18 @@ func main() {
 			core.PortList(dropTCP), core.PortList(dropUDP), core.PortList(winTCP), core.PortList(winUDP))
 		return
 	}
+	// after -public-ports: its root run in install.sh makes no file the service would then not open
+	var out io.Writer = os.Stdout
+	if *telPath != "-" {
+		f, err := os.OpenFile(*telPath, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
+		if err != nil {
+			log.Fatal(err)
+		}
+		defer f.Close()
+		out = f
+	}
+	tel := core.NewTelemetry(out)
+
 	if *publicPlan {
 		a, err := netip.ParseAddr(*publicAddr)
 		if err != nil {
