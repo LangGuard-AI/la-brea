@@ -637,7 +637,7 @@ func (l *seepGate) Accept() (net.Conn, error) {
 		}
 		fc := &floorConn{Conn: c, s: l.s, ip: peer.String()}
 		fc.mark()
-		go fc.Close() // it waits out the floor
+		refuseFull(fc) // closed by a timer once the floor has passed; at once past refusePen
 	}
 }
 

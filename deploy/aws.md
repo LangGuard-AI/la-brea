@@ -194,9 +194,11 @@ group opens it only to each site's egress address (/32). Any other peer gets no 
      site's egress address.
   3. Reload: `sudo kill -HUP "$(systemctl show -p MainPID --value labrea)"`. The log shows
      `seep sites reloaded: ...`, or `seep sites reload: <error>; the sites in use stay`.
-- Rotate a site key: make a kit for `acme-www@2`, add its line beside `@1` and reload; give the app
-  the new file; then remove the `@1` line and reload. While both are listed, the listener presents
-  the oldest generation's certificate.
+- Rotate a site key: make a kit for `acme-www@2`, add its line beside `@1` and reload. Then give
+  the app both files, `@1` and `@2`: it signs with the newer key and trusts both certificates. While
+  both lines are listed, the listener presents the oldest generation's certificate, so an app that
+  has only the `@2` file cannot connect. Then remove the `@1` line and reload; after that the app
+  can drop the `@1` file.
 - Remove a site: delete its lines and reload. The feed withdraws what only that site's clients
   showed. Then delete its security group rule.
 
