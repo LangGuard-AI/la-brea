@@ -1668,7 +1668,7 @@ A request, end to end:
 | Path | What |
 |---|---|
 | `cmd/labrea` | The binary: flags, listeners, offline tools (`-identity`, `-dns-records`, `-lure`, `-seep-kit`, `-replay`, `-build-world`) |
-| `internal/core` | Front end, tracker, delay scheduler, responders, plug-in loader and self-test, SSH server and tunnels, plug-in services, lure kit, seep listener, telemetry, status page, egress guard |
+| `internal/core` | Front end, tracker, delay scheduler, responders, plug-in loader and self-test, SSH server and tunnels, plug-in services, lure kit, seep listener, the site's certificate reload, telemetry, status page, egress guard |
 | `internal/world` | World store, per-session overlay, identity rewriter and seeded choices, the maze and its crumbs |
 | `internal/salt` | The deployment seed |
 | `internal/dnsz` | The world's DNS zones and its one resolver |
@@ -1684,7 +1684,7 @@ A request, end to end:
 | `internal/content` | Offline world builder: sanitizes a captured world (`-build-world`) |
 | `personas/<name>/` | One company: persona, world, choices, layouts, pages |
 | `plugins/<name>/` | One plug-in: `plugin.yaml` and its files. Data only |
-| `deploy/` | Firewall, Docker egress rule, EC2 guide, package and installer, systemd unit |
+| `deploy/` | Firewall, Docker egress rule, EC2 guide, package and installer, systemd unit, the site certificate script (`cert.sh`, run on the operator's machine) |
 | `testdata/replay/` | Replay fixtures: recorded request and logon sequences with expected stages |
 | `assets/` | Project logos. Never served by the tarpit, never copied into its image or package |
 
@@ -1713,11 +1713,21 @@ What `compose.yaml` sets up:
   `LABREA_ADMIN_IP` (default host loopback). DNS also needs `-dns-dc-addr=<public IP>`. The seep
   listener 9443 (`-seep-listen`) is off too: set it on the status page (Settings, Seep) or uncomment
   its line, and uncomment its port line. It is private: publish it only behind a firewall that
-  admits the seep sites' egress addresses alone ([the 404 seep](#the-404-seep)).
+  admits the seep sites' egress addresses alone ([the 404 seep](#the-404-seep-1)).
+  The site's HTTPS on 443 (`-tls-listen`) is off too.
   Only ports a company commonly leaves open to the internet are published: the DC's SMB, Kerberos,
   LDAP and WinRM, and the Kubernetes API and kubelet, get no listener. One address that shows them
   all reads as a honeypot. From inside, `ssh -L` (with `-ssh-listen`) reaches the DC's, and the
   shells' `kubectl` and `curl` the cluster's.
+- **HTTPS for the site.** To serve the site over HTTPS on 443 beside plain HTTP, uncomment
+  `-tls-listen=:443`, `-tls-cert`, `-tls-key`, the 443 port line and the `tls` volume. Put the
+  pair from `deploy/cert.sh issue` in `./tls`, so that the container user (uid and gid 65532) can
+  read the key: `install -m 0644 ~/.labrea-cert/certificates/_.<domain>.crt tls/site.crt` and
+  `sudo install -g 65532 -m 0640 ~/.labrea-cert/certificates/_.<domain>.key tls/site.key`. Take any
+  other 443 entry out of `-plugin-listen`: the start fails when two listeners take the same port.
+  `push` is for an EC2 host only: after each `deploy/cert.sh renew`, run the two `install` commands
+  again. La Brea reads the new pair within a minute, with no restart.
+  [deploy/aws.md](deploy/aws.md), HTTPS site on 443, has the certificate steps.
 - **The `state` volume** at `/var/lib/labrea` holds the deployment seed (`deploy_seed`), the SSH host
   key seed (`ssh_host_seed`), the DNS registry (`dns-hosts`), the threat intelligence feed's store
   (`iocs.json`), the tracked adversaries (`tracker.jsonl`), the model settings saved on the status
@@ -1748,15 +1758,16 @@ and installs La Brea; runbook in [deploy/ec2.md](deploy/ec2.md). In short:
   management interface is in a private subnet and carries only the status page and your SSH. Each has
   its own security group.
 - **Security group ports.** Inbound on the tarpit interface: the whole public pool, 80, 3389, 53 TCP
-  and UDP, 443 (vCenter's web client), 3000 and 8080 (a Node.js API) and 5173 (a Vite dev server),
-  and 22 if you serve SSH. Nothing else: the company's other services are reached from inside
-  ([deploy/ec2.md](deploy/ec2.md), Ports). With seep sites, also TCP 9443, private: one rule per
+  and UDP, 443 (vCenter's web client, or the site's HTTPS), 3000 and 8080 (a Node.js API) and 5173
+  (a Vite dev server), and 22 if you serve SSH. Nothing else: the company's other services are
+  reached from inside ([deploy/ec2.md](deploy/ec2.md), Ports). With seep sites, also TCP 9443, private: one rule per
   site egress address (`LABREA_SEEP_ADDRS`; [deploy/aws.md](deploy/aws.md), Seep sites). No
   outbound rules.
 - **Public services per deployment.** The same open ports on every deployment would be a
   fingerprint, so the deployment seed chooses which services of the pool the tarpit address serves,
   and on which of their common ports: the site on 80 always, and at least two of RDP 3389, vCenter
-  443, DNS 53 (only with a public `LABREA_DNS_ADDR`), SSH 22 (only with `LABREA_SSH=1`), the rules
+  443 (only without the site's HTTPS on 443, below), DNS 53 (only with a public
+  `LABREA_DNS_ADDR`), SSH 22 (only with `LABREA_SSH=1`), the rules
   API on 3000 or 8080 and the Vite dev server on 5173 or 3000 (`labrea -public-plan`). The first
   install writes the plan's listener flags into `labrea.conf`. The host drops the pool's other ports
   on the tarpit address (`/etc/labrea/nftables.d/public.nft`), with no answer and no reset, as the
@@ -1809,11 +1820,39 @@ and installs La Brea; runbook in [deploy/ec2.md](deploy/ec2.md). In short:
   install writes no `-floor` (the default, 750 ms) and an upgrade changes nothing.
   `LABREA_SENSOR` (letters, digits, `.`, `_` and `-`, at most 64, e.g. `eu-west-1a`) becomes
   `-sensor` the same way: the `sensor` field of every event and the feed's identity name. Unset, it
-  writes or changes nothing.
+  writes or changes nothing. `LABREA_SITE_TLS=1` serves the site over HTTPS on tcp 443 (below).
 - **Changing the floor later.** Edit `-floor` in `LABREA_FLAGS` in `/etc/labrea/labrea.conf`, then
   `sudo systemctl restart labrea`. The start log shows the floor in use:
   `journalctl -u labrea -o cat | grep 'with jitter'` gives, for example,
   `floor 750ms (to 937.5ms with jitter)`.
+- **HTTPS site on 443 (optional).** The site can also serve HTTPS on tcp 443 of the tarpit address,
+  with a certificate that browsers trust. Plain HTTP on the plan's port stays. Use it on a
+  deployment with `bait` seep sites: the bait's back-office URL is then `https://`
+  ([The 404 seep](#the-404-seep-1)), and so is a lure kit's site URL, for each host name that the
+  certificate names. 443 then serves the site, not vCenter: the plan gives vCenter no public port,
+  and vCenter stays reachable from inside only.
+  - **The certificate.** One wildcard certificate, `*.<domain>` and `<domain>`, covers every name
+    the site serves: each one is one label under the company's domain. It comes from Let's Encrypt
+    with a DNS-01 challenge (a TXT record), as only DNS-01 gives a wildcard. `deploy/cert.sh` gets
+    it with lego (`issue`), renews it (`renew`) and puts it on the host through `ec2.sh ssh`
+    (`push`), as `/etc/labrea/tls/site.crt` (0644) and `site.key` (0640, root:labrea). Run it on
+    your own machine, from a checkout, never on the host: the host has no egress, and the DNS
+    credentials stay with you. It never prints the key.
+  - **Turning it on.** On an installed host (install first, then `push`), run the `install.sh` of a
+    package of this release or later ([deploy/ec2.md](deploy/ec2.md), Upgrade) again, with the
+    variable after `sudo`: `sudo LABREA_SITE_TLS=1 labrea-<version>-linux-<arch>/install.sh`. It stops
+    before any change when the two files are missing, when the `labrea` user cannot read the key,
+    or when the new `labrea.conf` does not pass labrea's own check (a key that does not match, or
+    another listener on 443). It adds `-tls-listen=<tarpit address>:443`, `-tls-cert` and
+    `-tls-key` to `labrea.conf`, removes a `vcenter=<tarpit address>:443` entry from
+    `-plugin-listen` (it says so), and stops dropping tcp 443. A second run changes nothing.
+  - **Renewal.** Let's Encrypt certificates last 90 days or less. Run `deploy/cert.sh renew` and
+    then `push` each week from cron or CI on your machine: `renew` uses the DNS credentials, `push`
+    those of `ec2.sh ssh`. La Brea reads the files again within a minute of a change, with no
+    restart. A new pair that does not load leaves the pair in use, and the log shows one warning.
+
+  [deploy/aws.md](deploy/aws.md), HTTPS site on 443, has the steps, the smallest Route 53
+  permission and the risks.
 - **The ASN table (optional).** With iptoasn.com's IP-to-ASN table, the feed gives each address its AS
   and hosting provider, and the `tpl` and `rdp` cluster rules link within one AS. Without it, the feed
   has no AS data and those rules link within one /16. The tarpit has no egress, so you get the table
@@ -1985,8 +2024,12 @@ to different hosts.
      `sudo systemctl restart labrea`.
 3. Point an A record for the lure host at La Brea's public address. The kit's back-office URL is
    `http://` on tcp 80, the site's planned port (an installed host's `-listen`, compose's port 80
-   line), or `https://` when La Brea runs with `-tls-cert` (then keep a certificate for that name).
-   Do not add another `-listen`.
+   line), or `https://` when the site serves HTTPS: on `-tls-listen`'s port (443 gives no port in
+   the URL) when the `-tls-cert` certificate names the lure host, or on 443 with `-tls-cert` alone.
+   With `-tls-listen`, a lure host that the certificate does not name gets an `http://` URL. La
+   Brea serves one certificate, so for an `https://` URL with the wildcard from `deploy/cert.sh`,
+   choose a lure host one label under the company's domain, for example `backoffice.<domain>`.
+   Do not add another `-listen`; for HTTPS beside HTTP, use `-tls-listen`.
 4. Run La Brea with `-lures shop` (names separated by commas) and the same key and seed, or add the
    name under Lures in the status page's Settings and restart.
 5. Add the snippet and the robots line to your site. Tell your own scanners and bug bounty programme
@@ -2044,8 +2087,12 @@ public domain names. Then, on the status page (Settings view):
      the company, see [DNS for a real domain](#dns-for-a-real-domain); on an installed host, add it
      to `LABREA_FLAGS` in `/etc/labrea/labrea.conf` and restart), and the `seep-bait` plug-in
      on: `-enable-plugins seep-bait`, or `all` as `install.sh` sets. Publish the domain's records
-     (`-dns-records`): the bait's back-office URL is the app portal under that domain, `http://`,
-     or `https://` when La Brea runs with `-tls-cert`, as in a lure kit. La Brea refuses to start, and a SIGHUP keeps the sites in use, when a bait site has
+     (`-dns-records`): the bait's back-office URL is the app portal under that domain, with the
+     same scheme as a lure kit. Serve the site over HTTPS on 443 ([HTTPS site on 443](#aws-ec2),
+     `LABREA_SITE_TLS=1`), so the URL is `https://`. Without a web TLS listener, or when its
+     certificate does not name the app portal host, it is `http://`, and La Brea logs a warning at
+     start and at each reload; the sites serve bait all the same. La Brea
+     refuses to start, and a SIGHUP keeps the sites in use, when a bait site has
      no `-domain-tld`. Without the plug-in, a bait site serves as `quiet` and the log says so.
 3. Add the site in the 404 seep card: its name (lowercase letters, digits and `-`), its profile,
    its egress addresses, its domains, Dedicated (when the addresses are networks that only this
@@ -2072,7 +2119,12 @@ public domain names. Then, on the status page (Settings view):
    a release. Hand the kit over as a secret; the log names each kit download and the client, never
    the kit. The package's README, inside the file, has the app's steps: install it from the file,
    set `SEEP_SITE` to the base64 of the kit, add one line to the app, start in dry-run, then turn
-   it on.
+   it on. The package also has the `seep-routes` command for the app's route history: `check` (a
+   CI step), `update`, `emit`, `list`, and `backfill`. A person runs `backfill` once: it finds the
+   routes that earlier releases removed (from the release tags and the access logs) and writes them
+   to a review file, and `backfill --apply` adds the accepted ones to the history. Requests on
+   removed paths get the app's own 404 and are not relayed, until 3 months after the last release
+   that served them.
 6. Watch the 404 seep card. Each site row shows its profile, its state, its addresses, the app's
    last health check and the package version it reported (`labrea-seep/0.1.0`). "never" means that
    no app has reached La Brea with this site yet: check the egress address and the security group.
@@ -2177,8 +2229,9 @@ All flags, from `labrea -h`:
 | Core | `-persona FILE` | Persona file (default `personas/brindlewood/persona.yaml`) |
 | | `-plugins DIR` | Plug-in folder (default `plugins`) |
 | | `-enable-plugins NAMES` | Turn on plug-ins beside the persona's list: names, or `all` (as `install.sh` does) |
-| | `-listen ADDR` | Web listener (default `:8080`) |
-| | `-tls-cert FILE`, `-tls-key FILE` | Serve the web listener over TLS (h2 and HTTP/1.1, as IIS) |
+| | `-listen ADDR` | Web listener (default `:8080`). Plain HTTP when `-tls-listen` is set |
+| | `-tls-cert FILE`, `-tls-key FILE` | The site's TLS certificate and key, PEM: HTTPS (h2 and HTTP/1.1, as IIS) on `-tls-listen` when that is set, else on `-listen`. Read again within a minute of a change, so a renewal needs no restart |
+| | `-tls-listen ADDR` | Serve the site over HTTPS on this second address too, e.g. `192.0.2.10:443`, with `-tls-cert` and `-tls-key`; `-listen` then stays plain HTTP. The start fails without both files, and when two listener flags take the same port on the same address ([deploy/aws.md](deploy/aws.md), HTTPS site on 443) |
 | | `-seed-file FILE` | This deployment's seed, created if missing. Empty makes a new company each start |
 | | `-phone NUMBER` | The company's phone number on the site: one you own and answer |
 | | `-crash-dir DIR` | Keep inputs that crashed, hung or panicked a parsing engine |
@@ -2194,6 +2247,7 @@ All flags, from `labrea -h`:
 | | `-public-addr ADDR` | The tarpit address, for `-public-plan` and `-public-ports` |
 | | `-public-ssh` | The plan may serve SSH (`install.sh`'s `LABREA_SSH=1`); also for `-public-ports` and `-identity` |
 | | `-public-dns ADDR` | The DC's public address: the plan may serve DNS only with a public one |
+| | `-public-site-tls` | The site serves HTTPS on tcp 443 of the tarpit address (`-tls-listen`; `install.sh`'s `LABREA_SITE_TLS=1`), so the plan keeps 443 for the site and gives the `vcenter-vmdir` plug-in no public port; for `-public-plan`, `-public-ports` and `-identity`. `-public-ports` fails when no `-tls-listen` serves that port. At start and with `-identity`, `-tls-listen` on port 443 has the same effect on the plan |
 | | `-public-ports` | Print the ports the listener flags serve on `-public-addr`, the pool ports they leave unused, and the served ports whose listener poses as a Windows host of the world (`tcp=`, `udp=`, `drop-tcp=`, `drop-udp=`, `windows-tcp=`, `windows-udp=`), and exit. Loads the persona: needs the `-seed-file`, `-persona`, `-plugins` and `-enable-plugins` the deployment runs with |
 | | `-dns-listen ADDR` | Serve the domain's DNS, TCP and UDP |
 | | `-dns-dc-addr ADDR` | The public address the DC's name resolves to |
@@ -2268,6 +2322,11 @@ Environment variables. Secrets are read only from the environment, never from fl
 | `LABREA_SENSOR` | install.sh, ec2.sh | Writes `-sensor` to `labrea.conf` (first install and upgrade): letters, digits, `.`, `_` and `-`, at most 64; unset changes nothing |
 | `LABREA_SEEP` | install.sh | `1`: adds the seep listener on TCP 9443 of the tarpit address, an empty sites file (`/var/lib/labrea/seep-sites`) and `LABREA_SEEP_KEY` (not when La Brea made `seep.key`) |
 | `LABREA_SEEP_ADDRS` | ec2.sh | The seep sites' egress IPv4 addresses: one TCP 9443 security group rule each, and `LABREA_SEEP=1` |
+| `LABREA_SITE_TLS` | install.sh | `1`: serve the site over HTTPS on TCP 443 of the tarpit address with `/etc/labrea/tls/site.crt` and `site.key` (`deploy/cert.sh push`): adds `-tls-listen`, `-tls-cert` and `-tls-key`, and the plan keeps 443 for the site. For an installed host only. It stops before any change when the files are missing, the `labrea` user cannot read the key, or labrea's check of the new flags fails |
+| `LABREA_CERT_EMAIL` | cert.sh | The certificate authority account's contact address (`issue`, `renew`) |
+| `LABREA_CERT_ACCEPT_TOS` | cert.sh | `1`: you read and accept the certificate authority's subscriber agreement (`issue` stops without it) |
+| `LABREA_CERT_DNS` | cert.sh | lego's DNS provider (default `route53`); lego reads its credentials from your environment |
+| `LABREA_CERT_DIR` | cert.sh | lego's folder for the account, the certificate and its key (default `~/.labrea-cert`) |
 | `ARCHES` | package.sh | Architectures to build (default `amd64 arm64`) |
 | `ASN_DB` | package.sh, ec2.sh | An IP-to-ASN table (`ip2asn-combined.tsv.gz`) to put in the package; `install.sh` installs it and adds `-asn-db` when `labrea.conf` has none |
 | `SUBNET` | docker-egress.sh | The compose network (default `172.30.53.0/24`) |
@@ -2714,9 +2773,13 @@ don't have or kept on purpose, with the reason. The main ones:
 - The 404 seep has a JavaScript package only (`labrea-seep`, Express, Connect, Koa and Hono). The
   Java package and the Fastify, NestJS and Next.js adapters come later. The package comes from the
   status page as a file, not from a registry. Its Node.js and Deno test lanes run; its Bun lane has
-  not run yet. A bait file's back-office URL uses the same scheme as a lure kit (`http://`, or
-  `https://` with `-tls-cert`), so with no TLS certificate it is plain HTTP. The sinks do not read
+  not run yet. A bait file's back-office URL is `https://` only when the site serves HTTPS
+  (`-tls-listen`, [HTTPS site on 443](#aws-ec2)) with a certificate that names the app portal host;
+  without it, it is plain HTTP, and La Brea logs a warning. The sinks do not read
   `multipart/form-data` bodies.
+- `deploy/cert.sh` and `install.sh`'s `LABREA_SITE_TLS=1` are tested with a fake lego, a fake
+  `ec2.sh` and temporary folders only. They have not run yet against Let's Encrypt, Route 53 and an
+  EC2 host.
 
 Decisions taken while building:
 

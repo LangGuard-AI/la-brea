@@ -60,6 +60,26 @@ public_conf() {
 		-e '}' "$1"
 }
 
+# public_site_tls FILE: FILE's LABREA_FLAGS serve the site over HTTPS on tcp 443 (-tls-listen=ADDR:443),
+# so the plan keeps vCenter off that port (labrea -public-site-tls). Needs flags.sh.
+public_site_tls() {
+	case $(flag_get "$1" tls-listen) in *:443) return 0 ;; esac
+	return 1
+}
+
+# public_vcenter_off FILE PUB: removes vcenter=PUB:443 (or vcenter=:443) from -plugin-listen in FILE's
+# LABREA_FLAGS, and the flag when no entry is left. It fails when there is no such entry. Needs flags.sh.
+public_vcenter_off() {
+	v=$(flag_get "$1" plugin-listen)
+	n=$(printf '%s\n' "$v" | tr ',' '\n' | grep -vxF -e "vcenter=$2:443" -e "vcenter=:443" | paste -s -d , -)
+	[ "$n" != "$v" ] || return 1
+	if [ -n "$n" ]; then
+		flag_set "$1" plugin-listen "$n"
+	else
+		flag_del "$1" plugin-listen
+	fi
+}
+
 # public_port_list OUTPUT KEY: the port list after KEY= in labrea -public-ports' OUTPUT
 public_port_list() {
 	printf '%s\n' "$1" | sed -n "s/^$2=//p" | head -n 1
@@ -67,9 +87,11 @@ public_port_list() {
 
 # public_write CONF PUB PSSH: writes $public_file from labrea -public-ports for CONF's flags: the
 # public pool's ports they do not serve on PUB, the tarpit address, dropped there, and the TTL of
-# Windows on the replies from the ports whose listener poses as a Windows host. PSSH is
-# -public-ssh when the plan may serve SSH. It sets $ports to -public-ports' output. install.sh runs
-# it, and public-start.sh at each start of the service, so the file follows labrea.conf.
+# Windows on the replies from the ports whose listener poses as a Windows host (the site's HTTPS
+# too). PSSH holds -public-ssh when the plan may serve SSH, and -public-site-tls when the site serves
+# HTTPS on 443 (install.sh), as words. A -tls-listen in CONF's flags keeps its port open. It sets
+# $ports to -public-ports' output. install.sh runs it, and public-start.sh at each start of the
+# service, so the file follows labrea.conf.
 public_file=/etc/labrea/nftables.d/public.nft
 public_write() {
 	install -d -m 0755 "${public_file%/*}"

@@ -218,8 +218,8 @@ func TestPublicWiring(t *testing.T) {
 		wants   []string
 	}{
 		{"install.sh", in, []string{`. ./public.sh`, `[ "${LABREA_PUBLIC_REPLAN:-}" = 1 ]`, `public_conf "$conf" "$plan"`,
-			`-public-plan -public-addr="$pub" -public-dns="$dns" $pssh`, `LABREA_FLAGS="$plan $f"`,
-			`public_write "$conf" "$pub" "$pssh"`, `$LABREA_FLAGS $pssh -identity`,
+			`-public-plan -public-addr="$pub" -public-dns="$dns" $pssh $psite`, `LABREA_FLAGS="$plan $f"`,
+			`public_write "$conf" "$pub" "$pssh $psite"`, `$LABREA_FLAGS $pssh $psite -identity`,
 			`{ echo; sed -n '/^# The public pool/,$p' nftables.conf; } >>"$fw"`,
 			`pip=$(public_ipline "$out")`, `[ -z "$pip" ] || f="$f -public-ip=$pip"`, `public_ip_keep "$conf" "$pip"`,
 			`pip=${LABREA_DNS_ADDR:-$(public_dns "$conf")}`, ` public.sh public-start.sh /opt/labrea/`}},

@@ -101,7 +101,8 @@ func TestSettingsFile(t *testing.T) {
 // The endpoint is the IP:PORT the apps connect to.
 func TestSeepSettings(t *testing.T) {
 	conf := map[string]string{"listen": ":80", "ssh-listen": "192.0.2.10:2222", "smb-listen": "192.0.2.10:4450",
-		"admin-listen": "192.0.2.20:8443", "dns-listen": "127.0.0.1:5353", "plugin-listen": "redis=192.0.2.10:6379,pg=:5432"}
+		"admin-listen": "192.0.2.20:8443", "dns-listen": "127.0.0.1:5353", "plugin-listen": "redis=192.0.2.10:6379,pg=:5432",
+		"tls-listen": "192.0.2.10:7443"}
 	for _, v := range []string{"", "192.0.2.10:9443", "0.0.0.0:9443", "[2001:db8::10]:9443", "192.0.2.11:2222", "192.0.2.10:5353", "127.0.0.1:8443"} {
 		if err := checkSetting("seep-listen", v, false, conf); err != nil {
 			t.Errorf("seep-listen %q: %v", v, err)
@@ -114,6 +115,7 @@ func TestSeepSettings(t *testing.T) {
 		{"192.0.2.10:2222", "-ssh-listen uses port 2222"}, {"0.0.0.0:4450", "-smb-listen uses port 4450"},
 		{"192.0.2.10:6379", "-plugin-listen redis uses port 6379"}, {"192.0.2.99:5432", "-plugin-listen pg uses port 5432"},
 		{"192.0.2.20:8443", "-admin-listen uses port 8443"}, {"192.0.2.20:9443", "is the status page's address"},
+		{"192.0.2.10:7443", "-tls-listen uses port 7443"},
 		{"192.0.2.10:9443\n", "on one line"},
 	} {
 		if err := checkSetting("seep-listen", c[0], false, conf); err == nil || !strings.Contains(err.Error(), c[1]) {

@@ -55,7 +55,7 @@ type Server struct {
 	Restart  func()                                    // ends the process for its supervisor to start again; nil: none
 
 	// PublicURLs gives the base URLs at which this deployment serves host, as a lure kit names them:
-	// the site's (https with -tls-cert, else http) and each plug-in service's on its own address
+	// the site's (https or http, as siteURL in cmd/labrea gives it) and each plug-in service's on its own address
 	// (-plugin-listen), by name. Seep bait uses it. nil: the site on http and no service.
 	PublicURLs func(host string) (site string, services map[string]string)
 

@@ -36,8 +36,9 @@ func main() {
 	plugins := flag.String("plugins", "plugins", "plug-in folder")
 	enable := flag.String("enable-plugins", "", "turn on these plug-ins beside the persona's own list: comma-separated names, or all (every plug-in in -plugins, the gated and the off ones too)")
 	listen := flag.String("listen", ":8080", "listen address")
-	cert := flag.String("tls-cert", "", "TLS certificate (enables HTTPS)")
-	key := flag.String("tls-key", "", "TLS key")
+	cert := flag.String("tls-cert", "", "TLS certificate, PEM (enables HTTPS: on -tls-listen when that is set, else on -listen); read again within a minute of a change, so a renewal needs no restart")
+	key := flag.String("tls-key", "", "TLS key, PEM, for -tls-cert")
+	tlsListen := flag.String("tls-listen", "", "serve the site over HTTPS on this second address too, e.g. 10.0.1.10:443, with -tls-cert and -tls-key; -listen then stays plain HTTP (deploy/aws.md, HTTPS site on 443)")
 	telPath := flag.String("telemetry", "-", "telemetry file, - for stdout")
 	modelKeyHeader := flag.String("model-key-header", "", "header that carries $LABREA_MODEL_KEY as is, e.g. api-key for Azure OpenAI's /openai/v1 endpoint, or bearer for Authorization: Bearer (Bedrock API keys); empty sends it as Authorization: Bearer for -model-api chat and as x-api-key for messages. A value that is not a header name stops the start")
 	modelURL := flag.String("model-url", "", "base URL of the model API for the shell's model fallback, e.g. https://api.openai.com/v1 or https://bedrock-mantle.us-east-1.api.aws/v1 (chat), or https://api.anthropic.com/v1 (messages, see -model-api); empty turns the fallback off. The key is read from $LABREA_MODEL_KEY. Model settings saved on the status page (model.json beside -seed-file) take the place of these flags")
@@ -93,6 +94,7 @@ func main() {
 	publicAddr := flag.String("public-addr", "", "the tarpit address, for -public-plan and -public-ports")
 	publicSSH := flag.Bool("public-ssh", false, "for -public-plan, -public-ports and -identity: the SSH listener may serve on the tarpit address (install.sh's LABREA_SSH=1, which moves the host's own sshd to the management address)")
 	publicDNS := flag.String("public-dns", "", "for -public-plan and -identity: the public address DNS gives for the DC (-dns-dc-addr); the DNS listener may serve only with one (a private address breaks the delegation)")
+	publicSiteTLS := flag.Bool("public-site-tls", false, "for -public-plan, -public-ports and -identity: the site serves HTTPS on tcp 443 of the tarpit address (-tls-listen; install.sh's LABREA_SITE_TLS=1), so the plan never gives 443 to vCenter, which then has no public port; -public-ports fails when no -tls-listen serves that port")
 	publicPorts := flag.Bool("public-ports", false, "offline: print the ports the listener flags serve on -public-addr, the public pool's ports they leave unused there (install.sh drops those in nftables) and the served ports whose listener poses as a Windows host (install.sh gives their replies TTL 128), and exit; needs the -seed-file, -persona, -plugins and -enable-plugins the deployment runs with")
 	seepL := flag.String("seep-listen", "", "serve seep sites on this private IP:PORT, e.g. 10.0.1.10:9443: customer web apps that relay their route misses here (docs/node-lure-design.md). Only the sites' egress addresses may reach it (a security group); any other peer gets no byte. Needs -seed-file, beside which each site's kit lives. The root key of the site keys is $LABREA_SEEP_KEY, else seep.key beside -seed-file, which La Brea makes at the first start that needs it; the variable wins when both exist. The status page edits -seep-sites; SIGHUP reloads it")
 	seepSites := flag.String("seep-sites", "", "for -seep-listen: the sites, one per line: NAME@GEN PROFILE ADDR[,ADDR] DOMAIN[,DOMAIN] [dedicated] [hold-only|off], e.g. acme-www@1 quiet 198.51.100.7 acme.example.com: the site's egress addresses (one host each unless dedicated) and its public domains, which the feed never reports. PROFILE is quiet (credential sinks only) or bait (sinks and bait files; needs -domain-tld and -enable-plugins seep-bait). hold-only or off is the state the site's health check gives its app (on when neither is there). Empty: seep-sites beside -seed-file, made when missing")
@@ -146,8 +148,13 @@ func main() {
 		if err != nil {
 			log.Fatalf("-plugin-listen: %v", err)
 		}
-		return core.ListenFlags{Web: *listen, RDP: *rdpL, SSH: *sshL, DNS: *dnsL, DNSAddr: *dnsAddr, Plugins: svcs,
+		return core.ListenFlags{Web: *listen, TLSWeb: *tlsListen, RDP: *rdpL, SSH: *sshL, DNS: *dnsL, DNSAddr: *dnsAddr, Plugins: svcs,
 			Others: map[string]string{"smb": *smbL, "kerberos": *krbL, "ldap": *ldapL, "gc": *gcL, "winrm": *winrmL, "k8s-api": *k8sAPI, "kubelet": *kubelet}}
+	}
+	// siteTLS says the site serves HTTPS on tcp 443: the plan then keeps vCenter off that port
+	siteTLS := func() bool {
+		_, port, _ := net.SplitHostPort(*tlsListen)
+		return *publicSiteTLS || port == "443"
 	}
 	listened := func() bool { // a tarpit listener flag is given
 		on := false
@@ -159,6 +166,7 @@ func main() {
 	// every -plugin-tls service is in -plugin-listen. -public-ports and -identity check it too, so
 	// install.sh stops before the firewall and the restart when a re-plan drops a service -plugin-tls
 	// names (the service would not start).
+	var siteCert *core.CertFiles // the site's pair (-tls-cert, -tls-key), read by checkTLS
 	checkTLS := func() {
 		tlsFor, err := core.ParsePairs(*pluginTLS)
 		if err != nil {
@@ -170,11 +178,33 @@ func main() {
 				log.Fatalf("-plugin-tls: %s is not in -plugin-listen (remove its -plugin-tls entry)", name)
 			}
 		}
+		// the same for the site's HTTPS, and no two listeners on one address and port (-tls-listen and
+		// vcenter=<address>:443, for example): the start would fail at the second listener
+		if *tlsListen != "" && (*cert == "" || *key == "") {
+			log.Fatal("-tls-listen needs -tls-cert and -tls-key")
+		}
+		if err := tarpit().Conflict(); err != nil {
+			log.Fatal(err)
+		}
+		// the site's pair loads, as this user: install.sh runs -public-ports and -identity as the
+		// service's user before the restart, so a key it cannot read, or a key that does not match,
+		// stops install.sh and public-start.sh with this line, not each start of the service
+		if *cert != "" {
+			cf, err := core.LoadCertFiles(*cert, *key, core.CertCheckEvery) // read again after a change: a renewal needs no restart
+			if err != nil {
+				log.Fatalf("-tls-cert %s and -tls-key %s: %v", *cert, *key, err)
+			}
+			siteCert = cf
+		}
 	}
 	if *publicPorts { // install.sh runs it for the firewall: the flags' checks first, before the seed
 		checkTLS()
-		if _, err := netip.ParseAddr(*publicAddr); err != nil {
+		a, err := netip.ParseAddr(*publicAddr)
+		if err != nil {
 			log.Fatal("-public-ports needs -public-addr, the tarpit address")
+		}
+		if *publicSiteTLS && !slices.Contains(tarpit().Served(a.String()), core.PublicSvc{Name: core.SiteTLS, Port: 443}) {
+			log.Fatalf("-public-site-tls: no -tls-listen serves %s", net.JoinHostPort(a.String(), "443"))
 		}
 	}
 	if *publicPlan && *seedFile == "" {
@@ -218,10 +248,11 @@ func main() {
 		log.Fatal(err)
 	}
 	// the seed's public plan, with SSH and DNS on offer as the flags say: -public-ssh and
-	// -public-dns (install.sh's), or the listeners serving them. A service on offer that the plan
+	// -public-dns (install.sh's), or the listeners serving them; vCenter not on offer with the site's
+	// HTTPS on 443 (-public-site-tls, or -tls-listen on that port). A service on offer that the plan
 	// leaves out changes nothing (PlanPublic), so the listener flags install.sh wrote give its plan.
 	planned := func() []core.PublicSvc {
-		return p.PublicPlan(salt.Key(core.PublicPlanKey), *publicSSH || *sshL != "", core.PublicDNSOK(*publicDNS) || *dnsL != "")
+		return p.PublicPlan(salt.Key(core.PublicPlanKey), *publicSSH || *sshL != "", core.PublicDNSOK(*publicDNS) || *dnsL != "", siteTLS())
 	}
 	if *publicPorts { // after the persona: it says which listeners pose as Windows hosts (windows-tcp=, windows-udp=)
 		a := netip.MustParseAddr(*publicAddr).String()
@@ -242,7 +273,7 @@ func main() {
 			log.Printf("DNS listener off: %s is not a public address (install.sh: LABREA_DNS_ADDR=<public address>, on EC2 the Elastic IP)", dns)
 			dns = ""
 		}
-		plan := p.PublicPlan(salt.Key(core.PublicPlanKey), *publicSSH, dns != "")
+		plan := p.PublicPlan(salt.Key(core.PublicPlanKey), *publicSSH, dns != "", *publicSiteTLS)
 		fmt.Printf("flags=%s\nservices=%s\n", strings.Join(core.PublicListen(plan, a.String(), dns).Args(), " "), core.PublicLine(plan))
 		if dns != "" { // install.sh writes it as -public-ip whatever the plan: the sensor's own address, kept out of the feed
 			fmt.Printf("public-ip=%s\n", dns)
@@ -299,6 +330,27 @@ func main() {
 	if *lures != "" && *seedFile == "" {
 		log.Fatal("-lures needs the -seed-file the kits were made with: they name its accounts")
 	}
+	// siteURL is the site's public base URL at host, as a lure kit and seep bait name it: https on
+	// -tls-listen's port (443 gives no port in the URL) when the certificate names host, else http on
+	// tcp 80, the plain site on -listen (La Brea serves one certificate, so a host outside its names
+	// gets no https URL); else https with -tls-cert, which is taken to be on 443 (-listen's port is
+	// not read, as compose maps host 80 to the container's 8080, and there is no plain site); else
+	// http on tcp 80, the plan's site port.
+	siteURL := func(host string) string {
+		if _, port, err := net.SplitHostPort(*tlsListen); err == nil {
+			if siteCert == nil || !siteCert.Covers(host) {
+				return "http://" + host
+			}
+			if port == "443" {
+				return "https://" + host
+			}
+			return "https://" + net.JoinHostPort(host, port)
+		}
+		if *cert != "" {
+			return "https://" + host
+		}
+		return "http://" + host
+	}
 	// makeLure makes lure kit name for host, for -lure and the status page
 	makeLure := func(name, host string) (*core.LureKit, error) {
 		if !core.LureName.MatchString(name) {
@@ -337,11 +389,8 @@ func main() {
 			return nil, err
 		}
 		// the back office is on the site's public port: tcp 80 in the plan (an installed host's -listen,
-		// compose's 80 port line), 443 when the site serves TLS (-tls-cert). shortcut: a TLS site is
-		// taken to be on 443; -listen's port is not read, as compose maps host 80 to the container's 8080.
-		if *cert != "" {
-			k.SiteAt("https://" + host)
-		}
+		// compose's 80 port line), or the site's HTTPS (siteURL)
+		k.SiteAt(siteURL(host))
 		return k, nil
 	}
 	if *lure != "" {
@@ -436,7 +485,7 @@ func main() {
 	iocs.Sensor = string(sensor) // before -feed-export: its bundle names the sensor too
 
 	own := []string{*dnsAddr, *publicIP} // the tarpit's own addresses
-	for _, l := range []string{*listen, *sshL, *smbL, *krbL, *ldapL, *gcL, *dnsL, *rdpL, *winrmL, *k8sAPI, *kubelet, *seepL} {
+	for _, l := range []string{*listen, *tlsListen, *sshL, *smbL, *krbL, *ldapL, *gcL, *dnsL, *rdpL, *winrmL, *k8sAPI, *kubelet, *seepL} {
 		if h, _, err := net.SplitHostPort(l); err == nil {
 			own = append(own, h)
 		}
@@ -573,14 +622,10 @@ func main() {
 		s.Lure = makeLure
 	}
 	s.PublicURLs = func(host string) (string, map[string]string) { // seep bait's addresses: a lure kit's (makeLure)
-		site := "http://" + host
-		if *cert != "" {
-			site = "https://" + host
-		}
 		svcL, _ := core.ParsePairs(*pluginL) // checked at start
 		svcTLS, _ := core.ParsePairs(*pluginTLS)
 		urls, _ := core.LureURLs(svcL, svcTLS, host)
-		return site, urls
+		return siteURL(host), urls
 	}
 	if os.Getenv("INVOCATION_ID") != "" || exists("/.dockerenv") || exists("/run/.containerenv") { // systemd or a container starts it again
 		s.Restart = func() { syscall.Kill(os.Getpid(), syscall.SIGTERM) } // the SIGTERM handler saves state first
@@ -841,20 +886,32 @@ func main() {
 	srv.Handler = s.HTTPFront("web", srv.Handler) // OPTIONS * closes, as net/http's own 200 is a Go tell
 	srv.DisableGeneralOptionsHandler = true
 	srv.ConnContext = core.TLSStateContext // r.TLS under the IIS rewriter
-	var webTLS *tls.Config
-	if *cert != "" {
-		kp, err := tls.LoadX509KeyPair(*cert, *key)
+	var webTLS *tls.Config                 // the site's HTTPS: on -tls-listen when that is set, else on -listen
+	if siteCert != nil {                   // -tls-cert, read by checkTLS
+		webTLS = s.TLSConfig()
+		webTLS.GetCertificate = siteCert.GetCertificate
+		log.Printf("web TLS certificate %s: %s", *cert, siteCert.Line())
+	}
+	// the site's listeners: -listen, and -tls-listen beside it. serveWeb gives each the same path: the
+	// floor, accept errors, the TLS front with its events and JA4 when cfg is set, and the IIS
+	// rewriter (ServeIIS). Both are the service "web" in telemetry, as one site.
+	listenWeb := func(name, addr string) net.Listener {
+		ln, err := net.Listen("tcp", addr)
 		if err != nil {
 			log.Fatal(err)
 		}
-		webTLS = s.TLSConfig()
-		webTLS.Certificates = []tls.Certificate{kp}
+		up = append(up, core.Listening{Name: name, Addr: addr})
+		return ln
 	}
-	ln, err := net.Listen("tcp", *listen)
-	if err != nil {
-		log.Fatal(err)
+	serveWeb := func(ln net.Listener, cfg *tls.Config) error {
+		return s.ServeIIS(s.Floor(s.Steady("web", ln)), srv, cfg)
 	}
-	up = append(up, core.Listening{Name: "web", Addr: *listen})
+	ln, listenTLS := listenWeb("web", *listen), webTLS
+	var tlsLn net.Listener
+	if *tlsListen != "" {
+		tlsLn, listenTLS = listenWeb("web https", *tlsListen), nil // -listen stays plain HTTP
+		log.Printf("web https listening on %s", *tlsListen)
+	}
 	served := tarpit().Served("")
 	if plan := planned(); *seedFile != "" && core.PublicDiffers(plan, served) {
 		log.Printf("public services: %s; not the seed's plan (%s): listener flags written by hand, or before the plan", core.PublicLine(served), core.PublicLine(plan))
@@ -895,7 +952,10 @@ func main() {
 	if err := settings.Started(); err != nil {
 		log.Printf("settings: %v", err)
 	}
-	log.Fatal(s.ServeIIS(s.Floor(s.Steady("web", ln)), srv, webTLS))
+	if tlsLn != nil {
+		go func() { log.Fatal(serveWeb(tlsLn, webTLS)) }()
+	}
+	log.Fatal(serveWeb(ln, listenTLS))
 }
 
 func exists(path string) bool { _, err := os.Stat(path); return err == nil }

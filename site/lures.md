@@ -32,7 +32,7 @@ If a plug-in's API is served on an address of its own (`-plugin-listen`), the ki
    ```
 
    A kit made with any other seed file is for a different company. Its passwords were never issued by this deployment, so they log in only where a guess would.
-3. Point an A record for the lure host at La Brea's public address. The kit's login URL is plain HTTP on the site's port, or HTTPS if La Brea runs with `-tls-cert`, in which case keep a certificate for that name.
+3. Point an A record for the lure host at La Brea's public address. The kit's login URL is plain HTTP on the site's port, or HTTPS when the site serves HTTPS with a certificate that names the lure host ([Deploy: HTTPS for the site]({{ '/deploy/' | relative_url }}#https-for-the-site)). A lure host outside the certificate keeps an HTTP URL.
 4. Run La Brea with `-lures <name>` (several names, separated by commas), with the same key and seed.
 5. Put the snippet and the `robots.txt` line on your site. Then tell your own scanners and your bug bounty programme about the paths, or someone will report your lure as a real leak.
 
@@ -84,7 +84,7 @@ Real users of your app send nothing to La Brea in normal use. The app side is `l
 - Fixed egress addresses for the app: the addresses its relays come from. Serverless functions, edge workers and platforms with shared or changing egress addresses are not supported.
 - A private port on La Brea that only those addresses can reach, through a security group or a firewall.
 - An app on Node.js 22.12 or later, Bun or Deno (Bun is not tested in this release), with Express 4 or 5, Connect 3, Koa 2 or 3, or Hono 4 or 5.
-- For the `bait` profile: `-domain-tld`, set to the TLD of a domain you registered for the company, its DNS records published, and the bait plug-in turned on (`install.sh` turns on every plug-in). The bait's login URL names a host in that domain.
+- For the `bait` profile: `-domain-tld`, set to the TLD of a domain you registered for the company, its DNS records published, and the bait plug-in turned on (`install.sh` turns on every plug-in). The bait's login URL names a host in that domain. Serve the site over HTTPS with a certificate for that domain ([Deploy: HTTPS for the site]({{ '/deploy/' | relative_url }}#https-for-the-site)), so the login URL is HTTPS. Without it, the URL is plain HTTP and La Brea logs a warning.
 
 ### Set up La Brea's side
 
