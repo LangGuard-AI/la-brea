@@ -2,10 +2,13 @@ package core
 
 import (
 	"bytes"
+	"crypto/hmac"
 	"crypto/rand"
+	"crypto/sha256"
 	"crypto/subtle"
 	"encoding/base64"
 	"encoding/binary"
+	"encoding/hex"
 	"fmt"
 	"maps"
 	"math/big"
@@ -143,8 +146,10 @@ type trackerState struct {
 	canaries map[string]canary
 
 	// shell lane: guessed passwords pinned per cluster (pins.go)
-	cpins map[string]clusterPin // scope\x00realm\x00user -> the first guess accepted in that scope
-	kpins map[string]keyPin     // fingerprint\x00user@host -> the planted key's pin (pins.go, keypin.go)
+	cpins   map[string]clusterPin // scope\x00realm\x00user -> the first guess accepted in that scope
+	setAt   map[string]time.Time  // realm\x00user -> the latest cluster pin set for it in a shell (credset.go)
+	kpins   map[string]keyPin     // fingerprint\x00user@host -> the planted key's pin (pins.go, keypin.go)
+	kplants map[string]time.Time  // fingerprint\x00user@host\x00planter root ID -> its latest write of the key (PlantKey)
 }
 
 func NewTracker(b Budget, tel *Telemetry) *Tracker {
@@ -390,7 +395,9 @@ func (t *Tracker) issue(a *Adversary, k string, how map[string]any) string {
 	if ok {
 		delete(a.pending, k)
 	} else {
-		s = t.mint(k)
+		if s = t.derived(a, k); s == "" {
+			s = t.mint(k)
+		}
 		t.setCred(k, s, a)
 	}
 	a.issued[k] = s
@@ -432,11 +439,60 @@ func (t *Tracker) Pending(a *Adversary, realm, user, secret string) string {
 		a.pending = map[string]string{}
 	}
 	if secret == "" {
-		secret = t.mint(k)
+		if secret = t.derived(a, k); secret == "" {
+			secret = t.mint(k)
+		}
 	}
 	a.pending[k] = secret
 	t.setCred(k, secret, a)
 	return secret
+}
+
+// PeekDerived is Peek for a secret that a page derives its work from but does not show (an
+// ASP.NET machine key): the issued or pending secret, else the one derived would give, for which
+// nothing is minted or kept until a reply shows it. A secret derived cannot make is Peek's.
+func (t *Tracker) PeekDerived(a *Adversary, realm, user string) string {
+	t.mu.Lock()
+	r, k := root(a), realm+t.suffix+"\x00"+user
+	s, ok := r.issued[k]
+	if !ok {
+		s, ok = r.pending[k]
+	}
+	if !ok {
+		s = t.derived(r, k)
+	}
+	t.mu.Unlock()
+	if s == "" {
+		return t.Peek(a, realm, user)
+	}
+	return s
+}
+
+// derived is root adversary a's machine key secret for k (realm\x00user) before any reply shows
+// it, "" for another realm or a canary: the hex of an HMAC of k and a's ID under a key from the
+// world's seed, as many digits as the key's form has (secretFor). A page derives its state from it
+// with nothing kept, and the web.config a reply shows later holds the same key. Caller holds t.mu.
+func (t *Tracker) derived(a *Adversary, k string) string {
+	realm, user, _ := strings.Cut(k, "\x00")
+	if realm, _ = realmWorld(realm); realm != "machinekey" {
+		return ""
+	}
+	if _, ok := t.canaries[k]; ok {
+		return ""
+	}
+	n := 128
+	if user == "decryption" {
+		n = 64
+	}
+	key := t.salt.Key("machinekey")
+	var b []byte
+	for i := byte(0); 2*len(b) < n; i++ {
+		m := hmac.New(sha256.New, key[:])
+		m.Write([]byte(k + "\x00" + a.ID + "\x00"))
+		m.Write([]byte{i})
+		b = m.Sum(b)
+	}
+	return strings.ToUpper(hex.EncodeToString(b))[:n]
 }
 
 // Hold makes a pending secret refuse logons while it stays pending: one weak enough to guess (a

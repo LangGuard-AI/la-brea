@@ -45,8 +45,8 @@ var scriptExts = map[string]struct {
 // SHA-256), the techniques the script's type and text show are recorded, and the file is logged
 // (script_drop). Nothing is run, fetched or resolved. Not read: a file whose text was not kept (a
 // binary, an upload over 64 KiB), text with a NUL byte, and a copy of a file the host already holds
-// (the world's own script, an earlier drop). At most scriptFilesMax files of one call are read, each
-// to scriptScanMax bytes of text and scriptLayerMax bytes of layers.
+// (the world's own script, an earlier drop that was read: hostHolds). At most scriptFilesMax files
+// of one call are read, each to scriptScanMax bytes of text and scriptLayerMax bytes of layers.
 func (s *Server) scriptDrops(a *Adversary, host, os string, files map[string]shell.Change) {
 	var holds func(string) bool // built for the first script only
 	n := 0
@@ -55,7 +55,7 @@ func (s *Server) scriptDrops(a *Adversary, host, os string, files map[string]she
 		ext := strings.ToLower(path.Ext(strings.ReplaceAll(p, `\`, "/")))
 		k, named := scriptExts[ext]
 		shebang := c.Exe != nil && c.Exe.Kind == "script"
-		if c.Gone || c.Dir || c.Data == "" || c.Exe != nil && !shebang || !named && !shebang {
+		if !scriptRead(p, c) {
 			continue
 		}
 		if n++; n > scriptFilesMax {
@@ -150,24 +150,38 @@ func wsfTechniques(text string) []string {
 	return ids
 }
 
+// scriptRead reports whether scriptDrops reads a file written at p as c: kept text, by a script
+// extension or a #! line.
+func scriptRead(p string, c shell.Change) bool {
+	_, named := scriptExts[strings.ToLower(path.Ext(strings.ReplaceAll(p, `\`, "/")))]
+	shebang := c.Exe != nil && c.Exe.Kind == "script"
+	return !c.Gone && !c.Dir && c.Data != "" && (c.Exe == nil || shebang) && (named || shebang)
+}
+
 // hostHolds says whether a file of host as the session sees it, other than one of files, holds
-// exactly a text: a copy of the world's own script (or crumb), or of an earlier drop, whose
-// addresses are not new. shortcut: a copy is known by its exact text, so an edited copy of a world
-// script, or a moved one (its source is gone), counts as a drop.
+// exactly a text: a copy of the world's own script (or crumb), or of an earlier drop that was read,
+// whose addresses are not new. Another file the session wrote (a.txt) does not count: its text was
+// never read, so a copy of it to a.ps1 is. shortcut: a copy is known by its exact text, so an edited
+// copy of a world script, or a moved one (its source is gone), counts as a drop.
 func (s *Server) hostHolds(a *Adversary, host, os string, files map[string]shell.Change) func(string) bool {
 	var have map[string]string
+	var mine map[string]shell.Change
 	if os == "windows" {
 		if v := s.winHostView(a, host); v != nil {
-			have = v.Files
+			have, mine = v.Files, s.ov(a).Files(host)
 		}
 	} else if v := s.baseView(a, host); v != nil {
-		have = v.Files
+		have, mine = v.Files, s.ov(a).Files(v.Hostname)
 	}
 	return func(text string) bool {
 		for p, d := range have {
-			if _, written := files[p]; !written && d == text {
-				return true
+			if _, written := files[p]; written || d != text {
+				continue
 			}
+			if c, ok := mine[p]; ok && !scriptRead(p, c) {
+				continue
+			}
+			return true
 		}
 		return false
 	}

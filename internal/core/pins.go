@@ -96,6 +96,11 @@ func (t *Tracker) prunePinsLocked(now time.Time) {
 			delete(t.cpins, k)
 		}
 	}
+	for k, at := range t.setAt {
+		if now.Sub(at) >= pinTTL {
+			delete(t.setAt, k)
+		}
+	}
 }
 
 // pinRec is a cluster pin in tracker.jsonl: the guessed password in clear, as cred_tried logs it.
@@ -145,6 +150,9 @@ func (t *Tracker) loadPinsLocked(recs []pinRec, now time.Time, st *TrackerLoadSt
 		}
 		if ck := r.Scope + "\x00" + key; t.cpins[ck].pw == "" {
 			t.cpins[ck] = clusterPin{pw: pw, at: r.At, set: r.Set}
+			if r.Set {
+				t.setLocked(key, r.At)
+			}
 		}
 	}
 }
@@ -153,11 +161,14 @@ func (t *Tracker) loadPinsLocked(recs []pinRec, now time.Time, st *TrackerLoadSt
 // root adversary: it logs on to that account on that host for whoever proves its private key, until
 // pinTTL after the planter's latest write that held it. A live pin keeps its first planter: another
 // adversary that writes the same public key (which anyone may copy) does not take it over. The
-// logon links to the planter: it joins the planter's cluster through an sshkey signal the planting
-// made (which outlives the planter's sweep), and merges into the planter while it is live.
+// logon joins the planter's cluster through the sshkey signal of the planter's latest write (which
+// outlives the planter's sweep). It does not merge into the planter: a public key is no proof that
+// the planter holds its private half.
 const (
 	keyPinMax    = 4096 // key pins kept, about 1 MB; past it a new key is not pinned until old ones expire
 	keyPinAdvMax = 64   // live key pins one planter holds
+	// keyPlantMax bounds the writes PlantKey remembers (planter, key and account), about 1.5 MB.
+	keyPlantMax = 4 * keyPinMax
 )
 
 type keyPin struct {
@@ -172,24 +183,32 @@ func (t *Tracker) keyPinKey(fp, user, host string) string {
 	return fp + "\x00" + user + "@" + strings.ToLower(host) + t.suffix
 }
 
-// PlantKey pins key fp for user@host to a's root and records the planting's sshkey signal. pinned
-// is false when the pins are full or a's root holds keyPinAdvMax of them; fresh is false when a's
-// root held a live pin of the key there already (the write moved its time) or another planter does
-// (the pin stays its).
-func (t *Tracker) PlantKey(a *Adversary, fp, typ, comment, user, host string) (pinned, fresh bool) {
+// PlantKey records that a's root wrote key fp to user@host's authorized_keys. For an account with a
+// login shell (login) it pins the key to a's root, or moves the time of the pin a's root holds, and
+// records the write's sshkey signal. pinned is true when a's root holds the live pin after the write;
+// it is false for an account with no login, when another planter holds the pin (it stays theirs),
+// and when the pins are full or a's root holds keyPinAdvMax of them. fresh is true for a's root's
+// first write of the key to the account within pinTTL, and for a write that made the pin, so the
+// write is logged once per planter and key. A write PlantKey cannot remember (keyPlantMax) is fresh.
+func (t *Tracker) PlantKey(a *Adversary, fp, typ, comment, user, host string, login bool) (pinned, fresh bool) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	a = root(a)
 	now := t.now()
 	k := t.keyPinKey(fp, user, host)
+	fresh = t.plantedLocked(k+"\x00"+a.ID, now)
+	if !login {
+		return false, fresh
+	}
 	if p, ok := t.kpins[k]; ok && now.Sub(p.at) < pinTTL {
 		if p.adv != a.ID {
-			return true, true
+			return false, fresh
 		}
 		p.at = now
 		t.kpins[k] = p
+		t.signalLocked(a, "sshkey", fp+"|"+a.ID, "") // the signal lives as long as the pin
 		t.gen++
-		return true, false
+		return true, fresh
 	}
 	if t.kpins == nil {
 		t.kpins = map[string]keyPin{}
@@ -204,12 +223,38 @@ func (t *Tracker) PlantKey(a *Adversary, fp, typ, comment, user, host string) (p
 		}
 	}
 	if _, ok := t.kpins[k]; !ok && len(t.kpins) >= keyPinMax || n >= keyPinAdvMax {
-		return false, true
+		return false, fresh
 	}
 	t.kpins[k] = keyPin{adv: a.ID, typ: typ, comment: comment, at: now}
 	t.signalLocked(a, "sshkey", fp+"|"+a.ID, "")
 	t.gen++
 	return true, true
+}
+
+// plantedLocked records a write of a key (key: the pin's key and the planter's root ID) and reports
+// whether it is the first within pinTTL. Past keyPlantMax writes, once the old ones are dropped, a
+// write is not recorded and is reported as the first. shortcut: kept in memory only, so after a
+// restart a planter's next write of a key is logged again. Caller holds t.mu.
+func (t *Tracker) plantedLocked(key string, now time.Time) bool {
+	if at, ok := t.kplants[key]; ok && now.Sub(at) < pinTTL {
+		t.kplants[key] = now
+		return false
+	}
+	if t.kplants == nil {
+		t.kplants = map[string]time.Time{}
+	}
+	if len(t.kplants) >= keyPlantMax {
+		for k, at := range t.kplants {
+			if now.Sub(at) >= pinTTL {
+				delete(t.kplants, k)
+			}
+		}
+		if len(t.kplants) >= keyPlantMax {
+			return true
+		}
+	}
+	t.kplants[key] = now
+	return true
 }
 
 // KeyPinned reports whether a live pin holds key fp for user@host.
@@ -221,27 +266,28 @@ func (t *Tracker) KeyPinned(fp, user, host string) bool {
 }
 
 // KeyLogon links a, which logged on with key fp as user@host, to the key's planter: a shows the
-// planting's sshkey signal, so it joins the planter's cluster, and it merges into the planter while
-// the planter is live (not swept, nor merged into another adversary since). It gives the key's type
-// and comment; ok is false when no pin holds the key. Call it only after the key's signature was
-// checked. shortcut: the live planter is found by a scan of the keys, as key logons are few.
-func (t *Tracker) KeyLogon(a *Adversary, fp, user, host string) (typ, comment string, ok bool) {
+// planting's sshkey signal, so it joins the planter's cluster. a stays its own adversary. It gives
+// the key's type and comment, and the planter while it is live (not swept, nor merged into another
+// adversary since) and a is not it, of the same kind (operator or not); ok is false when no pin
+// holds the key. Call it only after the key's signature was checked. shortcut: the live planter is
+// found by a scan of the keys, as key logons are few.
+func (t *Tracker) KeyLogon(a *Adversary, fp, user, host string) (typ, comment string, planter *Adversary, ok bool) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	p, ok := t.kpins[t.keyPinKey(fp, user, host)]
 	if !ok {
-		return "", "", false
+		return "", "", nil, false
 	}
 	t.signalLocked(a, "sshkey", fp+"|"+p.adv, "")
 	for _, x := range t.keys {
 		if x = root(x); x.ID == p.adv {
 			if a = root(a); x != a && x.operator == a.operator {
-				t.merge(x, a)
+				planter = x
 			}
 			break
 		}
 	}
-	return p.typ, p.comment, true
+	return p.typ, p.comment, planter, true
 }
 
 // pruneKeyPinsLocked drops the key pins older than pinTTL. Caller holds t.mu.

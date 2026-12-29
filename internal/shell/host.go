@@ -65,6 +65,7 @@ type Host struct {
 	slept     float64          // time this run's lookups took, not yet counted
 	readB     int              // bytes this run's commands read from files (run.go spent)
 	credit    int              // steps this run's read loops earned (run.go spent)
+	credSets  int              // cred_set calls this run reported (passwd.go credSet)
 	Bins      map[string]int64 `yaml:"bins" json:"-"` // extra installed programs: path -> size, e.g. /usr/local/bin/kubectl
 
 	// DNSAt are DNS servers of another network this host reaches (a subsidiary's DCs over its VPN):
@@ -258,6 +259,10 @@ func (h *Host) Apply(ch map[string]Change) {
 			}
 			h.Mtimes[p] = c.Mtime
 		}
+	}
+	_, pw := ch["/etc/passwd"]
+	if _, gr := ch["/etc/group"]; pw || gr { // accounts a run added (useradd.go)
+		h.addAccounts()
 	}
 }
 

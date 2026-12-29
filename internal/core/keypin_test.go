@@ -57,9 +57,9 @@ func logons(buf *evBuf) []map[string]any {
 }
 
 // TestPlantedKeyLogon: a key a session writes to root's authorized_keys logs on as root, from
-// another address, and the logon is the planter's: one logon event, after the handshake, with the
-// key's fields, and the connection merges into the planter, whose overlay it sees. A key no one
-// planted, and the planted key for another account, are refused.
+// another address: one logon event, after the handshake, with the key's fields. The logon is its own
+// adversary, linked to the planter's cluster (sshkey), not merged into it, and it sees the planter's
+// files on the host. A key no one planted, and the planted key for another account, are refused.
 func TestPlantedKeyLogon(t *testing.T) {
 	s, buf := trackServer(t)
 	dial := keyServe(t, s)
@@ -102,17 +102,85 @@ func TestPlantedKeyLogon(t *testing.T) {
 	if !strings.Contains(string(out), line+" op@example.test") {
 		t.Fatalf("the planter's file is not there: %v %q", err, out)
 	}
+	c, _ := s.T.Resolve(nil, "ssh|127.0.0.1")
+	c = s.T.Root(c)
 	l := logons(buf)
-	if len(l) != 1 || l[0]["adversary"] != planter.ID || l[0]["user"] != "root" || l[0]["method"] != "publickey" || l[0]["key"] != fp ||
+	if len(l) != 1 || l[0]["adversary"] != c.ID || l[0]["user"] != "root" || l[0]["method"] != "publickey" || l[0]["key"] != fp ||
 		l[0]["key_type"] != "ssh-ed25519" || l[0]["key_comment"] != "op@example.test" || l[0]["key_planted"] != true {
 		t.Fatalf("logon events %v", l)
 	}
-	if c, _ := s.T.Resolve(nil, "ssh|127.0.0.1"); s.T.Root(c).ID != planter.ID {
-		t.Errorf("the logon is %s, not the planter %s", s.T.Root(c).ID, planter.ID)
+	if c.ID == planter.ID || s.T.clusterID(c.ID) != planter.ID {
+		t.Errorf("the logon is %s in cluster %s; the planter is %s", c.ID, s.T.clusterID(c.ID), planter.ID)
 	}
-	if !slices.ContainsFunc(buf.events("cluster_link"), func(e map[string]any) bool { return e["rule"] == "sshkey" && e["cluster_id"] == planter.ID }) ||
-		!slices.ContainsFunc(buf.events("link"), func(e map[string]any) bool { return e["adversary"] == planter.ID }) {
-		t.Errorf("no sshkey cluster link or merge: %v %v", buf.events("cluster_link"), buf.events("link"))
+	if !slices.ContainsFunc(buf.events("cluster_link"), func(e map[string]any) bool { return e["rule"] == "sshkey" && e["cluster_id"] == planter.ID }) {
+		t.Errorf("no sshkey cluster link: %v", buf.events("cluster_link"))
+	}
+	if l := buf.events("link"); len(l) != 0 {
+		t.Errorf("merged: %v", l)
+	}
+	if _, ok := s.ov(c).Files("bwp-db01")["/root/.ssh/authorized_keys"]; !ok {
+		t.Error("the logon's overlay lacks the planter's file")
+	}
+}
+
+// TestPlantedKeyOnce: key_planted is logged once per planter and key. A second adversary that
+// writes a key another planter holds is logged once, with pinned false, and the pin stays the
+// first planter's; a write of a key for no account with a login shell is logged once, unpinned.
+func TestPlantedKeyOnce(t *testing.T) {
+	s, buf := trackServer(t)
+	sg, line := testKey(t)
+	fp := ssh.FingerprintSHA256(sg.PublicKey())
+	a, _ := s.T.Resolve(nil, "ssh|192.0.2.10")
+	b, _ := s.T.Resolve(nil, "ssh|198.51.100.20")
+	plant(t, s, a, line)
+	plant(t, s, b, line)
+	plant(t, s, b, line+" again@example.test") // the file now holds the key twice
+	of := func(adv *Adversary, path string) []map[string]any {
+		return slices.DeleteFunc(buf.events("key_planted"), func(e map[string]any) bool { return e["adversary"] != adv.ID || e["path"] != path })
+	}
+	if pl := of(a, "/root/.ssh/authorized_keys"); len(pl) != 1 || pl[0]["pinned"] != true {
+		t.Errorf("the planter's key_planted: %v", pl)
+	}
+	if pl := of(b, "/root/.ssh/authorized_keys"); len(pl) != 1 || pl[0]["pinned"] != false || pl[0]["key"] != fp {
+		t.Fatalf("the second planter's key_planted: %v", pl)
+	}
+	d, _ := s.T.Resolve(nil, "ssh|203.0.113.30")
+	if _, _, planter, ok := s.T.KeyLogon(d, fp, "root", "bwp-db01"); !ok || planter == nil || planter.ID != s.T.Root(a).ID {
+		t.Errorf("the pin went to the second planter: %v %v", ok, planter)
+	}
+	for range 2 {
+		if _, ok := s.sshRun(b, "bwp-db01", "root", nil, "mkdir -p /srv/x/.ssh && echo '"+line+"' >> /srv/x/.ssh/authorized_keys"); !ok {
+			t.Fatal("the shell did not run")
+		}
+	}
+	if pl := of(b, "/srv/x/.ssh/authorized_keys"); len(pl) != 1 || pl[0]["pinned"] != false || pl[0]["user"] != nil {
+		t.Errorf("no account's key_planted: %v", pl)
+	}
+}
+
+// TestKeyPinRewriteSignal: a planter's rewrite of its key renews the planting's sshkey signal with
+// the pin, so a logon after the planter is swept joins its cluster as long as the pin holds.
+func TestKeyPinRewriteSignal(t *testing.T) {
+	tr, _, clk := trackTracker(t)
+	sg, _ := testKey(t)
+	fp := ssh.FingerprintSHA256(sg.PublicKey())
+	a, _ := tr.Resolve(nil, "ssh|192.0.2.10")
+	id := tr.Root(a).ID
+	if pinned, fresh := tr.PlantKey(a, fp, "ssh-ed25519", "", "root", "bwp-db01", true); !pinned || !fresh {
+		t.Fatalf("plant: pinned %v fresh %v", pinned, fresh)
+	}
+	clk.add(50 * time.Hour)
+	if pinned, fresh := tr.PlantKey(a, fp, "ssh-ed25519", "", "root", "bwp-db01", true); !pinned || fresh {
+		t.Fatalf("rewrite: pinned %v fresh %v", pinned, fresh)
+	}
+	clk.add(30 * time.Hour) // past pinTTL after the first write, inside it after the rewrite
+	tr.Sweep()
+	if advByID(tr, id) != nil {
+		t.Fatal("the planter was not swept")
+	}
+	d, _ := tr.Resolve(nil, "ssh|203.0.113.40")
+	if _, _, planter, ok := tr.KeyLogon(d, fp, "root", "bwp-db01"); !ok || planter != nil || tr.clusterID(tr.Root(d).ID) != id {
+		t.Errorf("logon: ok %v planter %v cluster %s, want %s", ok, planter, tr.clusterID(tr.Root(d).ID), id)
 	}
 }
 
@@ -204,8 +272,8 @@ func TestPlantedKeyWorldKey(t *testing.T) {
 }
 
 // TestKeyPinsSaved: key pins keep their first planter, go to tracker.jsonl and come back after a
-// restart; the logon merges into the planter there. An expired or broken pin line is dropped at
-// load, and after the planter is swept a logon still joins its cluster.
+// restart; a logon there joins the planter's cluster and gets the live planter. An expired or broken
+// pin line is dropped at load, and after the planter is swept a logon still joins its cluster.
 func TestKeyPinsSaved(t *testing.T) {
 	tr, _, clk := trackTracker(t)
 	path := trackPath(t)
@@ -213,14 +281,25 @@ func TestKeyPinsSaved(t *testing.T) {
 	fp := ssh.FingerprintSHA256(sg.PublicKey())
 	a, _ := tr.Resolve(nil, "ssh|192.0.2.10")
 	b, _ := tr.Resolve(nil, "ssh|198.51.100.20")
-	if pinned, fresh := tr.PlantKey(a, fp, "ssh-ed25519", "op@example.test", "root", "bwp-db01"); !pinned || !fresh {
-		t.Fatalf("plant: pinned %v fresh %v", pinned, fresh)
+	for i, w := range []struct {
+		adv           *Adversary
+		user          string
+		login         bool
+		pinned, fresh bool
+	}{
+		{a, "root", true, true, true},     // the first write pins
+		{a, "root", true, true, false},    // a rewrite moves the pin's time
+		{b, "root", true, false, true},    // another planter: logged once, no pin
+		{b, "root", true, false, false},   // and not again
+		{a, "nobody", false, false, true}, // no login shell: logged once, no pin
+		{a, "nobody", false, false, false},
+	} {
+		if pinned, fresh := tr.PlantKey(w.adv, fp, "ssh-ed25519", "op@example.test", w.user, "bwp-db01", w.login); pinned != w.pinned || fresh != w.fresh {
+			t.Errorf("write %d: pinned %v fresh %v, want %v %v", i, pinned, fresh, w.pinned, w.fresh)
+		}
 	}
-	if _, fresh := tr.PlantKey(a, fp, "ssh-ed25519", "op@example.test", "root", "bwp-db01"); fresh {
-		t.Error("the planter's rewrite is fresh")
-	}
-	if pinned, fresh := tr.PlantKey(b, fp, "ssh-ed25519", "op@example.test", "root", "bwp-db01"); !pinned || !fresh {
-		t.Errorf("another planter: pinned %v fresh %v", pinned, fresh)
+	if tr.KeyPinned(fp, "nobody", "bwp-db01") {
+		t.Error("an account with no login shell holds a pin")
 	}
 	tr2, _, st := trackReload(t, tr, path, clk)
 	if raw, _ := os.ReadFile(path); !strings.Contains(string(raw), `"t":"kpin"`) || !strings.Contains(string(raw), `"adv":"`+a.ID+`"`) {
@@ -230,9 +309,12 @@ func TestKeyPinsSaved(t *testing.T) {
 		t.Fatal("the pin did not come back for its account only")
 	}
 	c, _ := tr2.Resolve(nil, "ssh|203.0.113.30")
-	typ, comment, ok := tr2.KeyLogon(c, fp, "root", "bwp-db01")
-	if !ok || typ != "ssh-ed25519" || comment != "op@example.test" || tr2.Root(c) != advByID(tr2, a.ID) {
-		t.Fatalf("logon: %q %q %v, root %s", typ, comment, ok, tr2.Root(c).ID)
+	typ, comment, planter, ok := tr2.KeyLogon(c, fp, "root", "bwp-db01")
+	if !ok || typ != "ssh-ed25519" || comment != "op@example.test" || planter == nil || planter != advByID(tr2, a.ID) {
+		t.Fatalf("logon: %q %q %v, planter %v", typ, comment, ok, planter)
+	}
+	if cid := tr2.clusterID(tr2.Root(c).ID); tr2.Root(c) == planter || cid != tr2.clusterID(a.ID) {
+		t.Errorf("the logon %s (cluster %s) merged into, or is not linked to, the planter %s", tr2.Root(c).ID, cid, a.ID)
 	}
 	clk.add(pinTTL)
 	if tr2.KeyPinned(fp, "root", "bwp-db01") {
@@ -261,7 +343,7 @@ func TestKeyPinsSaved(t *testing.T) {
 		t.Fatal("the pin went with the planter")
 	}
 	d, _ := tr3.Resolve(nil, "ssh|203.0.113.40")
-	if _, _, ok := tr3.KeyLogon(d, fp, "root", "db03"); !ok || tr3.clusterID(tr3.Root(d).ID) != id {
+	if _, _, _, ok := tr3.KeyLogon(d, fp, "root", "db03"); !ok || tr3.clusterID(tr3.Root(d).ID) != id {
 		t.Errorf("logon after the sweep: ok %v, cluster %s, events %v", ok, tr3.clusterID(tr3.Root(d).ID), buf3.events("cluster_link"))
 	}
 }

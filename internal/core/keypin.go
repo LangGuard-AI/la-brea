@@ -49,8 +49,9 @@ func (s *Server) persistWrites(a *Adversary, host string, files map[string]shell
 
 // plantKeys pins the keys that a write of authorized_keys file p on host holds to a's root, for
 // the account that sshd reads the file for: a world account whose home holds it, with a login
-// shell. Each key new to its pin is logged (key_planted), and its fingerprint and comment go to the
-// feed. A key the world's own copy of the file holds is the world's and is left out. At most
+// shell (PlantKey). A key is logged (key_planted) and its fingerprint and comment go to the feed on
+// a's root's first write of it to the account within pinTTL; pinned says whether a's root holds its
+// pin. A key the world's own copy of the file holds is the world's and is left out. At most
 // authKeysMax keys in the first authKeysScanMax bytes are read; a line that is not a key is skipped.
 // shortcut: key options (from=, command=, restrict) are not read, so a key logs on from any address
 // to a shell; read them if a bot relies on them.
@@ -91,10 +92,7 @@ func (s *Server) plantKeys(a *Adversary, host, p, data string) {
 			continue
 		}
 		fp, typ, cm := ssh.FingerprintSHA256(pub), clean(pub.Type(), keyTypeMax), clean(comment, keyCommentMax)
-		pinned, fresh := false, true
-		if login {
-			pinned, fresh = s.T.PlantKey(a, fp, typ, cm, user, host)
-		}
+		pinned, fresh := s.T.PlantKey(a, fp, typ, cm, user, host, login)
 		if !fresh {
 			continue
 		}
@@ -110,6 +108,26 @@ func (s *Server) plantKeys(a *Adversary, host, p, data string) {
 		if cm != "" && !holdsIssued(s.T, a, cm) {
 			s.T.See("ssh_key_comment", cm, "ssh", adv, "", "payload", fp)
 		}
+	}
+}
+
+// keyFiles gives a, which logged on to host with a key that planter planted, the planter's changes
+// to host's files at the paths a has not changed: the authorized_keys that holds the key, and the
+// rest of the host as the planter left it. It is a copy made at the logon: a's later changes are its
+// own, and a later change the planter makes to a file a got is not shown to a.
+func (s *Server) keyFiles(a, planter *Adversary, host string) {
+	if planter == nil {
+		return
+	}
+	if base := s.linuxBase(host); base != nil {
+		host = base.Hostname
+	}
+	theirs, mine := s.ov(planter).Files(host), s.ov(a).Files(host)
+	for p := range mine {
+		delete(theirs, p)
+	}
+	if len(theirs) > 0 {
+		s.ov(a).PutFiles(host, theirs)
 	}
 }
 
