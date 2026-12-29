@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// seep-routes: check, update and emit the route-history ledger. Run it through a package script
+// seep-routes: check, update, list, emit and backfill the route-history ledger. Run it through a package script
 // ("routes-check": "seep-routes check"), never through npx: npx can fetch a public package of
 // the same name when this one is not installed.
 

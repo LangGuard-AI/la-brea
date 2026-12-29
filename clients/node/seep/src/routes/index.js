@@ -31,4 +31,24 @@ export {
 } from './ledger.js';
 export { currentRelease, parseReleaseSource, DEFAULT_RELEASE } from './release.js';
 export { loadConfig, currentRoutes, CONFIG_FILES } from './config.js';
+export {
+  BACKFILL_FILE,
+  BACKFILL_DAYS,
+  MAX_SOURCE_BYTES,
+  MAX_LOG_LINE,
+  JSON_USER_FIELDS,
+  MAX_LOG_ROWS,
+  addDays,
+  blankComments,
+  scanSource,
+  releaseTags,
+  parseCombinedLine,
+  parseJsonLine,
+  logPath,
+  idPattern,
+  broadPattern,
+  backfill,
+  parseReview,
+  applyReview,
+} from './backfill.js';
 export { main } from './cli.js';

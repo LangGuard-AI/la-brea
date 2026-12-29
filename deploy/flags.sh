@@ -20,3 +20,21 @@ flag_set() {
 flag_has() {
 	grep -Eq -e "^LABREA_FLAGS=.*[\" ]--?$2(=|[[:space:]]|\$)" "$1"
 }
+
+# flag_get FILE NAME: the value of -NAME in LABREA_FLAGS in FILE, in any form flag_set replaces (the
+# last one when there are more); empty when it has none.
+flag_get() {
+	sed -En "/^LABREA_FLAGS=/s/.*[\" ]--?$2(=|[[:space:]]+)([^\"[:space:]]*).*/\\2/p" "$1" | head -n 1
+}
+
+# flag_del FILE NAME removes -NAME from LABREA_FLAGS in FILE, in each form flag_set replaces. The
+# other flags stay as they are.
+flag_del() {
+	sed -i -E \
+		-e '/^LABREA_FLAGS=/{' \
+		-e "s/([\" ])--?$2(=|[[:space:]]+)[^\"[:space:]]*/\\1/g" \
+		-e 's/=" +/="/' \
+		-e 's/[[:space:]]+"[[:space:]]*$/"/' \
+		-e 's/  +/ /g' \
+		-e '}' "$1"
+}
