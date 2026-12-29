@@ -1,0 +1,65 @@
+# What the public site must never say: the build fails on any of these in its output, and leaves
+# out any block of rendered docs that holds one. One term a line, matched without regard to case, as
+# a whole word; ~term matches anywhere; re:EXPR is a regular expression.
+#
+# The build adds the rest from the repository itself: the personas' names, brands, partners and
+# people, their host names, and the plug-ins' names. Any IPv4 address outside 192.0.2.0/24,
+# 198.51.100.0/24, 203.0.113.0/24 and loopback fails too.
+
+# the reply floor and ceiling
+750
+750ms
+937.5
+Dmin
+Dmax
+23 s
+# the status page's port and API, and the plug-in services' ports
+9090
+/api/status
+/api/world
+/api/whitelist
+3000
+5173
+# the default AD zone label
+corp
+# banners, headers and cookies the tarpit sends
+Microsoft-IIS
+Microsoft-HTTPAPI
+ASP.NET_SessionId
+X-AspNet-Version
+X-Powered-By
+4.0.30319
+SSH-2.0-
+~OpenSSH_
+# emulation limits that a probe could test for
+logon only
+# emulated CVEs and product versions
+re:CVE-\d{4}-\d{4,}
+re:\bvCenter\b(?!-vmdir)
+re:(?<!iis-)\bNemesIIS\b
+# generated host names (a prefix, a hyphen, a kind and two digits)
+re:\b[a-z]{2,}-[a-z]{2,}\d{2}\b
+# internal references and example payload names
+re:\bIOC-\d+\b
+ball_b64
+# common words among the themed host names, which the docs use as words
+!discovery
+# shipped plug-ins the Plug-ins page names (the owner's call): none of these names reaches an
+# attacker. The products' versions, CVEs and ports stay denied above, as do the two product names
+# except inside these plug-in names.
+!exposed-backups
+!login-bruteforce
+!sqli-os-command
+!upload-webshell
+!active-directory
+!linux-tools
+!node-rules-runner
+!vite-dev-server
+!iis-nemesiis
+!drupal-newsroom
+!vcenter-vmdir
+
+# other projects. "La Brea by LangGuard" is the site's brand (the owner's call); any other LangGuard
+# mention, such as a product, still fails.
+re:(?<!La Brea by )LangGuard
+~crown

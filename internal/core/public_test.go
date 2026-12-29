@@ -158,11 +158,18 @@ func TestPublicPlanHostsInWorld(t *testing.T) {
 
 // A persona without the services' plug-ins offers none of them.
 func TestPublicPlanOffers(t *testing.T) {
-	p, err := LoadPersona("../../personas/brindlewood/persona.yaml", "../../plugins")
+	persona, plugins := personaWith(t)
+	b, _ := os.ReadFile(persona)
+	if s := strings.Replace(string(b), " vcenter-vmdir,", "", 1); s == string(b) {
+		t.Fatal("the shipped persona no longer lists vcenter-vmdir")
+	} else {
+		os.WriteFile(persona, []byte(s), 0o644)
+	}
+	p, err := LoadPersona(persona, plugins)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if h, _ := p.publicHost("vcenter"); h != "" { // vcenter-vmdir ships off
+	if h, _ := p.publicHost("vcenter"); h != "" {
 		t.Errorf("vcenter on offer on %s without its plug-in", h)
 	}
 	for _, v := range p.PublicPlan(planKey(1), false, false) {
