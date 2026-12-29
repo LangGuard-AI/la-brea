@@ -553,6 +553,7 @@ The files:
 | `seep-routes.config.js` (or `.mjs`) | tells `seep-routes` where your routes are | yes |
 | `seep-routes.json` | the route history (the ledger): one row per path pattern, with its methods, first and last release, the last release's date, `live` or `retired`, and `server` or `client` | yes |
 | `seep-routes.emit.json` | what the package reads at run time: the retired paths with their expiry dates, and the client routes | made by the build |
+| `seep-routes.backfill.json` | the review file of a one-time backfill (see [Backfill once](#backfill-once)) | no: it can hold access-log paths |
 
 ### The config module
 
@@ -617,6 +618,8 @@ A package manager that installs no command for a `file:` folder runs the file in
 | `seep-routes update` | writes the ledger: new routes `live`, removed routes `retired` with the current release as their last release | 0 |
 | `seep-routes emit [--out FILE] [--today YYYY-MM-DD]` | writes the emit file: each retired path with its expiry (last-release date + 3 months), and the client routes. It leaves out rows past their expiry and rows with `"drop": true` | 0 |
 | `seep-routes list [--json]` | prints the routes of the config | 0 |
+| `seep-routes backfill [--days N] [--log FILE]... [--log-format F] [--user-field NAME] [--out FILE] [--today YYYY-MM-DD]` | once: writes a review file of past routes that are not live (see [Backfill once](#backfill-once)). It changes nothing else | 0 |
+| `seep-routes backfill --apply [FILE]` | adds the accepted rows of the review file to the ledger as `retired` rows | 0 |
 
 All commands take `--config FILE`. A usage or config error exits with 2.
 
@@ -657,6 +660,108 @@ Add the check as one step after the dependency install. The table shows npm; `pn
   the app's server routes with `seep-routes.json` and logs one warning when they differ. It never
   stops the app. It works with Express and Koa; Connect and Hono have no route table that it can
   read.
+
+### Backfill once
+
+A new ledger knows only the routes of the current release. The routes that earlier releases
+removed are not in it, so the package relays requests on those paths as suspect misses.
+`seep-routes backfill` finds such routes once. A person runs it and reviews the result. It is not a
+CI step.
+
+It reads two sources in a window of the last 180 days (`--days N`; `--today` sets the last day):
+
+- **The release tags.** For each tag of the release source (`git` with `tagPattern`) whose date is
+  in the window, a static scan reads the `.js`, `.mjs`, `.cjs`, `.ts`, `.mts`, `.cts`, `.jsx` and
+  `.tsx` files under the folder of the config file. No code runs. The scan skips `node_modules/`,
+  `dist/`, `build/`, `coverage/`, `test/`, `tests/`, `__tests__/`, `*.test.*`, `*.spec.*`, files
+  over 1 MiB and comments. It finds server routes (`.get('/x', handler)` and the other method
+  calls, also with a Koa route name, `.get('name', '/x', handler)`, or an array of paths,
+  `.get(['/a', '/b'], handler)`; `.route('/x')` chains) and client routes (JSX
+  `<Route path="/x">`, and route objects such as `{ path: '/x', component: X }` with a
+  `component`, `element`, `children`, `lazy`, `loader`, `loadChildren`, `loadComponent`,
+  `redirect` or `redirectTo` key). It reads only paths that start with `/`: nested child routes
+  and Angular route paths have none, so add those by hand. A template literal with `${...}` is not
+  read. Mount calls (`use('/x', ...)`, `route('/x', ...)`, `basePath('/x')`, `prefix: '/x'`) go
+  into the notes of the row; the scan does not add their prefix to the paths. The `version` release
+  source has no tags, so there is no scan.
+- **Access logs** (`--log FILE`, once for each file; `.gz` files are read too). Only lines with a
+  2xx status, a user and a time in the window count. The path loses its query and is canonicalized
+  as the package does it; a path that the package refuses is skipped. Id-like segments become
+  `:id`: all digits, a UUID, hex of 16 or more characters, or a generated id (20 or more letters,
+  digits, `_` and `-`, with a letter and a digit, as cuid, ULID and nanoid make), also with a file
+  extension (`12345.pdf`). The first segment stays as it is. Static files (`.js`, `.css`, `.map`,
+  images, fonts) are skipped. The logs give at most 5000 rows; the summary says when they reach
+  that number.
+
+A path that a live route matches, or that `seep-routes.json` has (any status), is left out. A scan
+row is also left out when a live or ledger route matches it with the path of a mount call of the
+same tag before it (`router.get('/:id')` in one file and `app.use('/api/users', router)` in another
+give `/api/users/:id`), or when a live or ledger route ends with its segments. The summary counts
+these rows. The backfill never changes a ledger row.
+
+The log formats (`--log-format`; the default `auto` looks at the first line of each file):
+
+| Format | Fields |
+|---|---|
+| `combined` | the combined or common log format of nginx and Apache. The user is the remote-user column (`%u`, `$remote_user`); `-` is no user |
+| `json` | one JSON object per line. Method: `method`, `request_method`, `req.method`. Path: `path`, `url`, `uri`, `request_uri`, `req.url`. Status: `status`, `statusCode`, `status_code`, `res.statusCode`. Time: `time`, `timestamp`, `@timestamp`, `ts` (ISO 8601 text, which is UTC when it has no offset; a combined-log time such as `28/Dec/2026:13:55:36 +0000`; or an epoch time in seconds, milliseconds, microseconds or nanoseconds). User: the `--user-field NAME` field (a key or a dotted path), else the first one of `user`, `userId`, `user_id`, `uid`, `username`, `req.user` that is not empty |
+
+For each log the summary gives the lines, the lines in the format, the lines with a user and the
+lines kept. It adds a note when no line is in the format (it names the fields that a line needs),
+when lines have a time that does not read, and when no line has a user. A log without a user field
+gives no log candidates.
+
+Most combined logs have no user. Apache fills the remote-user column (`%u`) only with HTTP
+authentication. nginx fills `$remote_user` from any `Authorization: Basic` header, also on a
+location with no `auth_basic`, so a scanner that sends such a header with its probes shows as a
+user. A remote user in a combined log is therefore not proof of a signed-in session, and the
+summary says so: check each log row. nginx (`log_format ... escape=json`) and Apache (`LogFormat`)
+can write a JSON line with a user ID, for example from a response header that the app sets and the
+proxy removes from the reply.
+
+The rows of the review file:
+
+| Field | What |
+|---|---|
+| `pattern`, `methods`, `origin` | the route, as the ledger writes it |
+| `source` | `scan`, `log` or `scan+log` |
+| `firstRelease`, `lastRelease`, `lastReleaseDate` | the oldest and the newest tag in the window that had the route, and the date of the newest. A log-only row has `log` and the date of its last log line |
+| `hits`, `lastSeen` | the log lines that matched the route, and the date of the newest |
+| `files`, `notes` | the files that declared the route, and the mount calls in them. When those files have no mount call, `notes` lists the mount calls of the other files at the same tags (server rows): the route can be on a router that one of them mounts. A pattern with no literal segment gets a note first |
+| `accept` | `false`. Set it to `true` to add the row |
+| `broad` | not written. Add `"broad": true` to accept a row whose pattern has no literal segment (`/:id`) |
+
+How to use it:
+
+1. Run `update` first, so that the ledger has the live routes.
+2. Use a clone with the release tags: run `git fetch --tags` (a shallow clone has no tags, and
+   the scan then finds none). Copy the access logs of the window from the servers to `logs/` in
+   the app's root folder. Do not commit them.
+3. In the app's root folder, run the backfill with those logs:
+
+   ```sh
+   ./node_modules/.bin/seep-routes backfill --log logs/access.log --log logs/access.log.1 --log logs/access.log.2.gz
+   ```
+
+   (or `node ./vendor/labrea-seep/bin/seep-routes.js backfill ...`, as for the other commands). It
+   writes `seep-routes.backfill.json` beside the config file (`--out FILE` for another file) and
+   prints a summary. A second run writes the file again, and your `accept` changes in it are lost:
+   give a second run `--out FILE` with another name.
+4. Review each row. Set `"accept": true` on the rows that were routes of the app. A route of a
+   router that the app mounts on a prefix shows the path without the prefix (see `notes`): change
+   `pattern` to the full path before you accept the row. A pattern with no literal segment
+   (`/:id`) matches every path of its length, bait paths such as `/.env` too, so a retired row
+   with it lets every such probe pass with no hold. `--apply` refuses such a row: change the
+   pattern to the full path, or add `"broad": true` to the row when you are sure.
+5. Run `seep-routes backfill --apply` (or `--apply FILE`). It adds each accepted row to
+   `seep-routes.json` as a `retired` row with its methods, origin, first and last release and
+   last-release date. It skips a pattern that the ledger already has, and says so. The other rows
+   do not change. Commit the ledger.
+6. Run `seep-routes emit` as usual. A row expires 3 months after its last-release date. A row that
+   is older stays in the ledger, but `emit` leaves it out at once.
+
+The review file can hold paths from the access logs. Do not commit it when the team does not want
+that data in the repo; delete it after `--apply`.
 
 ## Rotate the site file
 

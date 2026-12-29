@@ -5,6 +5,11 @@
 //   npx seep-routes update            write seep-routes.json (new routes live, gone routes retired)
 //   npx seep-routes emit [--out FILE] [--today YYYY-MM-DD]   write seep-routes.emit.json
 //   npx seep-routes list [--json]     print the live routes of the config
+//   seep-routes backfill [--days N] [--log FILE]... [--log-format auto|combined|json]
+//       [--user-field NAME] [--out FILE] [--today YYYY-MM-DD]
+//                                     once, by a person: write the review file
+//                                     (seep-routes.backfill.json); it changes nothing else
+//   seep-routes backfill --apply [FILE]   add the accepted rows to seep-routes.json as retired
 // Options: --config FILE (default seep-routes.config.js, then seep-routes.config.mjs, in the
 // working directory). Exit codes: 0 done, 1 check found a difference, 2 usage or config error.
 
@@ -163,6 +168,141 @@ export declare function currentRelease(src: ReleaseSource, o: { cwd: string; tod
 export declare function parseReleaseSource(v: unknown): ReleaseSource;
 export declare function loadConfig(cwd: string, file?: string): Promise<RoutesConfig>;
 export declare function currentRoutes(cfg: RoutesConfig): Promise<{ live: LiveRoute[]; notes: string[]; hasClientRoutes: boolean }>;
+
+/** One row of the backfill review file. */
+export interface BackfillCandidate {
+  pattern: RoutePattern;
+  /** Uppercase methods, sorted; ["*"] is any method. */
+  methods: string[];
+  origin: 'server' | 'client';
+  /** scan: a release tag declared it; log: only the access logs had it; scan+log: both. */
+  source: 'scan' | 'log' | 'scan+log';
+  /** The oldest release tag in the window that declared it; "log" for a log-only row. */
+  firstRelease: string | null;
+  /** The newest release tag in the window that declared it; "log" for a log-only row. */
+  lastRelease: string | null;
+  /** YYYY-MM-DD of lastRelease; the last-seen date for a log-only row. --apply copies it to the ledger. */
+  lastReleaseDate: string | null;
+  /** Log lines (2xx, signed in, in the window) that matched it. */
+  hits: number;
+  /** YYYY-MM-DD of the newest such line; null: none. */
+  lastSeen: string | null;
+  /** The source files that declared it (relative to the config folder). */
+  files: string[];
+  /**
+   * The mount calls of those files ("src/app.js: use(\"/api\")"); when they have none, the mount calls
+   * of the other files at the same tags (server rows). Their prefixes are not in pattern. First, a
+   * note when the pattern has no literal segment.
+   */
+  notes: string[];
+  /** false when written. The reviewer sets true on the rows that --apply adds. */
+  accept: boolean;
+  /** Not written. true lets --apply add an accepted row whose pattern has no literal segment ("/:id"). */
+  broad?: boolean;
+}
+
+/** The backfill review file (seep-routes.backfill.json). */
+export interface BackfillReview {
+  version: 1;
+  /** YYYY-MM-DD: the run date (--today). */
+  generated: string;
+  /** The window in days. */
+  days: number;
+  /** Sorted by pattern. */
+  candidates: BackfillCandidate[];
+}
+
+/** A line of an access log. */
+export interface LogRecord {
+  method: string;
+  /** The path as logged; it can have a query. */
+  target: string;
+  status: number;
+  /** YYYY-MM-DD (UTC). */
+  date: string;
+  /** null: no user. */
+  user: string | null;
+}
+
+export interface ReleaseTag {
+  name: string;
+  /** YYYY-MM-DD (UTC): the annotated tag date, else the tagged commit's date. */
+  date: string | null;
+}
+
+export interface BackfillOptions {
+  /** The app root: the folder of the config file. The scan reads the files under it. */
+  dir: string;
+  release: ReleaseSource;
+  live: ReadonlyArray<LiveRoute>;
+  ledger: Ledger;
+  /** YYYY-MM-DD. The window is [today - days, today]. */
+  today: string;
+  /** Default 180. */
+  days?: number;
+  logs?: ReadonlyArray<string | { file: string; name?: string }>;
+  /** Default auto: found for each file from its first line ("{": json, else combined). */
+  logFormat?: 'auto' | 'combined' | 'json';
+  /** JSON logs: the user field (a key or a dotted path). Default: the first non-empty of JSON_USER_FIELDS. */
+  userField?: string;
+  note?: (s: string) => void;
+}
+
+export interface BackfillLogStats {
+  name: string;
+  format: 'combined' | 'json' | null;
+  lines: number;
+  /** Lines in the format. */
+  read: number;
+  /** Lines in the format but for a time that does not read. */
+  badTime: number;
+  withUser: number;
+  kept: number;
+  covered: number;
+}
+
+export declare const BACKFILL_FILE: 'seep-routes.backfill.json';
+export declare const BACKFILL_DAYS: 180;
+export declare const MAX_SOURCE_BYTES: number;
+export declare const MAX_LOG_LINE: number;
+export declare const JSON_USER_FIELDS: readonly string[];
+/** The log step makes at most this many log rows. */
+export declare const MAX_LOG_ROWS: number;
+
+export declare function addDays(date: string, days: number): string;
+/** The source with its comments replaced by spaces. */
+export declare function blankComments(source: string): string;
+/** The routes and mount calls that one source file declares (static scan, no code runs); prefixes: the mount paths. */
+export declare function scanSource(source: string): { routes: LiveRoute[]; mounts: string[]; prefixes: string[] };
+export declare function releaseTags(dir: string, src: ReleaseSource): ReleaseTag[];
+export declare function parseCombinedLine(line: string): LogRecord | null;
+export declare function parseJsonLine(line: string, userField?: string): LogRecord | null;
+/** The canonical path of a logged target, or null when the package refuses it. */
+export declare function logPath(target: unknown): string | null;
+/**
+ * Id-like segments (digits, UUID, hex of 16 or more characters, a generated id of 20 or more
+ * characters with letters and digits; with or without a file extension) as ":id". The first segment
+ * stays as it is.
+ */
+export declare function idPattern(path: string): string;
+/** True when a pattern has no literal segment ("/:id"): --apply needs "broad": true for it. */
+export declare function broadPattern(pattern: string): boolean;
+/** Builds the review file; reads git and the logs, writes nothing. */
+export declare function backfill(o: BackfillOptions): Promise<{
+  review: BackfillReview;
+  from: string;
+  tags: ReleaseTag[];
+  /** Scan rows left out: live or in the ledger. */
+  scanCovered: number;
+  /** Scan rows left out: a live or ledger route has them under a mount prefix. */
+  scanMounted: number;
+  logs: BackfillLogStats[];
+  /** Log lines that gave no row: the log rows reached MAX_LOG_ROWS. */
+  logCapped: number;
+}>;
+export declare function parseReview(v: unknown): BackfillReview;
+/** Adds the accepted rows as retired rows; skips patterns that the ledger already has. */
+export declare function applyReview(ledger: Ledger, review: unknown): { ledger: Ledger; added: LedgerRow[]; skipped: string[] };
 
 /** The seep-routes CLI. Returns the exit code. */
 export declare function main(argv: string[], io?: { cwd?: string; out?: (s: string) => void; err?: (s: string) => void }): Promise<number>;
