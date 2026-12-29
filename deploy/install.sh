@@ -51,10 +51,12 @@
 #                     private port the security group opens only to each site's egress address (aws.md,
 #                     Seep sites). Adds -seep-listen=<tarpit address>:9443 -seep-sites=/var/lib/labrea/seep-sites
 #                     to labrea.conf when it has no -seep-listen, an empty sites file there when there is
-#                     none, and a new LABREA_SEEP_KEY to secrets.env when it has none. Unset, it changes
-#                     nothing; the status page can turn seep on too (Settings, Seep). Each run moves the
-#                     /etc/labrea/seep-sites of an older install to /var/lib/labrea/seep-sites, where the
-#                     service can write it and the status page edits it, and changes -seep-sites.
+#                     none, and a new LABREA_SEEP_KEY to secrets.env when it has none and La Brea has not
+#                     made /var/lib/labrea/seep.key (the variable wins over that file, so it would change
+#                     every site key). Unset, it changes nothing; the status page can turn seep on too
+#                     (Settings, Seep). Each run moves the /etc/labrea/seep-sites of an older install to
+#                     /var/lib/labrea/seep-sites, where the service can write it and the status page
+#                     edits it, and changes -seep-sites.
 # The ASN table (optional): a package built with ASN_DB=<ip2asn-combined.tsv.gz> (package.sh) holds
 #   the IP-to-ASN table. install.sh checks it with labrea's own parser before it changes anything,
 #   installs it as /var/lib/labrea/ip2asn.tsv.gz (an upgrade replaces it only with a newer one) and
@@ -207,7 +209,8 @@ if [ "${LABREA_SEEP:-}" = 1 ]; then # the seep listener, on the tarpit address b
 	[ -f "$sf" ] || printf '%s\n' '# seep sites, one per line: NAME@GEN PROFILE ADDR[,ADDR] DOMAIN[,DOMAIN] [dedicated] [hold-only|off] (aws.md, Seep sites)' \
 		'# the status page edits this file (Settings, 404 seep). After an edit by hand, send La Brea SIGHUP:' \
 		'# sudo kill -HUP "$(systemctl show -p MainPID --value labrea)", or docker compose kill -s HUP labrea' >"$sf"
-	grep -q '^LABREA_SEEP_KEY=' /etc/labrea/secrets.env ||
+	# the variable wins over the seep.key La Brea made, so adding one then would change every site key
+	[ -f /var/lib/labrea/seep.key ] || grep -q '^LABREA_SEEP_KEY=' /etc/labrea/secrets.env ||
 		printf '# derives each seep site key (labrea -seep-kit); keep it, or every site needs a new kit\nLABREA_SEEP_KEY=%s\n' \
 			"$(od -An -tx1 -N32 /dev/urandom | tr -d ' \n')" >>/etc/labrea/secrets.env
 fi

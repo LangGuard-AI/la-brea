@@ -88,8 +88,8 @@ Real users of your app send nothing to La Brea in normal use. The app side is `l
 
 ### Set up La Brea's side
 
-1. Choose a `LABREA_SEEP_KEY` of 32 characters or more, and keep it. Every site key comes from it. `install.sh` makes one when you run it with `LABREA_SEEP=1`.
-2. Run La Brea with `-seep-listen` on a private address, `-seep-sites` naming a sites file (it may be empty, but it must exist), and the deployment's `-seed-file`.
+1. Choose a `LABREA_SEEP_KEY` of 32 characters or more, and keep it. Every site key comes from it. Without it, La Brea makes `seep.key` beside the seed file at its first start with `-seep-listen`, and uses that. When both exist, the variable wins. `install.sh` with `LABREA_SEEP=1` adds the variable when La Brea has not made `seep.key`.
+2. Run La Brea with `-seep-listen` on a private address and the deployment's `-seed-file`. `-seep-sites` is optional: it names the sites file, by default `seep-sites` beside the seed file, which La Brea makes when it is missing. Or turn seep on in the status page's Settings view (Seep) and restart La Brea. Then the 404 seep card there does steps 3 and 4 and the reload of step 5: it adds each site, makes its kit and reloads the sites file. You still open the private port yourself.
 3. Make the site's kit with the same key and seed file. `-seep-endpoint` is the address and port your app connects to:
 
    ```
@@ -109,7 +109,7 @@ docker compose cp labrea:/var/lib/labrea/seep-shop@1.json ./seep-shop@1.json
 docker compose cp ./seep-sites labrea:/var/lib/labrea/seep-sites
 ```
 
-Then uncomment the `-seep-listen`, `-seep-sites` and seep port lines in `compose.yaml`, run `docker compose up -d`, and reload later with `docker compose kill -s HUP labrea`. To download the package, also turn on the status page: uncomment the `-admin-listen` and admin port lines and set `LABREA_ADMIN_TOKEN`. For a `bait` site, also set `LABREA_DOMAIN_TLD` and turn on the bait plug-in in the status page's Settings view, or with an `-enable-plugins` line (the README's list of shipped plug-ins gives its name). On a host set up with `install.sh`, `LABREA_SEEP=1` adds the listener, an empty `/etc/labrea/seep-sites` and the key.
+Then uncomment the `-seep-listen`, `-seep-sites` and seep port lines in `compose.yaml`, run `docker compose up -d`, and reload later with `docker compose kill -s HUP labrea`. To download the package, also turn on the status page: uncomment the `-admin-listen` and admin port lines and set `LABREA_ADMIN_TOKEN`. For a `bait` site, also set `LABREA_DOMAIN_TLD` and turn on the bait plug-in in the status page's Settings view, or with an `-enable-plugins` line (the README's list of shipped plug-ins gives its name). On a host set up with `install.sh`, `LABREA_SEEP=1` adds the listener, an empty `/var/lib/labrea/seep-sites` and the key (not when La Brea made `seep.key` already).
 
 ### Set up the app
 

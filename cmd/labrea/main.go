@@ -378,27 +378,17 @@ func main() {
 		return
 	}
 	var seepKey []byte
-	seepEP := *seepEndpoint // the IP:PORT the sites' apps connect to, which their kits name
+	seepEP := *seepEndpoint  // the IP:PORT the sites' apps connect to, which their kits name
+	seepLoad := *seepL != "" // load the sites; an offline run that finds no sites file has none
 	if *seepKit != "" || *seepL != "" {
 		if *seedFile == "" {
 			log.Fatal("-seep-kit and -seep-listen need the -seed-file this deployment runs with: the sites' certificates live beside it")
 		}
 		dir := filepath.Dir(*seedFile)
-		var note string // the service makes seep.key when it needs one; -seep-kit only reads it
-		if seepKey, note, err = core.SeepRootKey(os.Getenv("LABREA_SEEP_KEY"), dir, *seepKit == ""); err != nil {
-			log.Fatal(err)
-		}
-		if note != "" {
-			log.Print(note)
-		}
-		if seepEP == "" && *seepL != "" { // -public-ip with the listener's port, else the listener itself
-			seepEP = *seepL
-			if _, port, err := net.SplitHostPort(*seepL); err == nil && *publicIP != "" {
-				seepEP = net.JoinHostPort(*publicIP, port)
-			}
-		}
-		if *seepL != "" && *seepSites == "" && *seepKit == "" {
-			path, made, err := core.SeepSitesFile(dir)
+		// only the service makes the sites file and seep.key: run as root, an offline mode (-seep-kit,
+		// -feed-export) would leave a file the service cannot read
+		if seepLoad && *seepSites == "" {
+			path, made, err := core.SeepSitesFile(dir, !offline)
 			if err != nil {
 				log.Fatal(err)
 			}
@@ -406,6 +396,22 @@ func main() {
 				log.Printf("seep: made the sites file %s", path)
 			}
 			flag.Set("seep-sites", path) // the status page shows the file in use
+		}
+		seepLoad = seepLoad && (!offline || exists(*seepSites))
+		if seepLoad || *seepKit != "" {
+			var note string
+			if seepKey, note, err = core.SeepRootKey(os.Getenv("LABREA_SEEP_KEY"), dir, !offline); err != nil {
+				log.Fatal(err)
+			}
+			if note != "" {
+				log.Print(note)
+			}
+		}
+		if seepEP == "" && *seepL != "" { // -public-ip with the listener's port, else the listener itself
+			seepEP = *seepL
+			if _, port, err := net.SplitHostPort(*seepL); err == nil && *publicIP != "" {
+				seepEP = net.JoinHostPort(*publicIP, port)
+			}
 		}
 	}
 	if *seepKit != "" {
@@ -459,7 +465,7 @@ func main() {
 		return core.LoadSeep(*seepSites, filepath.Dir(*seedFile), seepKey, opNets)
 	}
 	var seepG *core.SeepSites
-	if *seepL != "" {
+	if seepLoad {
 		if seepG, err = loadSeep(); err != nil {
 			log.Fatal(err)
 		}
