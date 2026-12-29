@@ -32,7 +32,7 @@ docker compose logs -f labrea
 sudo deploy/docker-egress.sh
 ```
 
-The compose file publishes the web site and a few common services, and leaves the rest off until you turn them on in `compose.yaml`. The status page is off too. Turn it on and it is published on a management address, the host's loopback unless you change it.
+The compose file publishes the web site and a few common services, and leaves the rest off until you turn them on in `compose.yaml`. The status page is off too. Turn it on and it is published on a management address, the host's loopback unless you change it. The 404 seep's private listener is also off: turn it on in the status page's Settings view, then publish its port in `compose.yaml` behind a firewall that lets in only your web apps' addresses ([Lures]({{ '/lures/' | relative_url }}#the-404-seep)).
 
 A volume holds the seed, the tracked adversaries, the feed's store and the telemetry spool, so keep it. The container runs with a read-only root filesystem, all capabilities dropped, no new privileges, and limits on processes and memory. Telemetry goes to the container's stdout.
 
@@ -155,4 +155,4 @@ The feed is plain HTTP, like the status page. Keep it on the management network,
 
 ## Lures
 
-Once the deployment is up, you can plant lure kits on your own web site and connect your web apps with the 404 seep: you add the sites on La Brea and download the app package from the status page. [Lures]({{ '/lures/' | relative_url }}) has the steps.
+Once the deployment is up, you can plant lure kits on your own web site and connect your web apps with the 404 seep: in the status page's Settings view, you turn seep on, add the sites, and download their kits and the app package. [Lures]({{ '/lures/' | relative_url }}) has the steps.
