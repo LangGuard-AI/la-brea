@@ -17,7 +17,7 @@ There are three kinds, set by `category`:
 
 ## The plug-ins that ship
 
-These come with La Brea and are on in the shipped persona. `node-rules-runner` and `vite-dev-server` are `web-service` plug-ins, `monitoring` and `worlds` are `hosts`, and the rest are `attack-type`.
+These come with La Brea and are on in the shipped persona. `node-rules-runner`, `vite-dev-server`, `iis-nemesiis` and `vcenter-vmdir` are `web-service` plug-ins, `monitoring` and `worlds` are `hosts`, and the rest are `attack-type`.
 
 | Plug-in | What it adds |
 |---|---|
@@ -25,6 +25,8 @@ These come with La Brea and are on in the shipped persona. `node-rules-runner` a
 | `login-bruteforce` | The site's staff login, where leaked or issued passwords work, and so do a few unusual guesses |
 | `node-rules-runner` | A Node.js rules API that crashes on a known `JSON.parse` bug, with Node's own error messages |
 | `vite-dev-server` | A Vite development server with a known CVE |
+| `iis-nemesiis` | A known flaw in an IIS and ASP.NET site |
+| `vcenter-vmdir` | The directory service of a virtualization manager, with a known CVE |
 | `sqli-os-command` | SQL injection in a site page that leads to running commands on the database host |
 | `upload-webshell` | An upload form whose filter can be got around, and the web shells uploaded through it |
 | `kubernetes` | A Kubernetes cluster's API server and kubelet, and `kubectl` from inside the maze |
@@ -34,15 +36,11 @@ These come with La Brea and are on in the shipped persona. `node-rules-runner` a
 | `monitoring` | Prometheus and Grafana servers in the maze |
 | `worlds` | Gateways deep in the maze into other companies. It needs `-seed-file` |
 
+Some replies from `iis-nemesiis` and `vcenter-vmdir` are not lab recordings yet, so a careful attacker may be able to tell them from the real product. To turn one off, take it out of the persona's `plugins:` list.
+
 ### Built, but off
 
-These three also copy a real product and its CVE. They are built and tested, but stay out of the persona's list until every reply they send is recorded from the real product in a lab. You can turn one on with `-enable-plugins`, but until then a careful attacker may be able to tell it from the real thing.
-
-| Plug-in | What it adds |
-|---|---|
-| `iis-nemesiis` | A known flaw in an IIS and ASP.NET site |
-| `drupal-newsroom` | A Drupal newsroom's JSON:API, with a known CVE |
-| `vcenter-vmdir` | The directory service of a virtualization manager, with a known CVE |
+`drupal-newsroom` is a Drupal newsroom's JSON:API, with a known CVE. It is built and tested but off, because some of its answers are put together by the emulator instead of replayed whole. Turn it on with `-enable-plugins`.
 
 ## A small one
 
@@ -113,14 +111,11 @@ A plug-in can put one named host into the world and wire it up. `trees` copy fol
 
 ## Emulating a real product
 
-A `web-service` plug-in pretends to be one real product with a known CVE. These take the most work to build, and the steps are strict:
+A `web-service` plug-in pretends to be one real product with a known CVE. These take the most work to build:
 
 1. Install the vulnerable version in a lab. Record every exchange you can: probes, scanners, the public exploits, error pages, and how the patched version answers. The recordings ship in the plug-in, under `recordings/`.
 2. Port the product's own logic into an engine package under `internal/` that parses and evaluates without running anything. The engines' parsers run in the sandbox.
 3. Prove it. A replay test plays every recording through the engine and compares the bytes. Fuzz targets cover each parser. The plug-in's `tests` walk the exploit chain and show that common guesses fail.
-4. Gate it. Until every reply is either a lab recording or emulated and checked against recordings by a replay test, the plug-in stays out of the persona's `plugins:` list, with a comment in `persona.yaml` saying why.
-
-We don't relax step 4. A reply that differs from the real product is a tell, and a careful attacker needs only one.
 
 ## A new persona
 

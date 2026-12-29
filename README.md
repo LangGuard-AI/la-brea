@@ -2081,13 +2081,6 @@ A `web-service` plug-in emulates one product and its CVE. They are built like th
 3. Prove it: a replay test plays every recording through the engine and compares the bytes, fuzz
    targets cover each parser, and the plug-in's `tests:` cover the chain and show that common guesses
    fail and an uncommon guess logs on.
-4. Gate it. Until every reply is a lab recording, or is emulated and checked against lab recordings
-   by a replay test that explains each remaining difference, the plug-in stays out of the persona's
-   `plugins:` list, with a comment in `persona.yaml` saying why, and the missing captures are listed
-   in [IMPROVEMENTS.md](IMPROVEMENTS.md).
-
-A gated plug-in stays gated because a reply that differs from the real product is a tell a careful
-attacker can find.
 
 ### Adding a persona
 
@@ -2117,9 +2110,9 @@ attacker can find.
 | `active-directory` | attack-type | The domain: shares, winrs, mimikatz, Rubeus, Certify, ntdsutil, and the SMB, Kerberos, LDAP, DNS, RDP and WinRM listeners | enabled |
 | `monitoring` | hosts | Prometheus and Grafana servers in the maze | enabled |
 | `linux-tools` | attack-type | Tool profiles: linpeas, LinEnum, pspy, chisel, ligolo-ng, socat, PwnKit, Dirty Pipe, Baron Samedit | enabled |
-| `iis-nemesiis` | web-service | IIS and ASP.NET NemesIIS, CVE-2026-142748 | gated |
+| `iis-nemesiis` | web-service | IIS and ASP.NET NemesIIS, CVE-2026-142748 | enabled |
 | `drupal-newsroom` | web-service | A Drupal JSON:API newsroom, CVE-2026-154269 | gated |
-| `vcenter-vmdir` | web-service | vCenter 8.0 U3's directory service, CVE-2026-123903 | gated |
+| `vcenter-vmdir` | web-service | vCenter 8.0 U3's directory service, CVE-2026-123903 | enabled |
 | `worlds` | hosts | Gateways to other companies inside the maze: a subsidiary and a reseller | enabled |
 
 `node-rules-runner` answers a JSON `POST` the way a service calling `JSON.parse` on Node 26.15.0 does:
@@ -2182,10 +2175,12 @@ host's port 5173. The dev host holds bait for key harvesters: an OpenAI key in t
 `.env` and an Anthropic key in `~/.bash_aliases` and the dev server's environment. They are
 [canaries](#canaries): each session reads its own key, and `cred_issued` names the canary.
 
-Gated means built and tested, but not in the persona's `plugins:` list. To enable one, add its name
-to that list, or name it in `-enable-plugins` (`all` turns on every plug-in, as `deploy/install.sh`
-and so `deploy/ec2.sh` do). Enabling one means some of its replies are not lab recordings yet, so a careful
-attacker may tell it from the real product:
+Some replies of these three are not lab recordings yet, so a careful attacker may tell them from the
+real product (the missing captures are in [IMPROVEMENTS.md](IMPROVEMENTS.md)). `iis-nemesiis` and
+`vcenter-vmdir` ship on; to turn one off, take it out of the persona's `plugins:` list.
+`drupal-newsroom` is gated: built and tested, but not in that list. To enable it, add its name to the
+list, or name it in `-enable-plugins` (`all` turns on every plug-in, as `deploy/install.sh` and so
+`deploy/ec2.sh` do).
 
 - `iis-nemesiis`: its replies are hand-made. It reads a request body of any method (also one sent
   with `Expect: 100-continue`) up to the site's `maxRequestLength` (10 MiB at most; a longer body
@@ -2239,7 +2234,8 @@ don't have or kept on purpose, with the reason. The main ones:
   measured. They must be replaced by lab recordings before a serious deployment. HTTP.sys's error
   pages follow the recorded 414 page; a refusal whose HTTP.sys reply is not recorded closes the
   connection with no reply.
-- The IIS, Drupal and vCenter CVE plug-ins stay gated until their replies are all lab recordings.
+- The IIS, Drupal and vCenter CVE plug-ins' replies are not all lab recordings. The IIS and vCenter
+  ones ship on; the Drupal one is gated.
 - RDP stops after the logon: no desktop is drawn.
 - The SSH listener serves no SFTP subsystem.
 - The SSH listener keeps at most 8 KiB of a client's first bytes, until its NEWKEYS, to find its
