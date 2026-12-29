@@ -11,9 +11,12 @@ import (
 	"encoding/binary"
 	"encoding/hex"
 	"fmt"
+	"maps"
+	"mime/multipart"
 	"net/http/httptest"
 	"net/url"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -36,6 +39,32 @@ const (
 	rootCtx  = "\x1aTemplateSourceDirectory: /\x12Type: DEFAULT_ASPX"
 	adminCtx = "\x1fTemplateSourceDirectory: /ADMIN\x18Type: ADMIN_DEFAULT_ASPX"
 )
+
+// TestUploadedStateAsIs: a file the session uploaded is served back as it was written, a state
+// field in it too: only the site's own pages have their state protected.
+func TestUploadedStateAsIs(t *testing.T) {
+	s := load(t)
+	s.NoDelay = true
+	const doc = `<form><input type="hidden" name="__VIEWSTATE" id="__VIEWSTATE" value="QUJD" /></form>`
+	var form bytes.Buffer
+	mw := multipart.NewWriter(&form)
+	fw, _ := mw.CreateFormFile("document", "page.html")
+	fw.Write([]byte(doc))
+	mw.Close()
+	req := httptest.NewRequest("POST", "/kyc/Upload.aspx", &form)
+	req.RemoteAddr = "192.0.2.17:40000"
+	req.Header.Set("User-Agent", "Mozilla/5.0 (compatible; scanner)")
+	req.Header.Set("Content-Type", mw.FormDataContentType())
+	rec := httptest.NewRecorder()
+	s.ServeHTTP(rec, req)
+	u := regexp.MustCompile(regexp.QuoteMeta(s.P.world.Web.UploadURL) + `/CUS-\d{6}/page\.html`).FindString(rec.Body.String())
+	if u == "" {
+		t.Fatalf("upload: %d, no link", rec.Code)
+	}
+	if rec := iisGet(s, "GET", u, "192.0.2.17"); rec.Code != 200 || rec.Body.String() != doc {
+		t.Fatalf("%s: %d %q", u, rec.Code, rec.Body.String())
+	}
+}
 
 func TestPageType(t *testing.T) {
 	for _, tc := range []struct{ path, dir, typ string }{
@@ -141,6 +170,13 @@ func TestViewStateMachineKey(t *testing.T) {
 	if a2.ID != a.ID {
 		t.Fatal("two sessions")
 	}
+	s.T.mu.Lock()
+	for _, k := range append(slices.Collect(maps.Keys(s.T.byUser)), slices.Collect(maps.Keys(root(a).pending))...) {
+		if strings.HasPrefix(k, "machinekey") {
+			t.Errorf("a page view minted a machine key: %q", k)
+		}
+	}
+	s.T.mu.Unlock()
 	val, enc := machineKey(a)
 	homeVS := field(home, "__VIEWSTATE")
 	if st := open(homeVS, val, enc, viewStatePurpose, rootCtx); !bytes.HasPrefix(st, []byte{0xff, 0x01, 0x0f, 0x0f, 0x05}) || !bytes.HasSuffix(st, []byte("dd")) {

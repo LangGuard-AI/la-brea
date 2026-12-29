@@ -36,6 +36,11 @@ const (
 // the page was built with.
 var stateField = regexp.MustCompile(`id="(__VIEWSTATE|__EVENTVALIDATION)" value="([A-Za-z0-9+/=]*)"`)
 
+// stateKinds are the module responses that are the site's own pages, whose state fields signState
+// protects. The others (a web shell's output, an uploaded file served back) hold bytes an attacker
+// wrote, which are served as they are.
+var stateKinds = map[string]bool{"static": true, "page": true, "login": true, "sql": true, "upload": true}
+
 // signState protects the page state of an IIS site page for the session: each field's serialized
 // state becomes what ASP.NET 4.5 writes for it under the session's machine key. A page body is
 // shared by every request: the response gets a new one.
@@ -128,9 +133,10 @@ func formDecode(v string) string {
 // aspKey is a <machineKey>: its validation key (HMACSHA256) and decryption key (AES).
 type aspKey struct{ val, enc []byte }
 
-// machineKey is the session's <machineKey> as its web.config shows it, pending until a reply shows it.
+// machineKey is the session's <machineKey> as its web.config shows it. Nothing is minted or kept
+// for it until a reply shows web.config (PeekDerived).
 func (s *Server) machineKey(a *Adversary) aspKey {
-	return aspKey{keyBytes(s.T.Peek(a, "machinekey", "validation"), 64), keyBytes(s.T.Peek(a, "machinekey", "decryption"), 32)}
+	return aspKey{keyBytes(s.T.PeekDerived(a, "machinekey", "validation"), 64), keyBytes(s.T.PeekDerived(a, "machinekey", "decryption"), 32)}
 }
 
 // keyBytes is a <machineKey> key of n bytes, written in hex. A secret in another form (a sealed

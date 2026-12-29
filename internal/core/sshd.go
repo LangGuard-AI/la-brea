@@ -191,11 +191,12 @@ func (s *Server) sshConn(c net.Conn, host string, keys []ssh.Signer) {
 	if conn.Permissions != nil && conn.Permissions.Extensions[sshKeyExt] != "" {
 		fp := conn.Permissions.Extensions[sshKeyExt]
 		key = map[string]any{"method": "publickey", "key": fp, "key_planted": true}
-		if typ, comment, ok := s.T.KeyLogon(a, fp, user, hostKey); ok {
+		if typ, comment, planter, ok := s.T.KeyLogon(a, fp, user, hostKey); ok {
 			key["key_type"] = typ
 			if comment != "" {
 				key["key_comment"] = comment
 			}
+			s.keyFiles(s.T.Root(a), planter, host)
 		}
 	}
 	a = s.T.Root(a)

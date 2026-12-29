@@ -224,33 +224,57 @@ func TestPasswdTalk(t *testing.T) {
 	}
 }
 
-// TestRootRunsInstalledPrograms: root is refused no installed program. One the shell does not
-// emulate goes to the model; without an answer an account tool with arguments is taken as done
-// (it prints nothing when it works) and the others are not found. Other users keep Permission denied.
+// TestRootRunsInstalledPrograms: an installed program the shell does not emulate goes to the
+// model. Without an answer, root's account or owner tool with arguments is taken as done (it prints
+// nothing when it works), and any other is refused with Permission denied, for root too: `which`
+// finds it, so it is never "not found", by name or by path.
 func TestRootRunsInstalledPrograms(t *testing.T) {
 	for cmd, want := range map[string]struct {
 		err  string
 		exit int
 	}{
-		"useradd -m -s /bin/bash backup": {"", 0},
-		"usermod -aG sudo postgres":      {"", 0},
-		"chown postgres:postgres /tmp":   {"", 0},
-		"useradd --help":                 {"sh: 1: useradd: not found\n", 127},
-		"python3 -c 'print(1)'":          {"sh: 1: python3: not found\n", 127},
+		"usermod -aG sudo postgres":    {"", 0},
+		"chown postgres:postgres /tmp": {"", 0},
+		"python3 -c 'print(1)'":        {"sh: 1: python3: Permission denied\n", 126},
+		"/usr/bin/python3 -c 1":        {"sh: 1: /usr/bin/python3: Permission denied\n", 126},
+		"usermod --help":               {"sh: 1: usermod: Permission denied\n", 126},
 	} {
 		out := Run(rootHost(t), cmd, "")
 		if out.Exit != want.exit || out.Stderr != want.err || out.Stdout != "" || len(out.Uncovered) != 1 {
 			t.Errorf("%s: %+v", cmd, out)
 		}
 	}
+	if out := Run(rootHost(t), "which python3", ""); out.Stdout != "/usr/bin/python3\n" {
+		t.Fatalf("%+v", out)
+	}
 	h := rootHost(t)
-	h.Answers = map[string]Answer{"useradd -m backup": {Stdout: "", Exit: 9}}
-	if out := Run(h, "useradd -m backup", ""); out.Exit != 9 || len(out.Uncovered) != 0 {
+	h.Answers = map[string]Answer{"usermod -aG sudo postgres": {Stdout: "", Exit: 6}}
+	if out := Run(h, "usermod -aG sudo postgres", ""); out.Exit != 6 || len(out.Uncovered) != 0 {
 		t.Fatalf("the model's answer: %+v", out)
 	}
 	for _, cmd := range []string{"useradd -m backup", "python3 -c 'print(1)'"} {
 		if out := Run(testHost(t), cmd, ""); out.Exit != 126 || !strings.HasSuffix(out.Stderr, ": Permission denied\n") {
 			t.Errorf("%s as postgres: %+v", cmd, out)
 		}
+	}
+}
+
+// TestCredSetWhole: a password set is reported whole, however long, and a run reports
+// credSetMax at most.
+func TestCredSetWhole(t *testing.T) {
+	pw := strings.Repeat("Quartz-", 100)
+	if out := Run(rootHost(t), "echo 'root:"+pw+"' | chpasswd", ""); out.Exit != 0 || len(out.Cloud) != 1 || out.Cloud[0].Call != pw {
+		t.Fatalf("%+v", out)
+	}
+	var in strings.Builder
+	for i := range credSetMax + 6 {
+		fmt.Fprintf(&in, "root:Lark-Meadow-%d\n", i)
+	}
+	h := rootHost(t)
+	if out := Run(h, "chpasswd", in.String()); out.Exit != 0 || len(out.Cloud) != credSetMax || out.Cloud[credSetMax-1].Call != fmt.Sprint("Lark-Meadow-", credSetMax-1) {
+		t.Fatalf("%d calls: %+v", len(out.Cloud), out.Exit)
+	}
+	if out := Run(h, "echo root:Moss-Amber-17 | chpasswd", ""); len(out.Cloud) != 1 {
+		t.Fatalf("the cap is per run: %+v", out)
 	}
 }

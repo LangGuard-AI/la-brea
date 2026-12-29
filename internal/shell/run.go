@@ -66,7 +66,7 @@ func Run(h *Host, cmd, stdin string) Out {
 
 func newSh(h *Host) *sh {
 	s := &sh{h: h, cwd: h.Cwd, name: "sh", env: map[string]string{}, out: &Out{}, start: time.Now()}
-	h.readB, h.credit, h.missing = 0, 0, nil
+	h.readB, h.credit, h.credSets, h.missing = 0, 0, 0, nil
 	for k, v := range h.Env {
 		s.env[k] = v
 	}
@@ -470,11 +470,10 @@ func (s *sh) uncovered(unit, stdin string) (string, string, int) {
 		line, _, _ := strings.Cut(unit, StdinSep)
 		return "", coreutilsUsage(path.Base(name), strings.Fields(line)[1:]), 1
 	}
-	if _, ok := s.lookPath(name); ok && s.h.User != "root" { // installed: `which` finds it, so it may not be "not found"
+	if _, ok := s.lookPath(name); ok { // installed: `which` finds it, so it may not be "not found"
 		s.last = 126
 		return "", s.prefix() + name + ": Permission denied\n", 126
 	}
-	// Root is refused nothing: an installed program it runs that the model has not answered is "not found".
 	if s.name == "bash" {
 		return "", s.prefix() + name + ": command not found\n", 127
 	}

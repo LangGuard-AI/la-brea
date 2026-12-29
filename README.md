@@ -327,11 +327,13 @@ On the back office, a row whose password or user name the session changed with S
 added, takes the password stored in it and no guess.
 
 A password an adversary sets in a Linux shell (`chpasswd`, `passwd`) replaces the account's pin for
-its session and for its cluster, for 72 hours, also when it is a common password. The SSH front
-door then takes it as no guess when the account has an SSH login there (root, or an issued login),
-and the shell's checks (`sudo`, `su`) take it in each session that logged on with it. A guessed
-password the account had stops working; issued passwords keep working. Adversaries in other
-clusters do not get it. Its `pin` line has `"set": true`.
+its session, also when it is a common password, within the session's limit of 64 pinned accounts.
+When the account has an SSH login on that host in the world (root, or an issued login), it also
+becomes the account's pin for the session's cluster, for 72 hours, and the SSH front door takes it
+as no guess. The shell's checks (`sudo`, `su`) take it in each session that logged on with it. A
+guessed password the account had stops working; issued passwords keep working. Adversaries in
+other clusters do not get it. Its `pin` line has `"set": true`. An account the session added
+(`useradd`) gets a session pin only.
 
 An SSH key that a session writes to an account's `~/.ssh/authorized_keys` or `authorized_keys2` on a
 Linux host (by any shell write: a redirect, `tee`, `sed -i`, `cp`, a database's `COPY ... TO
@@ -343,9 +345,11 @@ session's adversary: a live pin keeps its first planter, and another adversary t
 public key does not take it over. A later write that removes the key line does not remove the pin.
 At most 4096 key pins are kept, and 64 for one adversary. A logon with the key is checked as sshd
 checks it (the client must sign with the private key). It links to the planter from any address: the
-connection joins the planter's cluster (`sshkey`), also after the planter was forgotten, and merges
-into the planter while the planter is live, so it sees the planter's files. Other keys are refused
-as before. `tracker.jsonl` keeps these pins (`kpin` lines: the fingerprint, comment, type, account
+connection joins the planter's cluster (`sshkey`), also after the planter was forgotten, as long as
+the pin holds. It stays its own adversary, as a public key does not prove that the planter holds the
+private key. While the planter is live, the logon gets a copy of the planter's changed files on that
+host (its `authorized_keys` among them) where it has none of its own. Other keys are refused as
+before. `tracker.jsonl` keeps these pins (`kpin` lines: the fingerprint, comment, type, account
 and planter, never key material).
 
 A web login reached inside the network (`curl` from a shell, an `ssh -L` tunnel) is the same site
@@ -471,8 +475,10 @@ still capped at Dmax. Each adversary gets at most 2 requests served at once. Pas
   ASP.NET 4.5 writes (the site's `web.config` sets `httpRuntime targetFramework="4.8"`): encrypted
   with AES and signed with HMACSHA256, under keys derived for the field and the page from the
   `<machineKey>` that the session's `web.config` shows. A session that reads `web.config` can
-  decrypt, check and forge the state, as on a real server. The keys stay pending (no `cred_issued`)
-  until a reply shows `web.config`.
+  decrypt, check and forge the state, as on a real server. Until a reply shows `web.config`, the
+  keys are derived from the world's seed and the adversary's ID and nothing is kept for them; that
+  reply issues them (`cred_issued`). Only the site's own pages are signed: a web shell's output and
+  an uploaded file served back are served as they are.
 - **Linux shell.** A `sh -c` parser over an Ubuntu 22.04 base and over 100 commands, answered from
   the host's records. File writes, permissions and umask are kept per session. `/proc` has a
   directory for each process `ps` shows (`cmdline`, `comm`, `cwd`, `environ`, `exe`, `root`,
@@ -486,14 +492,24 @@ still capped at Dmax. Each adversary gets at most 2 requests served at once. Pas
   its `-exec` commands when its output is full (4 MiB) or the run is out of steps or time. A `stat`
   or `printf` field width or precision above 4096 is cut to 4096. An installed coreutils
   program the shell does not emulate gives coreutils' usage error, never `Permission denied`.
-  Root is refused no installed program: one the model has not answered exits 0 with no output
-  when it is an account or owner tool given arguments (`useradd`, `usermod`, `userdel`,
-  `groupadd`, `groupdel`, `groupmod`, `chown`, `chgrp`, `chattr`), and is otherwise not found.
+  For root, an installed program that the model has not answered exits 0 with no output when it
+  is an account or owner tool given arguments (`usermod`, `userdel`, `groupadd`, `groupdel`,
+  `groupmod`, `chown`, `chgrp`, `chattr`); nothing changes. Any other installed program it has
+  not answered gives `Permission denied` (exit 126), for root as for other users, so it is never
+  "not found" when `which` finds it.
   `chpasswd` (`-c`, `-e`, `-m`, `-s`) and `passwd` (no option, or one account) read the new
   passwords from stdin, a pipe or the terminal, with the messages and exit statuses of Ubuntu's
   shadow-utils and PAM. As root they write a new hash (yescrypt, or the `-c` method) into the
   session's `/etc/shadow`. A user who is not root can change only its own password with `passwd`
   (the current password is checked against the one it logged on with) and none with `chpasswd`.
+  `chpasswd` stops when the run is out of steps or time.
+  `useradd` (as root) adds the account to the session's `/etc/passwd`, `/etc/shadow`, `/etc/group`
+  and `/etc/gshadow` as shadow-utils 4.8.1 does, with its messages and exit statuses: `-c`, `-d`,
+  `-g`, `-G`, `-p`, `-s`, `-u`, `-l`, `-m` (the home directory and `/etc/skel`'s files), `-M`,
+  `-N` and `-U`. The next UID is the highest one from 1000 up, plus one. The account then works
+  for `id`, `groups`, `su`, `chpasswd` and `passwd`. Other options (`-D`, `-r`, `-o`, `-k`, `-K`,
+  `-b`, `-e`, `-f`, `-P`, `-R`, `-Z`) go to the model. A user who is not root gets `Permission
+  denied`.
 - **Windows web shell.** A `cmd.exe` parser with about 40 programs and basic PowerShell. It reads an
   uploaded handler to find what it does (run a command, put, read or fetch a file). A domain engine
   answers `net use`, `winrs`, `nltest`, `ntdsutil`, mimikatz, Rubeus and Certify. As on a stock
@@ -659,7 +675,8 @@ records the ELF or PE architecture, interpreter, needed libraries and indicators
   (T1105). The first 256 KiB of the text and 256 KiB of its layers are read, at most 16 indicators
   of a kind and 16 scripts of one write or run. Not read: text that was not kept (binaries, uploads
   and SMB writes over 64 KiB), text with a NUL byte, and an exact copy of a file the host holds
-  (the world's own scripts, an earlier drop). Nothing in a script is run, fetched or resolved.
+  (the world's own scripts, an earlier drop that was read). A copy of another file the session
+  wrote (a `.txt` copied to a `.ps1`) is read. Nothing in a script is run, fetched or resolved.
 - **Implant behaviour.** An unknown program acts like an implant on a filtered network. In the
   foreground it hangs, then gives up within Dmax. In the background (`&`, `nohup`, `start /b`) it
   returns at once. It shows in `ps`, `top`, `tasklist` and `Get-Process`, `ss` shows its SYN-SENT
@@ -887,8 +904,9 @@ package has Go fuzz targets (`go test -fuzz`).
   passed has `guessed: true`. An NT hash an attacker passes is logged as `nt_hash`. All passwords
   are logged in clear: guesses, the fake secrets La Brea issued (`cred_issued`, `secret`), lure
   kit passwords (`lure_used`, `secret`, and `cred_tried`) and the passwords an attacker sets in a
-  Linux shell (`cred_set`: `user`, `password`, `method` (`chpasswd` or `passwd`) and `host`; a
-  `chpasswd -e` line gives `hash` in place of `password`). This helps you make IOCs. These user
+  Linux shell (`cred_set`: `user`, `password`, `method` (`chpasswd`, `passwd` or `useradd`) and
+  `host`; a `chpasswd -e` line or `useradd -p` gives `hash` in place of `password`). `cred_set`
+  logs the password or hash whole, not cut, at most 64 per command line. This helps you make IOCs. These user
   names, passwords and secrets never go into the threat intelligence feed (STIX/TAXII).
 - **Sensor, ports, CVEs and AS.** With `-sensor NAME`, every event has `sensor`. `request` has
   `src_port`, the client's port (`ip` is its address), and `dst_ip` and `dst_port`, the address and
@@ -924,8 +942,10 @@ package has Go fuzz targets (`go test -fuzz`).
   an account's `authorized_keys` (see Credentials): `adversary`, `host`, `user` (the account the
   file is for; none when no account's home holds it), `path`, `key` (the SHA-256 fingerprint, as
   `ssh-keygen -l` prints it), `key_type`, `key_comment` (cut at 256 bytes; none when empty) and
-  `pinned` (whether the key now logs on). It is logged once per pin: when the planter writes the
-  same key again, the pin's time moves and nothing is logged. A write of a Linux file that
+  `pinned` (whether the writer holds the key's pin: false for an account with no login shell and
+  when another adversary planted the key first). It is logged once per writer and key in 72
+  hours: when the writer writes the same key again, nothing is logged (for the planter, the pin's
+  time moves). After a restart the next write is logged again. A write of a Linux file that
   persistence uses records its ATT&CK technique (an `attack` event with trigger `persist.write`,
   plugin `core` and service `shell`): T1098.004 for `.ssh/authorized_keys` and
   `.ssh/authorized_keys2`; T1543.002 for a `.service` file under `/etc/systemd`, `/lib/systemd` or
@@ -1066,7 +1086,8 @@ package has Go fuzz targets (`go test -fuzz`).
   fingerprint in `key`) has `client` and `hassh`, and the `ok` result has `hassh`. The `ok` result of
   a logon with a planted key (see Credentials) also has `method: publickey`, `key` (its SHA-256
   fingerprint), `key_type`, `key_comment` (when not empty) and `key_planted: true`; it is logged once,
-  after the client signed with the key, with the planter's adversary ID while the planter is live.
+  after the client signed with the key, with the connection's own adversary ID (it joins the
+  planter's cluster, see `cluster_link`).
   These events (the `failed` result too) have
   `version_mismatch: true` when the client claims OpenSSH 8.5 or later but offers no sntrup761 or
   mlkem768 key exchange, or offers a CBC or arcfour cipher: a tool that gives a false version. `cred_tried` has `honeypot_check: true` for a honeypot check: a

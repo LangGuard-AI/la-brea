@@ -12,19 +12,33 @@ import (
 // Account passwords: chpasswd and passwd as shadow 4.8.1 has them under Ubuntu's PAM stack
 // (pam_unix with obscure and yescrypt, then pam_deny). A password set here goes to the session's
 // /etc/shadow as a hash (cryptHash) and to the core in a cred_set cloud call (Class the program,
-// Principal user@host, Call the password, Status CredHashed for a hash chpasswd -e was given):
-// the core logs it in clear and lets the session's cluster log on with it.
+// Principal user@host, Call the password, Status CredHashed for a hash chpasswd -e or useradd -p
+// was given): the core logs it in clear and lets the session's cluster log on with it.
 
 // CredHashed is a cred_set call's Status when Call is a hash, not the password.
 const CredHashed = 1
 
+// credSetMax caps the cred_set calls of one run: each is an event and may pin a password.
+const credSetMax = 64
+
+// credSet reports a password (or a hash) set for the host's account user, whole: the core logs it
+// in clear. A run reports credSetMax at most; the files change all the same.
+func (c *call) credSet(class, user, pw string, status int) {
+	if c.h.credSets >= credSetMax {
+		return
+	}
+	c.h.credSets++
+	c.s.out.Cloud = append(c.s.out.Cloud, Cloud{Service: "cred_set", Class: class, Principal: user + "@" + c.h.Hostname, Call: pw, Status: status})
+}
+
 // rootQuietTools print nothing when they work.
-var rootQuietTools = map[string]bool{"useradd": true, "usermod": true, "userdel": true, "groupadd": true, "groupdel": true, "groupmod": true,
+var rootQuietTools = map[string]bool{"usermod": true, "userdel": true, "groupadd": true, "groupdel": true, "groupmod": true,
 	"chown": true, "chgrp": true, "chattr": true}
 
 // rootQuiet reports whether an uncovered unit is one command that runs one of rootQuietTools with
 // arguments and no help or version option: run by root, with no model answer, it is taken as done.
-// shortcut: nothing changes (useradd adds no account); emulate a tool once bots rely on its effect.
+// shortcut: nothing changes (usermod adds no group); emulate a tool once bots rely on its effect, as
+// useradd is (useradd.go).
 func rootQuiet(unit string) bool {
 	line, _, _ := strings.Cut(unit, StdinSep)
 	f := strings.Fields(line)
@@ -280,6 +294,9 @@ func cmdChpasswd(c *call) int {
 	var told []string // user, then password or hash, for each change
 	errors := 0
 	for i, l := range inputLines(c.in) {
+		if c.s.spent() { // out of steps or time: the run ends here, and the non-PAM forms write nothing
+			return 1
+		}
 		line := i + 1
 		name, pw, found := strings.Cut(l, ":")
 		switch {
@@ -296,7 +313,7 @@ func cmdChpasswd(c *call) int {
 				c.err.WriteString(strings.Repeat("No password has been supplied.\n", 3))
 			}
 			if known && root && pw != "" && c.h.setShadow([][2]string{{name, c.s.cryptHash("", name, pw, -1)}}) == nil {
-				c.cloud("cred_set", "chpasswd", name+"@"+c.h.Hostname, pw, 0)
+				c.credSet("chpasswd", name, pw, 0)
 				continue
 			}
 			fmt.Fprintf(&c.err, "chpasswd: (user %s) pam_chauthtok() failed, error:\nAuthentication token manipulation error\nchpasswd: (line %d, user %s) password not changed\n", name, line, name)
@@ -325,7 +342,7 @@ func cmdChpasswd(c *call) int {
 			status = CredHashed
 		}
 		for i := 0; i < len(told); i += 2 {
-			c.cloud("cred_set", "chpasswd", told[i]+"@"+c.h.Hostname, told[i+1], status)
+			c.credSet("chpasswd", told[i], told[i+1], status)
 		}
 	}
 	return 0
@@ -373,7 +390,7 @@ func cmdPasswd(c *call) int {
 		c.err.WriteString("passwd: Authentication token manipulation error\npasswd: password unchanged\n")
 		return 10
 	}
-	c.cloud("cred_set", "passwd", name+"@"+c.h.Hostname, pw, 0)
+	c.credSet("passwd", name, pw, 0)
 	c.err.WriteString("passwd: password updated successfully\n")
 	return 0
 }

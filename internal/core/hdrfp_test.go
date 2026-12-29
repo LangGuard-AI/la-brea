@@ -245,17 +245,23 @@ func TestServeIISHdrFP(t *testing.T) {
 	if resp.ProtoMajor != 2 {
 		t.Fatalf("not HTTP/2: %s", resp.Proto)
 	}
+	seen := map[string]int{}
 	for _, e := range buf.events("request") {
 		switch e["uri"] {
 		case "/tls":
+			seen["/tls"]++
 			if e["hdr_fp"] != "hf1_get_03_--_"+hdrSum("host,user-agent,connection") || e["ua_mismatch"] != "no_accept,no_accept_encoding,no_accept_language" {
 				t.Errorf("HTTP/1.1 over TLS: hdr_fp %v ua_mismatch %v", e["hdr_fp"], e["ua_mismatch"])
 			}
 		case "/h2":
+			seen["/h2"]++
 			if e["hdr_fp"] != nil || e["hdr_order"] != nil || e["ua_mismatch"] != nil {
 				t.Errorf("HTTP/2: %v", e)
 			}
 		}
+	}
+	if seen["/tls"] != 1 || seen["/h2"] != 1 {
+		t.Fatalf("request events: %d for /tls, %d for /h2, want 1 each", seen["/tls"], seen["/h2"])
 	}
 }
 

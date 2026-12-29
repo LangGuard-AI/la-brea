@@ -109,7 +109,7 @@ func (s *Server) cloudRun(a *Adversary, calls []shell.Cloud, changes []*azure.Ch
 			s.Tel.Log("cred_tried", credEvent(a.ID, "sudo:"+host, user, c.Call, false))
 			continue
 		}
-		if c.Service == "cred_set" { // a password set with chpasswd or passwd (credset.go)
+		if c.Service == "cred_set" { // a password set with chpasswd, passwd or useradd (credset.go)
 			s.credSet(a, c)
 			continue
 		}

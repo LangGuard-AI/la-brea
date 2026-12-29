@@ -2,6 +2,7 @@ package core
 
 import (
 	"bytes"
+	"fmt"
 	"io"
 	"net"
 	"os"
@@ -29,7 +30,7 @@ func TestSetPassword(t *testing.T) {
 	if !tr.Guess(a, "ssh", acct, "root", "Tulip-Quartz-41") {
 		t.Fatal("the first guess failed")
 	}
-	tr.SetPassword(a, "ssh", acct, "123456")
+	tr.SetPassword(a, "ssh", acct, "123456", true)
 	if tr.Guess(a, "ssh", acct, "root", "Tulip-Quartz-41") || !tr.Guess(a, "ssh", acct, "root", "123456") {
 		t.Error("the session's pin is not the password it set")
 	}
@@ -53,9 +54,70 @@ func TestSetPassword(t *testing.T) {
 	if !tr.Guess(a, "ssh", acct, "root", "123456") {
 		t.Error("the session lost the password it set")
 	}
-	tr.SetPassword(a, "ssh", acct, strings.Repeat("k", guessMax+1))
+	tr.SetPassword(a, "ssh", acct, strings.Repeat("k", guessMax+1), true)
 	if !tr.Guess(a, "ssh", acct, "root", "123456") {
 		t.Error("an over-long password replaced the pin")
+	}
+
+	// An account with no ssh login gets the session's pin only; past pinMax a new account gets none.
+	tr.SetPassword(a, "ssh", "postgres@db01", "Fern-Cobalt-92", false)
+	if !tr.Guess(a, "ssh", "postgres@db01", "postgres", "Fern-Cobalt-92") || tr.SetPinned(b, "ssh", "postgres@db01", "Fern-Cobalt-92") {
+		t.Error("a password set for an account with no ssh login: wrong pins")
+	}
+	for i := 0; tr.pinCount(a) < pinMax; i++ {
+		tr.Pin(a, "ssh", fmt.Sprintf("u%d@db01", i), "Moss-Amber-17")
+	}
+	tr.SetPassword(a, "ssh", "root@db09", "Orchid-Basalt-31", true)
+	if tr.pinCount(a) != pinMax || tr.SetPinned(b, "ssh", "root@db09", "Orchid-Basalt-31") {
+		t.Error("a password set past pinMax pinned the account")
+	}
+}
+
+// pinCount is the number of session pins a's root holds.
+func (t *Tracker) pinCount(a *Adversary) int {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return len(root(a).pins)
+}
+
+// TestSetPinJoined: a password set in a cluster that later joins an older one logs on for the
+// joined cluster; a logon of the joined cluster looks through the pins for one only when a password
+// was set for the account, so a guessed pin stays where it was until a guess moves it.
+func TestSetPinJoined(t *testing.T) {
+	tr, _, clk := trackTracker(t)
+	join := func(ip, sig string) *Adversary {
+		a, _ := tr.Resolve(nil, "ssh|"+ip)
+		tr.Signal(a, "ssh", sig, "")
+		return a
+	}
+	a := join("192.0.2.10", "SSH-2.0-set-old")
+	clk.add(time.Minute)
+	x, y := join("198.51.100.20", "SSH-2.0-set-new"), join("198.51.100.21", "SSH-2.0-set-new")
+	const guessed, set = "root@db01", "root@db02"
+	if !tr.Guess(y, "ssh", guessed, "root", "Tulip-Quartz-41") {
+		t.Fatal("the first guess failed")
+	}
+	tr.SetPassword(y, "ssh", set, "123456", true)
+	before := tr.clusterID(y.ID)
+	tr.Signal(x, "ssh", "SSH-2.0-set-old", "") // x's cluster joins a's
+	d := join("192.0.2.44", "SSH-2.0-set-old")
+	if id := tr.clusterID(a.ID); id == before || tr.clusterID(y.ID) != id || tr.clusterID(d.ID) != id {
+		t.Fatalf("clusters did not join: a %s, y %s, d %s", id, tr.clusterID(y.ID), tr.clusterID(d.ID))
+	}
+	if !tr.SetPinned(d, "ssh", set, "123456") {
+		t.Error("the joined cluster's set password does not log on")
+	}
+	if tr.SetPinned(d, "ssh", guessed, "Tulip-Quartz-41") {
+		t.Error("a guessed pin counts as set")
+	}
+	tr.mu.Lock()
+	_, kept := tr.cpins[before+"\x00ssh"+tr.suffix+"\x00"+guessed]
+	tr.mu.Unlock()
+	if !kept {
+		t.Error("a logon with no set password looked through the pins")
+	}
+	if !tr.Guess(d, "ssh", guessed, "root", "Tulip-Quartz-41") || tr.Guess(d, "ssh", guessed, "root", "Fern-Cobalt-92") {
+		t.Error("the joined cluster's guessed pin failed")
 	}
 }
 
@@ -132,6 +194,18 @@ func TestCredSetShell(t *testing.T) {
 	}
 	if dial("root", "Lark-Meadow-77") != nil {
 		t.Error("a hash set with -e changed the pin")
+	}
+	// A password is logged whole, however long. An account with no ssh login (postgres) gets no
+	// cluster pin: its password does not open the front door.
+	long := strings.Repeat("Quartz-", 50)
+	if res, _ := s.sshRun(a, "bwp-db01", "root", nil, "echo 'postgres:"+long+"' | chpasswd && echo postgres:Fern-Cobalt-92 | chpasswd"); res.Exit != 0 {
+		t.Fatalf("chpasswd: %+v", res)
+	}
+	if ev := eventsNamed(log, "cred_set"); len(ev) != 5 || ev[3]["password"] != long || ev[3]["user"] != "postgres" || ev[4]["password"] != "Fern-Cobalt-92" {
+		t.Fatalf("cred_set: %v", ev)
+	}
+	if s.T.SetPinned(a, "ssh", "postgres@bwp-db01", "Fern-Cobalt-92") || !s.T.Pinned(a, "ssh", "postgres@bwp-db01", "Fern-Cobalt-92") {
+		t.Error("a password set for an account with no ssh login: a cluster pin, or no session pin")
 	}
 }
 

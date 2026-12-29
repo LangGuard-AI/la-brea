@@ -439,7 +439,11 @@ func (s *Server) route(a *Adversary, r *http.Request) *Response {
 	for _, pl := range s.enabled {
 		for _, m := range pl.Modules {
 			if m.Match.Listener == lis && m.matches(r.Method, path) {
-				return s.signState(a, r, s.respond(m, a, r))
+				resp := s.respond(m, a, r)
+				if !stateKinds[m.Respond.Kind] {
+					return resp // an uploaded file or a shell's output: the attacker's bytes, as they are
+				}
+				return s.signState(a, r, resp)
 			}
 		}
 	}
