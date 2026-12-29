@@ -993,7 +993,6 @@ function renderSeep() {
   $("seep-off").hidden = v.on;
   $("seep-empty").hidden = !v.on || v.sites.length > 0;
   for (const e of document.querySelectorAll("#seep-empty .seep-sf")) e.textContent = v.sites_file || "-seep-sites";
-  $("seep-kit-cmd").textContent = "labrea -seep-kit NAME@1 -seep-endpoint <public IP>:" + (v.port || "9443");
   $("seep-port").textContent = v.port || "9443";
   $("seep-table").hidden = !v.on || !v.sites.length;
   $("seep-rows").replaceChildren(...sorted("seep", v.sites).map((x) => row(null, [

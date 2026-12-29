@@ -238,9 +238,11 @@ security group opens it only to each site's egress address (/32). Any other peer
 - Remove a site: delete its lines and reload. The feed withdraws what only that site's clients
   showed. Then delete its security group rule.
 
-With Docker, uncomment `-seep-listen` and `-seep-sites` in `compose.yaml` and reload with
-`docker compose kill -s HUP labrea`. For a `bait` site, also set `LABREA_DOMAIN_TLD` and add
-`- -enable-plugins=seep-bait` to the `command` list.
+With Docker, set `LABREA_SEEP_KEY`, uncomment the `-seep-listen`, `-seep-sites` and 9443 port lines
+in `compose.yaml`, and run `docker compose up -d`: the listener is a start flag, so a reload does
+not turn it on. After a change to the sites file, reload with `docker compose kill -s HUP labrea`.
+The README's 404 seep section has the kit commands for Docker. For a `bait` site, also set
+`LABREA_DOMAIN_TLD` and add `- -enable-plugins=seep-bait` to the `command` list.
 
 ## DNS: the company's domain and its AD zone
 
