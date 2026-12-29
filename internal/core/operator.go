@@ -86,13 +86,19 @@ func (t *Tracker) OperatorNets() []string {
 }
 
 // isOpAddr reports whether ip is inside the operator networks. A seep key's address part
-// (site/addr, seepFP) counts as its attested address.
+// (site/addr, seepFP) counts as its attested address; an IPv6 one stands for its whole /64, so only
+// an operator net of /64 or wider holds it.
 func (t *Tracker) isOpAddr(ip string) bool {
 	if len(t.opNets) == 0 || ip == "" {
 		return false
 	}
-	a, err := netip.ParseAddr(ip[strings.IndexByte(ip, '/')+1:])
-	return err == nil && inAny(a.Unmap().WithZone(""), t.opNets)
+	i := strings.IndexByte(ip, '/')
+	a, err := netip.ParseAddr(ip[i+1:])
+	if err != nil {
+		return false
+	}
+	a = a.Unmap().WithZone("")
+	return slices.ContainsFunc(t.opNets, func(p netip.Prefix) bool { return p.Contains(a) && (i < 0 || a.Is4() || p.Bits() <= 64) })
 }
 
 // isOpID reports whether adversary id is the operator's. It takes only ann.mu.
