@@ -199,7 +199,7 @@ if [ "${LABREA_SEEP:-}" = 1 ]; then # the seep listener, on the tarpit address b
 		flag_set "$conf" seep-sites /etc/labrea/seep-sites
 		echo "$conf: -seep-listen=$pub:9443 -seep-sites=/etc/labrea/seep-sites"
 	fi
-	[ -f /etc/labrea/seep-sites ] || printf '%s\n' '# seep sites, one per line: NAME@GEN PROFILE ADDR[,ADDR] DOMAIN[,DOMAIN] [dedicated] (aws.md, Seep sites)' \
+	[ -f /etc/labrea/seep-sites ] || printf '%s\n' '# seep sites, one per line: NAME@GEN PROFILE ADDR[,ADDR] DOMAIN[,DOMAIN] [dedicated] [hold-only|off] (aws.md, Seep sites)' \
 		'# after an edit: sudo kill -HUP "$(systemctl show -p MainPID --value labrea)"' >/etc/labrea/seep-sites
 	grep -q '^LABREA_SEEP_KEY=' /etc/labrea/secrets.env ||
 		printf '# derives each seep site key (labrea -seep-kit); keep it, or every site needs a new kit\nLABREA_SEEP_KEY=%s\n' \

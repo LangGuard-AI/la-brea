@@ -1266,7 +1266,9 @@ package has Go fuzz targets (`go test -fuzz`).
   `{"name": "shop", "host": "backoffice.example.com"}` (the kit as a zip) and `POST /api/restart`
   with `{}`. Its **Model fallback** card sets the model's provider URL, model, API, auth method and
   key while La Brea runs (The model fallback, On the status page), also as `GET` and
-  `POST /api/model`. Every POST takes JSON only. It is plain HTTP: keep it on loopback
+  `POST /api/model`. Its **404 seep** card lists the seep sites with their last health check, also
+  as `GET /api/seep`, and downloads the app package, `GET /api/seep/package`
+  ([the 404 seep](#the-404-seep-1)). Every POST takes JSON only. It is plain HTTP: keep it on loopback
   or a management address. La Brea refuses an admin IP that a tarpit listener is bound to. It only
   warns when the listeners or the admin page listen on every address.
 
@@ -1300,6 +1302,9 @@ The view also makes a lure kit and downloads it as a zip, the same kit `-lure` w
 flags La Brea runs with now (see [the lure kit](#the-lure-kit)). It needs `LABREA_LURE_KEY` and
 `-seed-file`. Accept its credentials, checked by default, adds the kit to `-lures` for the next
 start.
+
+The view's 404 seep card downloads the app package of the 404 seep and lists each seep site with its
+profile, its state and its app's last health check (see [the 404 seep](#the-404-seep)).
 
 ### Threat intelligence feed (STIX 2.1 / TAXII 2.1)
 
@@ -1502,13 +1507,22 @@ address, so a stolen key is of no use from any other address. Attested addresses
 intelligence feed at the same confidence as an address seen on a socket; the site's name, addresses
 and domains never do. Removing a site revokes the feed indicators that came only from its visitors.
 
-This release has La Brea's side: the private listener, the site kits, the per-site adversaries and
-limits. It answers every relayed request with a miss, so visitors always get the app's own 404. Next comes
-the JavaScript package, for Node.js, Bun and Deno apps on Express, Connect, Koa and Hono (Fastify,
-NestJS and Next.js later), with credential sinks and bait files; then the Java package, for Tomcat
-10.1/11 and Spring Boot 3.2+. The design is in
-[docs/node-lure-design.md](docs/node-lure-design.md); the setup is in
-[Deploy: the 404 seep](#the-404-seep-1).
+La Brea answers a relayed request in one of three ways:
+
+- **Credential sink** (every site). A POST with a user field and a password field logs `cred_tried`
+  with the password in clear and gets a 401.
+- **Bait file** (sites with the `bait` profile). A leaked `.env` file, and on some sites a config
+  JSON file, at paths picked per site. Each holds a back-office account (and, when the rules API is
+  public, an API key) that works only at La Brea, with values of its own for each visitor. A logon
+  with the account logs `lure_used`.
+- **Miss.** Any other request: the visitor gets the app's own 404.
+
+The app side is `labrea-seep`, a JavaScript package for Node.js, Bun and Deno apps on Express,
+Connect, Koa and Hono (Bun is not tested in this release). The operator downloads it from the status page's 404 seep card and gives it,
+with the site's kit, to the app's owners; [clients/node/seep/README.md](clients/node/seep/README.md)
+is their guide. A Java package (Tomcat 10.1/11, Spring Boot 3.2+) and adapters for Fastify, NestJS
+and Next.js come later. The design is in [docs/node-lure-design.md](docs/node-lure-design.md); the
+operator's setup is in [Deploy: the 404 seep](#the-404-seep-1).
 
 ## Architecture
 
@@ -1968,8 +1982,12 @@ real app checks none.
 
 A seep site needs fixed egress addresses: one or more IPv4 or IPv6 host addresses, or wider
 prefixes marked `dedicated` when the whole prefix is the site's. Apps behind shared or changing egress (serverless
-functions, edge workers, most PaaS) cannot be seep sites. The app packages are not released yet
-(see [the 404 seep](#the-404-seep)), so these steps set up La Brea's side only.
+functions, edge workers, most PaaS) cannot be seep sites. The app runs `labrea-seep`, the JavaScript
+package ([clients/node/seep/README.md](clients/node/seep/README.md)): Node.js 22.12 or later, Bun or
+Deno (Bun is not tested in this release), on Express 4/5, Connect 3, Koa 2/3 or Hono 4/5.
+
+First get from the app's owners the egress addresses of every instance of the app and the app's
+public domain names. Then:
 
 1. Choose a `LABREA_SEEP_KEY` of 32 characters or more and keep it: every site key is derived from
    it. `install.sh` makes one with `LABREA_SEEP=1`.
@@ -1977,7 +1995,16 @@ functions, edge workers, most PaaS) cannot be seep sites. The app packages are n
    `install.sh`), `-seep-sites FILE` and `-seed-file`. The sites file must exist; it may be empty.
    Let only the sites' egress addresses reach that port. Any other peer gets no byte and logs
    `seep_reject` with reason `peer`.
-3. Make each site's kit with the same key and seed file. `-seep-endpoint` is the address the app
+3. Choose the site's profile:
+   - `quiet`: credential sinks only. Nothing else is needed.
+   - `bait`: credential sinks and bait files. It needs `-domain-tld` (a domain you registered for
+     the company, see [DNS for a real domain](#dns-for-a-real-domain); on an installed host, add it
+     to `LABREA_FLAGS` in `/etc/labrea/labrea.conf` and restart), and the `seep-bait` plug-in
+     on: `-enable-plugins seep-bait`, or `all` as `install.sh` sets. Publish the domain's records
+     (`-dns-records`): the bait's back-office URL is the app portal under that domain, `http://`,
+     or `https://` when La Brea runs with `-tls-cert`, as in a lure kit. La Brea refuses to start, and a SIGHUP keeps the sites in use, when a bait site has
+     no `-domain-tld`. Without the plug-in, a bait site serves as `quiet` and the log says so.
+4. Make each site's kit with the same key and seed file. `-seep-endpoint` is the address the app
    connects to (on EC2, the Elastic IP):
 
    ```
@@ -1987,14 +2014,45 @@ functions, edge workers, most PaaS) cannot be seep sites. The app packages are n
    Beside the seed file this writes `seep-shop@1.json`, the site file for the app (the site key,
    the listener's certificate and pin, and the endpoint), and the listener's certificate and key for
    that site. The certificate is made once; a second run with the same endpoint address reuses
-   it (for a new address, make a new generation). Hand the JSON file over as a
-   secret.
-4. Add the site to the sites file, one line per site:
-   `NAME@GEN PROFILE ADDR[,ADDR] DOMAIN[,DOMAIN] [dedicated]`, for example
-   `shop@1 quiet 198.51.100.7 shop.example.com`. `quiet` is the only profile so far. The domains are
-   the site's public names. The feed never reports a site's addresses or domains.
-5. Send La Brea SIGHUP. The log shows `seep sites reloaded: ...`, or `seep sites reload: <error>;
+   it (for a new address, make a new generation).
+5. Add the site to the sites file, one line per site:
+   `NAME@GEN PROFILE ADDR[,ADDR] DOMAIN[,DOMAIN] [dedicated] [hold-only|off]`, for example
+   `shop@1 quiet 198.51.100.7 shop.example.com`. The domains are the site's public names. The feed
+   never reports a site's addresses or domains. `hold-only` and `off` are the kill switch (below).
+6. Send La Brea SIGHUP. The log shows `seep sites reloaded: ...`, or `seep sites reload: <error>;
    the sites in use stay`.
+7. Give the app's owners three things: the package, the site file and the profile. Download the
+   package on the status page: Settings, the 404 seep card, Download `labrea-seep-0.1.0.tgz` (or
+   `curl -fsS -H "Authorization: Bearer $LABREA_ADMIN_TOKEN" -o labrea-seep-0.1.0.tgz
+   http://<admin address>:9090/api/seep/package`). The file is the same on every deployment of a
+   release. Hand the site file over as a secret. The package's README, inside the file, has the
+   app's steps: install it from the file, set `SEEP_SITE` to the base64 of the site file, add one
+   line to the app, start in dry-run, then turn it on.
+8. Watch the 404 seep card. Each site row shows its profile, its state, the app's last health check
+   and the package version it reported (`labrea-seep/0.1.0`). "never" means that no app has reached
+   La Brea with this site yet: check the egress address and the firewall rule.
+
+A relayed request is a `request` event with `listener` `seep`, `seep` (the site name), `rid`, and
+the visitor's address in `ip`. A credential sink also logs `cred_tried` (realm `seep`, the password
+in clear) and reaches stage 1. A bait file logs the `request` with module `seep-bait/...` at stage 1;
+a later logon with its back-office account logs `lure_used` (canary `seep-backoffice`).
+
+To test a site, ask the app's owners to run the test request in their README, or send one yourself
+from a public address with `curl` (a browser counts as a real user, so its requests stay in the
+app). An address in `-operator-nets` makes an operator adversary, which the status page hides by
+default.
+
+**The kill switch.** Add `hold-only` or `off` to a site's line, in any order with `dedicated`, and
+send SIGHUP:
+
+```
+shop@1 quiet 198.51.100.7 shop.example.com off
+```
+
+The site's health reply then gives that state, and the app reads it within about a minute, with no
+change on its side: with `hold-only` it forwards nothing and holds suspects for a short time before
+the app's 404; with `off` it forwards nothing and holds nothing. La Brea still answers what reaches
+it. Take the word out and reload to turn the site on again.
 
 In the two deployments above:
 
@@ -2010,17 +2068,22 @@ In the two deployments above:
 
   Uncomment the `-seep-listen`, `-seep-sites` and 9443 port lines in `compose.yaml` and run
   `docker compose up -d`. Publish 9443 only behind a firewall that admits the sites' addresses.
-  After a later change to the sites file, copy it in again and run
-  `docker compose kill -s HUP labrea`.
+  For a `bait` site, also set `LABREA_DOMAIN_TLD` and add `- -enable-plugins=seep-bait` to the
+  `command` list. After a later change to the sites file, copy it in again and run
+  `docker compose kill -s HUP labrea`. The download needs the status page: uncomment
+  `-admin-listen=:9090` and its `9090` port line in `compose.yaml` and set `LABREA_ADMIN_TOKEN`.
+  To download without a browser:
+  `curl -fsS -H "Authorization: Bearer $LABREA_ADMIN_TOKEN" -o labrea-seep-0.1.0.tgz http://127.0.0.1:9090/api/seep/package`.
 - **Installed host.** `install.sh` with `LABREA_SEEP=1` adds `-seep-listen` on port 9443 of the
   tarpit address, an empty `/etc/labrea/seep-sites` and the key in `secrets.env`. `ec2.sh` does this
   when `LABREA_SEEP_ADDRS` lists the sites' egress addresses, and adds one security group rule for
   each. [deploy/aws.md](deploy/aws.md), Seep sites, has the kit and reload commands.
 
 To rotate a site key, make a kit for the next generation (`shop@2`), add its line beside `shop@1`
-and reload. Give the app both site files: the app packages, when released, sign with the newer key
-and trust both certificates. While both lines are listed, La Brea presents the older certificate, so an app that has only the new
-file cannot connect. Then remove the `shop@1` line and reload.
+and reload. Give the app both site files: with both in `SEEP_SITE` (comma-separated), the package
+signs with the newer key and trusts both certificates. While both lines are listed, La Brea presents
+the older certificate, so an app that has only the new file cannot connect. When the app runs with
+both, remove the `shop@1` line and reload.
 
 To remove a site, delete its lines and reload, then close its firewall rule. The feed revokes the
 indicators that came only from that site's visitors: it sends those objects again, marked as
@@ -2102,7 +2165,7 @@ All flags, from `labrea -h`:
 | | `-lure-out DIR` | For `-lure`: the kit's folder (default `./lure-NAME`) |
 | | `-lures LIST` | Accept the credentials of these kits |
 | Seep sites | `-seep-listen ADDR` | Serve seep sites, customer web apps that relay their route misses here ([docs/node-lure-design.md](docs/node-lure-design.md)), on this private address, e.g. `10.0.1.10:9443`. Needs `-seep-sites`, `LABREA_SEEP_KEY` and `-seed-file`. SIGHUP reloads the sites |
-| | `-seep-sites FILE` | The sites, one per line: `NAME@GEN PROFILE ADDR[,ADDR] DOMAIN[,DOMAIN] [dedicated]` |
+| | `-seep-sites FILE` | The sites, one per line: `NAME@GEN PROFILE ADDR[,ADDR] DOMAIN[,DOMAIN] [dedicated] [hold-only\|off]`. PROFILE is `quiet` (credential sinks) or `bait` (sinks and bait files; needs `-domain-tld` and the bait plug-in turned on). `hold-only` or `off` is the state the site's app gets from its health check |
 | | `-seep-kit NAME@GEN` | Write a site's kit beside `-seed-file` (its key, the listener's certificate and pin, the endpoint), and exit |
 | | `-seep-endpoint IP:PORT` | For `-seep-kit`: the address the site's app connects to |
 | Offline | `-replay FILE` | Run a fixture against the persona in memory, and exit |
@@ -2448,6 +2511,7 @@ rule's `${issued:secret:...}`.
 | `drupal-newsroom` | web-service | A Drupal JSON:API newsroom, CVE-2026-154269 | gated |
 | `vcenter-vmdir` | web-service | vCenter 8.0 U3's directory service, CVE-2026-123903 | enabled |
 | `worlds` | hosts | Gateways to other companies inside the maze: a subsidiary and a reseller | enabled |
+| `seep-bait` | attack-type | The bait files of `bait` seep sites ([the 404 seep](#the-404-seep)): a leaked `.env` and config JSON with a back-office account | off: `-enable-plugins seep-bait` (or `all`) |
 
 `node-rules-runner` answers a JSON `POST` the way a service calling `JSON.parse` on Node 26.15.0 does:
 V8's exact error messages, positions and lines (checked against 2078 inputs to real Node), Node's
@@ -2578,8 +2642,12 @@ don't have or kept on purpose, with the reason. The main ones:
 - `-kerberos-listen` always serves TCP and UDP. UDP can be used for reflection, up to 2048 replies
   waiting, about 4,000 a second; DNS has a global limit, Kerberos does not. `compose.yaml` and
   `deploy/install.sh` do not serve Kerberos on the internet; if you do, leave 88 UDP unpublished.
-- The 404 seep has La Brea's side only: the app packages that relay route misses are not released,
-  and every relayed request gets a miss, with no bait files or credential sinks yet.
+- The 404 seep has a JavaScript package only (`labrea-seep`, Express, Connect, Koa and Hono). The
+  Java package and the Fastify, NestJS and Next.js adapters come later. The package comes from the
+  status page as a file, not from a registry. Its Node.js and Deno test lanes run; its Bun lane has
+  not run yet. A bait file's back-office URL uses the same scheme as a lure kit (`http://`, or
+  `https://` with `-tls-cert`), so with no TLS certificate it is plain HTTP. The sinks do not read
+  `multipart/form-data` bodies.
 
 Decisions taken while building:
 
@@ -2617,6 +2685,9 @@ Decisions taken while building:
 ## Licence and attribution
 
 - La Brea is licensed under the Server Side Public License, version 1 (SSPL): see `LICENSE`.
+- The 404 seep client package (`clients/node/seep`, `labrea-seep`) is licensed under the Apache
+  License 2.0: see `clients/node/seep/LICENSE`. It runs inside the customer's app, so it does not use
+  the server's licence.
 - Brindlewood Pay, its people and its data are invented. The data is fake by construction: drama
   phone ranges, example domains, test card numbers, card tokens with no card behind them. The name
   lists in `internal/bulk/data/` were written for La Brea from general knowledge, not copied from a

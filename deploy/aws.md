@@ -184,34 +184,63 @@ LABREA_ADMIN_TOKEN=... labrea -listen 10.0.1.10:80 -rdp-listen 10.0.1.10:3389 ..
 
 ## Seep sites
 
-A seep site is a customer web app whose route misses a package relays to La Brea
-([docs/node-lure-design.md](../docs/node-lure-design.md)). The relays come in on the seep listener,
-tcp 9443 of the tarpit address. The port is private: it is not in the public pool, and the security
-group opens it only to each site's egress address (/32). Any other peer gets no byte.
+A seep site is a customer web app whose route misses the `labrea-seep` package relays to La Brea
+([docs/node-lure-design.md](../docs/node-lure-design.md); the app's guide is
+[clients/node/seep/README.md](../clients/node/seep/README.md)). The relays come in on the seep
+listener, tcp 9443 of the tarpit address. The port is private: it is not in the public pool, and the
+security group opens it only to each site's egress address (/32). Any other peer gets no byte.
 
 - Turn it on: run `install.sh` with `LABREA_SEEP=1` (`ec2.sh` passes it when `LABREA_SEEP_ADDRS` is
   set). It adds `-seep-listen=<tarpit address>:9443 -seep-sites=/etc/labrea/seep-sites`, an empty
   sites file and a new `LABREA_SEEP_KEY` in `secrets.env`.
+- Choose the profile. `quiet` gives credential sinks only. `bait` also gives bait files: a leaked
+  `.env` (and on some sites a config JSON file) with a back-office account that works only at La
+  Brea. A `bait` site needs:
+  - `-domain-tld`: on a new host, install with `LABREA_DOMAIN_TLD` set to the TLD of a domain you
+    registered (DNS, below). On a host that is already installed, add `-domain-tld=<TLD>` to
+    `LABREA_FLAGS` in `/etc/labrea/labrea.conf` (or set the domain in the status page's Settings),
+    then `sudo systemctl restart labrea`. `install.sh` reads `LABREA_DOMAIN_TLD` only when it writes
+    a new `labrea.conf`. Without `-domain-tld`, La Brea does not start with a `bait` line, and a
+    reload keeps the sites in use.
+  - the `seep-bait` plug-in on: `install.sh` sets `-enable-plugins=all`, which includes it. Without
+    it the site serves as `quiet`, and the log says so.
+  - the company's DNS records published (DNS, below): the bait's back-office URL is the app portal
+    under the company's domain, `http://` (`https://` only with `-tls-cert`), as in a lure kit.
 - Add a site, for example the line `acme-www@1 quiet 198.51.100.7 acme.example.com`:
   1. Make its kit:
      `sudo sh -c 'set -a; . /etc/labrea/secrets.env; . /etc/labrea/labrea.conf; cd /opt/labrea && runuser -u labrea -- bin/labrea $LABREA_FLAGS -seep-kit acme-www@1 -seep-endpoint <Elastic IP>:9443'`.
      It writes `/var/lib/labrea/seep-acme-www@1.json` for the site's app (the site key, the
-     certificate, its pin and the endpoint), and the listener's certificate and key beside it. Hand
-     the JSON file over as a secret.
+     certificate, its pin and the endpoint), and the listener's certificate and key beside it.
   2. Add the line to `/etc/labrea/seep-sites`, and a `labrea-tarpit` rule for tcp 9443 from the
      site's egress address.
   3. Reload: `sudo kill -HUP "$(systemctl show -p MainPID --value labrea)"`. The log shows
      `seep sites reloaded: ...`, or `seep sites reload: <error>; the sites in use stay`.
+  4. Give the app's owners the package, the site file and the profile. Open the status page through
+     the tunnel, go to Settings, and on the 404 seep card click Download `labrea-seep-0.1.0.tgz`.
+     Or, through the same tunnel:
+     `curl -fsS -H "Authorization: Bearer $LABREA_ADMIN_TOKEN" -o labrea-seep-0.1.0.tgz http://127.0.0.1:9090/api/seep/package`.
+     Copy the site file off the host without printing it:
+     `sudo install -m 600 -o "$USER" /var/lib/labrea/seep-acme-www@1.json ~/`, then `scp` it to your
+     machine and delete the copy on the host. Hand it over as a secret. The package's README has the app's steps: install from the file, set
+     `SEEP_SITE` to the base64 of the site file, add one line, start in dry-run, turn it on.
+  5. Check: the 404 seep card shows the site's last health check and the package version
+     (`labrea-seep/0.1.0`) once the app runs. "never" means no app has reached the listener: check
+     the security group rule and the app's egress address.
+- Kill switch: add `hold-only` or `off` to the site's line and reload. The app reads the state at its
+  next health check (about one minute), with no change on its side. `hold-only`: the app forwards
+  nothing and holds suspects for a short time, then sends its own 404. `off`: the app forwards
+  nothing and sends its own 404 at once. Remove the word and reload to turn the site on again.
 - Rotate a site key: make a kit for `acme-www@2`, add its line beside `@1` and reload. Then give
-  the app both files, `@1` and `@2`: it signs with the newer key and trusts both certificates. While
-  both lines are listed, the listener presents the oldest generation's certificate, so an app that
-  has only the `@2` file cannot connect. Then remove the `@1` line and reload; after that the app
-  can drop the `@1` file.
+  the app both files, `@1` and `@2` (comma-separated in `SEEP_SITE`): it signs with the newer key
+  and trusts both certificates. While both lines are listed, the listener presents the oldest
+  generation's certificate, so an app that has only the `@2` file cannot connect. When the app runs
+  with both, remove the `@1` line and reload; after that the app can drop the `@1` file.
 - Remove a site: delete its lines and reload. The feed withdraws what only that site's clients
   showed. Then delete its security group rule.
 
 With Docker, uncomment `-seep-listen` and `-seep-sites` in `compose.yaml` and reload with
-`docker compose kill -s HUP labrea`.
+`docker compose kill -s HUP labrea`. For a `bait` site, also set `LABREA_DOMAIN_TLD` and add
+`- -enable-plugins=seep-bait` to the `command` list.
 
 ## DNS: the company's domain and its AD zone
 

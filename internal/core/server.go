@@ -54,6 +54,11 @@ type Server struct {
 	Lure     func(name, host string) (*LureKit, error) // makes a lure kit for this deployment; nil: off
 	Restart  func()                                    // ends the process for its supervisor to start again; nil: none
 
+	// PublicURLs gives the base URLs at which this deployment serves host, as a lure kit names them:
+	// the site's (https with -tls-cert, else http) and each plug-in service's on its own address
+	// (-plugin-listen), by name. Seep bait uses it. nil: the site on http and no service.
+	PublicURLs func(host string) (site string, services map[string]string)
+
 	llmSet  atomic.Pointer[modelSet] // the model client the admin page put in use; nil: Model applies
 	llmMu   sync.Mutex               // one change of the model settings at a time
 	llmTest sync.Mutex               // one test call from the admin page at a time
@@ -486,8 +491,13 @@ func (s *Server) route(a *Adversary, r *http.Request) *Response {
 	if sv := s.service(lis); sv != nil && sv.notFound != nil {
 		return &Response{Status: 404, Header: html(), Body: sv.notFound, unmatched: true}
 	}
+	if lis == "seep" { // a logon POST no module took: the credential sink (seepenv.go)
+		if resp := s.seepSink(a, r); resp != nil {
+			return resp
+		}
+	}
 	if lis != "" {
-		return &Response{Status: 404, Header: http.Header{"Content-Type": {"text/plain; charset=utf-8"}}, Body: []byte("404 page not found\n"), unmatched: true}
+		return coreMiss()
 	}
 	if b, ok := s.P.pages[path]; ok {
 		if resp := s.verbReply(r, !static(path)); resp != nil { // a verb its handler does not take (iisverb.go)

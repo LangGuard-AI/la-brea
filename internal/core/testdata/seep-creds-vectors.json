@@ -1,0 +1,25 @@
+{
+  "comment": "Credential-shaped POST bodies. La Brea's sink (seepCreds, internal/core/seepenv.go) and the package's dry-run check (credentialShaped, clients/node/seep/src/body.js) must give the same ok for each. user and pass are what the sink logs. Test values only.",
+  "user_fields": ["username", "user", "user_name", "userid", "user_id", "email", "e-mail", "mail", "login", "login_id", "loginid", "account", "uid", "usr", "identifier", "log", "name"],
+  "pass_fields": ["password", "passwd", "pass", "pwd", "pw", "passphrase", "user_password", "userpassword"],
+  "vectors": [
+    {"ctype": "application/json", "body": "{\"username\":\"alice\",\"password\":\"Tr0ub4dor&3\"}", "ok": true, "user": "alice", "pass": "Tr0ub4dor&3"},
+    {"ctype": "application/json; charset=utf-8", "body": "{\"user\":{\"Email\":\"dave@example.com\",\"Password\":\"Winter2026!\"}}", "ok": true, "user": "dave@example.com", "pass": "Winter2026!"},
+    {"ctype": "application/vnd.api+json", "body": "{\"data\":{\"username\":\"eve\",\"password\":\"s3cret\"}}", "ok": true, "user": "eve", "pass": "s3cret"},
+    {"ctype": "application/json", "body": "{\"login\":\"erin\",\"pass\":12345}", "ok": true, "user": "erin", "pass": "12345"},
+    {"ctype": "application/x-www-form-urlencoded", "body": "email=bob%40example.com&pwd=hunter2&remember=1", "ok": true, "user": "bob@example.com", "pass": "hunter2"},
+    {"ctype": "application/x-www-form-urlencoded", "body": "user%5Bemail%5D=carol%40example.com&user%5Bpassword%5D=P%40ss+word", "ok": true, "user": "carol@example.com", "pass": "P@ss word"},
+    {"ctype": "application/x-www-form-urlencoded", "body": "user[email]=frank@example.com&user[password]=pw", "ok": true, "user": "frank@example.com", "pass": "pw"},
+    {"ctype": "application/x-www-form-urlencoded", "body": "log=admin&pwd=Winter2026!&wp-submit=Log+In", "ok": true, "user": "admin", "pass": "Winter2026!"},
+    {"ctype": "application/x-www-form-urlencoded", "body": "name=admin&pass=Summer2026&form_id=user_login_form&op=Log+in", "ok": true, "user": "admin", "pass": "Summer2026"},
+    {"ctype": "application/x-www-form-urlencoded", "body": "email=carol@example.com&password=x&login=Sign+in", "ok": true, "user": "carol@example.com", "pass": "x"},
+    {"ctype": "application/x-www-form-urlencoded", "body": "username=admin&password=Pa;ss", "ok": true, "user": "admin", "pass": "Pa;ss"},
+    {"ctype": "application/x-www-form-urlencoded", "body": "username=admin&password=100%sure", "ok": true, "user": "admin", "pass": "100%sure"},
+    {"ctype": "application/json", "body": "{\"username\":\"alice\"}", "ok": false},
+    {"ctype": "application/x-www-form-urlencoded", "body": "password=hunter2", "ok": false},
+    {"ctype": "application/json", "body": "[\"alice\",\"hunter2\"]", "ok": false},
+    {"ctype": "application/json", "body": "{\"username\":true,\"password\":\"x\"}", "ok": false},
+    {"ctype": "application/json", "body": "{\"a\":{\"b\":{\"username\":\"x\",\"password\":\"y\"}}}", "ok": false},
+    {"ctype": "application/json", "body": "{\"username\":\"alice\",\"password\":", "ok": false}
+  ]
+}
