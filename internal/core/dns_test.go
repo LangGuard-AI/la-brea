@@ -216,7 +216,7 @@ func TestDNSConsistent(t *testing.T) {
 				}
 			}
 		}
-		if plugged != 3 /* vite, newsroom, rules */ || !slices.ContainsFunc(w.DNSConf.Public, func(p world.PublicName) bool { return p.Name == "newsroom" }) {
+		if plugged != 4 /* vite, newsroom, rules, vcenter */ || !slices.ContainsFunc(w.DNSConf.Public, func(p world.PublicName) bool { return p.Name == "newsroom" }) {
 			t.Fatalf("%s: the plug-ins' hosts or public name are missing", seed)
 		}
 		for _, l := range strings.Split(shell.Run(lin, "cat /etc/hosts", "").Stdout, "\n") {

@@ -14,7 +14,7 @@ layers keep the two apart, and each works without the others:
 | Subnet | public, route to an internet gateway | private, no internet gateway route |
 | Address | Elastic IP, mapped to private IP `10.0.1.10` | private IP `10.0.2.10` only |
 | Security group | `labrea-tarpit` | `labrea-admin` |
-| Inbound | the whole public pool (80, 3389, 53 tcp+udp, 443, 3000, 5173, 8080, and 22 if SSH may be served) from `0.0.0.0/0` and `::/0`; nothing else. Each deployment serves a subset chosen by its seed; the host drops the rest (ec2.md, Ports) | tcp 9090 (and 22 for the operator's SSH) from the VPN or bastion only, ideally as a reference to its security group |
+| Inbound | the whole public pool (80, 3389, 53 tcp+udp, 443, 3000, 5173, 8080, and 22 if SSH may be served) from `0.0.0.0/0` and `::/0`; nothing else. Each deployment serves a subset chosen by its seed; the host drops the rest (ec2.md, Ports). With seep sites, tcp 9443 from each site's egress address only (Seep sites, below) | tcp 9090 (and 22 for the operator's SSH) from the VPN or bastion only, ideally as a reference to its security group |
 | Outbound | none: delete the default allow-all rule (security groups are stateful, so replies still leave) | none, as for the tarpit ENI |
 
 Example addresses: `10.0.1.10` and `10.0.2.10`. Use your own.
@@ -181,6 +181,37 @@ LABREA_ADMIN_TOKEN=... labrea -listen 10.0.1.10:80 -rdp-listen 10.0.1.10:3389 ..
 - Listeners given as bare ports (`:3389`) also answer on the management IP. La Brea warns when that
   happens.
 - Load `deploy/nftables.conf` as on any other host.
+
+## Seep sites
+
+A seep site is a customer web app whose route misses a package relays to La Brea
+([docs/node-lure-design.md](../docs/node-lure-design.md)). The relays come in on the seep listener,
+tcp 9443 of the tarpit address. The port is private: it is not in the public pool, and the security
+group opens it only to each site's egress address (/32). Any other peer gets no byte.
+
+- Turn it on: run `install.sh` with `LABREA_SEEP=1` (`ec2.sh` passes it when `LABREA_SEEP_ADDRS` is
+  set). It adds `-seep-listen=<tarpit address>:9443 -seep-sites=/etc/labrea/seep-sites`, an empty
+  sites file and a new `LABREA_SEEP_KEY` in `secrets.env`.
+- Add a site, for example the line `acme-www@1 quiet 198.51.100.7 acme.example.com`:
+  1. Make its kit:
+     `sudo sh -c 'set -a; . /etc/labrea/secrets.env; . /etc/labrea/labrea.conf; cd /opt/labrea && runuser -u labrea -- bin/labrea $LABREA_FLAGS -seep-kit acme-www@1 -seep-endpoint <Elastic IP>:9443'`.
+     It writes `/var/lib/labrea/seep-acme-www@1.json` for the site's app (the site key, the
+     certificate, its pin and the endpoint), and the listener's certificate and key beside it. Hand
+     the JSON file over as a secret.
+  2. Add the line to `/etc/labrea/seep-sites`, and a `labrea-tarpit` rule for tcp 9443 from the
+     site's egress address.
+  3. Reload: `sudo kill -HUP "$(systemctl show -p MainPID --value labrea)"`. The log shows
+     `seep sites reloaded: ...`, or `seep sites reload: <error>; the sites in use stay`.
+- Rotate a site key: make a kit for `acme-www@2`, add its line beside `@1` and reload. Then give
+  the app both files, `@1` and `@2`: it signs with the newer key and trusts both certificates. While
+  both lines are listed, the listener presents the oldest generation's certificate, so an app that
+  has only the `@2` file cannot connect. Then remove the `@1` line and reload; after that the app
+  can drop the `@1` file.
+- Remove a site: delete its lines and reload. The feed withdraws what only that site's clients
+  showed. Then delete its security group rule.
+
+With Docker, uncomment `-seep-listen` and `-seep-sites` in `compose.yaml` and reload with
+`docker compose kill -s HUP labrea`.
 
 ## DNS: the company's domain and its AD zone
 

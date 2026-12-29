@@ -42,6 +42,7 @@ On your machine, in a checkout of this repository:
 | `LABREA_FLOOR` | no | The floor (`-floor`): no reply, error, reset or close on a tarpit listener comes sooner. A Go duration, more than 0 s and at most 10 s, e.g. `1s`. Default `750ms` (750 ms to 937.5 ms with jitter). The script checks it before it creates anything. |
 | `LABREA_SENSOR` | no | This sensor's name (`-sensor`), e.g. `eu-west-1a`: the `sensor` field of every telemetry event and the feed's identity name. Letters, digits, `.`, `_` and `-`, at most 64. The script checks it before it creates anything. |
 | `ASN_DB` | no | The IP-to-ASN table you downloaded, `ip2asn-combined.tsv.gz` (The ASN table, below). The package holds it, and `install.sh` installs it and adds `-asn-db`. The script checks that it is a whole gzip file before it creates anything. |
+| `LABREA_SEEP_ADDRS` | no | The seep sites' egress IPv4 addresses, comma separated (aws.md, Seep sites). One `<NAME>-tarpit` rule each for TCP 9443, the private seep listener, and `LABREA_SEEP=1` for `install.sh`. |
 
 To change the floor on a running instance, edit `-floor` in `LABREA_FLAGS` in
 `/etc/labrea/labrea.conf` (add `-floor=1s` if it is not there), then run
@@ -156,6 +157,9 @@ pose as Linux hosts and keep 64. The ports come from `labrea -public-ports` (`wi
 same treatment. The chain changes only the TTL and accepts every packet: the egress rules stay as
 they are. TTL alone does not pass p0f or `nmap -O`: the window size, MSS, TCP option order and
 timestamps still show Linux (IMPROVEMENTS.md).
+
+TCP 9443 is not in the pool. It is the private seep listener (aws.md, Seep sites): `<NAME>-tarpit`
+opens it only to the seep sites' egress addresses (`LABREA_SEEP_ADDRS`).
 
 To see the plan of an instance:
 
@@ -598,7 +602,7 @@ https://bedrock-mantle.us-east-1.api.aws/v1 (chat API, key in Authorization: Bea
 saved on the status page, the line ends with `, as saved on the admin page
 (/var/lib/labrea/model.json)` after the next restart, and the flags' line says `model flags not in
 use`. The status page's Outbound table shows the Model row with
-`(nvidia.nemotron-nano-3-30b, chat API)`, and its Model fallback section shows `In use:
+`(nvidia.nemotron-nano-3-30b, chat API)`, and the Model fallback card in Settings shows `In use:
 nvidia.nemotron-nano-3-30b at https://bedrock-mantle.us-east-1.api.aws/v1 (chat API, key in
 Authorization: Bearer)`.
 

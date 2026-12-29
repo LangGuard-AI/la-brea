@@ -3,6 +3,7 @@ package main
 
 import (
 	"crypto/tls"
+	"errors"
 	"flag"
 	"fmt"
 	"io"
@@ -82,7 +83,7 @@ func main() {
 	pluginL := flag.String("plugin-listen", "", "serve plug-ins' services on addresses of their own: NAME=ADDR[,NAME=ADDR], e.g. vite=:5173 (the vite-dev-server plug-in's dev server); each address poses as the service's host port forwarded (a NAT rule, or a tunnel left up)")
 	pluginTLS := flag.String("plugin-tls", "", "serve these -plugin-listen services over TLS: NAME=CERT:KEY[,NAME=CERT:KEY] (PEM files); a service whose plug-in says it speaks TLS presents its host's own certificate without one")
 	kubelet := flag.String("kubelet-listen", "", "serve the kubelet of the cluster's self node on this address, e.g. :10250 (kubernetes plug-in)")
-	asnDB := flag.String("asn-db", "", "IP-to-ASN table for the threat intelligence feed's AS and hosting provider: iptoasn.com's ip2asn-v4.tsv or ip2asn-combined.tsv, plain or .gz; read from disk, never looked up online")
+	asnDB := flag.String("asn-db", "", "IP-to-ASN table for the threat intelligence feed's AS and hosting provider and the status page's Networks view: iptoasn.com's ip2asn-v4.tsv or ip2asn-combined.tsv, plain or .gz; read from disk, never looked up online")
 	feedIgnore := flag.String("feed-ignore", "", "never report these in the threat intelligence feed: comma-separated addresses, CIDRs (your own scanners) and domain suffixes")
 	operatorNets := flag.String("operator-nets", "own", "addresses whose traffic is the operator's: own (this host's interface addresses, loopback, the listen addresses, -public-ip and -dns-dc-addr), IP addresses and CIDRs, comma separated; none turns it off. Operator events are logged with operator:true and kept out of the feed, the counts and the webhook")
 	feedTLP := flag.String("feed-tlp", "white", "the threat intelligence feed's TLP marking: white (or clear), green, amber, amber+strict or red")
@@ -93,12 +94,33 @@ func main() {
 	publicSSH := flag.Bool("public-ssh", false, "for -public-plan, -public-ports and -identity: the SSH listener may serve on the tarpit address (install.sh's LABREA_SSH=1, which moves the host's own sshd to the management address)")
 	publicDNS := flag.String("public-dns", "", "for -public-plan and -identity: the public address DNS gives for the DC (-dns-dc-addr); the DNS listener may serve only with one (a private address breaks the delegation)")
 	publicPorts := flag.Bool("public-ports", false, "offline: print the ports the listener flags serve on -public-addr, the public pool's ports they leave unused there (install.sh drops those in nftables) and the served ports whose listener poses as a Windows host (install.sh gives their replies TTL 128), and exit; needs the -seed-file, -persona, -plugins and -enable-plugins the deployment runs with")
+	seepL := flag.String("seep-listen", "", "serve seep sites on this private address, e.g. 10.0.1.10:9443: customer web apps that relay their route misses here (docs/node-lure-design.md). Only the sites' egress addresses may reach it (a security group); any other peer gets no byte. Needs -seep-sites, $LABREA_SEEP_KEY and -seed-file, beside which -seep-kit writes each site's certificate. SIGHUP reloads -seep-sites")
+	seepSites := flag.String("seep-sites", "", "for -seep-listen: the sites, one per line: NAME@GEN PROFILE ADDR[,ADDR] DOMAIN[,DOMAIN] [dedicated], e.g. acme-www@1 quiet 198.51.100.7 acme.example.com: the site's egress addresses (one host each unless dedicated) and its public domains, which the feed never reports")
+	seepKit := flag.String("seep-kit", "", "offline: write seep site NAME@GEN's kit beside -seed-file (the key, certificate, pin and endpoint the site's app is set up with; the certificate is made once) and exit; needs $LABREA_SEEP_KEY and -seep-endpoint")
+	seepEndpoint := flag.String("seep-endpoint", "", "for -seep-kit: the IP:PORT the site's app connects to, -seep-listen as the app reaches it (on EC2 the Elastic IP)")
 	floor := core.FloorFlag(core.DefaultLimits.Floor())
 	flag.Var(&floor, "floor", fmt.Sprintf("no reply, error, reset or close on a tarpit listener comes sooner than this, with up to %g%% jitter on top: a Go duration above 0s and at most %v, e.g. 750ms or 1s", core.DefaultLimits.Jitter*100, core.FloorMax))
 	var sensor core.SensorFlag
 	flag.Var(&sensor, "sensor", fmt.Sprintf("this sensor's name, e.g. eu-west-1a: the sensor field of every telemetry event, and the threat intelligence feed's identity name (La Brea sensor NAME); printable characters, at most %d bytes. Empty (the default) adds neither", core.SensorMax))
 	sandbox.MaybeChild() // a parser sandbox child never gets past this line
 	flag.Parse()
+	if *tld == "" { // containers and services pass these by environment
+		*tld = os.Getenv("LABREA_DOMAIN_TLD")
+	}
+	if *dnsZone == "" {
+		*dnsZone = os.Getenv("LABREA_DNS_ZONE")
+	}
+	// the status page's settings, over these flags. Only the service start tries the ones saved since
+	// the last start. shortcut: a new offline mode must join this list, or its runs would mark them tried.
+	offline := *buildIn != "" || *replay != "" || *dnsRecords || *showIdentity || *lure != "" || *feedExport != "" || *publicPlan || *publicPorts
+	settingsDir := ""
+	if *seedFile != "" {
+		settingsDir = filepath.Dir(*seedFile)
+	}
+	settings, err := core.LoadSettings(flag.CommandLine, settingsDir, !offline)
+	if err != nil {
+		log.Fatal(err)
+	}
 	if *buildIn != "" {
 		found, err := content.Build(*buildIn, *buildMap, *buildOut)
 		if err != nil {
@@ -181,12 +203,6 @@ func main() {
 		if *seedFile == "" {
 			log.Printf("warning: no -seed-file: this start is a new company; a returning attacker will notice")
 		}
-	}
-	if *tld == "" { // containers and services pass these by environment
-		*tld = os.Getenv("LABREA_DOMAIN_TLD")
-	}
-	if *dnsZone == "" {
-		*dnsZone = os.Getenv("LABREA_DNS_ZONE")
 	}
 	world.PublicTLD = strings.TrimPrefix(*tld, ".")
 	world.DNSZone = *dnsZone
@@ -276,55 +292,62 @@ func main() {
 		}
 		return
 	}
-	var lureKey []byte
-	if *lure != "" || *lures != "" {
-		if lureKey = []byte(os.Getenv("LABREA_LURE_KEY")); len(lureKey) < core.LureKeyMin {
-			log.Fatalf("lures need $LABREA_LURE_KEY, at least %d characters", core.LureKeyMin)
-		}
+	lureKey := []byte(os.Getenv("LABREA_LURE_KEY")) // the status page makes kits whenever it is set
+	if (*lure != "" || *lures != "") && len(lureKey) < core.LureKeyMin {
+		log.Fatalf("lures need $LABREA_LURE_KEY, at least %d characters", core.LureKeyMin)
 	}
 	if *lures != "" && *seedFile == "" {
 		log.Fatal("-lures needs the -seed-file the kits were made with: they name its accounts")
 	}
-	if *lure != "" {
-		if !core.LureName.MatchString(*lure) {
-			log.Fatalf("-lure %q: use lowercase letters, digits and -", *lure)
+	// makeLure makes lure kit name for host, for -lure and the status page
+	makeLure := func(name, host string) (*core.LureKit, error) {
+		if !core.LureName.MatchString(name) {
+			return nil, fmt.Errorf("lure %q: use lowercase letters, digits and -", name)
 		}
 		if *seedFile == "" {
-			log.Fatal("-lure needs the -seed-file this deployment runs with: the kit names its company")
+			return nil, errors.New("a lure needs the -seed-file this deployment runs with: the kit names its company")
 		}
-		if err := core.LureHost(*lureHost); err != nil {
-			log.Fatal(err)
+		if err := core.LureHost(host); err != nil {
+			return nil, err
 		}
 		sh, port := "", ""
 		if *sshL != "" {
 			if sh = *sshHost; sh == "" {
 				sh = p.DBHost()
 			}
+			var err error
 			if _, port, err = net.SplitHostPort(*sshL); err != nil {
-				log.Fatal(err)
+				return nil, err
 			}
 		}
 		svcL, err := core.ParsePairs(*pluginL)
 		if err != nil {
-			log.Fatalf("-plugin-listen: %v", err)
+			return nil, fmt.Errorf("-plugin-listen: %v", err)
 		}
 		svcTLS, err := core.ParsePairs(*pluginTLS)
 		if err != nil {
-			log.Fatalf("-plugin-tls: %v", err)
+			return nil, fmt.Errorf("-plugin-tls: %v", err)
 		}
-		urls, err := core.LureURLs(svcL, svcTLS, *lureHost) // each service's address as the lure host serves it: the planned port
+		urls, err := core.LureURLs(svcL, svcTLS, host) // each service's address as the lure host serves it: the planned port
 		if err != nil {
-			log.Fatal(err)
+			return nil, err
 		}
-		k, err := p.Lure(lureKey, *lure, *lureHost, sh, port, urls)
+		k, err := p.Lure(lureKey, name, host, sh, port, urls)
 		if err != nil {
-			log.Fatal(err)
+			return nil, err
 		}
 		// the back office is on the site's public port: tcp 80 in the plan (an installed host's -listen,
 		// compose's 80 port line), 443 when the site serves TLS (-tls-cert). shortcut: a TLS site is
 		// taken to be on 443; -listen's port is not read, as compose maps host 80 to the container's 8080.
 		if *cert != "" {
-			k.SiteAt("https://" + *lureHost)
+			k.SiteAt("https://" + host)
+		}
+		return k, nil
+	}
+	if *lure != "" {
+		k, err := makeLure(*lure, *lureHost)
+		if err != nil {
+			log.Fatal(err)
 		}
 		dir := *lureOut
 		if dir == "" {
@@ -354,6 +377,26 @@ func main() {
 		fmt.Print(p.PublicZoneFor(ip.String(), tarpit().Served("")))
 		return
 	}
+	var seepKey []byte
+	if *seepKit != "" || *seepL != "" {
+		if seepKey = []byte(os.Getenv("LABREA_SEEP_KEY")); len(seepKey) < core.SeepKeyMin {
+			log.Fatalf("seep sites need $LABREA_SEEP_KEY, at least %d characters", core.SeepKeyMin)
+		}
+		if *seedFile == "" {
+			log.Fatal("-seep-kit and -seep-listen need the -seed-file this deployment runs with: the sites' certificates live beside it")
+		}
+		if *seepL != "" && *seepSites == "" {
+			log.Fatal("-seep-listen needs -seep-sites")
+		}
+	}
+	if *seepKit != "" {
+		site, err := core.SeepKit(seepKey, *seepKit, *seepEndpoint, filepath.Dir(*seedFile))
+		if err != nil {
+			log.Fatal(err)
+		}
+		fmt.Printf("wrote seep site %s to %s: give it to the site's app, add %s to -seep-sites, then send La Brea SIGHUP\n", *seepKit, site, *seepKit)
+		return
+	}
 	iocPath := ""
 	if *seedFile != "" { // the feed's store lives beside the seed too, so the feed survives restarts
 		iocPath = filepath.Join(filepath.Dir(*seedFile), "iocs.json")
@@ -368,7 +411,7 @@ func main() {
 	iocs.Sensor = string(sensor) // before -feed-export: its bundle names the sensor too
 
 	own := []string{*dnsAddr, *publicIP} // the tarpit's own addresses
-	for _, l := range []string{*listen, *sshL, *smbL, *krbL, *ldapL, *gcL, *dnsL, *rdpL, *winrmL, *k8sAPI, *kubelet} {
+	for _, l := range []string{*listen, *sshL, *smbL, *krbL, *ldapL, *gcL, *dnsL, *rdpL, *winrmL, *k8sAPI, *kubelet, *seepL} {
 		if h, _, err := net.SplitHostPort(l); err == nil {
 			own = append(own, h)
 		}
@@ -392,6 +435,19 @@ func main() {
 	// a value holding one of these addresses names the sensor: never an IOC. The sensor's own come
 	// before -feed-ignore's, so a long -feed-ignore never pushes them out.
 	iocs.SetSelf(own, *feedIgnore)
+	// the seep sites: their addresses stay out of own, so they never reach SetSelf
+	loadSeep := func() (*core.SeepSites, error) {
+		return core.LoadSeep(*seepSites, filepath.Dir(*seedFile), seepKey, opNets)
+	}
+	var seepG *core.SeepSites
+	if *seepL != "" {
+		if seepG, err = loadSeep(); err != nil {
+			log.Fatal(err)
+		}
+		if err := iocs.SetIgnore(seepG.Ignore()); err != nil {
+			log.Fatal(err)
+		}
+	}
 
 	iocs.Fresh = 30 * time.Second // a platform paging through the feed reads one build
 	iocs.ASN = asn                // the feed's AS data, and the AS scope of the cluster rules
@@ -487,6 +543,13 @@ func main() {
 			log.Fatalf("-ssh-listen: %v", err)
 		}
 	}
+	s.Settings, s.Flags = settings, flag.CommandLine
+	if len(lureKey) >= core.LureKeyMin && *seedFile != "" {
+		s.Lure = makeLure
+	}
+	if os.Getenv("INVOCATION_ID") != "" || exists("/.dockerenv") || exists("/run/.containerenv") { // systemd or a container starts it again
+		s.Restart = func() { syscall.Kill(os.Getpid(), syscall.SIGTERM) } // the SIGTERM handler saves state first
+	}
 	if *lures != "" {
 		s.T.LureKey, s.T.Lures = lureKey, strings.Split(*lures, ",")
 		for _, n := range s.T.Lures {
@@ -556,6 +619,7 @@ func main() {
 		store.Store(st)
 		go st.Run(nil)
 	}
+	s.SetSeepSites(seepG) // with seep off (nil), this withdraws what earlier seep sites showed
 	if *feedPush != "" {
 		if s.Push, err = iocs.NewFeedPush(*feedPush, os.Getenv("LABREA_FEED_PUSH_USER"), os.Getenv("LABREA_FEED_PUSH_PASSWORD"), os.Getenv("LABREA_FEED_PUSH_TOKEN")); err != nil {
 			log.Fatal(err)
@@ -703,6 +767,31 @@ func main() {
 		up = append(up, core.Listening{Name: "winrm", Addr: *winrmL})
 		go func() { log.Fatal(ws.Serve(s.Floor(s.Steady("winrm", ln)))) }()
 	}
+	if *seepL != "" {
+		ln, err := net.Listen("tcp", *seepL)
+		if err != nil {
+			log.Fatal(err)
+		}
+		hup := make(chan os.Signal, 1)
+		signal.Notify(hup, syscall.SIGHUP) // before the log line that says the listener is up: unhandled, SIGHUP ends the process
+		go func() {
+			for range hup {
+				g, err := loadSeep()
+				if err == nil {
+					err = iocs.SetIgnore(g.Ignore())
+				}
+				if err != nil {
+					log.Printf("seep sites reload: %v; the sites in use stay", err)
+					continue
+				}
+				s.SetSeepSites(g) // requests in flight finish under the sites they came in with
+				log.Printf("seep sites reloaded: %v", g)
+			}
+		}()
+		log.Printf("seep listening on %s for sites %v", *seepL, seepG)
+		up = append(up, core.Listening{Name: "seep", Addr: *seepL})
+		go func() { log.Fatal(s.ServeSeep(ln)) }()
+	}
 	srv := server(*listen, s)
 	srv.Handler = s.HTTPFront("web", srv.Handler) // OPTIONS * closes, as net/http's own 200 is a Go tell
 	srv.DisableGeneralOptionsHandler = true
@@ -726,6 +815,9 @@ func main() {
 		log.Printf("public services: %s; not the seed's plan (%s): listener flags written by hand, or before the plan", core.PublicLine(served), core.PublicLine(plan))
 	} else {
 		log.Printf("public services: %s", core.PublicLine(served))
+	}
+	if err := settings.Started(); err != nil { // every tarpit listener is up
+		log.Printf("settings: %v", err)
 	}
 	if *adminL != "" {
 		tok := os.Getenv("LABREA_ADMIN_TOKEN")
@@ -758,3 +850,5 @@ func main() {
 	}
 	log.Fatal(s.ServeIIS(s.Floor(s.Steady("web", ln)), srv, webTLS))
 }
+
+func exists(path string) bool { _, err := os.Stat(path); return err == nil }

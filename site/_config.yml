@@ -1,0 +1,39 @@
+title: La Brea
+description: A honeypot and tarpit for attack bots.
+url: "https://labrea.langguard.ai"
+repo_url: https://github.com/LangGuard-AI/la-brea
+permalink: pretty
+markdown: kramdown
+kramdown:
+  input: GFM
+  hard_wrap: false
+  syntax_highlighter_opts: {disable: true}
+  smart_quotes: [apos, apos, quot, quot] # straight quotes in the output
+defaults:
+  - scope: {path: ""}
+    values: {layout: default}
+exclude: [README.md, Gemfile, Gemfile.lock, vendor, test, tools, denylist.txt]
+
+# The nav, in order. Each is a page's url.
+nav:
+  - {url: /, title: Home}
+  - {url: /quickstart/, title: Quickstart}
+  - {url: /docs/, title: Docs}
+  - {url: /architecture/, title: Architecture}
+  - {url: /deploy/, title: Deploy}
+  - {url: /status-page/, title: Status page}
+  - {url: /lures/, title: Lures}
+  - {url: /plugins/, title: Plug-ins}
+  - {url: /network/, title: LaBrea Network}
+
+# The docs page, rendered at build time from the repository's own markdown (_plugins/labrea.rb):
+# these sections, by heading. A heading that is gone fails the build.
+# Left out on purpose: the persona, the maze, credentials, the delay scheduler, the emulators,
+# telemetry event fields, ports and limits (README.md, deploy/*.md, IMPROVEMENTS.md). They
+# describe what attackers see in such detail that they would fingerprint a running La Brea.
+repo_root: ..
+repo_docs:
+  - file: README.md
+    sections: [Docker, Telemetry export and webhook, Status page settings, "Threat intelligence feed (STIX 2.1 / TAXII 2.1)", Configuration reference]
+  - file: deploy/ec2.md
+    sections: [Isolation, Prerequisites, Inputs, Delete]

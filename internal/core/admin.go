@@ -72,6 +72,7 @@ type Listening struct {
 // store), it also serves the threat intelligence feed (taxii.go) under that token alone.
 func (s *Server) Admin(token, feedToken string, listeners *[]Listening) http.Handler {
 	started := time.Now()
+	shipped := shippedPlugins(s.P.pluginDir) // read once: the folder is read at start only
 	mac := hmac.New(sha256.New, []byte(token))
 	mac.Write([]byte("labrea-admin-session"))
 	session := hex.EncodeToString(mac.Sum(nil)) // the cookie never holds the token itself
@@ -99,6 +100,7 @@ func (s *Server) Admin(token, feedToken string, listeners *[]Listening) http.Han
 	if feedToken != "" && s.T.IOC != nil {
 		s.feed(mux, feedToken)
 	}
+	s.settingsAPI(mux, authed, started)
 	s.modelAPI(mux, authed)
 	mux.HandleFunc("POST /logout", func(w http.ResponseWriter, r *http.Request) {
 		http.SetCookie(w, &http.Cookie{Name: "labrea_admin", Path: "/", MaxAge: -1})
@@ -130,7 +132,7 @@ func (s *Server) Admin(token, feedToken string, listeners *[]Listening) http.Han
 		}
 		st := map[string]any{
 			"persona": s.P.Name, "started": started.UTC(), "now": time.Now().UTC(),
-			"plugins": s.Enabled(), "listeners": *listeners, "inflight": s.inflight.Load(),
+			"plugins": s.Enabled(), "shipped": s.shippedState(shipped), "listeners": *listeners, "inflight": s.inflight.Load(),
 			"adversaries": advs, "events": events, "counts": counts,
 			"export": sinkStats(s.Tel, false), "webhook": sinkStats(s.Tel, true),
 			"floor_ms": s.floorMS(),
@@ -160,6 +162,20 @@ func (s *Server) Admin(token, feedToken string, listeners *[]Listening) http.Han
 				}
 				st["path"] = map[string]any{"id": id, "hops": ph, "dropped": dropped}
 			}
+			st["creds"] = s.Tel.Creds(id) // passwords in clear: they are IOCs
+		}
+		if s.T.IOC != nil && s.T.IOC.ASN != nil { // -asn-db: each listed address's network, for the Networks view
+			asn := map[string]any{}
+			for _, v := range advs {
+				for _, ip := range v.IPs {
+					if a, err := netip.ParseAddr(ip); err == nil {
+						if as, name, cc, ok := s.T.IOC.ASN.Lookup(a); ok {
+							asn[ip] = map[string]any{"as": as, "name": name, "country": cc}
+						}
+					}
+				}
+			}
+			st["asn"] = asn
 		}
 		if s.P.world != nil && len(s.P.world.Gateways()) > 0 {
 			st["worlds"] = s.worlds.Loaded() // the worlds inside the maze loaded now, and their pins
