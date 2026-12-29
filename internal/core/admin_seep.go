@@ -3,6 +3,7 @@ package core
 import (
 	"encoding/json"
 	"log"
+	"net"
 	"net/http"
 	"slices"
 	"strconv"
@@ -22,7 +23,9 @@ type seepSiteView struct {
 	Package string     `json:"package,omitempty"` // that check's User-Agent: labrea-seep/VERSION
 }
 
-// seepView is the 404 seep card's data: the package to download and the seep sites in use.
+// seepView is the 404 seep card's data: the package to download and the seep sites in use. on says
+// that the seep listener is on (-seep-listen); with it, sites_file and port are -seep-sites and the
+// listener's port, which the card's steps name when the file lists no site.
 func (s *Server) seepView() map[string]any {
 	file, _, err := seepjs.Tarball()
 	v := map[string]any{"file": file, "version": seepjs.Version(), "on": false, "sites": []seepSiteView{}}
@@ -44,6 +47,16 @@ func (s *Server) seepView() map[string]any {
 	}
 	slices.SortFunc(sites, func(a, b seepSiteView) int { return strings.Compare(a.Site, b.Site) })
 	v["on"], v["sites"] = true, sites
+	if s.Flags != nil {
+		if f := s.Flags.Lookup("seep-sites"); f != nil {
+			v["sites_file"] = f.Value.String()
+		}
+		if f := s.Flags.Lookup("seep-listen"); f != nil {
+			if _, port, err := net.SplitHostPort(f.Value.String()); err == nil {
+				v["port"] = port
+			}
+		}
+	}
 	return v
 }
 

@@ -3,6 +3,7 @@ package core
 import (
 	"bytes"
 	"encoding/json"
+	"flag"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -43,11 +44,13 @@ func TestAdminSeep(t *testing.T) {
 	}
 
 	type view struct {
-		File    string         `json:"file"`
-		Version string         `json:"version"`
-		On      bool           `json:"on"`
-		Error   string         `json:"error"`
-		Sites   []seepSiteView `json:"sites"`
+		File      string         `json:"file"`
+		Version   string         `json:"version"`
+		On        bool           `json:"on"`
+		Error     string         `json:"error"`
+		Sites     []seepSiteView `json:"sites"`
+		SitesFile string         `json:"sites_file"`
+		Port      string         `json:"port"`
 	}
 	get := func(h http.Handler) view {
 		t.Helper()
@@ -80,16 +83,32 @@ func TestAdminSeep(t *testing.T) {
 		t.Fatalf("sites after acme-www's health check: %+v", v.Sites)
 	}
 
-	// with -seep-listen off: the package still downloads, and the card says there are no sites
+	// with -seep-listen off: the package still downloads, and the card says seep is off
 	bare, _ := trackServer(t)
+	fs := flag.NewFlagSet("labrea", flag.ContinueOnError)
+	fs.String("seep-listen", "", "")
+	fs.String("seep-sites", "", "")
+	bare.Flags = fs
 	bh := bare.Admin(tok, "", &[]Listening{})
-	if v := get(bh); v.On || len(v.Sites) != 0 || v.File != file {
+	if v := get(bh); v.On || len(v.Sites) != 0 || v.File != file || v.SitesFile != "" || v.Port != "" {
 		t.Fatalf("with seep off: %+v", v)
+	}
+	// with the listener on and a sites file that lists no site: the file and the port, which the
+	// card's steps name
+	fs.Set("seep-listen", "192.0.2.10:9443")
+	fs.Set("seep-sites", "/etc/labrea/seep-sites")
+	bare.seepSites.Store(&SeepSites{})
+	if v := get(bh); !v.On || len(v.Sites) != 0 || v.SitesFile != "/etc/labrea/seep-sites" || v.Port != "9443" {
+		t.Fatalf("with no seep site: %+v", v)
 	}
 	page := do("/", false).Body.String()
 	js := do("/app.js", false).Body.String()
 	if !strings.Contains(page, `id="seep-dl" class="btn" href="/api/seep/package" download`) || !strings.Contains(js, `fetch("/api/seep"`) ||
 		!strings.Contains(js, `"npm install ./" + v.file`) {
 		t.Fatal("the page has no 404 seep card")
+	}
+	if !strings.Contains(page, `id="seep-off"`) || !strings.Contains(page, "LABREA_SEEP=1") || !strings.Contains(page, `id="seep-empty"`) ||
+		!strings.Contains(page, "SIGHUP") || !strings.Contains(js, `$("seep-empty").hidden = !v.on || v.sites.length > 0`) || !strings.Contains(js, "v.sites_file") {
+		t.Fatal("the 404 seep card does not tell seep off from no sites")
 	}
 }

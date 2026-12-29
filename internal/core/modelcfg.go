@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"net"
 	"net/http"
 	"os"
 	"strings"
@@ -135,11 +136,14 @@ type modelForm struct {
 	NoKey bool `json:"no_key"`
 }
 
-// settings is the form's settings, the key in use filled in where the form keeps it.
+// settings is the form's settings, the key in use filled in where the form keeps it. A URL pasted
+// as the full endpoint (.../chat/completions, .../messages) becomes the base URL, so the page,
+// ModelFile and the start log show the base URL.
 func (s *Server) settings(f modelForm) (model.Settings, error) {
 	st := f.Settings
 	st.URL, st.Model, st.API = strings.TrimSpace(st.URL), strings.TrimSpace(st.Model), strings.TrimSpace(st.API)
 	st.KeyHeader, st.Body, st.Key = strings.TrimSpace(st.KeyHeader), strings.TrimSpace(st.Body), strings.TrimSpace(st.Key)
+	st.URL = model.Base(st.URL, st.API)
 	switch {
 	case f.NoKey:
 		st.Key = ""
@@ -268,6 +272,38 @@ func (s *Server) modelTest(ctx context.Context, c *model.Client) map[string]any 
 	res := map[string]any{"ok": err == nil, "tokens": tokens, "reply": truncate(reply, 300), "started": c.Started()}
 	if err != nil {
 		res["err"] = err.Error()
+		if h := modelHint(err, c.URL); h != "" {
+			res["hint"] = h
+		}
 	}
 	return res
+}
+
+// modelHint says in plain words why a call did not reach the model: La Brea could not get the
+// address of the URL's host, or could not connect to it. A host set up by install.sh makes no DNS
+// queries and reaches only the addresses its firewall allows (deploy/nftables.conf), so on such a
+// host this is what a provider's public API gives. "" for any other error.
+func modelHint(err error, rawURL string) string {
+	_, target, _ := strings.Cut(outbound.Target(rawURL), "://")
+	var dns *net.DNSError
+	if errors.As(err, &dns) {
+		host := dns.Name
+		if host == "" {
+			host = outbound.Host(rawURL)
+		}
+		return "La Brea cannot get the address of " + host + ". On a host set up by install.sh, La Brea makes no DNS queries: " +
+			"a host name works only when /etc/hosts gives it an address that the firewall allows. " +
+			"So a provider's public API does not work on such a host. " +
+			"Use Bedrock through a VPC endpoint, or a gateway at a fixed address (deploy/ec2.md, Model fallback on Bedrock)."
+	}
+	var op *net.OpError
+	if errors.As(err, &op) && op.Op == "dial" {
+		if op.Addr != nil {
+			target = op.Addr.String() // the address the firewall rule needs
+		}
+		return "La Brea cannot connect to " + target + ". The firewall or the security group does not let La Brea reach this address, " +
+			"or no server listens there. Add an accept rule for the labrea user in /etc/nftables.conf, " +
+			"and a security group egress rule for this address."
+	}
+	return ""
 }

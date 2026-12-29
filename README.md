@@ -792,9 +792,19 @@ Under systemd, put the JSON in `LABREA_MODEL_BODY='...'` on its own line of
 `/etc/labrea/labrea.conf`: systemd splits `$LABREA_FLAGS` at whitespace and removes its quotes,
 the JSON's own among them.
 
-The start log names the model, the URL, the API and where the key goes, never the key:
+`-model-url` is the base URL. A URL that already ends with the API's path, as a provider's docs give
+the full endpoint (`.../v1/chat/completions`, or `.../v1/messages` with `messages`), is used
+without that path, so a call never goes to `.../chat/completions/chat/completions`. The start log
+names the model, the base URL, the API and where the key goes, never the key:
 `shell model fallback on: M at URL (chat API, key in Authorization: Bearer)`. The status page
 shows the model's host, name and API.
+
+On a host set up by `install.sh`, La Brea makes no DNS queries and reaches only the addresses that
+the firewall allows (`deploy/nftables.conf`). A model host name works only when `/etc/hosts` gives
+it such an address, so a provider's public API, whose addresses change, does not work there. Use
+Bedrock through a VPC endpoint at a fixed private address
+([deploy/ec2.md, Model fallback on Bedrock](deploy/ec2.md#model-fallback-on-bedrock-optional)), or
+a gateway at a fixed address.
 
 **On the status page.** The Model fallback card (Settings view) sets the same settings while La Brea runs:
 the provider URL, the model, the API, the auth method (Bearer token, the `x-api-key` header, the
@@ -811,8 +821,11 @@ La Brea cannot read gives a warning in the start log, and the flags apply.
 
 The page never shows the key again: leave the key field empty to keep the key in use. It is kept
 only for the same scheme, host and port, so a key never goes to a server it was not entered for,
-nor over plain HTTP when it was entered for HTTPS. Test makes one call
-with the settings in the form and shows the reply or the error. It changes nothing, and it is not
+nor over plain HTTP when it was entered for HTTPS. A URL pasted as the full endpoint is saved as
+the base URL. Test makes one call
+with the settings in the form and shows the reply or the error. When La Brea cannot get the
+address of the URL's host, or cannot connect to it, the page first says why and what to change
+(the firewall, `/etc/hosts`, the security group), then shows the error. It changes nothing, and it is not
 counted in an adversary's budget. Turn off stops the fallback, also after a restart. Use the start
 flags removes `model.json`, and the flags apply again. The firewall must still let La Brea reach
 the URL's host (`deploy/nftables.conf`). Each change and test logs a `model_settings` event with
@@ -824,7 +837,8 @@ set). `POST /api/model` with JSON changes them: `{"action":"save", "url": ..., "
 "api": "chat", "key_header": "bearer", "key": ..., "body": "{\"reasoning_effort\":\"none\"}"}`
 (`body` is the JSON object as a string, as `-model-body` takes it; an empty `key` keeps the key in
 use for the same scheme, host and port, and `"no_key": true` sends none), `{"action":"test", ...}`
-with the same fields, `{"action":"off"}` and `{"action":"flags"}`.
+with the same fields (its reply has `ok`, `reply`, `tokens`, `err`, and `hint` when La Brea could not
+get the host's address or connect to it), `{"action":"off"}` and `{"action":"flags"}`.
 
 The model runs outside the sandbox. The engine reports the commands it did not cover, the core asks
 the model, checks the answer, caches it in the session and runs the request again. An answer is
@@ -1270,7 +1284,10 @@ package has Go fuzz targets (`go test -fuzz`).
   key while La Brea runs (The model fallback, On the status page), also as `GET` and
   `POST /api/model`. Its **404 seep** card lists the seep sites with their last health check, also
   as `GET /api/seep`, and downloads the app package, `GET /api/seep/package`
-  ([the 404 seep](#the-404-seep-1)). Every POST takes JSON only. It is plain HTTP: keep it on loopback
+  ([the 404 seep](#the-404-seep-1)). With seep off (`on` false), the card says how to turn it on
+  at install: the seep listener is a start flag, not one of the Settings flags. With the listener on
+  and no site in the sites file, it gives the steps to add a site, with the file (`sites_file`) and
+  the port (`port`). Every POST takes JSON only. It is plain HTTP: keep it on loopback
   or a management address. La Brea refuses an admin IP that a tarpit listener is bound to. It only
   warns when the listeners or the admin page listen on every address.
 

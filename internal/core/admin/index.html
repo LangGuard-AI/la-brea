@@ -300,10 +300,10 @@
       <div>
         <section id="model-sec" class="card" aria-labelledby="model-h">
           <h3 id="model-h">Model fallback</h3>
-          <p class="note">A language model answers the shell commands and uploaded tools the emulator does not cover. Settings saved here apply at once, with no restart, and take the place of the model flags (-model-url and the others) until you pick Use the start flags. With -seed-file, La Brea keeps them in model.json beside the seed file, the key included, readable by La Brea's user only, so they stay after a restart. The key is never shown again: leave its field empty to keep it for the same host. Test makes one call with the settings in the form and changes nothing. The host firewall must let La Brea reach the URL's host.</p>
+          <p class="note">A language model answers the shell commands and uploaded tools the emulator does not cover. Settings saved here apply at once, with no restart, and take the place of the model flags (-model-url and the others) until you pick Use the start flags. With -seed-file, La Brea keeps them in model.json beside the seed file, the key included, readable by La Brea's user only, so they stay after a restart. The key is never shown again: leave its field empty to keep it for the same host. Test makes one call with the settings in the form and changes nothing. On a host set up by install.sh, La Brea makes no DNS queries and reaches only the addresses that the firewall allows, so a provider's public API does not work there. Use Bedrock through a VPC endpoint, or a gateway at a fixed address (deploy/ec2.md, Model fallback on Bedrock).</p>
           <p id="m-now"></p>
           <form id="m-form" class="keys">
-            <label for="m-url">Provider URL</label><input id="m-url" required autocomplete="off" spellcheck="false" placeholder="e.g. https://bedrock-mantle.us-east-1.api.aws/v1">
+            <label for="m-url">Provider URL</label><input id="m-url" required autocomplete="off" spellcheck="false" placeholder="Base URL without /chat/completions, e.g. https://bedrock-mantle.us-east-1.api.aws/v1">
             <label for="m-model">Model</label><input id="m-model" required autocomplete="off" spellcheck="false" placeholder="e.g. nvidia.nemotron-nano-3-30b">
             <label for="m-api">API</label>
             <select id="m-api">
@@ -348,7 +348,8 @@
           <p class="note">Install it in the app's folder:</p>
           <pre id="seep-cmd" class="cmd"></pre>
           <p id="seep-err" class="status critical wrap" role="alert" hidden></p>
-          <p id="seep-off" class="status warning wrap" hidden><span aria-hidden="true">!</span> No seep sites: start La Brea with -seep-listen and -seep-sites.</p>
+          <p id="seep-off" class="status warning wrap" hidden><span aria-hidden="true">!</span> Seep is off. It opens a private listener, so it is a start setting, not one of the flags on this page. To turn it on, run install.sh with LABREA_SEEP=1 (deploy/ec2.sh does this when LABREA_SEEP_ADDRS is set), then add each site (deploy/aws.md, Seep sites).</p>
+          <p id="seep-empty" class="status warning wrap" hidden><span aria-hidden="true">!</span> The seep listener is on, but <code class="seep-sf">-seep-sites</code> lists no site. For each site, run <code id="seep-kit-cmd">labrea -seep-kit NAME@1 -seep-endpoint &lt;public IP&gt;:9443</code>, add the site's line to <code class="seep-sf">-seep-sites</code>, then send La Brea SIGHUP (deploy/aws.md, Seep sites). The security group must let the site's egress address reach TCP port <code id="seep-port">9443</code>.</p>
           <div id="seep-table" class="scroll" hidden><table data-sort="seep">
             <thead><tr>
               <th data-col="site"><button type="button" class="sort">Site<span class="arrow" aria-hidden="true"></span></button></th>
