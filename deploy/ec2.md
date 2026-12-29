@@ -41,6 +41,7 @@ On your machine, in a checkout of this repository:
 | `LABREA_DNS_ZONE` | no | The Active Directory (AD) zone label under the company's domain (`-dns-zone`). Default `corp`. |
 | `LABREA_FLOOR` | no | The floor (`-floor`): no reply, error, reset or close on a tarpit listener comes sooner. A Go duration, more than 0 s and at most 10 s, e.g. `1s`. Default `750ms` (750 ms to 937.5 ms with jitter). The script checks it before it creates anything. |
 | `ASN_DB` | no | The IP-to-ASN table you downloaded, `ip2asn-combined.tsv.gz` (The ASN table, below). The package holds it, and `install.sh` installs it and adds `-asn-db`. The script checks that it is a whole gzip file before it creates anything. |
+| `LABREA_SEEP_ADDRS` | no | The seep sites' egress IPv4 addresses, comma separated (aws.md, Seep sites). One `<NAME>-tarpit` rule each for TCP 9443, the private seep listener, and `LABREA_SEEP=1` for `install.sh`. |
 
 To change the floor on a running instance, edit `-floor` in `LABREA_FLAGS` in
 `/etc/labrea/labrea.conf` (add `-floor=1s` if it is not there), then run
@@ -145,6 +146,9 @@ service writes it again and loads it at each start (`ExecStartPre`, `/opt/labrea
 and the firewall file includes it. It never touches the management address or outbound traffic. Inside the
 company each service keeps its own port: the rules API listens on 3000 on its host, and a public
 8080 is a NAT forward to it; a Vite dev server on public 3000 names 3000 as its HMR port.
+
+TCP 9443 is not in the pool. It is the private seep listener (aws.md, Seep sites): `<NAME>-tarpit`
+opens it only to the seep sites' egress addresses (`LABREA_SEEP_ADDRS`).
 
 To see the plan of an instance:
 

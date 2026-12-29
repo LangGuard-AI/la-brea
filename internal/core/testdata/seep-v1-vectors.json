@@ -1,0 +1,69 @@
+{
+  "about": "Seep v1 test vectors, shared by the Go tests and the Node package. Test values only. K_site = HMAC-SHA256(root, 'labrea-seep' 0x00 site 0x00 decimal(gen)), base64url without padding. sig = base64url(HMAC-SHA256(K_site, canonical)). pin = base64 SHA-256 of the certificate's SubjectPublicKeyInfo.",
+  "root_hex": "736565702d76312d746573742d726f6f742d6b65792d30313233343536373839",
+  "keys": [
+    {
+      "site": "acme-www",
+      "gen": 3,
+      "key": "kFYl-79q109XYvCrSWZnEKU8cfBCpNXM8pZgutKgpHY"
+    },
+    {
+      "site": "acme-www",
+      "gen": 4,
+      "key": "4Vsp6YfmyrYzNawQim-30-f-MboiwfPVii4Kg5WBhss"
+    },
+    {
+      "site": "shop",
+      "gen": 1,
+      "key": "gRrJjf9qvF9Msl9AMegYLz7_bWmYH8EPmnpMRnREmn4"
+    }
+  ],
+  "requests": [
+    {
+      "site": "acme-www",
+      "gen": 3,
+      "ts": 1798200000,
+      "rid": "AAECAwQFBgcICQoLDA0ODw",
+      "ip": "203.0.113.9",
+      "bs": "none",
+      "raw": "-",
+      "method": "GET",
+      "target": "/.env",
+      "canonical": "seep-v1\nacme-www\n3\n1798200000\nAAECAwQFBgcICQoLDA0ODw\n203.0.113.9\nnone\n-\nGET\n/.env",
+      "sig": "RxFTO_MrY390gJ20x5QK_z-7gqSF-lixrVbPkl80kM8",
+      "header": "v1;site=acme-www;gen=3;ts=1798200000;rid=AAECAwQFBgcICQoLDA0ODw;ip=203.0.113.9;bs=none;raw=-;sig=RxFTO_MrY390gJ20x5QK_z-7gqSF-lixrVbPkl80kM8"
+    },
+    {
+      "site": "acme-www",
+      "gen": 3,
+      "ts": 1798200000,
+      "rid": "AAECAwQFBgcICQoLDA0ODw",
+      "ip": "-",
+      "bs": "none",
+      "raw": "-",
+      "method": "GET",
+      "target": "/.seep/health",
+      "canonical": "seep-v1\nacme-www\n3\n1798200000\nAAECAwQFBgcICQoLDA0ODw\n-\nnone\n-\nGET\n/.seep/health",
+      "sig": "JgX-Mh25wz53lJ9GHS-6JPM7NKclmrfqkhdnplPwhyc",
+      "header": "v1;site=acme-www;gen=3;ts=1798200000;rid=AAECAwQFBgcICQoLDA0ODw;ip=-;bs=none;raw=-;sig=JgX-Mh25wz53lJ9GHS-6JPM7NKclmrfqkhdnplPwhyc"
+    },
+    {
+      "site": "acme-www",
+      "gen": 3,
+      "ts": 1798200000,
+      "rid": "AAECAwQFBgcICQoLDA0ODw",
+      "ip": "2001:db8::9",
+      "bs": "raw",
+      "raw": "Ly94Ly4vbG9naW4",
+      "method": "POST",
+      "target": "/x/login",
+      "canonical": "seep-v1\nacme-www\n3\n1798200000\nAAECAwQFBgcICQoLDA0ODw\n2001:db8::9\nraw\nLy94Ly4vbG9naW4\nPOST\n/x/login",
+      "sig": "2HDIVxZvAJqNNJctylI__7kJwLD6K5gikMt-mDMP6eE",
+      "header": "v1;site=acme-www;gen=3;ts=1798200000;rid=AAECAwQFBgcICQoLDA0ODw;ip=2001:db8::9;bs=raw;raw=Ly94Ly4vbG9naW4;sig=2HDIVxZvAJqNNJctylI__7kJwLD6K5gikMt-mDMP6eE"
+    }
+  ],
+  "pin": {
+    "cert": "-----BEGIN CERTIFICATE-----\nMIIBtTCCAVqgAwIBAgIUNawiiylxnGcXghKjYjTbwGR/Z9AwCgYIKoZIzj0EAwIw\nFTETMBEGA1UEAwwKYWNtZS13d3dAMzAeFw0yNjEyMjgyMTQ1NTZaFw0zNjEyMjUy\nMTQ1NTZaMBUxEzARBgNVBAMMCmFjbWUtd3d3QDMwWTATBgcqhkjOPQIBBggqhkjO\nPQMBBwNCAARsEDpCI7rW3dHMCJ8mpI22nvhSxiT/zVXHfChiIm1x9n5oA3Hbj2Mr\nprOmWP004LvrvAetWJbZ5qjX8bCOgnWLo4GHMIGEMB0GA1UdDgQWBBQnc18SL+z8\ntnZd5hGjxyK0/CPAwTAfBgNVHSMEGDAWgBQnc18SL+z8tnZd5hGjxyK0/CPAwTAM\nBgNVHRMBAf8EAjAAMA4GA1UdDwEB/wQEAwIHgDATBgNVHSUEDDAKBggrBgEFBQcD\nATAPBgNVHREECDAGhwTLAHEKMAoGCCqGSM49BAMCA0kAMEYCIQDbQo2fL+Pe+vrj\nxh7Pi9+Z61A6CvhB4VYRf+dMENlxVAIhALNtjWp5xU6mVTGi61i1vIy7rkWfKuab\nQzy4TiZZHATQ\n-----END CERTIFICATE-----\n",
+    "pin": "ZQ/EMDgJhIfBr5F+FnnkUzurV+XPtRBLkMNQ5IoCl/U="
+  }
+}

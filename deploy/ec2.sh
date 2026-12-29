@@ -13,7 +13,9 @@
 #   INSTANCE_TYPE (default t4g.small), AZ (default the first zone that offers INSTANCE_TYPE),
 #   LABREA_SSH=1, LABREA_DOMAIN_TLD, LABREA_DNS_ZONE, LABREA_FLOOR (the reply floor, a Go duration
 #   such as 1s; default 750ms) (passed to install.sh), ASN_DB (an IP-to-ASN table you downloaded,
-#   ip2asn-combined.tsv.gz: package.sh puts it in the package and install.sh gives labrea -asn-db).
+#   ip2asn-combined.tsv.gz: package.sh puts it in the package and install.sh gives labrea -asn-db),
+#   LABREA_SEEP_ADDRS (the seep sites' egress IPv4 addresses, comma separated: one security group rule
+#   each on tcp 9443, the private seep listener, and LABREA_SEEP=1 for install.sh; aws.md, Seep sites).
 # Needs AWS CLI v2 (ec2-instance-connect open-tunnel), and go and git to build the package.
 set -eu
 case ${ASN_DB:-} in "" | /*) ;; *) export ASN_DB="$PWD/$ASN_DB" ;; esac # package.sh runs after the cd
@@ -70,6 +72,7 @@ up() {
 	for v in "${LABREA_DOMAIN_TLD:-}" "${LABREA_DNS_ZONE:-}"; do
 		case $v in *[!a-z0-9.-]*) die "LABREA_DOMAIN_TLD and LABREA_DNS_ZONE: lower-case letters, digits, . and - only" ;; esac
 	done
+	case ${LABREA_SEEP_ADDRS:-} in *[!0-9.,]*) die "LABREA_SEEP_ADDRS: IPv4 addresses, comma separated" ;; esac
 	if [ -n "${LABREA_FLOOR:-}" ]; then # labrea's own flag parser checks it, and exits at -h
 		case $LABREA_FLOOR in *[!0-9.a-z]*) die "LABREA_FLOOR=$LABREA_FLOOR: a Go duration such as 750ms or 1s" ;; esac
 		err=$(go run ./cmd/labrea -floor="$LABREA_FLOOR" -h 2>&1 >/dev/null) ||
@@ -148,6 +151,10 @@ up() {
 	for p in tcp:80 tcp:3389 tcp:53 udp:53 tcp:443 tcp:3000 tcp:5173 tcp:8080; do
 		perms="$perms {\"IpProtocol\":\"${p%:*}\",\"FromPort\":${p#*:},\"ToPort\":${p#*:},\"IpRanges\":[{\"CidrIp\":\"0.0.0.0/0\"}]}"
 	done
+	# the seep listener: private, open only to each seep site's egress address
+	for sa in $(echo "${LABREA_SEEP_ADDRS:-}" | tr ',' ' '); do
+		perms="$perms {\"IpProtocol\":\"tcp\",\"FromPort\":9443,\"ToPort\":9443,\"IpRanges\":[{\"CidrIp\":\"$sa/32\"}]}"
+	done
 	a ec2 authorize-security-group-ingress --group-id "$sg_tarpit" --ip-permissions "[$(echo "$perms" | sed 's/^ //; s/} {/},{/g')]" >/dev/null
 	# first boot only: the package download through the S3 gateway endpoint; removed once La Brea answers
 	s3rule=$(a ec2 authorize-security-group-egress --group-id "$sg_tarpit" \
@@ -174,6 +181,7 @@ up() {
 	[ -n "${LABREA_DOMAIN_TLD:-}" ] && env="$env LABREA_DOMAIN_TLD=$LABREA_DOMAIN_TLD"
 	[ -n "${LABREA_DNS_ZONE:-}" ] && env="$env LABREA_DNS_ZONE=$LABREA_DNS_ZONE"
 	[ -n "${LABREA_FLOOR:-}" ] && env="$env LABREA_FLOOR=$LABREA_FLOOR"
+	[ -n "${LABREA_SEEP_ADDRS:-}" ] && env="$env LABREA_SEEP=1"
 	cat >"$ud" <<EOF
 #!/bin/sh
 set -eu

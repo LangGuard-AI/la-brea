@@ -20,7 +20,7 @@ La Brea is one static Go binary. It serves every protocol itself and keeps the f
 
 ### Listeners
 
-Each protocol has its own listener in the same process: the web site over HTTP or TLS, SSH, Remote Desktop, the Windows domain's protocols, DNS, the Kubernetes API, and plug-in services on addresses of their own. One TLS front does the handshake for every TLS listener and keeps each client hello for fingerprinting. A deployment puts only some of these on the internet. The others are reached from inside the fake network.
+Each protocol has its own listener in the same process: the web site over HTTP or TLS, SSH, Remote Desktop, the Windows domain's protocols, DNS, the Kubernetes API, and plug-in services on addresses of their own. One TLS front does the handshake for every TLS listener and keeps each client hello for fingerprinting. A deployment puts only some of these on the internet. The others are reached from inside the fake network. A private seep listener, with its own TLS, takes the route misses that your own web apps relay ([Lures]({{ '/lures/' | relative_url }}#the-404-seep)). Only those apps' addresses can reach it.
 
 ### Adversary tracker
 

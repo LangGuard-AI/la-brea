@@ -106,7 +106,20 @@ func (c *IOCs) SetIgnore(s string) error {
 	if err != nil {
 		return fmt.Errorf("-feed-ignore: %w", err)
 	}
-	c.Ignore, c.IgnoreDN = append(c.Ignore, nets...), append(c.IgnoreDN, names...)
+	c.buildMu.Lock() // a SIGHUP adds seep sites while the feed may build
+	defer c.buildMu.Unlock()
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	for _, n := range nets { // each SIGHUP sends every site again
+		if !slices.Contains(c.Ignore, n) {
+			c.Ignore = append(c.Ignore, n)
+		}
+	}
+	for _, n := range names {
+		if !slices.Contains(c.IgnoreDN, n) {
+			c.IgnoreDN = append(c.IgnoreDN, n)
+		}
+	}
 	return nil
 }
 
