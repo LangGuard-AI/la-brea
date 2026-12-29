@@ -132,7 +132,7 @@ on the Elastic IP (`<NAME>-tarpit` opens all of it, from anywhere):
 |---|---|---|
 | TCP 80 | web site (`-listen`) | always |
 | TCP 3389 | Remote Desktop Protocol, RDP (`-rdp-listen`) | in about 70% of deployments |
-| TCP 443 | vCenter web client, TLS (`-plugin-listen vcenter=`, vcenter-vmdir) | about 50% |
+| TCP 443 | vCenter web client, TLS (`-plugin-listen vcenter=`, vcenter-vmdir); or the site's HTTPS (`-tls-listen`, `LABREA_SITE_TLS=1`) | vCenter: about 50%, never with the site's HTTPS; the site's HTTPS: always when it is on |
 | TCP and UDP 53 | DNS for the AD zone (`-dns-listen`) | about 65%, only with a public `LABREA_DNS_ADDR` (`ec2.sh` gives the Elastic IP) |
 | TCP 22 | SSH (`-ssh-listen`) | about 70%, only with `LABREA_SSH=1` |
 | TCP 3000 or 8080 | the payout rules API, Node.js (`rules=`, node-rules-runner) | about 55%; 3000 more often |

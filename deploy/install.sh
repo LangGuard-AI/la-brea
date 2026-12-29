@@ -47,6 +47,18 @@
 #                     Seep sites). Adds -seep-listen=<tarpit address>:9443 -seep-sites=/etc/labrea/seep-sites
 #                     to labrea.conf when it has no -seep-listen, an empty /etc/labrea/seep-sites when there
 #                     is none, and a new LABREA_SEEP_KEY to secrets.env when it has none. Unset, it changes nothing.
+#   LABREA_SITE_TLS=1 serve the site over HTTPS on tcp 443 of the tarpit address too, with the company
+#                     domain's wildcard certificate (aws.md, HTTPS site on 443). Upgrade only: install
+#                     without it first. It needs /etc/labrea/tls/site.crt and site.key (deploy/cert.sh push,
+#                     on your machine, puts them there), readable by the labrea user, and stops before any
+#                     change without them, or when labrea.conf with the new flags fails labrea's checks (the
+#                     pair does not load, another listener takes 443). It sets -tls-listen=<tarpit address>:443
+#                     -tls-cert=/etc/labrea/tls/site.crt -tls-key=/etc/labrea/tls/site.key in labrea.conf.
+#                     443 is then the site's: the plan never gives it to vCenter (labrea -public-site-tls),
+#                     a vcenter=<tarpit address>:443 entry leaves -plugin-listen, and vCenter stays reachable
+#                     from inside only. La Brea reads the pair again within a minute of a change, so a renewal
+#                     needs no restart. Unset, it changes nothing (a labrea.conf with -tls-listen on 443
+#                     keeps vCenter off 443 in a re-plan).
 # The ASN table (optional): a package built with ASN_DB=<ip2asn-combined.tsv.gz> (package.sh) holds
 #   the IP-to-ASN table. install.sh checks it with labrea's own parser before it changes anything,
 #   installs it as /var/lib/labrea/ip2asn.tsv.gz (an upgrade replaces it only with a newer one) and
@@ -111,8 +123,44 @@ fi
 if [ "${LABREA_SEEP:-}" = 1 ] && [ -z "$pub" ]; then
 	die "LABREA_SEEP=1: $conf has no -listen=<tarpit address>:<port>; name the address with LABREA_PUBLIC_IP"
 fi
+site_crt=/etc/labrea/tls/site.crt site_key=/etc/labrea/tls/site.key
+# site_tls FILE: the site's HTTPS on 443 of the tarpit address, with the pair cert.sh pushed, in FILE's
+# LABREA_FLAGS: the three TLS flags, and no vCenter on that port. Each change prints one line.
+site_tls() {
+	site_flag() { # only a flag that differs changes: an upgrade with the same flags changes nothing
+		[ "$(flag_get "$1" "$2")" = "$3" ] || { flag_set "$1" "$2" "$3" && echo "$1: -$2=$3"; }
+	}
+	site_flag "$1" tls-listen "$pub:443"
+	site_flag "$1" tls-cert "$site_crt"
+	site_flag "$1" tls-key "$site_key"
+	if public_vcenter_off "$1" "$pub"; then
+		echo "$1: removed vcenter=$pub:443 from -plugin-listen: 443 is the site's now, and vCenter is reached from inside only (LABREA_PUBLIC_REPLAN=1 writes the seed's plan without it)"
+	fi
+}
+if [ "${LABREA_SITE_TLS:-}" = 1 ]; then
+	[ -f "$conf" ] || die "LABREA_SITE_TLS=1 is for an installed host: run install.sh without it first, then deploy/cert.sh push <domain> on your machine, then install.sh again with LABREA_SITE_TLS=1 (aws.md, HTTPS site on 443)"
+	[ -n "$pub" ] || die "LABREA_SITE_TLS=1: $conf has no -listen=<tarpit address>:<port>; name the address with LABREA_PUBLIC_IP"
+	[ -s "$site_crt" ] && [ -s "$site_key" ] ||
+		die "LABREA_SITE_TLS=1 needs $site_crt and $site_key: run deploy/cert.sh push <domain> on your machine first (aws.md, HTTPS site on 443)"
+	runuser -u labrea -- test -r "$site_key" ||
+		die "LABREA_SITE_TLS=1: the labrea user cannot read $site_key: run deploy/cert.sh push <domain> again, or give the file owner root:labrea and mode 0640"
+fi
 pssh= # the plan may serve SSH (labrea -public-plan, -public-ports and -identity)
 [ "$ssh" = 0 ] || pssh=-public-ssh
+psite= # the site serves HTTPS on 443, so the plan keeps vCenter off it (the same commands)
+if [ "${LABREA_SITE_TLS:-}" = 1 ] || { [ -f "$conf" ] && public_site_tls "$conf"; }; then
+	psite=-public-site-tls
+fi
+if [ "${LABREA_SITE_TLS:-}" = 1 ]; then # labrea.conf with the new flags, on a copy: the pair loads, and no other listener takes 443
+	site_new=$(mktemp)
+	cp "$conf" "$site_new"
+	site_tls "$site_new" >/dev/null
+	if ! err=$(./bin/labrea $(public_flags "$site_new") -public-ports -public-addr="$pub" $pssh $psite 2>&1 >/dev/null); then
+		rm -f "$site_new"
+		die "LABREA_SITE_TLS=1: $conf with the site's HTTPS fails: $(printf '%s\n' "$err" | tail -n 1); nothing is changed: correct the cause, then run install.sh again"
+	fi
+	rm -f "$site_new"
+fi
 
 id labrea >/dev/null 2>&1 || useradd --system --no-create-home --home-dir /var/lib/labrea --shell /usr/sbin/nologin labrea
 install -d -m 0755 /opt/labrea /etc/labrea
@@ -136,7 +184,7 @@ if [ ! -f "$conf" ]; then
 	[ -n "${LABREA_FLOOR:-}" ] && f="$f -floor=$LABREA_FLOOR"
 	s=/var/lib/labrea
 	f="$f -admin-listen=$adm:9090 -seed-file=$s/deploy_seed -ssh-key=$s/ssh_host_seed -telemetry-spool=$s/spool -crash-dir=$s/crashes"
-	out=$(cd /opt/labrea && runuser -u labrea -- /opt/labrea/bin/labrea $f -public-plan -public-addr="$pub" -public-dns="$dns" $pssh) ||
+	out=$(cd /opt/labrea && runuser -u labrea -- /opt/labrea/bin/labrea $f -public-plan -public-addr="$pub" -public-dns="$dns" $pssh $psite) ||
 		die "labrea -public-plan failed (above); nothing is written: correct the cause, then run install.sh again"
 	plan=$(public_plan "$out") || die "labrea -public-plan gave no listener flags: $out"
 	pip=$(public_ipline "$out") # the sensor's public address, whether the plan serves DNS or not
@@ -154,7 +202,7 @@ elif [ -n "${LABREA_FLOOR:-}" ]; then # an upgrade keeps labrea.conf, but for th
 	echo "$conf: -floor=$LABREA_FLOOR"
 fi
 if [ "$replan" = 1 ]; then # an upgrade with LABREA_PUBLIC_REPLAN=1: the seed's listener flags in place of those there
-	out=$(cd /opt/labrea && runuser -u labrea -- /opt/labrea/bin/labrea $(public_flags "$conf") -public-plan -public-addr="$pub" -public-dns="$dns" $pssh) ||
+	out=$(cd /opt/labrea && runuser -u labrea -- /opt/labrea/bin/labrea $(public_flags "$conf") -public-plan -public-addr="$pub" -public-dns="$dns" $pssh $psite) ||
 		die "labrea -public-plan failed (above); $conf is unchanged: correct the cause, then run install.sh again"
 	plan=$(public_plan "$out") || die "labrea -public-plan gave no listener flags: $out"
 	public_conf "$conf" "$plan"
@@ -191,6 +239,9 @@ if [ "${LABREA_SEEP:-}" = 1 ]; then # the seep listener, on the tarpit address b
 		printf '# derives each seep site key (labrea -seep-kit); keep it, or every site needs a new kit\nLABREA_SEEP_KEY=%s\n' \
 			"$(od -An -tx1 -N32 /dev/urandom | tr -d ' \n')" >>/etc/labrea/secrets.env
 fi
+if [ "${LABREA_SITE_TLS:-}" = 1 ]; then # the site's HTTPS on 443 of the tarpit address, with the pair cert.sh pushed
+	site_tls "$conf"
+fi
 install -m 0644 labrea.service /etc/systemd/system/labrea.service
 
 # the firewall goes where this system's nftables service reads it (Ubuntu: /etc/nftables.conf,
@@ -215,7 +266,7 @@ fi
 # -public-ports): written again on each run, so the file follows a re-plan and flags written by hand.
 # The service writes it again at each start too (public-start.sh), so an edit of labrea.conf and a
 # restart keep it in step.
-public_write "$conf" "$pub" "$pssh" || die "labrea -public-ports failed (above): correct $conf, then run install.sh again"
+public_write "$conf" "$pub" "$pssh $psite" || die "labrea -public-ports failed (above): correct $conf, then run install.sh again"
 nft -f "$fw"
 
 # on EC2 the firewall lets the clock reach only AWS's time service: point the time daemon at it
@@ -253,7 +304,7 @@ if [ -e "$asn_pkg" ]; then
 	asn_conf "$conf" "$asn_dst"
 fi
 . "$conf"
-identity=$(cd /opt/labrea && runuser -u labrea -- /opt/labrea/bin/labrea $LABREA_FLAGS $pssh -identity) ||
+identity=$(cd /opt/labrea && runuser -u labrea -- /opt/labrea/bin/labrea $LABREA_FLAGS $pssh $psite -identity) ||
 	die "labrea -identity failed (above): correct $conf, then run install.sh again"
 
 systemctl daemon-reload
@@ -273,3 +324,4 @@ La Brea installed: tarpit on $pub, status page on http://$adm:9090/
   telemetry: journalctl -u labrea -o cat -f
   flags:     $conf (then systemctl restart labrea)
 EOF
+[ -z "$psite" ] || echo "  https:     the site on tcp 443 with $site_crt; renew on your machine (deploy/cert.sh renew, then push), no restart"

@@ -158,6 +158,9 @@ func TestLureKitLogsIn(t *testing.T) {
 	if k2.LoginURL != "https://backoffice.example.net"+k.LoginPath || !strings.Contains(siteStep(&k2), "certificate for backoffice.example.net") {
 		t.Fatalf("TLS site: %s, %s", k2.LoginURL, siteStep(&k2))
 	}
+	if !strings.Contains(k2.Env, k2.LoginURL) || strings.Contains(k2.Env, "http://backoffice.example.net"+k.LoginPath) || k.Env == k2.Env {
+		t.Fatalf("TLS site: the leaked file does not name %s", k2.LoginURL) // the file holds the kit's passwords: not printed
+	}
 	var rs *Respond
 	for _, pl := range s.P.plugins {
 		for _, m := range pl.Modules {
