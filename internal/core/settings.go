@@ -39,7 +39,7 @@ var settingGroups = []struct {
 }
 
 // fixedFlags are shown on the page, and changed only on the command line.
-var fixedFlags = []string{"listen", "tls-cert", "tls-key", "ssh-listen", "rdp-listen", "winrm-listen", "smb-listen",
+var fixedFlags = []string{"listen", "tls-listen", "tls-cert", "tls-key", "ssh-listen", "rdp-listen", "winrm-listen", "smb-listen",
 	"kerberos-listen", "ldap-listen", "gc-listen", "dns-listen", "dns-dc-addr", "k8s-api-listen", "kubelet-listen",
 	"plugin-listen", "plugin-tls", "admin-listen", "public-ip", "persona", "plugins", "seed-file", "ssh-key",
 	"telemetry", "telemetry-spool", "crash-dir", "asn-db"}
