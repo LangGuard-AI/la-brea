@@ -15,7 +15,7 @@ import (
 )
 
 // sortTables are the status page's data tables; every one sorts by a click on a column header.
-var sortTables = []string{"adv", "wl", "listeners", "sinks", "counts", "events"}
+var sortTables = []string{"adv", "wl", "listeners", "plugins", "sinks", "counts", "events", "asn", "creds"}
 
 var (
 	reSortTable = regexp.MustCompile(`(?s)<table data-sort="(\w+)">(.*?)</table>`)

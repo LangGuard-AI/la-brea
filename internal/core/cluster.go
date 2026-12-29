@@ -114,6 +114,7 @@ type annState struct {
 	mu   sync.Mutex
 	join map[string]string // adversary or cluster ID -> the cluster it joined; at most annJoinMax
 	ops  map[string]bool   // operator adversary IDs
+	seep map[string]string // seep adversary IDs -> their site
 }
 
 // clusterOf follows join from id, at most clusterHops, and points id's entry at the end. Caller
@@ -270,9 +271,9 @@ func (t *Tracker) joinClusters(x, y *advCluster, rule string, by *Adversary) *ad
 }
 
 // annotate adds cluster_id and operator to an event (Telemetry.SetAnnotate). It takes only ann.mu.
-// An event of an adversary gets its cluster's ID, its own when it is in no cluster, and operator
-// when the adversary is the operator's. An event of no adversary gets operator when its ip is one
-// of the operator's addresses.
+// An event of an adversary gets its cluster's ID, its own when it is in no cluster, operator when
+// the adversary is the operator's, and seep (its site) and attested when it is a seep site's
+// client. An event of no adversary gets operator when its ip is one of the operator's addresses.
 func (t *Tracker) annotate(f map[string]any) {
 	id, _ := f["adversary"].(string)
 	if id == "" {
@@ -289,6 +290,9 @@ func (t *Tracker) annotate(f map[string]any) {
 	if t.ann.ops[id] {
 		f["operator"] = true
 	}
+	if site := t.ann.seep[id]; site != "" {
+		f["seep"], f["attested"] = site, true
+	}
 }
 
 // clusterID is the cluster adversary id is in, as the events show it. It takes only ann.mu.
@@ -298,16 +302,23 @@ func (t *Tracker) clusterID(id string) string {
 	return t.ann.clusterOf(id)
 }
 
+// seepSite is the site of seep adversary id, "" for any other. It takes only ann.mu.
+func (t *Tracker) seepSite(id string) string {
+	t.ann.mu.Lock()
+	defer t.ann.mu.Unlock()
+	return t.ann.seep[id]
+}
+
 // annOpsMax caps ann.ops. Past the live operator adversaries it keeps the IDs of swept and
 // forgotten ones: a connection still open on one logs under its ID, and its events must keep
 // operator: true. IDs are random, so a kept ID never matches an attacker's.
 const annOpsMax = 4096
 
-// rebuildAnnLocked makes ann.join and ann.ops again from the live adversaries, flattened: each
-// adversary, and each member its cluster lists, points straight at its cluster. ann.ops also keeps
-// the operator IDs it had, up to annOpsMax. Caller holds t.mu.
+// rebuildAnnLocked makes ann.join, ann.ops and ann.seep again from the live adversaries, flattened:
+// each adversary, and each member its cluster lists, points straight at its cluster. ann.ops also
+// keeps the operator IDs it had, up to annOpsMax. Caller holds t.mu.
 func (t *Tracker) rebuildAnnLocked() {
-	join, ops := map[string]string{}, map[string]bool{}
+	join, ops, seep := map[string]string{}, map[string]bool{}, map[string]string{}
 	seen, seenCl := map[*Adversary]bool{}, map[*advCluster]bool{}
 	put := func(id, cid string) {
 		if id != cid && len(join) < annJoinMax {
@@ -321,6 +332,9 @@ func (t *Tracker) rebuildAnnLocked() {
 		seen[a] = true
 		if a.operator {
 			ops[a.ID] = true
+		}
+		if site := seepKeySite(a.first); site != "" {
+			seep[a.ID] = site
 		}
 		r := clusterRoot(a.cl)
 		if r == nil {
@@ -341,7 +355,7 @@ func (t *Tracker) rebuildAnnLocked() {
 		}
 		ops[id] = true
 	}
-	t.ann.join, t.ann.ops = join, ops
+	t.ann.join, t.ann.ops, t.ann.seep = join, ops, seep
 	t.ann.mu.Unlock()
 }
 

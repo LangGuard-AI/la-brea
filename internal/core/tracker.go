@@ -155,7 +155,7 @@ type trackerState struct {
 func NewTracker(b Budget, tel *Telemetry) *Tracker {
 	return &Tracker{trackerState: &trackerState{keys: map[string]*Adversary{}, cred: map[string]*Adversary{}, byUser: map[string]map[string]bool{}, credIx: map[string][]credRef{}, auth: map[string]string{}, budget: b, now: time.Now,
 		perIP: map[string][]*Adversary{}, ipCalls: map[string]int{}, ipTokens: map[string]int{},
-		sigs: map[string]*signal{}, ann: annState{join: map[string]string{}, ops: map[string]bool{}}}, tel: tel}
+		sigs: map[string]*signal{}, ann: annState{join: map[string]string{}, ops: map[string]bool{}, seep: map[string]string{}}}, tel: tel}
 }
 
 // For is the view of the world labelled id: the same adversaries and secrets, its own realms.
@@ -196,8 +196,8 @@ func root(a *Adversary) *Adversary {
 // and then from client fingerprint plus IP. A URL path alone never identifies an adversary.
 // It returns isNew so the caller can set the session cookie at first contact.
 // Each call also shows the address (ip rule) and, for a TLS client, its JA4 and User-Agent (fp
-// rule) and its JA4 alone (ja4 rule) to the clusters (cluster.go); a DNS or Kerberos source, which
-// can be forged, shows none of them.
+// rule) and its JA4 alone (ja4 rule) to the clusters (cluster.go); a source that can be forged
+// (spoofable) shows none of them.
 func (t *Tracker) Resolve(tokens []string, fpIP string) (a *Adversary, isNew bool) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
@@ -235,7 +235,7 @@ func (t *Tracker) Resolve(tokens []string, fpIP string) (a *Adversary, isNew boo
 		isNew = true
 		t.perIP[ip] = append(t.perIP[ip], a)
 		ev := map[string]any{"adversary": a.ID, "fp_ip": fpIP}
-		t.asFields(ev, ip)
+		t.asFields(ev, asAddr(fpIP, ip))
 		t.tel.Log("adversary_new", ev)
 	}
 	// Tokens are bound only when the tarpit issues them (BindToken), never from attacker input.
@@ -375,6 +375,9 @@ func (t *Tracker) See(kind, value, service, adv, from, why, note string) {
 		t.tel.Log("ioc_dropped", drop)
 	}
 	t.IOC.setCluster(adv, t.clusterID(adv))
+	if site := t.seepSite(adv); site != "" {
+		t.IOC.setSeep(adv, site)
+	}
 }
 
 // Issue returns the fake secret for realm/user in this adversary's world, creating it on first use.
@@ -1171,7 +1174,8 @@ type AdversaryView struct {
 	Whitelisted bool      `json:"whitelisted,omitempty"`
 	Scanner     string    `json:"scanner,omitempty"` // the scanning service whose published ranges hold an address
 
-	// The AS of its address at first contact (IPs[0]), from the -asn-db table: none without one.
+	// The AS of its address at first contact (IPs[0]; a seep adversary's attested address, asAddr),
+	// from the -asn-db table: none without one.
 	ASN     uint32 `json:"asn,omitempty"`
 	ASName  string `json:"as_name,omitempty"`
 	Country string `json:"country,omitempty"`
@@ -1217,7 +1221,7 @@ func (t *Tracker) Snapshot() []AdversaryView {
 			v[len(v)-1].ClusterID, v[len(v)-1].ClusterSize, v[len(v)-1].ClusterRules = c.ID, c.N, clusterRules(c)
 		}
 		x := &v[len(v)-1]
-		x.ASN, x.ASName, x.Country, _ = t.asOf(a.ip)
+		x.ASN, x.ASName, x.Country, _ = t.asOf(asAddr(a.first, a.ip))
 	}
 	slices.SortFunc(v, func(x, y AdversaryView) int { return y.LastSeen.Compare(x.LastSeen) })
 	return v

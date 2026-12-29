@@ -165,6 +165,20 @@ func (t *Tracker) asOf(ip string) (as uint32, name, country string, ok bool) {
 	return t.IOC.ASN.Lookup(a)
 }
 
+// asAddr is the address whose AS an adversary's events and status page row show: ip, the address of
+// its first contact, or for a seep adversary (first is a seep key) the client address its site
+// attested (an IPv6 /64, or the /24 or /48 that new addresses share past the site's budget, by its
+// first address).
+func asAddr(first, ip string) string {
+	rest, ok := strings.CutPrefix(first, "seep|")
+	if !ok {
+		return ip
+	}
+	_, a, _ := strings.Cut(rest, "/")
+	a, _, _ = strings.Cut(a, "/")
+	return a
+}
+
 // asFields puts the AS of address ip on ev: asn (its number), as_name and country, each when the
 // table has it.
 func (t *Tracker) asFields(ev map[string]any, ip string) {

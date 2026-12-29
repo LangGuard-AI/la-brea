@@ -9,6 +9,7 @@ import (
 	"bytes"
 	"compress/gzip"
 	"errors"
+	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -439,5 +440,142 @@ func TestASNVerifyBinary(t *testing.T) {
 	}
 	if got := strings.Join(names, " "); got != "asn bin personas plugins" {
 		t.Errorf("the package folder holds %s after -identity", got)
+	}
+}
+
+// With LABREA_SEEP=1, install.sh checks the tarpit address before it changes the host, then adds the
+// seep listener's flags, a sites file and LABREA_SEEP_KEY. ec2.sh opens tcp 9443 to each
+// LABREA_SEEP_ADDRS address only and passes LABREA_SEEP=1 on; compose.yaml names the key and the port.
+func TestSeepWiring(t *testing.T) {
+	read := func(f string) string {
+		b, err := os.ReadFile(f)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(b)
+	}
+	in, ec, co := read("install.sh"), read("ec2.sh"), read("../compose.yaml")
+	for _, c := range []struct {
+		name, s string
+		wants   []string
+	}{
+		{"install.sh", in, []string{`if ! flag_has "$conf" seep-listen; then`, `flag_set "$conf" seep-listen "$pub:9443"`,
+			`flag_set "$conf" seep-sites /etc/labrea/seep-sites`, `grep -q '^LABREA_SEEP_KEY=' /etc/labrea/secrets.env ||`,
+			`LABREA_SEEP_KEY=%s\n`, `>>/etc/labrea/secrets.env`}},
+		{"ec2.sh", ec, []string{`for sa in $(echo "${LABREA_SEEP_ADDRS:-}" | tr ',' ' '); do`,
+			`\"FromPort\":9443,\"ToPort\":9443,\"IpRanges\":[{\"CidrIp\":\"$sa/32\"}]`, `env="$env LABREA_SEEP=1"`}},
+		{"compose.yaml", co, []string{`# - -seep-listen=:9443`, `LABREA_SEEP_KEY: ${LABREA_SEEP_KEY:-}`, `:9443:9443"`}},
+	} {
+		for _, w := range c.wants {
+			if !strings.Contains(c.s, w) {
+				t.Errorf("%s has no %s", c.name, w)
+			}
+		}
+	}
+	if c, u := strings.Index(in, `LABREA_SEEP=1: $conf has no -listen`), strings.Index(in, "useradd"); c < 0 || c > u {
+		t.Error("install.sh checks LABREA_SEEP after it changes the host")
+	}
+	if strings.Contains(ec, "tcp:9443") || strings.Count(ec, `\"FromPort\":9443`) != 1 {
+		t.Error("ec2.sh opens 9443 more widely than to the seep sites")
+	}
+}
+
+// labrea -seep-kit writes a site's kit beside -seed-file and prints no key. With -seep-listen, each
+// SIGHUP reloads -seep-sites with no restart, and a file that fails the checks keeps the sites in use.
+func TestSeepBinary(t *testing.T) {
+	gobin, err := exec.LookPath("go")
+	if err != nil {
+		t.Skip("no go command")
+	}
+	dir := t.TempDir()
+	bin := filepath.Join(dir, "labrea")
+	if b, err := exec.Command(gobin, "build", "-o", bin, "../cmd/labrea").CombinedOutput(); err != nil {
+		t.Fatalf("build: %v: %s", err, b)
+	}
+	persona, _ := filepath.Abs("../personas/brindlewood/persona.yaml")
+	plugins, _ := filepath.Abs("../plugins")
+	const key = "seep-binary-test-root-key-0123456789"
+	base := []string{"-persona", persona, "-plugins", plugins, "-seed-file", filepath.Join(dir, "deploy_seed"), "-telemetry", os.DevNull}
+	run := func(env []string, args ...string) (string, error) {
+		cmd := exec.Command(bin, append(base, args...)...)
+		cmd.Dir, cmd.Env = dir, append(os.Environ(), env...)
+		b, err := cmd.CombinedOutput()
+		return string(b), err
+	}
+	if out, err := run(nil, "-seep-kit", "acme-www@1", "-seep-endpoint", "192.0.2.10:9443"); err == nil || !strings.Contains(out, "$LABREA_SEEP_KEY") {
+		t.Errorf("-seep-kit with no key: %v %s", err, out)
+	}
+	for _, id := range []string{"acme-www@1", "shop@1"} {
+		out, err := run([]string{"LABREA_SEEP_KEY=" + key}, "-seep-kit", id, "-seep-endpoint", "192.0.2.10:9443")
+		if err != nil || strings.Contains(out, key) || !strings.Contains(out, "wrote seep site "+id) {
+			t.Fatalf("-seep-kit %s: %v: %s", id, err, out)
+		}
+		for _, ext := range []string{".crt", ".key", ".json"} {
+			if fi, err := os.Stat(filepath.Join(dir, "seep-"+id+ext)); err != nil || fi.Mode().Perm() != 0o600 {
+				t.Errorf("seep-%s%s: %v %v", id, ext, err, fi)
+			}
+		}
+	}
+
+	sites := filepath.Join(dir, "seep-sites")
+	writeFile(t, sites, []byte("acme-www@1 quiet 198.51.100.7 acme.example.com\n"))
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	addr := ln.Addr().String()
+	ln.Close()
+	cmd := exec.Command(bin, append(base, "-listen", "127.0.0.1:0", "-seep-listen", addr, "-seep-sites", sites)...)
+	cmd.Dir, cmd.Env = dir, append(os.Environ(), "LABREA_SEEP_KEY="+key)
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true} // its sandbox workers end with it
+	errp, err := cmd.StderrPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
+		cmd.Wait()
+	}()
+	lines := make(chan string, 4096)
+	go func() {
+		sc := bufio.NewScanner(errp)
+		for sc.Scan() {
+			lines <- sc.Text()
+		}
+		close(lines)
+	}()
+	wait := func(want string) {
+		t.Helper()
+		end := time.After(2 * time.Minute)
+		for {
+			select {
+			case l, ok := <-lines:
+				if !ok {
+					t.Fatalf("labrea ended before %q", want)
+				}
+				if strings.Contains(l, key) {
+					t.Fatalf("the log holds the key: %s", l)
+				}
+				if strings.Contains(l, want) {
+					return
+				}
+			case <-end:
+				t.Fatalf("no %q in 2 minutes", want)
+			}
+		}
+	}
+	wait("seep listening on " + addr + " for sites acme-www@1")
+	for _, c := range []struct{ file, want string }{
+		{"acme-www@1 quiet 198.51.100.7 acme.example.com\nshop@1 quiet 198.51.100.8 shop.example.com\n", "seep sites reloaded: acme-www@1, shop@1"},
+		{"shop@1 quiet 198.51.100.8 shop.example.com\nnew@1 quiet 198.51.100.9 new.example.com\n", "new@1"}, // no kit
+		{"shop@1 quiet 198.51.100.8 shop.example.com\nother@1 quiet 198.51.100.8 other.example.com\n", "overlap"},
+		{"shop@1 quiet 198.51.100.8 shop.example.com\n", "seep sites reloaded: shop@1"},
+	} {
+		writeFile(t, sites, []byte(c.file))
+		cmd.Process.Signal(syscall.SIGHUP)
+		wait(c.want)
 	}
 }

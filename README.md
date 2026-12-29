@@ -91,6 +91,18 @@ Run it on loopback and fetch the home page. Telemetry goes to stdout:
 curl -i http://127.0.0.1:8080/
 ```
 
+Open the status page beside it. It needs a token of 16 characters or more, from the environment:
+
+```
+export LABREA_ADMIN_TOKEN=$(openssl rand -hex 16); echo "$LABREA_ADMIN_TOKEN"
+./labrea -seed-file deploy_seed -listen 127.0.0.1:8080 -admin-listen 127.0.0.1:9090
+```
+
+Go to `http://127.0.0.1:9090/` and sign in with the token. Overview has the map of the company and
+the adversaries; Settings changes flags for the next start (see the [status page](#telemetry) under
+Telemetry). Loopback is operator traffic by default (`-operator-nets own`) and the feed never reports it, so
+your own `curl` shows in the Adversaries table only with Hide operator and Hide whitelisted unticked.
+
 Replay a recorded attack in memory. It walks stages 0 to 5 and checks each step:
 
 ```
@@ -284,6 +296,9 @@ these (the rule name is in brackets):
 - a logon with an SSH key that another adversary planted, within 72 hours of the planting, from any
   network (`sshkey`, see Credentials);
 - one secret: a link (`cred`).
+
+A seep request ([the 404 seep](#the-404-seep)) records no `ip`, `fp`, `ja4`, `tpl`, `payload` or
+`hdr` signal: its site's app attests the address and relays only some of the headers.
 
 The AS comes from the `-asn-db` table (see Threat intelligence feed). Without the table, or for an
 address that no row of it holds, the AS scope is the address's /16 (IPv6 /32).
@@ -628,8 +643,8 @@ used, no gateway is drawn. The DNS listener REFUSES the far sides' names (their 
 inside their network), `-dns-records` lists none of them, and the threat intelligence feed never
 reports them.
 
-The plug-in ships off. To turn it on, add `worlds` to the persona's `plugins:` list and run with
-`-seed-file` (and `-domain-tld` for the reseller). `labrea -identity -worlds 2` lists the companies a
+The plug-in ships on. Gateways are drawn only with `-seed-file` (and the reseller only with
+`-domain-tld`). To turn it off, take `worlds` out of the persona's `plugins:` list. `labrea -identity -worlds 2` lists the companies a
 deployment holds, two levels down, with their domains and networks. Each world keeps its registry of
 revealed hosts in `worlds/<id>.hosts` beside `dns-hosts`.
 
@@ -781,7 +796,7 @@ The start log names the model, the URL, the API and where the key goes, never th
 `shell model fallback on: M at URL (chat API, key in Authorization: Bearer)`. The status page
 shows the model's host, name and API.
 
-**On the status page.** The Model fallback section sets the same settings while La Brea runs:
+**On the status page.** The Model fallback card (Settings view) sets the same settings while La Brea runs:
 the provider URL, the model, the API, the auth method (Bearer token, the `x-api-key` header, the
 `api-key` header, another header, or no key), the API key, and the extra request fields (the JSON
 of `-model-body`). Save and use puts them in use at once, for every request after it, in place of
@@ -869,7 +884,7 @@ package has Go fuzz targets (`go test -fuzz`).
   `adversary_new`, `adversary_detected`, `stage`, `link`, `request`, `cred_tried`, `cred_issued`,
   `cred_set`, `lure_used`, `ssh_cmd`, `ssh_forward`, `sql`, `webshell`, `upload`, `payload_drop`, `payload_run`,
   `script_drop`, `key_planted`, `maze`, `listener`, `dns_query`, `dns_limit`, `accept_error`, `ioc`, `ioc_dropped`, `attack`, `cluster_link`,
-  `cluster_shared`, `tracker_load`, `model`, `world_load`, `world_evict`, `world_enter`,
+  `cluster_shared`, `tracker_load`, `seep_reject`, `model`, `world_load`, `world_evict`, `world_enter`,
   `world_error`, `whitelist` (an operator's change on the status page), `model_settings` (an
   operator's change or test of the model settings on the status page), and the plug-ins' `vite`,
   `drupal`, `vmdir`, `node`, `mcp`, `nemesiis` and `down` (vite and node). The bullets below give their fields. Events from
@@ -920,7 +935,8 @@ package has Go fuzz targets (`go test -fuzz`).
 - **Sensor, ports, CVEs and AS.** With `-sensor NAME`, every event has `sensor`. `request` has
   `src_port`, the client's port (`ip` is its address), and `dst_ip` and `dst_port`, the address and
   port of the listener the request came in on (none for a request forwarded through an SSH
-  session). The events of a request that exploited a plug-in's product (`request`, `vite`, `node`,
+  session, and none of the three for a seep request: its app sends no client port, and the seep
+  listener is not where the client sent it). The events of a request that exploited a plug-in's product (`request`, `vite`, `node`,
   `mcp`, `vmdir`) carry the module's CVE ids in `cve`, a list, when the trigger shows T1190 (the
   module's `cve`, Plug-in anatomy); a page or probe of the product carries none. With `-asn-db`,
   the events that open a session or connection carry the client address's `asn` (the AS number),
@@ -929,7 +945,8 @@ package has Go fuzz targets (`go test -fuzz`).
   result (one per SSH connection). Other events do not repeat them, and the plug-in engines' events
   (`vite`, `node`, `mcp`, `vmdir`) have none: their adversary's `adversary_new` has the AS of its
   first address. The status page's adversaries have `asn`, `as_name` and `country` of their first
-  address too. No address is looked up online.
+  address too. For a seep adversary that is the address its site attests (an IPv6 one by its /64).
+  No address is looked up online.
 - **Model calls.** Each call to the [model fallback](#the-model-fallback) logs `model` with `unit`
   (the command, script or call asked about), `tokens`, `accepted` (the answer passed the checks) and
   `err` (no answer: a timeout, an HTTP error, a refusal or a reply cut at its token limit). A
@@ -1169,14 +1186,21 @@ package has Go fuzz targets (`go test -fuzz`).
 - **Spool.** `-telemetry-spool DIR` keeps batches the receiver refused and resends them every 30 s.
   Queues never hold up a reply.
 - **Status page.** `-admin-listen ADDR` with `LABREA_ADMIN_TOKEN` (16 characters or more) serves the
-  operator's page: listeners, plug-ins, queues, event counts and the last 200 events, and a map of
-  the company as an attacker meets it, from the internet inward: the company's services (coloured
+  operator's page in six views, picked from the menu or the address's hash: Overview (`#overview`:
+  the summary, the map, how far the adversaries got by stage, the adversary table, event counts and
+  the last 200 events), Map (`#map`), an adversary's page (`#adv/ID`), Networks (`#networks`) and
+  System (`#system`: listeners, every plug-in in `-plugins` with whether it serves, is off or was
+  refused at start, saved state, the outbound sinks with the feed push, the
+  whitelist and the lookup keys) and Settings (`#settings`, see
+  [status page settings](#status-page-settings)). It follows the system's light or dark theme; the
+  Theme button picks one, and the browser keeps it. The page loads nothing from anywhere else: no fonts, scripts or
+  map tiles. The map shows the company as an attacker meets it, from the internet inward: the company's services (coloured
   where a tarpit listener opens them to the internet, plain where they are reached only from inside),
   its own servers by subnet (with the cluster and the Azure tenant), the maze's generated hosts by role
   and tier (1 ordinary to 4 child domain controllers) and, with the worlds plug-in, the other
   companies inside the maze (a selector shows each one and whether it is loaded). It is La Brea's
   own world, not geography. Each place shows how many adversaries are there now; the table's
-  filters apply. Each adversary shows its addresses, stage, where it is (the host or service it
+  filters apply. Click a place, or its button under the map, to list who is there. Each adversary shows its addresses, stage, where it is (the host or service it
   last touched, and the company inside the maze), the last command it ran and how long La Brea
   slowed it down. Group by cluster, Hide whitelisted, Hide scanners and Hide operator are on by
   default; switch them off to see every adversary. Group by address and Group by cluster exclude
@@ -1188,48 +1212,92 @@ package has Go fuzz targets (`go test -fuzz`).
   A Clusters tile counts the clusters. An adversary in a cluster of more than one shows
   a Cluster chip, and an operator adversary an Operator chip; the operator's events show as one line
   under the event counts, and its adversaries and events show only when Hide operator is off. Saved
-  state says when the tracker was last saved to `tracker.jsonl` and how many adversaries it holds.
+  state says when the tracker was last saved to `tracker.jsonl`, how many adversaries it holds and
+  how many live pins the last save left out.
   Internet scanning services such as Shodan and Censys are
   labelled: by the ranges Censys, Modat, Driftnet and Palo Alto Xpanse publish (`scanners.txt`), by
   reverse DNS that is the service's and resolves back to the address (Shodan, Shadowserver,
   BinaryEdge, ONYPHE, LeakIX and more), or, once an adversary is opened, by SANS ISC's lists. A
-  scanner's User-Agent alone shows only as a claim. Opening one rings where it is now on the map.
-  Its Overview lists its last 5 actions (newest first) and its time: engaged is first to last
+  scanner's User-Agent alone shows only as a claim. Opening one rings where it is now on the map,
+  until another is opened. Its page lists its facts, its last 5 actions (newest first), the
+  credentials it tried and its time. The credentials show in clear, as tried passwords are IOCs:
+  the latest 64 per adversary, each once per service, user and secret, with how often it was tried
+  and whether it was accepted. In its time: engaged is first to last
   contact, idle time included; slowed down is the time La Brea's delays actually made it wait, not
   the run time of its own commands such as a `sleep` (a web client that hangs up early is credited
   less, but a pause on ssh, SMB, LDAP, Kerberos and the other raw protocols is credited in full even
   if the client leaves during it; waits on parallel requests add up, so it can be more than the
   engaged time); held open is the wall-clock time it had at least one request or connection held
   (when two adversaries turn out to be one, time both held at once counts once, as far back as
-  each one's last 16 stretches); holds is how many requests and messages were held. Its Path tab
+  each one's last 16 stretches); holds is how many requests and messages were held. Its Path
   draws where it has been: up to 32 places in the order it reached them (the first and the 31
   latest), the moves between them where La Brea knows them, how deep into the maze, and in which
-  company. The other tabs look up each address: reverse DNS, WHOIS over RDAP, IPinfo,
-  Shodan InternetDB, SANS ISC, AlienVault OTX and VirusTotal. Your browser makes those lookups,
-  straight to each service; La Brea never does. IPinfo labels a VPN, proxy, Tor, relay, hosting or
+  company. Its facts give each address's reverse DNS, and its lookup tabs look the address up in
+  WHOIS over RDAP, IPinfo, Shodan InternetDB, SANS ISC, AlienVault OTX and VirusTotal, each only
+  once you pick its tab. Your browser makes those lookups, straight to each service; La Brea never
+  does. IPinfo labels a VPN, proxy, Tor, relay, hosting or
   residential proxy address (with the service's name) only with a token from a paid plan (Core says
   only whether it is anonymous, Plus adds the kind and name, Max residential proxies); without a
   token, or with a free one, it gives the AS and country. GreyNoise and AbuseIPDB turn away lookups
   from other web pages, so their tabs only link to their own page for the address. The IPinfo, OTX
-  and VirusTotal keys you enter stay in the browser and go only to their own service. Paths,
-  last actions, the time totals and clusters are saved with the tracker (`tracker.jsonl`); the counts
+  and VirusTotal keys you enter stay in the browser and go only to their own service. With
+  `-asn-db`, Networks counts the adversaries by the AS of each address, with its name and country.
+  Paths, last actions, credentials tried, the time totals and clusters are saved with the tracker
+  (`tracker.jsonl`); the counts
   and the recent events restart from zero. The page and the API stop showing an adversary's when the
   idle sweep drops it (the memory its path and last actions use is freed later, once La Brea keeps
   32768 adversaries' paths). The **whitelist** (a button on each adversary, or any address or
   CIDR) takes addresses out of the threat intelligence feed, which withdraws what it reported from
   them. It is kept in `iocs.json` beside `-seed-file`. The tarpit still serves and logs
   whitelisted addresses as before. `GET /api/status` with
-  `Authorization: Bearer` gives the page's data as JSON (`?adv=ID` adds that adversary's path;
+  `Authorization: Bearer` gives the page's data as JSON (`shipped` lists the plug-ins in `-plugins`
+  with `name`, `about` and `state`: `serving`, `refused` with `why`, or `off`; `?adv=ID` adds that adversary's `path` and
+  `creds`; with `-asn-db`, `asn` gives each listed address's `as`, `name` and `country`;
   `operator_counts`, `operator_nets` and `tracker_store` give the operator's event counts, the
   operator addresses and the saved state, whose `pins_dropped` counts the live cluster and key
   pins the last save left out; each adversary has `cluster_id`, `cluster_size`,
   `cluster_rules` and `operator`),
   `GET /api/world` the map's places, and `POST /api/whitelist` with
-  `{"entry": "198.51.100.7", "on": true}` edits the whitelist. The **Model fallback** section sets
-  the model's provider URL, model, API, auth method and key while La Brea runs (The model fallback,
-  On the status page), also as `GET` and `POST /api/model`. It is plain HTTP: keep it on loopback
+  `{"entry": "198.51.100.7", "on": true}` edits the whitelist. Settings has `GET /api/settings`,
+  `POST /api/settings` with `{"settings": {"floor": "1s"}}` (every setting that is to differ from
+  the command line's at the next start), `POST /api/lure` with
+  `{"name": "shop", "host": "backoffice.example.com"}` (the kit as a zip) and `POST /api/restart`
+  with `{}`. Its **Model fallback** card sets the model's provider URL, model, API, auth method and
+  key while La Brea runs (The model fallback, On the status page), also as `GET` and
+  `POST /api/model`. Every POST takes JSON only. It is plain HTTP: keep it on loopback
   or a management address. La Brea refuses an admin IP that a tarpit listener is bound to. It only
   warns when the listeners or the admin page listen on every address.
+
+#### Status page settings
+
+The status page's Settings view changes these flags without editing `labrea.conf` or
+`compose.yaml`: `-floor`,
+`-worlds-max`, `-enable-plugins`, `-ssh-host`, `-phone`, `-domain-tld`, `-dns-zone`, `-feed-tlp`,
+`-feed-ignore`, `-operator-nets`, `-webhook-events`, `-webhook-format` and `-lures`; its Model
+fallback card sets the model, at once (see [the model fallback](#the-model-fallback)). A change is saved in `settings.json` beside
+`-seed-file` (without `-seed-file` nothing is saved) and takes effect at the next start, over the
+command line's value; the start log lists each one. The page's Restart button ends La Brea, which
+saves its state as on SIGTERM; systemd (`install.sh`) or Docker (`restart: unless-stopped`) starts
+it again. Run another way, the page has no Restart button. A restart drops the connections La Brea
+holds. If a start with a change does not finish, the start after drops the change, runs with the
+settings before it and says so on the page. The offline modes (`-lure`, `-identity`,
+`-public-plan` and the others) use the settings in effect, never those waiting for a restart.
+
+Listener addresses, TLS files, paths (`-persona`, `-plugins`, `-telemetry` and the others) and the
+outbound URLs (`-export-url`, `-webhook-url`, `-model-url`, `-feed-push-url`) change only on the
+command line: they open ports, write files, or would send the tokens of `secrets.env` to another
+host. The view lists their values. Delete `settings.json` to go back to the command line's flags.
+
+Under Docker, `settings.json` is on the `state` volume (`/var/lib/labrea`, beside `deploy_seed`), so
+it outlasts a restart, `docker compose up -d` with a changed `compose.yaml`, and `down` then `up`;
+`down -v` deletes it with the seed. A saved setting still wins over a value you later change in
+`command:`; press Use it on the setting, or delete the file, to go back to `command:`. A
+failed start's reason is in `docker compose logs labrea`.
+
+The view also makes a lure kit and downloads it as a zip, the same kit `-lure` writes, for the
+flags La Brea runs with now (see [the lure kit](#the-lure-kit)). It needs `LABREA_LURE_KEY` and
+`-seed-file`. Accept its credentials, checked by default, adds the kit to `-lures` for the next
+start.
 
 ### Threat intelligence feed (STIX 2.1 / TAXII 2.1)
 
@@ -1417,6 +1485,29 @@ address of its own, the kit also advertises it: the leak names its URL and API k
 script for one of your pages shows crawlers a Node.js 26.15.0 JSON service with CVE-2026-143945 at
 La Brea. See [Deploy: the lure kit](#the-lure-kit-1).
 
+### The 404 seep
+
+A lure kit works only after a scanner finds the leak. The 404 seep uses the requests that scanners
+already send to your real web app. A package in the app relays the route misses that look like a scan to La Brea,
+over a private TLS channel, and writes La Brea's answer through the app's own response, so the
+visitor sees one site and no redirect. When La Brea has nothing for the path, the visitor gets the
+app's own 404.
+
+Each visitor of a seep site is its own adversary at La Brea, keyed by the site and the client
+address the app attests (an IPv6 address by its /64). Its request events name the site in `seep`.
+The app signs each relay with its site key, and La Brea takes a relay only from that site's egress
+address, so a stolen key is of no use from any other address. Attested addresses go into the threat
+intelligence feed at the same confidence as an address seen on a socket; the site's name, addresses
+and domains never do. Removing a site revokes the feed indicators that came only from its visitors.
+
+This release has La Brea's side: the private listener, the site kits, the per-site adversaries and
+limits. It answers every relayed request with a miss, so visitors always get the app's own 404. Next comes
+the JavaScript package, for Node.js, Bun and Deno apps on Express, Connect, Koa and Hono (Fastify,
+NestJS and Next.js later), with credential sinks and bait files; then the Java package, for Tomcat
+10.1/11 and Spring Boot 3.2+. The design is in
+[docs/node-lure-design.md](docs/node-lure-design.md); the setup is in
+[Deploy: the 404 seep](#the-404-seep-1).
+
 ## Architecture
 
 ```mermaid
@@ -1523,8 +1614,8 @@ A request, end to end:
 
 | Path | What |
 |---|---|
-| `cmd/labrea` | The binary: flags, listeners, offline tools (`-identity`, `-dns-records`, `-lure`, `-replay`, `-build-world`) |
-| `internal/core` | Front end, tracker, delay scheduler, responders, plug-in loader and self-test, SSH server and tunnels, plug-in services, lure kit, telemetry, status page, egress guard |
+| `cmd/labrea` | The binary: flags, listeners, offline tools (`-identity`, `-dns-records`, `-lure`, `-seep-kit`, `-replay`, `-build-world`) |
+| `internal/core` | Front end, tracker, delay scheduler, responders, plug-in loader and self-test, SSH server and tunnels, plug-in services, lure kit, seep listener, telemetry, status page, egress guard |
 | `internal/world` | World store, per-session overlay, identity rewriter and seeded choices, the maze and its crumbs |
 | `internal/salt` | The deployment seed |
 | `internal/dnsz` | The world's DNS zones and its one resolver |
@@ -1566,7 +1657,9 @@ What `compose.yaml` sets up:
   `LABREA_PUBLIC_IP` (default every address). SSH 22, DNS 53, the plug-ins' Node.js API 3000 and
   Vite dev server 5173 (`-plugin-listen`) and the status page 9090 are off. To turn one on, uncomment
   its flag in `command:` and its port lines in `ports:`. The status page is published on
-  `LABREA_ADMIN_IP` (default host loopback). DNS also needs `-dns-dc-addr=<public IP>`.
+  `LABREA_ADMIN_IP` (default host loopback). DNS also needs `-dns-dc-addr=<public IP>`. The seep
+  listener 9443 (`-seep-listen`) is off too. It is private: publish it only behind a firewall that
+  admits the seep sites' egress addresses alone ([deploy/aws.md](deploy/aws.md), Seep sites).
   Only ports a company commonly leaves open to the internet are published: the DC's SMB, Kerberos,
   LDAP and WinRM, and the Kubernetes API and kubelet, get no listener. One address that shows them
   all reads as a honeypot. From inside, `ssh -L` (with `-ssh-listen`) reaches the DC's, and the
@@ -1582,8 +1675,8 @@ What `compose.yaml` sets up:
   ports. The parser sandbox works under Docker's default seccomp profile.
 - **Secrets.** `LABREA_MODEL_KEY`, `LABREA_EXPORT_TOKEN`, `LABREA_WEBHOOK_TOKEN`,
   `LABREA_WEBHOOK_SECRET`, `LABREA_ADMIN_TOKEN`, `LABREA_FEED_TOKEN`, `LABREA_FEED_PUSH_TOKEN`,
-  `LABREA_FEED_PUSH_USER`, `LABREA_FEED_PUSH_PASSWORD` and `LABREA_LURE_KEY` pass through from your
-  environment. `LABREA_DOMAIN_TLD` and `LABREA_DNS_ZONE` do too.
+  `LABREA_FEED_PUSH_USER`, `LABREA_FEED_PUSH_PASSWORD`, `LABREA_LURE_KEY` and `LABREA_SEEP_KEY` pass
+  through from your environment. `LABREA_DOMAIN_TLD` and `LABREA_DNS_ZONE` do too.
 - **Egress.** Docker forwards container traffic past the host's `deploy/nftables.conf`.
   `deploy/docker-egress.sh` drops new outbound connections from the compose network (fixed at
   `172.30.53.0/24`) in `DOCKER-USER`. Run it after each boot. Allow a collector or model gateway
@@ -1602,7 +1695,9 @@ and installs La Brea; runbook in [deploy/ec2.md](deploy/ec2.md). In short:
 - **Security group ports.** Inbound on the tarpit interface: the whole public pool, 80, 3389, 53 TCP
   and UDP, 443 (vCenter's web client), 3000 and 8080 (a Node.js API) and 5173 (a Vite dev server),
   and 22 if you serve SSH. Nothing else: the company's other services are reached from inside
-  ([deploy/ec2.md](deploy/ec2.md), Ports). No outbound rules.
+  ([deploy/ec2.md](deploy/ec2.md), Ports). With seep sites, also TCP 9443, private: one rule per
+  site egress address (`LABREA_SEEP_ADDRS`; [deploy/aws.md](deploy/aws.md), Seep sites). No
+  outbound rules.
 - **Public services per deployment.** The same open ports on every deployment would be a
   fingerprint, so the deployment seed chooses which services of the pool the tarpit address serves,
   and on which of their common ports: the site on 80 always, and at least two of RDP 3389, vCenter
@@ -1799,7 +1894,9 @@ to different hosts.
 1. Choose a `LABREA_LURE_KEY` of 16 characters or more and keep it. `install.sh` makes one. The kit's
    passwords are derived from it, so changing it retires every kit.
 2. Make a kit with the same `-seed-file`, `-persona`, `-plugins`, `-ssh-listen` and `-ssh-host` as the
-   running deployment. `-lure-host` is the DNS name you point at La Brea's public address:
+   running deployment. The status page's Settings view makes one with the running flags and
+   downloads it (see [status page settings](#status-page-settings)); on the command line, `-lure-host` is the DNS name you
+   point at La Brea's public address:
 
    ```
    LABREA_LURE_KEY=... labrea -seed-file deploy_seed -ssh-listen :22 -lure shop -lure-host backoffice.example.com
@@ -1835,7 +1932,8 @@ to different hosts.
    `http://` on tcp 80, the site's planned port (an installed host's `-listen`, compose's port 80
    line), or `https://` when La Brea runs with `-tls-cert` (then keep a certificate for that name).
    Do not add another `-listen`.
-4. Run La Brea with `-lures shop` (names separated by commas) and the same key and seed.
+4. Run La Brea with `-lures shop` (names separated by commas) and the same key and seed, or add the
+   name under Lures in the status page's Settings and restart.
 5. Add the snippet and the robots line to your site. Tell your own scanners and bug bounty programme
    about the paths.
 
@@ -1863,6 +1961,78 @@ HTTPS) to the `-lure` command, as La Brea runs with it: on an installed host, th
 
 A request carrying the key (`X-Api-Key`) logs `lure_used`. The API never requires the key, as the
 real app checks none.
+
+### The 404 seep
+
+A seep site needs fixed egress addresses: one or more IPv4 or IPv6 host addresses, or wider
+prefixes marked `dedicated` when the whole prefix is the site's. Apps behind shared or changing egress (serverless
+functions, edge workers, most PaaS) cannot be seep sites. The app packages are not released yet
+(see [the 404 seep](#the-404-seep)), so these steps set up La Brea's side only.
+
+1. Choose a `LABREA_SEEP_KEY` of 32 characters or more and keep it: every site key is derived from
+   it. `install.sh` makes one with `LABREA_SEEP=1`.
+2. Run La Brea with `-seep-listen` on a private address (port 9443 in `compose.yaml` and
+   `install.sh`), `-seep-sites FILE` and `-seed-file`. The sites file must exist; it may be empty.
+   Let only the sites' egress addresses reach that port. Any other peer gets no byte and logs
+   `seep_reject` with reason `peer`.
+3. Make each site's kit with the same key and seed file. `-seep-endpoint` is the address the app
+   connects to (on EC2, the Elastic IP):
+
+   ```
+   LABREA_SEEP_KEY=... labrea -seed-file deploy_seed -seep-kit shop@1 -seep-endpoint 203.0.113.10:9443
+   ```
+
+   Beside the seed file this writes `seep-shop@1.json`, the site file for the app (the site key,
+   the listener's certificate and pin, and the endpoint), and the listener's certificate and key for
+   that site. The certificate is made once; a second run with the same endpoint address reuses
+   it (for a new address, make a new generation). Hand the JSON file over as a
+   secret.
+4. Add the site to the sites file, one line per site:
+   `NAME@GEN PROFILE ADDR[,ADDR] DOMAIN[,DOMAIN] [dedicated]`, for example
+   `shop@1 quiet 198.51.100.7 shop.example.com`. `quiet` is the only profile so far. The domains are
+   the site's public names. The feed never reports a site's addresses or domains.
+5. Send La Brea SIGHUP. The log shows `seep sites reloaded: ...`, or `seep sites reload: <error>;
+   the sites in use stay`.
+
+In the two deployments above:
+
+- **Docker.** Set `LABREA_SEEP_KEY` (compose reads it from the shell or `.env`) and run
+  `docker compose up -d`. Then make the kit on the state volume, copy it out, and copy the sites file
+  in:
+
+  ```
+  docker compose exec labrea /app/labrea -seed-file /var/lib/labrea/deploy_seed -seep-kit shop@1 -seep-endpoint 203.0.113.10:9443
+  docker compose cp labrea:/var/lib/labrea/seep-shop@1.json ./seep-shop@1.json
+  docker compose cp ./seep-sites labrea:/var/lib/labrea/seep-sites
+  ```
+
+  Uncomment the `-seep-listen`, `-seep-sites` and 9443 port lines in `compose.yaml` and run
+  `docker compose up -d`. Publish 9443 only behind a firewall that admits the sites' addresses.
+  After a later change to the sites file, copy it in again and run
+  `docker compose kill -s HUP labrea`.
+- **Installed host.** `install.sh` with `LABREA_SEEP=1` adds `-seep-listen` on port 9443 of the
+  tarpit address, an empty `/etc/labrea/seep-sites` and the key in `secrets.env`. `ec2.sh` does this
+  when `LABREA_SEEP_ADDRS` lists the sites' egress addresses, and adds one security group rule for
+  each. [deploy/aws.md](deploy/aws.md), Seep sites, has the kit and reload commands.
+
+To rotate a site key, make a kit for the next generation (`shop@2`), add its line beside `shop@1`
+and reload. Give the app both site files: the app packages, when released, sign with the newer key
+and trust both certificates. While both lines are listed, La Brea presents the older certificate, so an app that has only the new
+file cannot connect. Then remove the `shop@1` line and reload.
+
+To remove a site, delete its lines and reload, then close its firewall rule. The feed revokes the
+indicators that came only from that site's visitors: it sends those objects again, marked as
+revoked. If La Brea starts without `-seep-listen`, the feed revokes the indicators from every
+earlier site.
+
+Each site has its own limits: 64 connections (16 from one address) and 64 requests at the same
+time (more wait for a slot). New adversaries are counted per hour. Past 16 new addresses in one /24
+in an hour (IPv6: 16 new /64s in one /48), that prefix's new addresses share one adversary from then
+on. Past 256 new adversaries in an hour, a new visitor gets the app's own 404 and `seep_reject` with
+reason `cap`. The other reasons: `conns` (the connection limit), `auth` (a
+missing or malformed header, or an unknown site), `skew` (the app's clock is more than 30 s off),
+`sig` (a bad signature) and `ip` (an attested address that is private, reserved or a site's own).
+Add `seep_reject` to `-webhook-events` to be alerted.
 
 ## Configuration reference
 
@@ -1914,7 +2084,7 @@ All flags, from `labrea -h`:
 | | `-webhook-format FORMAT` | `json` (default), `text`, `pagerduty` or `teams` |
 | | `-telemetry-spool DIR` | Keep refused batches and resend them every 30 s |
 | | `-admin-listen ADDR` | The operator's status page, and the TAXII feed with `LABREA_FEED_TOKEN` |
-| Threat intelligence feed | `-asn-db FILE` | iptoasn.com's IP-to-ASN table, plain or `.gz`, read at start: AS and hosting provider in the feed and in events (`asn`, `as_name`, `country`), and the AS scope of the `tpl` and `rdp` cluster rules (without it, a /16). `-identity` reads it too, and exits on a table it cannot read |
+| Threat intelligence feed | `-asn-db FILE` | iptoasn.com's IP-to-ASN table, plain or `.gz`, read at start: AS and hosting provider in the feed and in events (`asn`, `as_name`, `country`), the AS scope of the `tpl` and `rdp` cluster rules (without it, a /16), and the status page's Networks view. `-identity` reads it too, and exits on a table it cannot read |
 | | `-feed-ignore LIST` | Never report these: addresses, CIDRs (your own scanners) and domain suffixes |
 | | `-operator-nets LIST` | Operator addresses: `own` (default: this host's addresses, loopback, listen addresses, `-public-ip`, `-dns-dc-addr`), IPs and CIDRs, comma separated; `none` turns it off. Their events get `operator: true` and stay out of the feed, the counts and the webhook |
 | | `-feed-tlp TLP` | `white` (default; `clear` is the same), `green`, `amber`, `amber+strict` or `red` |
@@ -1929,6 +2099,10 @@ All flags, from `labrea -h`:
 | | `-lure-host NAME` | For `-lure`: the DNS name pointed at this deployment |
 | | `-lure-out DIR` | For `-lure`: the kit's folder (default `./lure-NAME`) |
 | | `-lures LIST` | Accept the credentials of these kits |
+| Seep sites | `-seep-listen ADDR` | Serve seep sites, customer web apps that relay their route misses here ([docs/node-lure-design.md](docs/node-lure-design.md)), on this private address, e.g. `10.0.1.10:9443`. Needs `-seep-sites`, `LABREA_SEEP_KEY` and `-seed-file`. SIGHUP reloads the sites |
+| | `-seep-sites FILE` | The sites, one per line: `NAME@GEN PROFILE ADDR[,ADDR] DOMAIN[,DOMAIN] [dedicated]` |
+| | `-seep-kit NAME@GEN` | Write a site's kit beside `-seed-file` (its key, the listener's certificate and pin, the endpoint), and exit |
+| | `-seep-endpoint IP:PORT` | For `-seep-kit`: the address the site's app connects to |
 | Offline | `-replay FILE` | Run a fixture against the persona in memory, and exit |
 | | `-build-world FILE` | Sanitize a captured world YAML into `-world-out`, and exit |
 | | `-world-map FILE` | Renaming table for `-build-world` |
@@ -1947,6 +2121,7 @@ Environment variables. Secrets are read only from the environment, never from fl
 | `LABREA_FEED_PUSH_TOKEN` | labrea | Bearer token for `-feed-push-url` |
 | `LABREA_FEED_PUSH_USER`, `LABREA_FEED_PUSH_PASSWORD` | labrea | HTTP Basic credentials for `-feed-push-url`, in place of the token |
 | `LABREA_LURE_KEY` | labrea | Signs lure kits, 16 characters or more |
+| `LABREA_SEEP_KEY` | labrea | Derives the seep site keys (`-seep-listen`, `-seep-kit`), 32 characters or more |
 | `LABREA_DOMAIN_TLD` | labrea, install.sh | Used when `-domain-tld` is unset |
 | `LABREA_DNS_ZONE` | labrea, install.sh | Used when `-dns-zone` is unset |
 | `LABREA_MODEL_BODY` | labrea | Used when `-model-body` is unset |
@@ -1957,6 +2132,8 @@ Environment variables. Secrets are read only from the environment, never from fl
 | `LABREA_PUBLIC_REPLAN` | install.sh | `1` on an upgrade: write the seed's listener flags again, keep every other flag |
 | `LABREA_FLOOR` | install.sh, ec2.sh | Writes `-floor` to `labrea.conf` (first install and upgrade); unset changes nothing |
 | `LABREA_SENSOR` | install.sh, ec2.sh | Writes `-sensor` to `labrea.conf` (first install and upgrade): letters, digits, `.`, `_` and `-`, at most 64; unset changes nothing |
+| `LABREA_SEEP` | install.sh | `1`: adds the seep listener on TCP 9443 of the tarpit address, an empty sites file and `LABREA_SEEP_KEY` |
+| `LABREA_SEEP_ADDRS` | ec2.sh | The seep sites' egress IPv4 addresses: one TCP 9443 security group rule each, and `LABREA_SEEP=1` |
 | `ARCHES` | package.sh | Architectures to build (default `amd64 arm64`) |
 | `ASN_DB` | package.sh, ec2.sh | An IP-to-ASN table (`ip2asn-combined.tsv.gz`) to put in the package; `install.sh` installs it and adds `-asn-db` when `labrea.conf` has none |
 | `SUBNET` | docker-egress.sh | The compose network (default `172.30.53.0/24`) |
@@ -2198,13 +2375,6 @@ A `web-service` plug-in emulates one product and its CVE. They are built like th
 3. Prove it: a replay test plays every recording through the engine and compares the bytes, fuzz
    targets cover each parser, and the plug-in's `tests:` cover the chain and show that common guesses
    fail and an uncommon guess logs on.
-4. Gate it. Until every reply is a lab recording, or is emulated and checked against lab recordings
-   by a replay test that explains each remaining difference, the plug-in stays out of the persona's
-   `plugins:` list, with a comment in `persona.yaml` saying why, and the missing captures are listed
-   in [IMPROVEMENTS.md](IMPROVEMENTS.md).
-
-A gated plug-in stays gated because a reply that differs from the real product is a tell a careful
-attacker can find.
 
 ### Adding a persona
 
@@ -2272,10 +2442,10 @@ rule's `${issued:secret:...}`.
 | `active-directory` | attack-type | The domain: shares, winrs, mimikatz, Rubeus, Certify, ntdsutil, and the SMB, Kerberos, LDAP, DNS, RDP and WinRM listeners | enabled |
 | `monitoring` | hosts | Prometheus and Grafana servers in the maze | enabled |
 | `linux-tools` | attack-type | Tool profiles: linpeas, LinEnum, pspy, chisel, ligolo-ng, socat, PwnKit, Dirty Pipe, Baron Samedit | enabled |
-| `iis-nemesiis` | web-service | IIS and ASP.NET NemesIIS, CVE-2026-142748 | gated |
+| `iis-nemesiis` | web-service | IIS and ASP.NET NemesIIS, CVE-2026-142748 | enabled |
 | `drupal-newsroom` | web-service | A Drupal JSON:API newsroom, CVE-2026-154269 | gated |
-| `vcenter-vmdir` | web-service | vCenter 8.0 U3's directory service, CVE-2026-123903 | gated |
-| `worlds` | hosts | Gateways to other companies inside the maze: a subsidiary and a reseller | off |
+| `vcenter-vmdir` | web-service | vCenter 8.0 U3's directory service, CVE-2026-123903 | enabled |
+| `worlds` | hosts | Gateways to other companies inside the maze: a subsidiary and a reseller | enabled |
 
 `node-rules-runner` answers a JSON `POST` the way a service calling `JSON.parse` on Node 26.15.0 does:
 V8's exact error messages, positions and lines (checked against 2078 inputs to real Node), Node's
@@ -2337,10 +2507,12 @@ host's port 5173. The dev host holds bait for key harvesters: an OpenAI key in t
 `.env` and an Anthropic key in `~/.bash_aliases` and the dev server's environment. They are
 [canaries](#canaries): each session reads its own key, and `cred_issued` names the canary.
 
-Gated means built and tested, but not in the persona's `plugins:` list. To enable one, add its name
-to that list, or name it in `-enable-plugins` (`all` turns on every plug-in, as `deploy/install.sh`
-and so `deploy/ec2.sh` do). Enabling one means some of its replies are not lab recordings yet, so a careful
-attacker may tell it from the real product:
+Some replies of these three are not lab recordings yet, so a careful attacker may tell them from the
+real product (the missing captures are in [IMPROVEMENTS.md](IMPROVEMENTS.md)). `iis-nemesiis` and
+`vcenter-vmdir` ship on; to turn one off, take it out of the persona's `plugins:` list.
+`drupal-newsroom` is gated: built and tested, but not in that list. To enable it, add its name to the
+list, or name it in `-enable-plugins` (`all` turns on every plug-in, as `deploy/install.sh` and so
+`deploy/ec2.sh` do).
 
 - `iis-nemesiis`: its replies are hand-made. It reads a request body of any method (also one sent
   with `Expect: 100-continue`) up to the site's `maxRequestLength` (10 MiB at most; a longer body
@@ -2380,8 +2552,8 @@ attacker may tell it from the real product:
   `/favicon.ico` is the proxy's empty 404. A vCenter trigger fires only for vCenter's own paths
   (`/ui`, `/websso`, `/sdk`, `/mob`, `/folder` and the API roots under `/api` and `/rest`).
 
-`worlds` is off, not gated: it emulates no product, but its far sides have not had a realism round
-yet (do they read as two companies, side by side?). Enable it the same way, with `-seed-file`; see
+`worlds` is on, not gated: it emulates no product. Its far sides have not had a realism round yet
+(do they read as two companies, side by side?). It draws gateways only with `-seed-file`; see
 [worlds inside the maze](#worlds-inside-the-maze).
 
 ## Limits and status
@@ -2394,7 +2566,8 @@ don't have or kept on purpose, with the reason. The main ones:
   measured. They must be replaced by lab recordings before a serious deployment. HTTP.sys's error
   pages follow the recorded 414 page; a refusal whose HTTP.sys reply is not recorded closes the
   connection with no reply.
-- The IIS, Drupal and vCenter CVE plug-ins stay gated until their replies are all lab recordings.
+- The IIS, Drupal and vCenter CVE plug-ins' replies are not all lab recordings. The IIS and vCenter
+  ones ship on; the Drupal one is gated.
 - RDP stops after the logon: no desktop is drawn.
 - The SSH listener serves no SFTP subsystem.
 - The SSH listener keeps at most 8 KiB of a client's first bytes, until its NEWKEYS, to find its
@@ -2403,6 +2576,8 @@ don't have or kept on purpose, with the reason. The main ones:
 - `-kerberos-listen` always serves TCP and UDP. UDP can be used for reflection, up to 2048 replies
   waiting, about 4,000 a second; DNS has a global limit, Kerberos does not. `compose.yaml` and
   `deploy/install.sh` do not serve Kerberos on the internet; if you do, leave 88 UDP unpublished.
+- The 404 seep has La Brea's side only: the app packages that relay route misses are not released,
+  and every relayed request gets a miss, with no bait files or credential sinks yet.
 
 Decisions taken while building:
 

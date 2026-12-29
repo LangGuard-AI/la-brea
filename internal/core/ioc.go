@@ -100,6 +100,8 @@ type advIOC struct {
 	// one (noteUA). ioc lane.
 	ResearchUA bool `json:"research_ua,omitempty"`
 	OtherUA    bool `json:"other_ua,omitempty"`
+	// Seep is the site of a seep adversary (Tracker.See), for DropSeep.
+	Seep string `json:"seep,omitempty"`
 }
 
 // iocCaps bounds each kind of observable: how many the store keeps, and how many new ones one source
@@ -507,6 +509,55 @@ func (c *IOCs) setCluster(adv, cid string) {
 	}
 	if a.Cluster != cid {
 		a.Cluster = cid
+		c.dirty()
+	}
+}
+
+// setSeep records that adv is a client of seep site (Tracker.See).
+func (c *IOCs) setSeep(adv, site string) {
+	if c == nil {
+		return
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if a := c.advOf(adv); a.Seep != site {
+		a.Seep = site
+		c.dirty()
+	}
+}
+
+// DropSeep forgets the seep adversaries of each site keep refuses, and the observables only they
+// showed, so the feed sends those revoked: a removed site's key may have attested chosen addresses.
+func (c *IOCs) DropSeep(keep func(site string) bool) {
+	if c == nil {
+		return
+	}
+	c.buildMu.Lock() // the feed's build reads the store outside c.mu
+	defer c.buildMu.Unlock()
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	gone := func(x string) bool { a := c.adv[x]; return a != nil && a.Seep != "" && !keep(a.Seep) }
+	changed := false
+	for k, o := range c.obs {
+		switch {
+		case len(o.Advs) > 0 && !o.More && !slices.ContainsFunc(o.Advs, func(x string) bool { return !gone(x) }):
+			c.n[o.Kind]--
+			c.n[o.Kind+"\x00"+o.Src]--
+			delete(c.obs, k)
+			changed = true
+		case slices.ContainsFunc(o.Advs, gone):
+			o.Advs = slices.DeleteFunc(o.Advs, gone)
+			changed = true
+		}
+	}
+	for id := range c.adv {
+		if gone(id) {
+			delete(c.adv, id)
+			changed = true
+		}
+	}
+	if changed {
+		c.feed = nil // the next request rebuilds, even within c.Fresh
 		c.dirty()
 	}
 }

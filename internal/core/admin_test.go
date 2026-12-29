@@ -145,9 +145,13 @@ func TestAdminStatusPage(t *testing.T) {
 			t.Fatalf("no %s in %s", k, body)
 		}
 	}
-	if strings.Contains(body, `"hops"`) {
-		t.Fatal("a path without ?adv")
+	if strings.Contains(body, `"hops"`) || strings.Contains(body, `"creds"`) || strings.Contains(body, `"asn"`) {
+		t.Fatal("a path or credentials without ?adv, or networks without -asn-db")
 	}
+	// the credentials it tried: each once with its count, the password in clear (an IOC)
+	s.Tel.Log("cred_tried", credEvent(a.ID, "ssh", "root", "Winter2026!", false))
+	s.Tel.Log("cred_tried", credEvent(a.ID, "ssh", "root", "Winter2026!", false))
+	s.Tel.Log("cred_tried", credEvent(a.ID, "drupal", "admin", "", true))
 	bearer := map[string]string{"Authorization": "Bearer " + tok}
 	var sp struct {
 		Path struct {
@@ -155,6 +159,7 @@ func TestAdminStatusPage(t *testing.T) {
 			Dropped int
 			Hops    []pathHop
 		}
+		Creds []Cred
 	}
 	if err := json.Unmarshal(do("GET", "/api/status?adv="+a.ID, "", bearer).Body.Bytes(), &sp); err != nil {
 		t.Fatal(err)
@@ -172,6 +177,22 @@ func TestAdminStatusPage(t *testing.T) {
 	if sp.Path.ID != a.ID || sp.Path.Dropped != 0 || tier < 1 || strings.Join(got, "\n") != strings.Join(want, "\n") {
 		t.Fatalf("path %s:\n%s\nwant\n%s", sp.Path.ID, strings.Join(got, "\n"), strings.Join(want, "\n"))
 	}
+	if c := sp.Creds; len(c) != 2 || c[0].Realm != "drupal" || !c[0].OK || c[0].Password != "" || c[1].User != "root" || c[1].Password != "Winter2026!" || c[1].N != 2 || c[1].OK {
+		t.Fatalf("creds %+v", c)
+	}
+	// with -asn-db, each listed address's network
+	s.T.IOC.ASN, _ = parseASN(strings.NewReader("198.51.100.0\t198.51.100.255\t64496\tZZ\tEXAMPLE-NET\n"))
+	var sa struct {
+		ASN map[string]struct {
+			AS            uint32
+			Name, Country string
+		}
+	}
+	json.Unmarshal(do("GET", "/api/status", "", bearer).Body.Bytes(), &sa)
+	if fmt.Sprint(sa.ASN) != "map[198.51.100.7:{64496 EXAMPLE-NET ZZ}]" {
+		t.Fatalf("asn %v", sa.ASN)
+	}
+	s.T.IOC.ASN = nil
 	s.Tel.Log("request", map[string]any{"adversary": "swept", "method": "GET", "uri": "/"}) // its path outlives its row
 	for _, id := range []string{"nobody", "swept"} {
 		var top map[string]json.RawMessage

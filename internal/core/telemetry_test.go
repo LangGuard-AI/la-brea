@@ -473,6 +473,7 @@ func TestActivityExportImport(t *testing.T) {
 	const id = "aaaaaaaaaaaaaaaa"
 	tel := NewTelemetry(io.Discard)
 	tel.Log("ssh_cmd", map[string]any{"adversary": id, "host": "db01", "cmd": "id"})
+	tel.Log("cred_tried", credEvent(id, "ssh", "root", "toor", false))
 	for i := range pathMax + 5 {
 		tel.Reached(id, "", fmt.Sprintf("host%02d", i), "db01")
 	}
@@ -495,6 +496,9 @@ func TestActivityExportImport(t *testing.T) {
 	h2, cut2, _ := tel2.Path(id)
 	if j(h1) != j(h2) || cut1 != cut2 || cut1 == 0 {
 		t.Fatalf("path %d cut %d, was %d cut %d", len(h2), cut2, len(h1), cut1)
+	}
+	if c := tel2.Creds(id); j(c) != j(tel.Creds(id)) || len(c) != 1 || c[0].Password != "toor" {
+		t.Fatalf("creds %s, was %s", j(c), j(tel.Creds(id)))
 	}
 	for i := range actMax {
 		tel2.ImportActivity(fmt.Sprintf("x%d", i), &actRec{Cmd: "x"})

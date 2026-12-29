@@ -931,7 +931,13 @@ func BenchmarkWorldLoad(b *testing.B) {
 // names, and every route through the maze the same, a gateway at most added after its hosts.
 func TestWorldsPluginKeepsRoot(t *testing.T) {
 	s1 := worldsOn(t, "worlds-root", nil)
-	p, err := LoadPersona("../../personas/brindlewood/persona.yaml", "../../plugins")
+	without, plugins := personaWith(t) // the shipped persona, with the plug-in taken out
+	b, _ := os.ReadFile(without)
+	if !strings.Contains(string(b), ", worlds]") {
+		t.Fatal("the shipped persona's plugins list no longer ends in worlds")
+	}
+	os.WriteFile(without, []byte(strings.Replace(string(b), ", worlds]", "]", 1)), 0o644)
+	p, err := LoadPersona(without, plugins)
 	if err != nil {
 		t.Fatal(err)
 	}
