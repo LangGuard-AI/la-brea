@@ -91,6 +91,18 @@ Run it on loopback and fetch the home page. Telemetry goes to stdout:
 curl -i http://127.0.0.1:8080/
 ```
 
+Open the status page beside it. It needs a token of 16 characters or more, from the environment:
+
+```
+export LABREA_ADMIN_TOKEN=$(openssl rand -hex 16); echo "$LABREA_ADMIN_TOKEN"
+./labrea -seed-file deploy_seed -listen 127.0.0.1:8080 -admin-listen 127.0.0.1:9090
+```
+
+Go to `http://127.0.0.1:9090/` and sign in with the token. Overview has the map of the company and
+the adversaries; Settings changes flags for the next start (see the [status page](#telemetry) under
+Telemetry). Loopback is operator traffic by default (`-operator-nets own`) and the feed never reports it, so
+your own `curl` shows in the Adversaries table only with Hide operator and Hide whitelisted unticked.
+
 Replay a recorded attack in memory. It walks stages 0 to 5 and checks each step:
 
 ```
@@ -558,8 +570,8 @@ used, no gateway is drawn. The DNS listener REFUSES the far sides' names (their 
 inside their network), `-dns-records` lists none of them, and the threat intelligence feed never
 reports them.
 
-The plug-in ships off. To turn it on, add `worlds` to the persona's `plugins:` list and run with
-`-seed-file` (and `-domain-tld` for the reseller). `labrea -identity -worlds 2` lists the companies a
+The plug-in ships on. Gateways are drawn only with `-seed-file` (and the reseller only with
+`-domain-tld`). To turn it off, take `worlds` out of the persona's `plugins:` list. `labrea -identity -worlds 2` lists the companies a
 deployment holds, two levels down, with their domains and networks. Each world keeps its registry of
 revealed hosts in `worlds/<id>.hosts` beside `dns-hosts`.
 
@@ -2069,13 +2081,6 @@ A `web-service` plug-in emulates one product and its CVE. They are built like th
 3. Prove it: a replay test plays every recording through the engine and compares the bytes, fuzz
    targets cover each parser, and the plug-in's `tests:` cover the chain and show that common guesses
    fail and an uncommon guess logs on.
-4. Gate it. Until every reply is a lab recording, or is emulated and checked against lab recordings
-   by a replay test that explains each remaining difference, the plug-in stays out of the persona's
-   `plugins:` list, with a comment in `persona.yaml` saying why, and the missing captures are listed
-   in [IMPROVEMENTS.md](IMPROVEMENTS.md).
-
-A gated plug-in stays gated because a reply that differs from the real product is a tell a careful
-attacker can find.
 
 ### Adding a persona
 
@@ -2105,10 +2110,10 @@ attacker can find.
 | `active-directory` | attack-type | The domain: shares, winrs, mimikatz, Rubeus, Certify, ntdsutil, and the SMB, Kerberos, LDAP, DNS, RDP and WinRM listeners | enabled |
 | `monitoring` | hosts | Prometheus and Grafana servers in the maze | enabled |
 | `linux-tools` | attack-type | Tool profiles: linpeas, LinEnum, pspy, chisel, ligolo-ng, socat, PwnKit, Dirty Pipe, Baron Samedit | enabled |
-| `iis-nemesiis` | web-service | IIS and ASP.NET NemesIIS, CVE-2026-142748 | gated |
+| `iis-nemesiis` | web-service | IIS and ASP.NET NemesIIS, CVE-2026-142748 | enabled |
 | `drupal-newsroom` | web-service | A Drupal JSON:API newsroom, CVE-2026-154269 | gated |
-| `vcenter-vmdir` | web-service | vCenter 8.0 U3's directory service, CVE-2026-123903 | gated |
-| `worlds` | hosts | Gateways to other companies inside the maze: a subsidiary and a reseller | off |
+| `vcenter-vmdir` | web-service | vCenter 8.0 U3's directory service, CVE-2026-123903 | enabled |
+| `worlds` | hosts | Gateways to other companies inside the maze: a subsidiary and a reseller | enabled |
 
 `node-rules-runner` answers a JSON `POST` the way a service calling `JSON.parse` on Node 26.15.0 does:
 V8's exact error messages, positions and lines (checked against 2078 inputs to real Node), Node's
@@ -2170,10 +2175,12 @@ host's port 5173. The dev host holds bait for key harvesters: an OpenAI key in t
 `.env` and an Anthropic key in `~/.bash_aliases` and the dev server's environment. They are
 [canaries](#canaries): each session reads its own key, and `cred_issued` names the canary.
 
-Gated means built and tested, but not in the persona's `plugins:` list. To enable one, add its name
-to that list, or name it in `-enable-plugins` (`all` turns on every plug-in, as `deploy/install.sh`
-and so `deploy/ec2.sh` do). Enabling one means some of its replies are not lab recordings yet, so a careful
-attacker may tell it from the real product:
+Some replies of these three are not lab recordings yet, so a careful attacker may tell them from the
+real product (the missing captures are in [IMPROVEMENTS.md](IMPROVEMENTS.md)). `iis-nemesiis` and
+`vcenter-vmdir` ship on; to turn one off, take it out of the persona's `plugins:` list.
+`drupal-newsroom` is gated: built and tested, but not in that list. To enable it, add its name to the
+list, or name it in `-enable-plugins` (`all` turns on every plug-in, as `deploy/install.sh` and so
+`deploy/ec2.sh` do).
 
 - `iis-nemesiis`: its replies are hand-made. It reads a request body of any method (also one sent
   with `Expect: 100-continue`) up to the site's `maxRequestLength` (10 MiB at most; a longer body
@@ -2213,8 +2220,8 @@ attacker may tell it from the real product:
   `/favicon.ico` is the proxy's empty 404. A vCenter trigger fires only for vCenter's own paths
   (`/ui`, `/websso`, `/sdk`, `/mob`, `/folder` and the API roots under `/api` and `/rest`).
 
-`worlds` is off, not gated: it emulates no product, but its far sides have not had a realism round
-yet (do they read as two companies, side by side?). Enable it the same way, with `-seed-file`; see
+`worlds` is on, not gated: it emulates no product. Its far sides have not had a realism round yet
+(do they read as two companies, side by side?). It draws gateways only with `-seed-file`; see
 [worlds inside the maze](#worlds-inside-the-maze).
 
 ## Limits and status
@@ -2227,7 +2234,8 @@ don't have or kept on purpose, with the reason. The main ones:
   measured. They must be replaced by lab recordings before a serious deployment. HTTP.sys's error
   pages follow the recorded 414 page; a refusal whose HTTP.sys reply is not recorded closes the
   connection with no reply.
-- The IIS, Drupal and vCenter CVE plug-ins stay gated until their replies are all lab recordings.
+- The IIS, Drupal and vCenter CVE plug-ins' replies are not all lab recordings. The IIS and vCenter
+  ones ship on; the Drupal one is gated.
 - RDP stops after the logon: no desktop is drawn.
 - The SSH listener serves no SFTP subsystem.
 - The SSH listener keeps at most 8 KiB of a client's first bytes, until its NEWKEYS, to find its

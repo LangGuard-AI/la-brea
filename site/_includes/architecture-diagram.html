@@ -1,0 +1,78 @@
+<figure class="wide">
+<div class="diagram" tabindex="0" role="group" aria-label="Architecture diagram">
+<svg viewBox="0 0 930 660" role="img" aria-labelledby="arch-title arch-desc" xmlns="http://www.w3.org/2000/svg">
+<title id="arch-title">La Brea architecture</title>
+<desc id="arch-desc">Attack bots send requests to the listeners. The listeners hand each request to the adversary tracker, which passes it to the plug-in router. The router sends it to the emulators, which answer from the seeded world, and, for commands no emulator covers, to the optional model fallback. The tracker hands the reply to the delay scheduler, which holds it and sends it back slowly through the listener. The tracker also writes telemetry events and records IOCs and ATT&amp;CK techniques. The IOC store becomes a STIX 2.1 feed, served by a TAXII 2.1 server. The TAXII server and the status page listen on the management address only.</desc>
+<defs>
+<marker id="ah" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path class="d-head" d="M0 0L10 5L0 10z"/></marker>
+</defs>
+<rect class="d-box" x="40" y="24" width="220" height="62" rx="10"/>
+<text class="d-t" x="150" y="47" text-anchor="middle">Attack bots</text>
+<text class="d-s" x="150" y="66" text-anchor="middle">on the internet</text>
+<rect class="d-key" x="40" y="130" width="530" height="76" rx="10"/>
+<text class="d-t" x="305" y="155" text-anchor="middle">Listeners: the protocol fronts</text>
+<text class="d-s" x="305" y="175" text-anchor="middle">web, SSH, RDP, SMB, Kerberos, LDAP, WinRM, DNS, plug-in services</text>
+<text class="d-s" x="305" y="195" text-anchor="middle">one TLS front does every TLS handshake</text>
+<rect class="d-box" x="40" y="245" width="240" height="70" rx="10"/>
+<text class="d-t" x="160" y="270" text-anchor="middle">Delay scheduler</text>
+<text class="d-s" x="160" y="289" text-anchor="middle">holds each reply,</text>
+<text class="d-s" x="160" y="306" text-anchor="middle">then drip-feeds it</text>
+<rect class="d-key" x="320" y="245" width="250" height="70" rx="10"/>
+<text class="d-t" x="445" y="270" text-anchor="middle">Adversary tracker</text>
+<text class="d-s" x="445" y="289" text-anchor="middle">fingerprints, stages 0 to 5,</text>
+<text class="d-s" x="445" y="306" text-anchor="middle">linked sessions, clusters</text>
+<rect class="d-box" x="40" y="355" width="240" height="70" rx="10" stroke-dasharray="6 5"/>
+<text class="d-t" x="160" y="380" text-anchor="middle">Model fallback (optional)</text>
+<text class="d-s" x="160" y="399" text-anchor="middle">for commands no emulator covers;</text>
+<text class="d-s" x="160" y="416" text-anchor="middle">answers checked against the world</text>
+<rect class="d-box" x="320" y="355" width="250" height="70" rx="10"/>
+<text class="d-t" x="445" y="380" text-anchor="middle">Plug-in router</text>
+<text class="d-s" x="445" y="399" text-anchor="middle">picks the module that answers;</text>
+<text class="d-s" x="445" y="416" text-anchor="middle">plug-ins are data, never code</text>
+<rect class="d-key" x="40" y="465" width="240" height="70" rx="10"/>
+<text class="d-t" x="160" y="490" text-anchor="middle">Seeded world</text>
+<text class="d-s" x="160" y="509" text-anchor="middle">persona and deployment seed,</text>
+<text class="d-s" x="160" y="526" text-anchor="middle">the maze, the DNS registry</text>
+<rect class="d-box" x="320" y="465" width="250" height="70" rx="10"/>
+<text class="d-t" x="445" y="490" text-anchor="middle">Emulators</text>
+<text class="d-s" x="445" y="509" text-anchor="middle">shells, SQL, AD, Kubernetes, cloud;</text>
+<text class="d-s" x="445" y="526" text-anchor="middle">parsers in a seccomp sandbox</text>
+<rect class="d-box" x="640" y="130" width="240" height="76" rx="10"/>
+<text class="d-t" x="760" y="155" text-anchor="middle">Telemetry</text>
+<text class="d-s" x="760" y="175" text-anchor="middle">JSON events: file, export,</text>
+<text class="d-s" x="760" y="195" text-anchor="middle">webhook, spool</text>
+<rect class="d-box" x="640" y="245" width="240" height="70" rx="10"/>
+<text class="d-t" x="760" y="270" text-anchor="middle">IOC and ATT&amp;CK store</text>
+<text class="d-s" x="760" y="289" text-anchor="middle">observables, sightings,</text>
+<text class="d-s" x="760" y="306" text-anchor="middle">technique IDs</text>
+<rect class="d-key" x="640" y="355" width="240" height="70" rx="10"/>
+<text class="d-t" x="760" y="380" text-anchor="middle">STIX 2.1 feed</text>
+<text class="d-s" x="760" y="399" text-anchor="middle">indicators, groupings,</text>
+<text class="d-s" x="760" y="416" text-anchor="middle">attack patterns, TLP</text>
+<rect class="d-zone" x="622" y="458" width="276" height="190" rx="12"/>
+<rect class="d-box" x="640" y="474" width="240" height="56" rx="10"/>
+<text class="d-t" x="760" y="497" text-anchor="middle">TAXII 2.1 server</text>
+<text class="d-s" x="760" y="516" text-anchor="middle">pull, one bundle, push</text>
+<rect class="d-box" x="640" y="548" width="240" height="56" rx="10"/>
+<text class="d-t" x="760" y="571" text-anchor="middle">Status page</text>
+<text class="d-s" x="760" y="590" text-anchor="middle">listeners, adversaries, map</text>
+<text class="d-z" x="760" y="630" text-anchor="middle">Management address only</text>
+<path class="d-line" d="M110 86V128" marker-end="url(#ah)"/>
+<text class="d-s" x="104" y="112" text-anchor="end">requests</text>
+<path class="d-line" d="M200 130V88" marker-end="url(#ah)"/>
+<text class="d-s" x="208" y="112">slow replies</text>
+<path class="d-line" d="M445 206V243" marker-end="url(#ah)"/>
+<path class="d-line" d="M320 280H282" marker-end="url(#ah)"/>
+<path class="d-line" d="M160 245V208" marker-end="url(#ah)"/>
+<path class="d-line" d="M445 315V353" marker-end="url(#ah)"/>
+<path class="d-line" d="M445 425V463" marker-end="url(#ah)"/>
+<path class="d-line" d="M320 500H282" marker-start="url(#ah)" marker-end="url(#ah)"/>
+<path class="d-dash" d="M320 390H282" marker-start="url(#ah)" marker-end="url(#ah)"/>
+<path class="d-line" d="M570 262H605V168H638" marker-end="url(#ah)"/>
+<path class="d-line" d="M570 290H638" marker-end="url(#ah)"/>
+<path class="d-line" d="M760 315V353" marker-end="url(#ah)"/>
+<path class="d-line" d="M760 425V472" marker-end="url(#ah)"/>
+<path class="d-line" d="M880 168H914V576H882" marker-end="url(#ah)"/>
+</svg>
+</div>
+<figcaption>How a request moves through La Brea, and where the records go. The management side never listens on a tarpit address.</figcaption></figure>
