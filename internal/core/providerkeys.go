@@ -13,9 +13,18 @@ import (
 // the first type is the default. The tokens exist nowhere, and La Brea never calls a provider.
 func providerSecret(realm, user string) (string, bool) {
 	switch realm {
-	case "github": // a classic token: 30 base62 characters, then their CRC32 in 6 base62 digits
+	case "github":
+		typ := tokenType(user, "ghp", "gho", "ghu", "ghs", "ghr", "pat")
+		if typ == "pat" { // a fine-grained token: 22 and 59 base62 characters joined by "_" (its check part is not minted)
+			return "github_pat_" + randFrom(alnum, 22) + "_" + randFrom(alnum, 59), true
+		}
+		r := randFrom(alnum, 30) // a classic token: 30 base62 characters, then their CRC32 in 6 base62 digits
+		return typ + "_" + r + base62(crc32.ChecksumIEEE([]byte(r)), 6), true
+	case "npm": // 36 base62 characters: 30 random, then a CRC32 in 6 base62 digits as in GitHub's classic tokens
 		r := randFrom(alnum, 30)
-		return tokenType(user, "ghp", "gho", "ghu", "ghs", "ghr") + "_" + r + base62(crc32.ChecksumIEEE([]byte(r)), 6), true
+		return "npm_" + r + base62(crc32.ChecksumIEEE([]byte(r)), 6), true
+	case "pypi": // a macaroon for pypi.org in base64url: its fixed start, then random base64url (no valid signature)
+		return "pypi-AgEIcHlwaS5vcmc" + randFrom(b64url, 160), true
 	case "gitlab": // a personal access token: 20 characters of the generator's alphabet, base64url without l, I, O and 0
 		return "glpat-" + randFrom("ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz123456789-_", 20), true
 	case "slack":

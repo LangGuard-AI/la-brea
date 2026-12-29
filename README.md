@@ -339,18 +339,22 @@ An SSH key that a session writes to an account's `~/.ssh/authorized_keys` or `au
 Linux host (by any shell write: a redirect, `tee`, `sed -i`, `cp`, a database's `COPY ... TO
 PROGRAM`, a remote command) logs on to that account on that host, for 72 hours after the latest
 write that held it, for whoever holds its private key. The account must be one of the host's own
-with a login shell. The key must not be in the world's own copy of the file. At most 16 keys in the
-first 64 KiB of the file are read, and lines that are not keys are skipped. The key is pinned to the
-session's adversary: a live pin keeps its first planter, and another adversary that writes the same
-public key does not take it over. A later write that removes the key line does not remove the pin.
-At most 4096 key pins are kept, and 64 for one adversary. A logon with the key is checked as sshd
-checks it (the client must sign with the private key). It links to the planter from any address: the
-connection joins the planter's cluster (`sshkey`), also after the planter was forgotten, as long as
-the pin holds. It stays its own adversary, as a public key does not prove that the planter holds the
-private key. While the planter is live, the logon gets a copy of the planter's changed files on that
-host (its `authorized_keys` among them) where it has none of its own. Other keys are refused as
-before. `tracker.jsonl` keeps these pins (`kpin` lines: the fingerprint, comment, type, account
-and planter, never key material).
+with a login shell. The key must not be in the world's own copy of the file. An RSA key must have
+a modulus of 1024 to 16384 bits, as sshd requires. At most 16 keys in the first 64 KiB of the file
+are read, and lines that are not keys are skipped. The key is pinned to the session's adversary: a
+live pin keeps its first planter, and another adversary that writes the same public key does not
+take it over. When the planter merges into another adversary, that adversary holds the pin. A
+later write by the planter that takes the key out of both files, or its removal of a file or of a
+folder above it, ends the pin. At most 4096 key pins are kept, and 64 for one adversary. A logon
+with the key is checked as sshd checks it (the client must sign with the private key). It links to
+the planter from any address: the connection joins the planter's cluster (`sshkey`), also after
+the planter was forgotten, as long as the pin holds. It stays its own adversary, as a public key
+does not prove that the planter holds the private key. While the planter is live, the logon gets a
+copy of the planter's changed files on that host (its `authorized_keys` among them) where it has
+none of its own. The copy counts against the logon's file quota: `authorized_keys` first, and a
+file whose text does not fit keeps only its size and SHA-256. Other keys are refused as before.
+`tracker.jsonl` keeps these pins (`kpin` lines: the fingerprint, comment, type, account and
+planter, never key material), up to 4 MiB of them, newest first.
 
 A web login reached inside the network (`curl` from a shell, an `ssh -L` tunnel) is the same site
 as from the internet. It takes a guess in the same way, and the pin is the same.
@@ -492,11 +496,9 @@ still capped at Dmax. Each adversary gets at most 2 requests served at once. Pas
   its `-exec` commands when its output is full (4 MiB) or the run is out of steps or time. A `stat`
   or `printf` field width or precision above 4096 is cut to 4096. An installed coreutils
   program the shell does not emulate gives coreutils' usage error, never `Permission denied`.
-  For root, an installed program that the model has not answered exits 0 with no output when it
-  is an account or owner tool given arguments (`usermod`, `userdel`, `groupadd`, `groupdel`,
-  `groupmod`, `chown`, `chgrp`, `chattr`); nothing changes. Any other installed program it has
-  not answered gives `Permission denied` (exit 126), for root as for other users, so it is never
-  "not found" when `which` finds it.
+  Any other installed program that the model has not answered gives `Permission denied` (exit
+  126), for root as for other users, so it is never "not found" when `which` finds it. A use of
+  `chpasswd`, `passwd`, `useradd` or `usermod` that the shell does not emulate gets the same.
   `chpasswd` (`-c`, `-e`, `-m`, `-s`) and `passwd` (no option, or one account) read the new
   passwords from stdin, a pipe or the terminal, with the messages and exit statuses of Ubuntu's
   shadow-utils and PAM. As root they write a new hash (yescrypt, or the `-c` method) into the
@@ -505,11 +507,17 @@ still capped at Dmax. Each adversary gets at most 2 requests served at once. Pas
   `chpasswd` stops when the run is out of steps or time.
   `useradd` (as root) adds the account to the session's `/etc/passwd`, `/etc/shadow`, `/etc/group`
   and `/etc/gshadow` as shadow-utils 4.8.1 does, with its messages and exit statuses: `-c`, `-d`,
-  `-g`, `-G`, `-p`, `-s`, `-u`, `-l`, `-m` (the home directory and `/etc/skel`'s files), `-M`,
-  `-N` and `-U`. The next UID is the highest one from 1000 up, plus one. The account then works
-  for `id`, `groups`, `su`, `chpasswd` and `passwd`. Other options (`-D`, `-r`, `-o`, `-k`, `-K`,
-  `-b`, `-e`, `-f`, `-P`, `-R`, `-Z`) go to the model. A user who is not root gets `Permission
-  denied`.
+  `-g`, `-G`, `-p`, `-s`, `-u`, `-o` (with `-u`), `-l`, `-m` (the home directory and
+  `/etc/skel`'s files), `-M`, `-N` and `-U`. The next UID is the highest one from 1000 up, plus
+  one. The account then works for `id`, `groups`, `su`, `chpasswd` and `passwd`. Other options
+  (`-D`, `-r`, `-k`, `-K`, `-b`, `-e`, `-f`, `-P`, `-R`, `-Z`) go to the model. A user who is not
+  root gets useradd's checks of the name and groups, then `useradd: Permission denied.` and
+  `useradd: cannot lock /etc/passwd; try again later.` (exit 1). The accounts the session's
+  `/etc/passwd` and `/etc/group` add are read from their first 4096 lines and 256 KiB: 64 accounts
+  and 64 groups at most, 256 members of a group line and 64 groups of an account.
+  `usermod -p HASH LOGIN` (`--password`) as root writes the hash into the session's `/etc/shadow`
+  with no output; an unknown account exits 6, and a user who is not root gets usermod's lock
+  failure (exit 1). Other `usermod` uses go to the model.
 - **Windows web shell.** A `cmd.exe` parser with about 40 programs and basic PowerShell. It reads an
   uploaded handler to find what it does (run a command, put, read or fetch a file). A domain engine
   answers `net use`, `winrs`, `nltest`, `ntdsutil`, mimikatz, Rubeus and Certify. As on a stock
@@ -904,8 +912,9 @@ package has Go fuzz targets (`go test -fuzz`).
   passed has `guessed: true`. An NT hash an attacker passes is logged as `nt_hash`. All passwords
   are logged in clear: guesses, the fake secrets La Brea issued (`cred_issued`, `secret`), lure
   kit passwords (`lure_used`, `secret`, and `cred_tried`) and the passwords an attacker sets in a
-  Linux shell (`cred_set`: `user`, `password`, `method` (`chpasswd`, `passwd` or `useradd`) and
-  `host`; a `chpasswd -e` line or `useradd -p` gives `hash` in place of `password`). `cred_set`
+  Linux shell (`cred_set`: `user`, `password`, `method` (`chpasswd`, `passwd`, `useradd` or
+  `usermod`) and `host`; a `chpasswd -e` line, `useradd -p` or `usermod -p` gives `hash` in place
+  of `password`; on a host of a world inside the maze it has that world's `world`). `cred_set`
   logs the password or hash whole, not cut, at most 64 per command line. This helps you make IOCs. These user
   names, passwords and secrets never go into the threat intelligence feed (STIX/TAXII).
 - **Sensor, ports, CVEs and AS.** With `-sensor NAME`, every event has `sensor`. `request` has
@@ -943,9 +952,11 @@ package has Go fuzz targets (`go test -fuzz`).
   file is for; none when no account's home holds it), `path`, `key` (the SHA-256 fingerprint, as
   `ssh-keygen -l` prints it), `key_type`, `key_comment` (cut at 256 bytes; none when empty) and
   `pinned` (whether the writer holds the key's pin: false for an account with no login shell and
-  when another adversary planted the key first). It is logged once per writer and key in 72
-  hours: when the writer writes the same key again, nothing is logged (for the planter, the pin's
-  time moves). After a restart the next write is logged again. A write of a Linux file that
+  when another adversary planted the key first). It is logged at a writer's first write of a key
+  to an account, then at most once in each 72 hours from the last logged write, however often the
+  writer writes the key again (for the planter, each write moves the pin's time). A write after the
+  planter's removal of the key ends its pin is logged again, and so is the next write after a
+  restart. An RSA key sshd would refuse for its size is not logged. A write of a Linux file that
   persistence uses records its ATT&CK technique (an `attack` event with trigger `persist.write`,
   plugin `core` and service `shell`): T1098.004 for `.ssh/authorized_keys` and
   `.ssh/authorized_keys2`; T1543.002 for a `.service` file under `/etc/systemd`, `/lib/systemd` or
@@ -1210,7 +1221,8 @@ package has Go fuzz targets (`go test -fuzz`).
   whitelisted addresses as before. `GET /api/status` with
   `Authorization: Bearer` gives the page's data as JSON (`?adv=ID` adds that adversary's path;
   `operator_counts`, `operator_nets` and `tracker_store` give the operator's event counts, the
-  operator addresses and the saved state; each adversary has `cluster_id`, `cluster_size`,
+  operator addresses and the saved state, whose `pins_dropped` counts the live cluster and key
+  pins the last save left out; each adversary has `cluster_id`, `cluster_size`,
   `cluster_rules` and `operator`),
   `GET /api/world` the map's places, and `POST /api/whitelist` with
   `{"entry": "198.51.100.7", "on": true}` edits the whitelist. The **Model fallback** section sets
@@ -2223,6 +2235,7 @@ same format for each session (`HASH` is the first 12 hex of the token's SHA-256)
 | Token | Rule | Placeholder |
 |---|---|---|
 | `ghp_`, `gho_`, `ghu_`, `ghs_`, `ghr_` + 36 base62 | `github_token` | `${issued:github:ghp.HASH}`: 30 random base62 characters and their CRC32 in 6 base62 digits |
+| `github_pat_` + 82 | `github_fine_grained_token` | `${issued:github:pat.HASH}`: 22 and 59 random base62 characters joined by `_` (the check part is not real) |
 | `glpat-` + 20 | `gitlab_token` | `${issued:gitlab:HASH}` |
 | `xoxb-` + 2 ids + 24, `xoxp-` + 3 ids + 32 hex | `slack_token` | `${issued:slack:xoxb.HASH}` |
 | `https://hooks.slack.com/services/T…/B…/` + 24 | `slack_webhook` | `${issued:slack:webhook.HASH}` |
@@ -2236,9 +2249,10 @@ same format for each session (`HASH` is the first 12 hex of the token's SHA-256)
 | `sk-ant-api03-` + 93 + `AA` | `anthropic_key` | `${issued:anthropic:HASH}` |
 | `sk-or-v1-` + 64 hex | `openrouter_key` | `${issued:openrouter:HASH}` |
 | `xai-` + 80 | `xai_key` | `${issued:xai:HASH}` |
-| `github_pat_` + 82, `npm_` + 36, `pypi-AgEIcHlwaS5vcmc` + 50 or more | `github_fine_grained_token`, `npm_token`, `pypi_token` | `${issued:secret:HASH}`, a password: no kind mints their check parts |
+| `npm_` + 36 base62 | `npm_token` | `${issued:npm:HASH}`: 30 random base62 characters and their CRC32 in 6 base62 digits |
+| `pypi-AgEIcHlwaS5vcmc` + 50 or more | `pypi_token` | `${issued:pypi:HASH}`: the fixed start and 160 random base64url characters (not a valid macaroon) |
 
-The user part's first word picks the token type (`ghs`, `xoxp`, `webhook`, `rk_live`, `oauth`,
+The user part's first word picks the token type (`ghs`, `pat`, `xoxp`, `webhook`, `rk_live`, `oauth`,
 `dor`). A hand-written placeholder without one, such as `${issued:github:ci}`, gets the first type
 of its row. A token under a secret's name (`GITHUB_TOKEN=...`, `api_token:`) keeps the keyword
 rule's `${issued:secret:...}`.

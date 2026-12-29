@@ -21,7 +21,7 @@ func TestProviderRules(t *testing.T) {
 	for _, c := range []struct{ rule, tok, near, ph string }{
 		{"github_token", "ghp_" + fake(fakeAlnum, 36), "ghp_" + fake(fakeAlnum, 35), "${issued:github:ghp."},
 		{"github_token", "ghs_" + fake(fakeAlnum, 36), "ghx_" + fake(fakeAlnum, 36), "${issued:github:ghs."},
-		{"github_fine_grained_token", "github_pat_" + fake(fakeAlnum, 22) + "_" + fake(fakeAlnum, 59), "github_pat_" + fake(fakeAlnum, 81), "${issued:secret:"},
+		{"github_fine_grained_token", "github_pat_" + fake(fakeAlnum, 22) + "_" + fake(fakeAlnum, 59), "github_pat_" + fake(fakeAlnum, 81), "${issued:github:pat."},
 		{"gitlab_token", "glpat-" + fake("Fake-Token_", 20), "glpat-" + fake("Fake-Token_", 21), "${issued:gitlab:"},
 		{"slack_token", "xoxb-" + fake(fakeDigit, 12) + "-" + fake(fakeDigit, 13) + "-" + fake(fakeAlnum, 24),
 			"xoxb-" + fake(fakeDigit, 12) + "-" + fake(fakeDigit, 13) + "-" + fake(fakeAlnum, 23), "${issued:slack:xoxb."},
@@ -33,8 +33,8 @@ func TestProviderRules(t *testing.T) {
 		{"stripe_key", "rk_test_" + fake(fakeAlnum, 99), "pk_live_" + fake(fakeAlnum, 24), "${issued:stripe:rk_test."},
 		{"google_api_key", "AIza" + fake("Fake-Key_0", 35), "AIza" + fake("Fake-Key_0", 34), "${issued:google:api."},
 		{"google_oauth_secret", "GOCSPX-" + fake("Fake-Secret_0", 28), "GOCSPX-" + fake("Fake-Secret_0", 29), "${issued:google:oauth."},
-		{"npm_token", "npm_" + fake(fakeAlnum, 36), "npm_" + fake(fakeAlnum, 37), "${issued:secret:"},
-		{"pypi_token", "pypi-AgEIcHlwaS5vcmc" + fake("Fake-Macaroon_", 120), "pypi-AgEIcHlwaS5vcmc" + fake("Fake-Macaroon_", 20), "${issued:secret:"},
+		{"npm_token", "npm_" + fake(fakeAlnum, 36), "npm_" + fake(fakeAlnum, 37), "${issued:npm:"},
+		{"pypi_token", "pypi-AgEIcHlwaS5vcmc" + fake("Fake-Macaroon_", 120), "pypi-AgEIcHlwaS5vcmc" + fake("Fake-Macaroon_", 20), "${issued:pypi:"},
 		{"huggingface_token", "hf_" + fake("FakeToken", 34), "hf_" + fake(fakeAlnum, 34), "${issued:huggingface:"},
 		{"digitalocean_token", "dop_v1_" + fake(fakeHex, 64), "dop_v1_" + fake(fakeHex, 63), "${issued:digitalocean:dop."},
 		{"sendgrid_key", "SG." + fake("Fake-Key_", 22) + "." + fake("Fake-Secret_", 43), "SG." + fake("Fake-Key_", 22) + "." + fake("Fake-Secret_", 42), "${issued:sendgrid:"},
@@ -71,13 +71,13 @@ func TestProviderRuleBoundaries(t *testing.T) {
 	var found []Finding
 	got := scrub("git clone https://"+gh+"@git.example.com/x/y\n"+gh+"\n"+npm+","+gh, "f", Map{}, &found)
 	ph := "${issued:github:ghp." + shortHash(gh) + "}"
-	if want := "git clone https://" + ph + "@git.example.com/x/y\n" + ph + "\n${issued:secret:" + shortHash(npm) + "}," + ph; got != want || len(found) != 4 {
+	if want := "git clone https://" + ph + "@git.example.com/x/y\n" + ph + "\n${issued:npm:" + shortHash(npm) + "}," + ph; got != want || len(found) != 4 {
 		t.Errorf("got %q, want %q %+v", got, want, found)
 	}
 	// right after a placeholder: the rule's leading character is the held text's own end
 	found = nil
 	in := "${issued:ssh:root@db}" + gh + " AKIAIOSFODNN7EXAMPLE" + npm
-	if got, want := scrub(in, "f", Map{}, &found), "${issued:ssh:root@db}"+ph+" ${issued:awskey:"+shortHash("AKIAIOSFODNN7EXAMPLE")+"}${issued:secret:"+shortHash(npm)+"}"; got != want || len(found) != 3 {
+	if got, want := scrub(in, "f", Map{}, &found), "${issued:ssh:root@db}"+ph+" ${issued:awskey:"+shortHash("AKIAIOSFODNN7EXAMPLE")+"}${issued:npm:"+shortHash(npm)+"}"; got != want || len(found) != 3 {
 		t.Errorf("got %q, want %q %+v", got, want, found)
 	}
 }

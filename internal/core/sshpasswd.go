@@ -9,11 +9,15 @@ import (
 	"labrea/internal/shell"
 )
 
+// sshGone is the code sshPasswd gives when the session must end: the core's hold refused the
+// adversary, as when sshRun fails. shellLoop then ends with 255.
+const sshGone = -1
+
 // sshPasswd answers "passwd" or "passwd USER" typed at a terminal: it asks for the passwords as
 // passwd does (shell.PasswdTalk), each prompt after the core's delay, then runs the line in the
 // engine with what was typed as its input, which sets the password and reports it (cred_set). ok
 // is false for anything else (an option, a pipe, no terminal, passwd an alias or function), which
-// the engine answers as it is.
+// the engine answers as it is. The code is sshGone when the session must end.
 func (s *Server) sshPasswd(ch ssh.Channel, in *bufio.Reader, a *Adversary, host, user string, sess *shell.Session, cmd string, pty bool) (int, bool) {
 	f := strings.Fields(cmd)
 	if !pty || len(f) == 0 || len(f) > 2 || f[0] != "passwd" || strings.ContainsAny(cmd, "|<>;&`$(){}'\"\\*?[#~=") ||
@@ -43,7 +47,7 @@ func (s *Server) sshPasswd(ch ssh.Channel, in *bufio.Reader, a *Adversary, host,
 			break
 		}
 		if !s.pause(a) { // a reply: the core's delay first
-			return 255, true
+			return sshGone, true
 		}
 		ch.Write([]byte(ttyOut(unshown(o, shownOut), pty) + ttyOut(unshown(e, shownErr), pty)))
 		shownOut, shownErr = o, e
@@ -65,7 +69,7 @@ func (s *Server) sshPasswd(ch ssh.Channel, in *bufio.Reader, a *Adversary, host,
 	}
 	res, ok := s.sshRunIn(a, host, user, sess, cmd, stdin)
 	if !ok {
-		return 255, true
+		return sshGone, true
 	}
 	ch.Write([]byte(ttyOut(unshown(res.Stdout, shownOut), pty) + ttyOut(unshown(res.Stderr, shownErr), pty)))
 	*sess = res.Sess

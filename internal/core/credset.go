@@ -7,27 +7,40 @@ import (
 	"labrea/internal/shell"
 )
 
-// Passwords a session sets in a Linux shell (chpasswd, passwd, useradd -p) come back from the
-// engine as cred_set cloud calls (shell/passwd.go).
+// Passwords a session sets in a Linux shell (chpasswd, passwd, useradd -p, usermod -p) come back
+// from the engine as cred_set cloud calls (shell/passwd.go).
 
 // credSet logs a password set on a host's account (cred_set, in clear and whole) and makes it the
 // account's password for the session, and for its cluster when the account has an ssh login there
-// (SetPassword). A hash given to chpasswd -e or useradd -p is logged as hash and pins nothing: its
-// password is not known.
+// (SetPassword). A hash given to chpasswd -e, useradd -p or usermod -p is logged as hash and pins
+// nothing: its password is not known. The principal is user@host or user@<world id>|host (shell's credSet): the
+// world's server pins and logs it, so its event has that world. When the world is not loaded any
+// more, the event is logged here, with the world, and nothing is pinned.
 func (s *Server) credSet(a *Adversary, c shell.Cloud) {
 	at := strings.LastIndex(c.Principal, "@")
 	if at < 0 {
 		return
 	}
-	user, host := c.Principal[:at], strings.ToLower(c.Principal[at+1:])
+	user := c.Principal[:at]
+	t, h, release := s.worldOf(c.Principal[at+1:])
+	host := strings.ToLower(h)
 	ev := map[string]any{"adversary": a.ID, "host": host, "user": clean(user, credMax), "method": c.Class}
+	pin := t != nil
+	if pin {
+		defer release()
+	} else {
+		ev["world"], _, _ = strings.Cut(c.Principal[at+1:], "|")
+		t = s
+	}
 	if c.Status == shell.CredHashed {
 		ev["hash"] = c.Call
 	} else {
 		ev["password"] = c.Call
-		s.T.SetPassword(a, "ssh", user+"@"+host, c.Call, s.sshAccount(c.Principal[at+1:], user))
+		if pin {
+			t.T.SetPassword(a, "ssh", user+"@"+host, c.Call, t.sshAccount(h, user))
+		}
 	}
-	s.Tel.Log("cred_set", ev)
+	t.Tel.Log("cred_set", ev)
 }
 
 // SetPassword makes pw the password of realm/user that a's session set in a shell: it replaces

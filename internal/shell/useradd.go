@@ -28,11 +28,10 @@ const (
 	usersGID       = 100 // -N with no -g
 )
 
+// cmdUseradd adds an account as root. A user who is not root gets useradd's checks of the options
+// and the name, then its failure to lock the account files (lockFail), as useradd checks in that
+// order.
 func cmdUseradd(c *call) int {
-	if c.h.User != "root" { // as the shell answers an installed program it does not run (uncovered)
-		c.err.WriteString(c.s.prefix() + c.args[0] + ": Permission denied\n")
-		return 126
-	}
 	opts, rest, bad, ok := getopt("useradd", c.args[1:],
 		map[byte]bool{'b': true, 'c': true, 'd': true, 'D': false, 'e': true, 'f': true, 'g': true, 'G': true, 'h': false, 'k': true, 'K': true,
 			'l': false, 'm': false, 'M': false, 'N': false, 'o': false, 'p': true, 'P': true, 'r': false, 'R': true, 's': true, 'u': true, 'U': false, 'Z': true},
@@ -96,12 +95,12 @@ func cmdUseradd(c *call) int {
 				return fail(3, "invalid user ID '%s'", o.arg)
 			}
 			uid = int(n)
-		case 'l', 'm', 'M', 'N', 'U':
+		case 'l', 'm', 'M', 'N', 'o', 'U':
 		default:
-			return uncov // -D, -r, -o, -k, -K, a chroot or prefix, an expiry, SELinux: the model's
+			return uncov // -D, -r, -k, -K, a chroot or prefix, an expiry, SELinux: the model's
 		}
 	}
-	if set['m'] && set['M'] || set['U'] && (set['g'] || set['N']) {
+	if set['m'] && set['M'] || set['U'] && (set['g'] || set['N']) || set['o'] && !set['u'] {
 		return uncov // shadow's conflict message and the usage text
 	}
 	if !validLogin(name) {
@@ -114,9 +113,12 @@ func cmdUseradd(c *call) int {
 	if userGroup && c.h.gid(name) >= 0 {
 		return fail(9, "group %s exists - if you want to add this user to that group, use -g.", name)
 	}
+	if c.h.User != "root" {
+		return lockFail(c, "useradd")
+	}
 	used := func(id int) bool { return slices.ContainsFunc(c.h.Users, func(u User) bool { return u.UID == id }) }
 	switch {
-	case uid >= 0 && used(uid):
+	case uid >= 0 && used(uid) && !set['o']: // -o: a UID another account has
 		return fail(4, "UID %d is not unique", uid)
 	case uid < 0:
 		uid = uidMin
@@ -223,35 +225,38 @@ func addMember(data, user string, groups []string) string {
 	return strings.Join(lines, "\n") + "\n"
 }
 
+// Bounds of what addAccounts reads. It runs at each view of a host whose /etc/passwd or /etc/group
+// the session changed, so its cost must not grow with what a session writes there.
+const (
+	accountsScanMax = 256 << 10 // bytes of each file read, cut at a line's end
+	membersMax      = 256       // members of one group line read
+	userGroupsMax   = 64        // supplementary groups of one added account
+)
+
 // addAccounts adds to the host's accounts and groups those that the session's /etc/passwd and
 // /etc/group name and the host lacks (useradd's, or lines a run wrote there), accountsMax of each at
 // most: id, su and ls then know them. An account with UID 0 is left out: the shell takes only root
-// as the superuser.
+// as the superuser. Each file is read once, in its first linesMax lines and accountsScanMax bytes.
 func (h *Host) addAccounts() {
-	lines := func(p string) []string {
-		l := strings.Split(h.content(p), "\n")
-		return l[:min(len(l), linesMax)]
+	head := func(p string) string {
+		d := h.content(p)
+		if len(d) > accountsScanMax {
+			d = d[:strings.LastIndexByte(d[:accountsScanMax], '\n')+1]
+		}
+		return d
 	}
-	groups := lines("/etc/group")
+	var users []User
+	index := map[string]int{} // name -> its place in users
 	n := 0
-	for _, l := range groups {
-		f := strings.Split(l, ":")
-		if len(f) != 4 || f[0] == "" || h.gid(f[0]) >= 0 {
-			continue
-		}
-		gid, err := strconv.Atoi(f[2])
-		if err != nil || gid < 0 {
-			continue
-		}
-		if n++; n > accountsMax {
+	for l := range strings.SplitSeq(head("/etc/passwd"), "\n") {
+		if n++; n > linesMax || len(users) == accountsMax {
 			break
 		}
-		h.Groups = append(slices.Clip(h.Groups), Group{f[0], gid}) // the slice is shared with the base world
-	}
-	n = 0
-	for _, l := range lines("/etc/passwd") {
-		f := strings.Split(l, ":")
+		f := strings.SplitN(l, ":", 8)
 		if len(f) != 7 || f[0] == "" || h.user(f[0]) != nil {
+			continue
+		}
+		if _, dup := index[f[0]]; dup {
 			continue
 		}
 		uid, err := strconv.Atoi(f[2])
@@ -259,15 +264,41 @@ func (h *Host) addAccounts() {
 		if err != nil || err2 != nil || uid <= 0 || gid < 0 {
 			continue
 		}
-		if n++; n > accountsMax {
+		index[f[0]] = len(users)
+		users = append(users, User{Name: f[0], UID: uid, GID: gid, Gecos: f[4], Home: f[5], Shell: f[6]})
+	}
+	added := 0
+	n = 0
+	for l := range strings.SplitSeq(head("/etc/group"), "\n") {
+		if n++; n > linesMax {
 			break
 		}
-		u := User{Name: f[0], UID: uid, GID: gid, Gecos: f[4], Home: f[5], Shell: f[6]}
-		for _, g := range groups { // its supplementary groups: those that list it
-			if gf := strings.Split(g, ":"); len(gf) == 4 && slices.Contains(strings.Split(gf[3], ","), u.Name) {
-				u.Groups = append(u.Groups, gf[0])
+		f := strings.SplitN(l, ":", 5)
+		if len(f) != 4 || f[0] == "" {
+			continue
+		}
+		if added < accountsMax && h.gid(f[0]) < 0 {
+			if gid, err := strconv.Atoi(f[2]); err == nil && gid >= 0 {
+				h.Groups = append(slices.Clip(h.Groups), Group{f[0], gid}) // the slice is shared with the base world
+				added++
 			}
 		}
-		h.Users = append(slices.Clip(h.Users), u)
+		if len(users) == 0 {
+			continue
+		}
+		m := 0
+		for name := range strings.SplitSeq(f[3], ",") { // the added accounts' supplementary groups: those that list them
+			if m++; m > membersMax {
+				break
+			}
+			if i, ok := index[name]; ok {
+				if g := users[i].Groups; len(g) < userGroupsMax && (len(g) == 0 || g[len(g)-1] != f[0]) {
+					users[i].Groups = append(g, f[0])
+				}
+			}
+		}
+	}
+	if len(users) > 0 {
+		h.Users = append(slices.Clip(h.Users), users...)
 	}
 }

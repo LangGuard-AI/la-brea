@@ -214,9 +214,18 @@ func (t *Tracker) shareSignal(a *Adversary, s *signal) {
 	t.tel.Log("cluster_shared", ev)
 }
 
-// trimSigs drops the oldest tenth of the signals by last sighting. Caller holds t.mu.
+// trimSigs drops the oldest tenth of the signals by last sighting. The sshkey signals of live key
+// pins stay: a logon with the key links to its planter through one as long as the pin holds (at
+// most keyPinMax of them, so the signals stay bounded). Caller holds t.mu.
 func (t *Tracker) trimSigs() {
-	keys := slices.Collect(maps.Keys(t.sigs))
+	keep := t.keyPinSigsLocked(t.now())
+	keys := slices.DeleteFunc(slices.Collect(maps.Keys(t.sigs)), func(k string) bool {
+		s := t.sigs[k]
+		return s.rule == "sshkey" && keep[s.key]
+	})
+	if len(keys) == 0 {
+		return
+	}
 	slices.SortFunc(keys, func(a, b string) int { return t.sigs[a].last.Compare(t.sigs[b].last) })
 	for _, k := range keys[:max(len(keys)/10, 1)] {
 		delete(t.sigs, k)

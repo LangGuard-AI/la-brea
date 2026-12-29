@@ -162,10 +162,12 @@ func (t *Tracker) loadPinsLocked(recs []pinRec, now time.Time, st *TrackerLoadSt
 // pinTTL after the planter's latest write that held it. A live pin keeps its first planter: another
 // adversary that writes the same public key (which anyone may copy) does not take it over. The
 // logon joins the planter's cluster through the sshkey signal of the planter's latest write (which
-// outlives the planter's sweep). It does not merge into the planter: a public key is no proof that
-// the planter holds its private half.
+// outlives the planter's sweep, and which trimSigs keeps while the pin lives). It does not merge
+// into the planter: a public key is no proof that the planter holds its private half. When the
+// planter merges into another adversary, its pins and signals go to that adversary. A write that
+// takes the key out of the account's files ends the pin (UnpinKeys).
 const (
-	keyPinMax    = 4096 // key pins kept, about 1 MB; past it a new key is not pinned until old ones expire
+	keyPinMax    = 4096 // key pins kept, about 1.5 MB in memory and in tracker.jsonl (trackerKeyPinBytes); past it a new key is not pinned until old ones expire
 	keyPinAdvMax = 64   // live key pins one planter holds
 	// keyPlantMax bounds the writes PlantKey remembers (planter, key and account), about 1.5 MB.
 	keyPlantMax = 4 * keyPinMax
@@ -188,8 +190,9 @@ func (t *Tracker) keyPinKey(fp, user, host string) string {
 // records the write's sshkey signal. pinned is true when a's root holds the live pin after the write;
 // it is false for an account with no login, when another planter holds the pin (it stays theirs),
 // and when the pins are full or a's root holds keyPinAdvMax of them. fresh is true for a's root's
-// first write of the key to the account within pinTTL, and for a write that made the pin, so the
-// write is logged once per planter and key. A write PlantKey cannot remember (keyPlantMax) is fresh.
+// first write of the key to the account, for its first write pinTTL or more after the last fresh one,
+// and for a write that made the pin, so the write is logged once per planter, key and account in
+// each pinTTL. A write PlantKey cannot remember (keyPlantMax) is fresh.
 func (t *Tracker) PlantKey(a *Adversary, fp, typ, comment, user, host string, login bool) (pinned, fresh bool) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
@@ -232,12 +235,13 @@ func (t *Tracker) PlantKey(a *Adversary, fp, typ, comment, user, host string, lo
 }
 
 // plantedLocked records a write of a key (key: the pin's key and the planter's root ID) and reports
-// whether it is the first within pinTTL. Past keyPlantMax writes, once the old ones are dropped, a
-// write is not recorded and is reported as the first. shortcut: kept in memory only, so after a
-// restart a planter's next write of a key is logged again. Caller holds t.mu.
+// whether it is fresh: the first, or pinTTL or more after the last fresh one (a fixed period, so a
+// planter that rewrites the key every hour is still logged once in each pinTTL). Past keyPlantMax
+// writes, once the old ones are dropped, a write is not recorded and is reported as fresh.
+// shortcut: kept in memory only, so after a restart a planter's next write of a key is logged
+// again. Caller holds t.mu.
 func (t *Tracker) plantedLocked(key string, now time.Time) bool {
 	if at, ok := t.kplants[key]; ok && now.Sub(at) < pinTTL {
-		t.kplants[key] = now
 		return false
 	}
 	if t.kplants == nil {
@@ -288,6 +292,68 @@ func (t *Tracker) KeyLogon(a *Adversary, fp, user, host string) (typ, comment st
 		}
 	}
 	return p.typ, p.comment, planter, true
+}
+
+// UnpinKeys drops the live pins a's root holds for user@host of the keys keep does not hold (by
+// SHA-256 fingerprint): the planter took them out of the account's authorized_keys. The key's next
+// write is a new plant. The pins of other planters stay. The sshkey signals stay until they expire.
+func (t *Tracker) UnpinKeys(a *Adversary, user, host string, keep map[string]bool) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	a = root(a)
+	acct := "\x00" + user + "@" + strings.ToLower(host) + t.suffix
+	for k, p := range t.kpins {
+		if fp, ok := strings.CutSuffix(k, acct); ok && p.adv == a.ID && !keep[fp] {
+			delete(t.kpins, k)
+			delete(t.kplants, k+"\x00"+a.ID)
+			t.gen++
+		}
+	}
+}
+
+// mergeKeyPinsLocked gives a the key pins, their sshkey signals and the plant records of b, which
+// merge folds into a (both root IDs): a writes the keys as their planter from now on, and a logon
+// with one finds a. Caller holds t.mu.
+func (t *Tracker) mergeKeyPinsLocked(a, b string) {
+	for k, p := range t.kpins {
+		if p.adv != b {
+			continue
+		}
+		p.adv = a
+		t.kpins[k] = p
+		fp, _, _ := strings.Cut(k, "\x00")
+		old, nk := "sshkey\x00"+fp+"|"+b, "sshkey\x00"+fp+"|"+a
+		if s := t.sigs[old]; s != nil {
+			if e := t.sigs[nk]; e == nil {
+				s.key = fp + "|" + a
+				t.sigs[nk] = s
+			} else if s.last.After(e.last) {
+				e.last = s.last
+			}
+			delete(t.sigs, old)
+		}
+	}
+	for k, at := range t.kplants {
+		if pk, ok := strings.CutSuffix(k, "\x00"+b); ok {
+			delete(t.kplants, k)
+			if nk := pk + "\x00" + a; t.kplants[nk].Before(at) {
+				t.kplants[nk] = at
+			}
+		}
+	}
+}
+
+// keyPinSigsLocked are the keys of the sshkey signals of the live key pins (fingerprint|planter):
+// trimSigs keeps them and a save writes them first. Caller holds t.mu.
+func (t *Tracker) keyPinSigsLocked(now time.Time) map[string]bool {
+	out := make(map[string]bool, len(t.kpins))
+	for k, p := range t.kpins {
+		if now.Sub(p.at) < pinTTL {
+			fp, _, _ := strings.Cut(k, "\x00")
+			out[fp+"|"+p.adv] = true
+		}
+	}
+	return out
 }
 
 // pruneKeyPinsLocked drops the key pins older than pinTTL. Caller holds t.mu.

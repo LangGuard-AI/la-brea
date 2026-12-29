@@ -225,19 +225,19 @@ func TestPasswdTalk(t *testing.T) {
 }
 
 // TestRootRunsInstalledPrograms: an installed program the shell does not emulate goes to the
-// model. Without an answer, root's account or owner tool with arguments is taken as done (it prints
-// nothing when it works), and any other is refused with Permission denied, for root too: `which`
-// finds it, so it is never "not found", by name or by path.
+// model. Without an answer it is refused with Permission denied, for root too: `which` finds it,
+// so it is never "not found", by name or by path. An account tool's use the shell does not cover
+// (usermod -aG) gets the same, not an emulated command's syntax error.
 func TestRootRunsInstalledPrograms(t *testing.T) {
 	for cmd, want := range map[string]struct {
 		err  string
 		exit int
 	}{
-		"usermod -aG sudo postgres":    {"", 0},
-		"chown postgres:postgres /tmp": {"", 0},
-		"python3 -c 'print(1)'":        {"sh: 1: python3: Permission denied\n", 126},
-		"/usr/bin/python3 -c 1":        {"sh: 1: /usr/bin/python3: Permission denied\n", 126},
-		"usermod --help":               {"sh: 1: usermod: Permission denied\n", 126},
+		"usermod -aG sudo postgres": {"sh: 1: usermod: Permission denied\n", 126},
+		"python3 -c 'print(1)'":     {"sh: 1: python3: Permission denied\n", 126},
+		"/usr/bin/python3 -c 1":     {"sh: 1: /usr/bin/python3: Permission denied\n", 126},
+		"usermod --help":            {"sh: 1: usermod: Permission denied\n", 126},
+		"passwd -S root":            {"sh: 1: passwd: Permission denied\n", 126},
 	} {
 		out := Run(rootHost(t), cmd, "")
 		if out.Exit != want.exit || out.Stderr != want.err || out.Stdout != "" || len(out.Uncovered) != 1 {
@@ -252,10 +252,51 @@ func TestRootRunsInstalledPrograms(t *testing.T) {
 	if out := Run(h, "usermod -aG sudo postgres", ""); out.Exit != 6 || len(out.Uncovered) != 0 {
 		t.Fatalf("the model's answer: %+v", out)
 	}
-	for _, cmd := range []string{"useradd -m backup", "python3 -c 'print(1)'"} {
-		if out := Run(testHost(t), cmd, ""); out.Exit != 126 || !strings.HasSuffix(out.Stderr, ": Permission denied\n") {
-			t.Errorf("%s as postgres: %+v", cmd, out)
+	if out := Run(testHost(t), "python3 -c 'print(1)'", ""); out.Exit != 126 || !strings.HasSuffix(out.Stderr, ": Permission denied\n") {
+		t.Errorf("python3 as postgres: %+v", out)
+	}
+}
+
+// TestCredSetWorld: on a host of a world inside the maze the principal names the world, so the core
+// pins the password in that world.
+func TestCredSetWorld(t *testing.T) {
+	h := rootHost(t)
+	h.World = "w-test"
+	if out := Run(h, "echo root:Tulip-Quartz-41 | chpasswd", ""); len(out.Cloud) != 1 || !credSetIs(out.Cloud[0], "chpasswd", "root@w-test|bwp-db01", "Tulip-Quartz-41") {
+		t.Fatalf("%+v", out)
+	}
+}
+
+// TestUsermodPassword: root's usermod -p puts the hash into /etc/shadow, dated today, and reports
+// it as a hash; a user who is not root cannot lock the files, and an unknown account fails first.
+func TestUsermodPassword(t *testing.T) {
+	h := rootHost(t)
+	out := Run(h, "usermod -p '$6$Mq0b$Xy' postgres && usermod --password='$y$j9T$Ab$Cd' root", "")
+	if out.Exit != 0 || out.Stdout != "" || out.Stderr != "" || len(out.Cloud) != 2 {
+		t.Fatalf("%+v", out)
+	}
+	if c := out.Cloud[0]; c.Service != "cred_set" || c.Class != "usermod" || c.Principal != "postgres@bwp-db01" || c.Call != "$6$Mq0b$Xy" || c.Status != CredHashed {
+		t.Fatalf("%+v", c)
+	}
+	if !strings.HasPrefix(shadowLine(h, "postgres"), "postgres:$6$Mq0b$Xy:"+today()+":") || !strings.HasPrefix(shadowLine(h, "root"), "root:$y$j9T$Ab$Cd:"+today()+":") {
+		t.Errorf("%q %q", shadowLine(h, "postgres"), shadowLine(h, "root"))
+	}
+	for _, c := range []struct {
+		host *Host
+		cmd  string
+		err  string
+		exit int
+	}{
+		{rootHost(t), "usermod -p '$6$x$y' nosuch", "usermod: user 'nosuch' does not exist\n", 6},
+		{testHost(t), "usermod -p '$6$x$y' postgres", "usermod: Permission denied.\nusermod: cannot lock /etc/passwd; try again later.\n", 1},
+		{testHost(t), "usermod -p '$6$x$y' nosuch", "usermod: user 'nosuch' does not exist\n", 6},
+	} {
+		if out := Run(c.host, c.cmd, ""); out.Exit != c.exit || out.Stderr != c.err || len(out.Cloud) != 0 || len(c.host.Changes) != 0 {
+			t.Errorf("%s: %+v", c.cmd, out)
 		}
+	}
+	if out := Run(rootHost(t), "usermod -L -p '$6$x$y' postgres", ""); out.Exit != 126 || len(out.Uncovered) != 1 || len(out.Cloud) != 0 {
+		t.Errorf("another change: %+v", out)
 	}
 }
 

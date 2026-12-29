@@ -448,7 +448,7 @@ func (s *sh) uncovered(unit, stdin string) (string, string, int) {
 	}
 	s.last = 127
 	name := strings.Fields(unit + " x")[0]
-	if base := path.Base(name); builtins[base] != nil || commands[base] != nil {
+	if base := path.Base(name); (builtins[base] != nil || commands[base] != nil) && !accountTools[base] {
 		// Emulated, but not this use of it (an awk program, an expansion): a syntax error.
 		s.last = 2
 		switch base {
@@ -459,10 +459,6 @@ func (s *sh) uncovered(unit, stdin string) (string, string, int) {
 			return "", "sed: -e expression #1, char 0: no previous regular expression\n", 1
 		}
 		return "", s.prefix() + "Syntax error: Bad substitution\n", 2
-	}
-	if _, ok := s.lookPath(name); ok && s.h.User == "root" && rootQuiet(unit) {
-		s.last = 0
-		return "", "", 0
 	}
 	if p, ok := s.lookPath(name); ok && coreutils[path.Base(name)] && strings.HasPrefix(s.h.resolve(p, true), "/usr/bin/") {
 		// coreutils is installed for every user (0755): a program of it is never refused

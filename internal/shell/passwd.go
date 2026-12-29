@@ -2,7 +2,6 @@ package shell
 
 import (
 	"fmt"
-	"path"
 	"slices"
 	"strconv"
 	"strings"
@@ -12,8 +11,8 @@ import (
 // Account passwords: chpasswd and passwd as shadow 4.8.1 has them under Ubuntu's PAM stack
 // (pam_unix with obscure and yescrypt, then pam_deny). A password set here goes to the session's
 // /etc/shadow as a hash (cryptHash) and to the core in a cred_set cloud call (Class the program,
-// Principal user@host, Call the password, Status CredHashed for a hash chpasswd -e or useradd -p
-// was given): the core logs it in clear and lets the session's cluster log on with it.
+// Principal user@host, Call the password, Status CredHashed for a hash chpasswd -e, useradd -p or
+// usermod -p was given): the core logs it in clear and lets the session's cluster log on with it.
 
 // CredHashed is a cred_set call's Status when Call is a hash, not the password.
 const CredHashed = 1
@@ -22,35 +21,62 @@ const CredHashed = 1
 const credSetMax = 64
 
 // credSet reports a password (or a hash) set for the host's account user, whole: the core logs it
-// in clear. A run reports credSetMax at most; the files change all the same.
+// in clear. A run reports credSetMax at most; the files change all the same. The principal is
+// user@host, and user@<world id>|host for a host of a world inside the maze, so the core pins the
+// password in that world (a nested ssh brings the call up to the shell it started from).
 func (c *call) credSet(class, user, pw string, status int) {
 	if c.h.credSets >= credSetMax {
 		return
 	}
 	c.h.credSets++
-	c.s.out.Cloud = append(c.s.out.Cloud, Cloud{Service: "cred_set", Class: class, Principal: user + "@" + c.h.Hostname, Call: pw, Status: status})
+	host := c.h.Hostname
+	if c.h.World != "" {
+		host = c.h.World + "|" + host
+	}
+	c.s.out.Cloud = append(c.s.out.Cloud, Cloud{Service: "cred_set", Class: class, Principal: user + "@" + host, Call: pw, Status: status})
 }
 
-// rootQuietTools print nothing when they work.
-var rootQuietTools = map[string]bool{"usermod": true, "userdel": true, "groupadd": true, "groupdel": true, "groupmod": true,
-	"chown": true, "chgrp": true, "chattr": true}
+// accountTools are the shadow tools the shell emulates in part. A use it does not cover goes to the
+// model; with no answer it gets the reply of an installed program the shell does not run
+// (uncovered), not the syntax error of an emulated command's uncovered use.
+var accountTools = map[string]bool{"chpasswd": true, "passwd": true, "useradd": true, "usermod": true}
 
-// rootQuiet reports whether an uncovered unit is one command that runs one of rootQuietTools with
-// arguments and no help or version option: run by root, with no model answer, it is taken as done.
-// shortcut: nothing changes (usermod adds no group); emulate a tool once bots rely on its effect, as
-// useradd is (useradd.go).
-func rootQuiet(unit string) bool {
-	line, _, _ := strings.Cut(unit, StdinSep)
-	f := strings.Fields(line)
-	if len(f) < 2 || !rootQuietTools[path.Base(f[0])] || strings.ContainsAny(line, ";|&<>$`(){}\n") {
-		return false
+// lockFail is what a shadow tool prints, and its exit status, when a user who is not root runs it
+// to change an account: it cannot lock the account files.
+func lockFail(c *call, prog string) int {
+	c.err.WriteString(prog + ": Permission denied.\n" + prog + ": cannot lock /etc/passwd; try again later.\n")
+	return 1
+}
+
+// cmdUsermod emulates usermod -p (--password) HASH LOGIN only: the hash goes into the session's
+// /etc/shadow, dated today as usermod dates it, and is reported (cred_set, as a hash). Any other use
+// goes to the model.
+func cmdUsermod(c *call) int {
+	opts, rest, bad, ok := getopt("usermod", c.args[1:],
+		map[byte]bool{'a': false, 'b': false, 'c': true, 'd': true, 'e': true, 'f': true, 'g': true, 'G': true, 'h': false, 'l': true, 'L': false,
+			'm': false, 'o': false, 'p': true, 'P': true, 'R': true, 's': true, 'u': true, 'U': false, 'v': true, 'V': true, 'w': true, 'W': true, 'Z': true},
+		map[string]byte{"append": 'a', "badnames": 'b', "comment": 'c', "home": 'd', "expiredate": 'e', "inactive": 'f', "gid": 'g', "groups": 'G',
+			"help": 'h', "login": 'l', "lock": 'L', "move-home": 'm', "non-unique": 'o', "password": 'p', "prefix": 'P', "root": 'R', "shell": 's',
+			"uid": 'u', "unlock": 'U', "add-subuids": 'v', "del-subuids": 'V', "add-subgids": 'w', "del-subgids": 'W', "selinux-user": 'Z'})
+	if !ok || bad != "" || len(rest) != 1 || len(opts) != 1 || opts[0].c != 'p' || strings.ContainsAny(opts[0].arg, ":\n") {
+		return uncov // another change, the usage text, an ambiguous option: the model's
 	}
-	for _, a := range f[1:] {
-		if a == "-h" || a == "--help" || a == "-V" || a == "--version" {
-			return false
-		}
+	name, hash := rest[0], opts[0].arg
+	if c.h.user(name) == nil && !c.h.inPasswd(name) {
+		fmt.Fprintf(&c.err, "usermod: user '%s' does not exist\n", name)
+		return 6
 	}
-	return true
+	if c.h.User != "root" {
+		return lockFail(c, "usermod")
+	}
+	if c.h.setShadow([][2]string{{name, hash}}) != nil {
+		c.err.WriteString("usermod: failure while writing changes to /etc/shadow\n")
+		return 1
+	}
+	if hash != "" {
+		c.credSet("usermod", name, hash, CredHashed)
+	}
+	return 0
 }
 
 var chpasswdUsage = usageText("chpasswd [options]", [][2]string{
