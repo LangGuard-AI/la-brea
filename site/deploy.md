@@ -87,6 +87,16 @@ deploy/ec2.sh down
 
 Telemetry goes to the system journal. To upgrade, build a new package and run its `install.sh` on the instance; it keeps the configuration, the seed and the firewall. More in [Docs: Isolation]({{ '/docs/' | relative_url }}#isolation), [Prerequisites]({{ '/docs/' | relative_url }}#prerequisites), [Inputs]({{ '/docs/' | relative_url }}#inputs) and [Delete]({{ '/docs/' | relative_url }}#delete).
 
+## Sensor name
+
+To tell deployments apart, give each one a name with `-sensor <name>`, for example `-sensor eu-west-1a`. Every telemetry event then has a `sensor` field with the name, and the feed's identity is named `La Brea sensor <name>`. Without the flag, events have no `sensor` field and the identity is `La Brea sensor`.
+
+The name has printable characters only, at most 64 bytes, and no space at the start or the end. If the value is not correct, La Brea does not start.
+
+- On a host set up with `install.sh`, give the installer `LABREA_SENSOR=<name>`, at the first install or later as `sudo LABREA_SENSOR=<name> ./install.sh` with the installer of this release or later. It writes `-sensor=<name>` to `/etc/labrea/labrea.conf` in place of any `-sensor` there, and keeps the other flags. The installer accepts only letters, digits, `.`, `_` and `-`, and checks the name before it changes anything.
+- With `deploy/ec2.sh`, set `LABREA_SENSOR` with the other variables before `up`. The script checks the name before it creates anything, and gives it to the installer.
+- In Docker, add `-sensor=<name>` to the `command` list in `compose.yaml`. La Brea itself does not read `LABREA_SENSOR`.
+
 ## DNS for the company
 
 A company whose domain doesn't resolve isn't much of a company. La Brea answers for the Active Directory zone itself, and you publish the rest of the domain at your DNS provider.
@@ -148,7 +158,7 @@ The other feed flags:
 
 - `-feed-tlp` sets the TLP marking on every object: `white` (the default, the same as `clear`), `green`, `amber`, `amber+strict` or `red`.
 - `-feed-ignore` takes addresses, CIDRs and domain suffixes that are never reported, such as your own scanners.
-- `-asn-db` reads iptoasn.com's IP-to-ASN table, which adds each address's autonomous system and hosting provider.
+- `-asn-db` reads iptoasn.com's IP-to-ASN table, which adds each address's autonomous system and hosting provider to the feed. It also adds the fields `asn` (the AS number), `as_name` and `country`, each when the table has it. These events get them: `adversary_new`, `request`, a new RDP, SMB or LDAP connection, and the result of an SSH connection. The status page shows the AS number, name and country in the adversary table (first address), on the adversary's page and on the Networks view. The cluster rules that link adversaries by a shared payload template (`tpl`) or a shared rare RDP client (`rdp`) then link within the address's AS. For an address that the table does not have, they link within its IPv4 /16 or IPv6 /32, as without the table. An SSH command of 1024 bytes or more links in any network.
 - `-feed-export FILE` writes the feed as one bundle from the store and exits.
 
 The feed is plain HTTP, like the status page. Keep it on the management network, and put a TLS proxy in front if your platform is somewhere else. More in [Docs: the feed]({{ '/docs/' | relative_url }}#threat-intelligence-feed-stix-21--taxii-21).
