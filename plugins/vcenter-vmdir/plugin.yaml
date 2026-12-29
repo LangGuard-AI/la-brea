@@ -30,8 +30,8 @@
 # cyrus-sasl SRP plug-in's, run with vmdir's settings; the LDAP framing is liblber's with vmdir's
 # format strings. internal/vmdir's replay test replays 03, 04 and 05 against this directory.
 #
-# GATED: the persona does not enable it. Not recordings, so not to be enabled until captured from
-# a vulnerable appliance: every HTTPS reply here (pages/, the session and inventory JSON, the
+# On in the shipped persona. Not recordings yet, to be captured from a vulnerable appliance
+# (IMPROVEMENTS.md): every HTTPS reply here (pages/, the session and inventory JSON, the
 # websso flow, headers; pages/authnrequest.xml is the AuthnRequest from OpenSAML's usual layout,
 # unsigned, without RelayState), the VAMI page, the rootDSE values, the directory's layout and ACL
 # answers (anonymous, non-admin), vmdir's diagnostics other than the two SASL ones, the machine

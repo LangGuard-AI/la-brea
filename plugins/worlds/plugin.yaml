@@ -2,8 +2,8 @@
 # persona loaded again under a seed of its own (a different brand, forest, people, addresses, site and
 # maze, with gateways of its own). Data only: two gateway roles and the crumbs on their hosts.
 #
-# Off in the shipped persona. To turn it on, add worlds to the persona's plugins list
-# (personas/<name>/persona.yaml) and run with -seed-file; the far sides' domains are
+# On in the shipped persona; gateways are drawn only with -seed-file. To turn it off, take worlds out
+# of the persona's plugins list (personas/<name>/persona.yaml). The far sides' domains are
 # <company>.<-domain-tld>, or <company>.<the company's own domain> without it, and the reseller is
 # drawn only with -domain-tld. labrea -identity -worlds 2 lists the companies a deployment holds.
 #

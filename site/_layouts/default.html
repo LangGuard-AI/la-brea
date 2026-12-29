@@ -1,0 +1,44 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{% if page.url == "/" %}La Brea: a honeypot and tarpit for attack bots{% else %}{{ page.title }} · La Brea{% endif %}</title>
+<meta name="description" content="{{ page.description | default: site.description | escape }}">
+<meta name="color-scheme" content="light dark">
+<link rel="icon" href="{{ '/assets/favicon.png' | relative_url }}" type="image/png">
+<link rel="stylesheet" href="{{ '/assets/style.css' | relative_url }}">
+<script>try{var t=localStorage.getItem("theme");if(t)document.documentElement.dataset.theme=t}catch(e){}</script>
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<header class="top">
+  <div class="wrap bar">
+    <a class="brand" href="{{ '/' | relative_url }}"><img src="{{ '/assets/mark.webp' | relative_url }}" alt="" width="36" height="36"><span>La Brea</span></a>
+    <button id="theme" class="theme" type="button" aria-pressed="false">Dark theme</button>
+  </div>
+  <nav class="wrap" aria-label="Site">
+    <ul class="nav">
+      {%- for n in site.nav %}
+      <li><a href="{{ n.url | relative_url }}"{% if n.url == page.url %} aria-current="page"{% endif %}>{{ n.title }}</a></li>
+      {%- endfor %}
+    </ul>
+  </nav>
+</header>
+<main id="main" class="wrap page-{{ page.url | replace: '/', '' | default: 'index' }}" tabindex="-1">
+{{ content }}
+</main>
+<footer class="wrap foot">
+  <p>La Brea is licensed under the Server Side Public License, version 1 (SSPL). Files copied from upstream software keep their own licences, listed in <code>THIRD_PARTY_NOTICES.md</code> in the source.</p>
+</footer>
+<script>
+(function(){
+  var b=document.getElementById("theme"),d=document.documentElement,m=matchMedia("(prefers-color-scheme: dark)");
+  function dark(){return (d.dataset.theme||(m.matches?"dark":"light"))==="dark"}
+  function show(){b.setAttribute("aria-pressed",String(dark()))}
+  b.addEventListener("click",function(){d.dataset.theme=dark()?"light":"dark";try{localStorage.setItem("theme",d.dataset.theme)}catch(e){}show()});
+  m.addEventListener("change",show);show();
+})();
+</script>
+</body>
+</html>
