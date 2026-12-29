@@ -47,7 +47,8 @@
   "sideEffects": false,
   "scripts": {
     "test": "node --test --unhandled-rejections=strict \"test/*.test.js\"",
-    "test:deno": "deno test -A --no-check test/"
+    "test:deno": "deno test -A --no-check test/",
+    "update-ranges": "node tools/update-ranges.mjs"
   },
   "peerDependencies": {
     "connect": "^3.7.0",
