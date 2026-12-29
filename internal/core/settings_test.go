@@ -219,7 +219,10 @@ func TestShippedPlugins(t *testing.T) {
 	if r := got["drupal-newsroom"]; r["state"] != "off" || !strings.HasPrefix(r["about"], "Drupal newsroom") {
 		t.Errorf("drupal-newsroom: %v", r)
 	}
-	if len(got) != 15 {
-		t.Errorf("%d plug-ins, want the folder's 15", len(got))
+	if r := got["seep-bait"]; r["state"] != "off" || r["about"] != "Seep bait files." {
+		t.Errorf("seep-bait: %v", r)
+	}
+	if len(got) != 16 {
+		t.Errorf("%d plug-ins, want the folder's 16", len(got))
 	}
 }

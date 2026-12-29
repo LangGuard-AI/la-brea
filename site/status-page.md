@@ -63,10 +63,11 @@ System has the listeners, every plug-in with whether it is serving, off, or was 
 
 Settings changes flags without editing `labrea.conf` or `compose.yaml`: the delay floor, which plug-ins are on, how many companies inside the maze stay loaded, the host the SSH listener poses as, the company's phone number and domain, the internal DNS zone, the feed's TLP marking and ignore list, your own networks, the webhook's events and format, and which lure kits are accepted. They are saved beside the seed file (without `-seed-file` nothing is saved) and apply at the next start. The Restart button stops La Brea so that systemd or Docker starts it again; run another way, there is no Restart button. A restart drops the connections La Brea holds. If La Brea doesn't start with a change, the start after drops it.
 
-Three cards sit beside the flags:
+Four cards sit beside the flags:
 
 - Model fallback sets the language model that answers commands the emulator doesn't cover: the provider's URL, the model, the API, how the key is sent, and the key. It applies at once. Test makes one call and changes nothing. The key is never shown again.
 - Lure kit makes a [lure kit]({{ '/lures/' | relative_url }}) and downloads it as a zip, and can add it to the accepted kits for the next start.
+- 404 seep downloads the app package of the [404 seep]({{ '/lures/#the-404-seep' | relative_url }}), `labrea-seep-0.1.0.tgz`, with its install command. It lists each seep site with its profile, its state, the app's last health check and the package version the app reported. Without a seep listener, it names the flags to add.
 - Set on the command line lists what only the start command can change, such as the listeners and outbound URLs.
 
 ## As JSON

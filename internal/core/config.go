@@ -219,6 +219,9 @@ var outcomes = map[string][]string{
 	"env": {""},
 	// redirect: a retired login address that sends the client on to the back office's login.
 	"redirect": {""},
+	// seep-env: a bait seep site's settings file, relayed by its app (seepenv.go). It leaks the
+	// account its plug-in's sealed canary names, with each session's own issued password.
+	"seep-env": {""},
 }
 
 // listeners are the core's own-address services besides the web server; a module names one, or a
@@ -623,6 +626,9 @@ func (m *Module) prepare(p *Persona) error {
 	if m.Match.Listener == "seep" && (m.Match.PathRegex != "" || len(m.Match.Methods) == 0) { // a site's manifest lists exact (method, path) pairs
 		return fmt.Errorf("a module on the seep listener needs path and methods")
 	}
+	if m.Match.Listener == "seep" && m.Respond.Kind != "seep-env" { // the app serves only a bait site's files, never other content
+		return fmt.Errorf("only respond kind seep-env answers on the seep listener")
+	}
 	if m.Match.PathRegex != "" {
 		if m.re, err = regexp.Compile(m.Match.PathRegex); err != nil {
 			return err
@@ -694,6 +700,11 @@ func (m *Module) prepare(p *Persona) error {
 		need(m.Match.Listener == "" && m.plugin.lureLogin() != nil, "env answers on the web and needs a login module in its plug-in that names a lure_user")
 	case "redirect":
 		need(m.Match.Listener == "" && strings.HasPrefix(r.Login, "/"), "redirect answers on the web and needs login, a path")
+	case "seep-env":
+		need(m.Match.Listener == "seep" && seepBaitPath(m.Match.Path) &&
+			!slices.ContainsFunc(m.Match.Methods, func(x string) bool { return !strings.EqualFold(x, "GET") && !strings.EqualFold(x, "HEAD") }),
+			"seep-env answers on listener seep, for GET and HEAD only, at a dotenv path of the lure kit's (/.env, /.env.bak, ...) or /config.json, /config/default.json or /config/production.json")
+		need(slices.ContainsFunc(m.plugin.Canaries, func(c Canary) bool { return c.Sealed }), "seep-env needs a sealed canary in its plug-in: the back-office account its files give away")
 	case "dump":
 		need(len(r.Tables) > 0, "dump needs tables")
 		for _, t := range r.Tables {

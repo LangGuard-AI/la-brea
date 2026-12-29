@@ -143,4 +143,4 @@ The feed is plain HTTP, like the status page. Keep it on the management network,
 
 ## Lures
 
-Once the deployment is up, you can plant lure kits on your own web site and set up La Brea's side of the 404 seep (the app packages come next). [Lures]({{ '/lures/' | relative_url }}) has the steps.
+Once the deployment is up, you can plant lure kits on your own web site and connect your web apps with the 404 seep: you add the sites on La Brea and download the app package from the status page. [Lures]({{ '/lures/' | relative_url }}) has the steps.
