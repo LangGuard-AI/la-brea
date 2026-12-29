@@ -266,6 +266,7 @@ func (s *Server) handle(w http.ResponseWriter, r *http.Request) *Adversary {
 		}
 		resp.Header.Set("Seep-Result", "hit")
 	}
+	came := a       // the session the request came as: the pages it posts back are its (postedState)
 	a = s.T.Root(a) // a responder may have merged this adversary into another
 	var body []byte
 	var cut bool
@@ -359,7 +360,7 @@ func (s *Server) handle(w http.ResponseWriter, r *http.Request) *Adversary {
 		s.unmatched(a, svc, r.URL.RawQuery, body, r.ContentLength, cut, ev)
 	}
 	if lis == "" {
-		s.postedState(a, r, body, cut, ev)
+		s.postedState(came, r, body, cut, ev)
 	}
 	s.Tel.Log("request", ev)
 	s.T.See("ip", ip, svc, a.ID, ip, "", "")

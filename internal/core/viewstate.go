@@ -74,8 +74,9 @@ func (s *Server) signState(a *Adversary, r *http.Request, resp *Response) *Respo
 // postedState adds to ev, a request event of the IIS site, the __VIEWSTATE the request posts back,
 // as ASP.NET reads a postback: from a POST's form (as a responder parsed it, or else body, the part
 // of the unread body handle read, cut short when cut) or a GET's query. viewstate has len, the
-// value's length, and mac_valid: whether its MAC is good for the page under the session's
-// validation key. A value that runs past the part read has cut: true and no mac_valid.
+// value's length, and mac_valid: whether its MAC is good for the page under the validation key of
+// a, the session as the request came (stateKey). A value that runs past the part read has cut:
+// true and no mac_valid.
 func (s *Server) postedState(a *Adversary, r *http.Request, body []byte, cut bool, ev map[string]any) {
 	v, whole, ok := stateValue(r, body, cut)
 	if !ok {
@@ -83,7 +84,7 @@ func (s *Server) postedState(a *Adversary, r *http.Request, body []byte, cut boo
 	}
 	f := map[string]any{"len": len(v)}
 	if whole {
-		f["mac_valid"] = s.machineKey(a).valid(viewStatePurpose, pageContext(r.URL.Path), v)
+		f["mac_valid"] = s.stateKey(a).valid(viewStatePurpose, pageContext(r.URL.Path), v)
 	} else {
 		f["cut"] = true
 	}
@@ -137,6 +138,19 @@ type aspKey struct{ val, enc []byte }
 // for it until a reply shows web.config (PeekDerived).
 func (s *Server) machineKey(a *Adversary) aspKey {
 	return aspKey{keyBytes(s.T.PeekDerived(a, "machinekey", "validation"), 64), keyBytes(s.T.PeekDerived(a, "machinekey", "decryption"), 32)}
+}
+
+// stateKey is the machine key a request's posted state is checked under: the one a, the session as
+// the request came, had then. A logon with another session's secret merges a into that one in the
+// same request (CheckIssued); the page it posts back was signed under a's own key, which the merge
+// leaves as it was. A key only Peek makes is machineKey's.
+// shortcut: a page the session got before the merge, posted back in a later request, is checked under the key of the session it merged into.
+func (s *Server) stateKey(a *Adversary) aspKey {
+	val, enc := s.T.PeekDerivedOwn(a, "machinekey", "validation"), s.T.PeekDerivedOwn(a, "machinekey", "decryption")
+	if val == "" || enc == "" {
+		return s.machineKey(a)
+	}
+	return aspKey{keyBytes(val, 64), keyBytes(enc, 32)}
 }
 
 // keyBytes is a <machineKey> key of n bytes, written in hex. A secret in another form (a sealed

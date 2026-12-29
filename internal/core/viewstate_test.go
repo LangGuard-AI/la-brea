@@ -241,3 +241,84 @@ func TestViewStateMachineKey(t *testing.T) {
 		t.Errorf("no state posted: viewstate %s", got)
 	}
 }
+
+// A logon with a secret another session was issued merges the posting session into that one in
+// the request that posts the login page back (CheckIssued). The page was signed under the posting
+// session's own key: its state is checked under that key, not the other session's. One changed
+// byte still fails, and a page the merged session gets after the logon checks under its key now.
+func TestViewStateMergingLogon(t *testing.T) {
+	s, buf := trackServer(t)
+	var lm *Module
+	for _, pl := range s.enabled {
+		for _, m := range pl.Modules {
+			if m.Respond.Kind == "login" && m.Respond.Login != "" && m.Match.Listener == "" {
+				lm = m
+			}
+		}
+	}
+	if lm == nil {
+		t.Fatal("no back-office login module")
+	}
+	rs := &lm.Respond
+	tbl := s.P.world.Table(rs.Table)
+	user := tbl.Rows[0][tbl.Col(tbl.Credential.UserColumn)]
+	send := func(method, from string, form url.Values) (*httptest.ResponseRecorder, *Adversary) {
+		t.Helper()
+		req := httptest.NewRequest(method, rs.Login, nil)
+		if form != nil {
+			req = httptest.NewRequest(method, rs.Login, strings.NewReader(form.Encode()))
+			req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		}
+		req.RemoteAddr = from + ":40000"
+		req.Header.Set("User-Agent", "Mozilla/5.0 (compatible; scanner)")
+		rec := httptest.NewRecorder()
+		return rec, s.handle(rec, req)
+	}
+	state := func(rec *httptest.ResponseRecorder) string {
+		t.Helper()
+		m := regexp.MustCompile(`id="__VIEWSTATE" value="([^"]*)"`).FindStringSubmatch(rec.Body.String())
+		if rec.Code != 200 || m == nil {
+			t.Fatalf("login page: %d, no __VIEWSTATE", rec.Code)
+		}
+		return m[1]
+	}
+	last := func() string {
+		evs := buf.events("request")
+		return fmt.Sprint(evs[len(evs)-1]["viewstate"])
+	}
+
+	_, owner := send("GET", "198.51.100.23", nil)
+	pw := s.T.Issue(owner, tbl.Credential.Realm, user)
+	for _, tc := range []struct {
+		name, from string
+		tamper     bool
+	}{
+		{"the page's own state", "203.0.113.41", false},
+		{"one byte of the MAC changed", "203.0.113.42", true},
+	} {
+		page, d := send("GET", tc.from, nil)
+		vs := state(page)
+		if s.machineKey(owner).valid(viewStatePurpose, pageContext(rs.Login), vs) {
+			t.Fatalf("%s: the owner's key checks the page: the sessions share a key", tc.name)
+		}
+		posted, want := vs, fmt.Sprintf("map[len:%d mac_valid:true]", len(vs))
+		if tc.tamper {
+			b, _ := base64.StdEncoding.DecodeString(vs)
+			b[len(b)-3] ^= 1
+			posted, want = base64.StdEncoding.EncodeToString(b), fmt.Sprintf("map[len:%d mac_valid:false]", len(vs))
+		}
+		rec, got := send("POST", tc.from, url.Values{"__VIEWSTATE": {posted}, rs.UserField: {user}, rs.PassField: {pw}})
+		if rec.Code != 302 || got == d || got != s.T.Root(owner) {
+			t.Fatalf("%s: logon %d: the request did not merge the session into the secret's owner", tc.name, rec.Code)
+		}
+		if v := last(); v != want {
+			t.Errorf("%s: viewstate %s, want %s", tc.name, v, want)
+		}
+	}
+	page, _ := send("GET", "203.0.113.41", nil)
+	vs := state(page)
+	send("POST", "203.0.113.41", url.Values{"__VIEWSTATE": {vs}})
+	if got, want := last(), fmt.Sprintf("map[len:%d mac_valid:true]", len(vs)); got != want {
+		t.Errorf("a page after the logon: viewstate %s, want %s", got, want)
+	}
+}
