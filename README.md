@@ -694,7 +694,7 @@ The start log names the model, the URL, the API and where the key goes, never th
 `shell model fallback on: M at URL (chat API, key in Authorization: Bearer)`. The status page
 shows the model's host, name and API.
 
-**On the status page.** The Model fallback section sets the same settings while La Brea runs:
+**On the status page.** The Model fallback card (Settings view) sets the same settings while La Brea runs:
 the provider URL, the model, the API, the auth method (Bearer token, the `x-api-key` header, the
 `api-key` header, another header, or no key), the API key, and the extra request fields (the JSON
 of `-model-body`). Save and use puts them in use at once, for every request after it, in place of
@@ -1017,14 +1017,21 @@ package has Go fuzz targets (`go test -fuzz`).
 - **Spool.** `-telemetry-spool DIR` keeps batches the receiver refused and resends them every 30 s.
   Queues never hold up a reply.
 - **Status page.** `-admin-listen ADDR` with `LABREA_ADMIN_TOKEN` (16 characters or more) serves the
-  operator's page: listeners, plug-ins, queues, event counts and the last 200 events, and a map of
-  the company as an attacker meets it, from the internet inward: the company's services (coloured
+  operator's page in six views, picked from the menu or the address's hash: Overview (`#overview`:
+  the summary, the map, how far the adversaries got by stage, the adversary table, event counts and
+  the last 200 events), Map (`#map`), an adversary's page (`#adv/ID`), Networks (`#networks`) and
+  System (`#system`: listeners, every plug-in in `-plugins` with whether it serves, is off or was
+  refused at start, saved state, the outbound sinks with the feed push, the
+  whitelist and the lookup keys) and Settings (`#settings`, see
+  [status page settings](#status-page-settings)). It follows the system's light or dark theme; the
+  Theme button picks one, and the browser keeps it. The page loads nothing from anywhere else: no fonts, scripts or
+  map tiles. The map shows the company as an attacker meets it, from the internet inward: the company's services (coloured
   where a tarpit listener opens them to the internet, plain where they are reached only from inside),
   its own servers by subnet (with the cluster and the Azure tenant), the maze's generated hosts by role
   and tier (1 ordinary to 4 child domain controllers) and, with the worlds plug-in, the other
   companies inside the maze (a selector shows each one and whether it is loaded). It is La Brea's
   own world, not geography. Each place shows how many adversaries are there now; the table's
-  filters apply. Each adversary shows its addresses, stage, where it is (the host or service it
+  filters apply. Click a place, or its button under the map, to list who is there. Each adversary shows its addresses, stage, where it is (the host or service it
   last touched, and the company inside the maze), the last command it ran and how long La Brea
   slowed it down. Group by cluster, Hide whitelisted, Hide scanners and Hide operator are on by
   default; switch them off to see every adversary. Group by address and Group by cluster exclude
@@ -1041,42 +1048,85 @@ package has Go fuzz targets (`go test -fuzz`).
   labelled: by the ranges Censys, Modat, Driftnet and Palo Alto Xpanse publish (`scanners.txt`), by
   reverse DNS that is the service's and resolves back to the address (Shodan, Shadowserver,
   BinaryEdge, ONYPHE, LeakIX and more), or, once an adversary is opened, by SANS ISC's lists. A
-  scanner's User-Agent alone shows only as a claim. Opening one rings where it is now on the map.
-  Its Overview lists its last 5 actions (newest first) and its time: engaged is first to last
+  scanner's User-Agent alone shows only as a claim. Opening one rings where it is now on the map,
+  until another is opened. Its page lists its facts, its last 5 actions (newest first), the
+  credentials it tried and its time. The credentials show in clear, as tried passwords are IOCs:
+  the latest 64 per adversary, each once per service, user and secret, with how often it was tried
+  and whether it was accepted. In its time: engaged is first to last
   contact, idle time included; slowed down is the time La Brea's delays actually made it wait, not
   the run time of its own commands such as a `sleep` (a web client that hangs up early is credited
   less, but a pause on ssh, SMB, LDAP, Kerberos and the other raw protocols is credited in full even
   if the client leaves during it; waits on parallel requests add up, so it can be more than the
   engaged time); held open is the wall-clock time it had at least one request or connection held
   (when two adversaries turn out to be one, time both held at once counts once, as far back as
-  each one's last 16 stretches); holds is how many requests and messages were held. Its Path tab
+  each one's last 16 stretches); holds is how many requests and messages were held. Its Path
   draws where it has been: up to 32 places in the order it reached them (the first and the 31
   latest), the moves between them where La Brea knows them, how deep into the maze, and in which
-  company. The other tabs look up each address: reverse DNS, WHOIS over RDAP, IPinfo,
-  Shodan InternetDB, SANS ISC, AlienVault OTX and VirusTotal. Your browser makes those lookups,
-  straight to each service; La Brea never does. IPinfo labels a VPN, proxy, Tor, relay, hosting or
+  company. Its facts give each address's reverse DNS, and its lookup tabs look the address up in
+  WHOIS over RDAP, IPinfo, Shodan InternetDB, SANS ISC, AlienVault OTX and VirusTotal, each only
+  once you pick its tab. Your browser makes those lookups, straight to each service; La Brea never
+  does. IPinfo labels a VPN, proxy, Tor, relay, hosting or
   residential proxy address (with the service's name) only with a token from a paid plan (Core says
   only whether it is anonymous, Plus adds the kind and name, Max residential proxies); without a
   token, or with a free one, it gives the AS and country. GreyNoise and AbuseIPDB turn away lookups
   from other web pages, so their tabs only link to their own page for the address. The IPinfo, OTX
-  and VirusTotal keys you enter stay in the browser and go only to their own service. Paths,
-  last actions, the time totals and clusters are saved with the tracker (`tracker.jsonl`); the counts
+  and VirusTotal keys you enter stay in the browser and go only to their own service. With
+  `-asn-db`, Networks counts the adversaries by the AS of each address, with its name and country.
+  Paths, last actions, credentials tried, the time totals and clusters are saved with the tracker
+  (`tracker.jsonl`); the counts
   and the recent events restart from zero. The page and the API stop showing an adversary's when the
   idle sweep drops it (the memory its path and last actions use is freed later, once La Brea keeps
   32768 adversaries' paths). The **whitelist** (a button on each adversary, or any address or
   CIDR) takes addresses out of the threat intelligence feed, which withdraws what it reported from
   them. It is kept in `iocs.json` beside `-seed-file`. The tarpit still serves and logs
   whitelisted addresses as before. `GET /api/status` with
-  `Authorization: Bearer` gives the page's data as JSON (`?adv=ID` adds that adversary's path;
+  `Authorization: Bearer` gives the page's data as JSON (`shipped` lists the plug-ins in `-plugins`
+  with `name`, `about` and `state`: `serving`, `refused` with `why`, or `off`; `?adv=ID` adds that adversary's `path` and
+  `creds`; with `-asn-db`, `asn` gives each listed address's `as`, `name` and `country`;
   `operator_counts`, `operator_nets` and `tracker_store` give the operator's event counts, the
   operator addresses and the saved state; each adversary has `cluster_id`, `cluster_size`,
   `cluster_rules` and `operator`),
   `GET /api/world` the map's places, and `POST /api/whitelist` with
-  `{"entry": "198.51.100.7", "on": true}` edits the whitelist. The **Model fallback** section sets
-  the model's provider URL, model, API, auth method and key while La Brea runs (The model fallback,
-  On the status page), also as `GET` and `POST /api/model`. It is plain HTTP: keep it on loopback
+  `{"entry": "198.51.100.7", "on": true}` edits the whitelist. Settings has `GET /api/settings`,
+  `POST /api/settings` with `{"settings": {"floor": "1s"}}` (every setting that is to differ from
+  the command line's at the next start), `POST /api/lure` with
+  `{"name": "shop", "host": "backoffice.example.com"}` (the kit as a zip) and `POST /api/restart`
+  with `{}`. Its **Model fallback** card sets the model's provider URL, model, API, auth method and
+  key while La Brea runs (The model fallback, On the status page), also as `GET` and
+  `POST /api/model`. Every POST takes JSON only. It is plain HTTP: keep it on loopback
   or a management address. La Brea refuses an admin IP that a tarpit listener is bound to. It only
   warns when the listeners or the admin page listen on every address.
+
+#### Status page settings
+
+The status page's Settings view changes these flags without editing `labrea.conf` or
+`compose.yaml`: `-floor`,
+`-worlds-max`, `-enable-plugins`, `-ssh-host`, `-phone`, `-domain-tld`, `-dns-zone`, `-feed-tlp`,
+`-feed-ignore`, `-operator-nets`, `-webhook-events`, `-webhook-format` and `-lures`; its Model
+fallback card sets the model, at once (see [the model fallback](#the-model-fallback)). A change is saved in `settings.json` beside
+`-seed-file` (without `-seed-file` nothing is saved) and takes effect at the next start, over the
+command line's value; the start log lists each one. The page's Restart button ends La Brea, which
+saves its state as on SIGTERM; systemd (`install.sh`) or Docker (`restart: unless-stopped`) starts
+it again. Run another way, the page has no Restart button. A restart drops the connections La Brea
+holds. If a start with a change does not finish, the start after drops the change, runs with the
+settings before it and says so on the page. The offline modes (`-lure`, `-identity`,
+`-public-plan` and the others) use the settings in effect, never those waiting for a restart.
+
+Listener addresses, TLS files, paths (`-persona`, `-plugins`, `-telemetry` and the others) and the
+outbound URLs (`-export-url`, `-webhook-url`, `-model-url`, `-feed-push-url`) change only on the
+command line: they open ports, write files, or would send the tokens of `secrets.env` to another
+host. The view lists their values. Delete `settings.json` to go back to the command line's flags.
+
+Under Docker, `settings.json` is on the `state` volume (`/var/lib/labrea`, beside `deploy_seed`), so
+it outlasts a restart, `docker compose up -d` with a changed `compose.yaml`, and `down` then `up`;
+`down -v` deletes it with the seed. A saved setting still wins over a value you later change in
+`command:`; press Use it on the setting, or delete the file, to go back to `command:`. A
+failed start's reason is in `docker compose logs labrea`.
+
+The view also makes a lure kit and downloads it as a zip, the same kit `-lure` writes, for the
+flags La Brea runs with now (see [the lure kit](#the-lure-kit)). It needs `LABREA_LURE_KEY` and
+`-seed-file`. Accept its credentials, checked by default, adds the kit to `-lures` for the next
+start.
 
 ### Threat intelligence feed (STIX 2.1 / TAXII 2.1)
 
@@ -1626,7 +1676,9 @@ to different hosts.
 1. Choose a `LABREA_LURE_KEY` of 16 characters or more and keep it. `install.sh` makes one. The kit's
    passwords are derived from it, so changing it retires every kit.
 2. Make a kit with the same `-seed-file`, `-persona`, `-plugins`, `-ssh-listen` and `-ssh-host` as the
-   running deployment. `-lure-host` is the DNS name you point at La Brea's public address:
+   running deployment. The status page's Settings view makes one with the running flags and
+   downloads it (see [status page settings](#status-page-settings)); on the command line, `-lure-host` is the DNS name you
+   point at La Brea's public address:
 
    ```
    LABREA_LURE_KEY=... labrea -seed-file deploy_seed -ssh-listen :22 -lure shop -lure-host backoffice.example.com
@@ -1662,7 +1714,8 @@ to different hosts.
    `http://` on tcp 80, the site's planned port (an installed host's `-listen`, compose's port 80
    line), or `https://` when La Brea runs with `-tls-cert` (then keep a certificate for that name).
    Do not add another `-listen`.
-4. Run La Brea with `-lures shop` (names separated by commas) and the same key and seed.
+4. Run La Brea with `-lures shop` (names separated by commas) and the same key and seed, or add the
+   name under Lures in the status page's Settings and restart.
 5. Add the snippet and the robots line to your site. Tell your own scanners and bug bounty programme
    about the paths.
 
@@ -1740,7 +1793,7 @@ All flags, from `labrea -h`:
 | | `-webhook-format FORMAT` | `json` (default), `text`, `pagerduty` or `teams` |
 | | `-telemetry-spool DIR` | Keep refused batches and resend them every 30 s |
 | | `-admin-listen ADDR` | The operator's status page, and the TAXII feed with `LABREA_FEED_TOKEN` |
-| Threat intelligence feed | `-asn-db FILE` | iptoasn.com's IP-to-ASN table, plain or `.gz`, read at start: AS and hosting provider in the feed, and the AS scope of the `tpl` and `rdp` cluster rules (without it, a /16). `-identity` reads it too, and exits on a table it cannot read |
+| Threat intelligence feed | `-asn-db FILE` | iptoasn.com's IP-to-ASN table, plain or `.gz`, read at start: AS and hosting provider in the feed, the AS scope of the `tpl` and `rdp` cluster rules (without it, a /16), and the status page's Networks view. `-identity` reads it too, and exits on a table it cannot read |
 | | `-feed-ignore LIST` | Never report these: addresses, CIDRs (your own scanners) and domain suffixes |
 | | `-operator-nets LIST` | Operator addresses: `own` (default: this host's addresses, loopback, listen addresses, `-public-ip`, `-dns-dc-addr`), IPs and CIDRs, comma separated; `none` turns it off. Their events get `operator: true` and stay out of the feed, the counts and the webhook |
 | | `-feed-tlp TLP` | `white` (default; `clear` is the same), `green`, `amber`, `amber+strict` or `red` |
