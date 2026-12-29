@@ -1,6 +1,7 @@
 package shell
 
 import (
+	"fmt"
 	"strings"
 	"testing"
 )
@@ -94,13 +95,72 @@ func TestUseradd(t *testing.T) {
 			t.Errorf("%s: %+v", cmd, out)
 		}
 	}
-	for _, cmd := range []string{"useradd", "useradd --help", "useradd -r svc", "useradd -D", "useradd -m -M x1"} {
-		if out := Run(rootHost(t), cmd, ""); len(out.Uncovered) != 1 {
+	// The uses it does not cover go to the model; with no answer they get an installed program's
+	// refusal, not the syntax error of an emulated command.
+	for _, cmd := range []string{"useradd", "useradd --help", "useradd -r svc", "useradd -D", "useradd -m -M x1", "useradd -o x1"} {
+		if out := Run(rootHost(t), cmd, ""); len(out.Uncovered) != 1 || out.Exit != 126 || out.Stderr != "sh: 1: useradd: Permission denied\n" {
 			t.Errorf("%s: %+v", cmd, out)
 		}
 	}
-	h = testHost(t)
-	if out := Run(h, "useradd -m x1", ""); out.Exit != 126 || out.Stderr != "sh: 1: useradd: Permission denied\n" || len(h.Changes) != 0 {
-		t.Fatalf("as postgres: %+v", out)
+	h = rootHost(t)
+	if out := Run(h, "useradd -o -u 112 x1 && id x1", ""); out.Exit != 0 || !strings.HasPrefix(out.Stdout, "uid=112(") || !strings.HasPrefix(fileLine(h, "/etc/passwd", "x1:"), "x1:x:112:") {
+		t.Fatalf("-o: %+v %q", out, fileLine(h, "/etc/passwd", "x1:"))
+	}
+	// A user who is not root gets useradd's checks, then its failure to lock the files.
+	lock := "useradd: Permission denied.\nuseradd: cannot lock /etc/passwd; try again later.\n"
+	for cmd, want := range map[string]struct {
+		err  string
+		exit int
+	}{
+		"useradd -m x1":        {lock, 1},
+		"useradd -u 112 x1":    {lock, 1},
+		"useradd postgres":     {"useradd: user 'postgres' already exists\n", 9},
+		"useradd -g nosuch x1": {"useradd: group 'nosuch' does not exist\n", 6},
+	} {
+		h := testHost(t)
+		if out := Run(h, cmd, ""); out.Exit != want.exit || out.Stderr != want.err || len(h.Changes) != 0 || len(out.Cloud) != 0 {
+			t.Errorf("%s as postgres: %+v", cmd, out)
+		}
+	}
+}
+
+// TestAddAccountsBounded: the accounts a session's /etc/passwd and /etc/group add are read once
+// and within bounds, so a huge group file costs one pass at each view, not one per account.
+func TestAddAccountsBounded(t *testing.T) {
+	h := rootHost(t)
+	users, groups := h.Users, h.Groups
+	var pw, gr strings.Builder
+	pw.WriteString(h.content("/etc/passwd"))
+	gr.WriteString(h.content("/etc/group"))
+	for i := range accountsMax + 1 {
+		fmt.Fprintf(&pw, "u%d:x:%d:%d::/home/u%d:/bin/sh\n", i, 2000+i, 2000+i, i)
+	}
+	members := "u1," + strings.Repeat("nobody,", membersMax) + "u0"
+	for i := 0; gr.Len() < accountsScanMax; i++ {
+		fmt.Fprintf(&gr, "g%d:x:%d:%s\n", i, 3000+i, members)
+	}
+	gr.WriteString("late:x:4000:u2\n") // past the bytes read
+	h.Apply(map[string]Change{"/etc/passwd": {Data: pw.String()}, "/etc/group": {Data: gr.String()}})
+	if u := h.user("u0"); u == nil || len(u.Groups) != 0 { // u0 is past membersMax on every line
+		t.Fatalf("u0: %+v", u)
+	}
+	if u := h.user("u1"); u == nil || len(u.Groups) != userGroupsMax || u.Groups[0] != "g0" {
+		t.Fatalf("u1: %+v", u)
+	}
+	if u2 := h.user("u2"); u2 == nil || len(u2.Groups) != 0 || h.user(fmt.Sprint("u", accountsMax-1)) == nil || h.user(fmt.Sprint("u", accountsMax)) != nil {
+		t.Error("the accounts read are not the first accountsMax within the bytes read")
+	}
+	// one pass over the files: an account's groups do not cost a scan of the group file each
+	if n := testing.AllocsPerRun(5, func() {
+		h.Users, h.Groups = users, groups
+		h.addAccounts()
+	}); n > 5000 {
+		t.Errorf("%.0f allocations a view", n)
+	}
+	h = rootHost(t)
+	h.Apply(map[string]Change{"/etc/passwd": {Data: h.content("/etc/passwd") + "ops9:x:2100:2100::/home/ops9:/bin/sh\n"},
+		"/etc/group": {Data: h.content("/etc/group") + "ops9:x:2100:\nteam:x:2101:ops9,ops9\nwheel2:x:2102:nobody,ops9\n"}})
+	if u := h.user("ops9"); u == nil || strings.Join(u.Groups, ",") != "team,wheel2" || h.gid("team") != 2101 {
+		t.Fatalf("ops9: %+v", u)
 	}
 }

@@ -50,6 +50,10 @@ const (
 	trackerSmallMax  = 256             // on load: cap of lures and worlds
 	trackerFirstMax  = 1024            // first is cut to this on save
 	trackerTrailer   = 64              // room kept for the trailer under trackerFileMax
+
+	// trackerKeyPinBytes is the budget for the key pin lines (newest first): keyPinMax pins of 1 KB
+	// fit. A line is about 300 bytes; a 256-byte comment that JSON escapes makes it about 1.8 KB.
+	trackerKeyPinBytes = 4 << 20
 )
 
 // Variables for the tests.
@@ -127,6 +131,7 @@ type sigRec struct {
 	Links   int       `json:"links"`
 	Shared  bool      `json:"shared,omitempty"`
 	JA4     []string  `json:"ja4,omitempty"`
+	pinned  bool      // an sshkey signal of a live key pin: saved first
 }
 
 type ipmRec struct {
@@ -158,9 +163,10 @@ type TrackerStoreStats struct {
 	Saved       time.Time        `json:"saved,omitzero"` // the last save that worked
 	Adversaries int              `json:"adversaries"`    // in it
 	Bytes       int64            `json:"bytes"`
-	Skipped     int              `json:"skipped,omitempty"`   // adversaries too large to save
-	Truncated   bool             `json:"truncated,omitempty"` // cut at the size cap
-	Error       string           `json:"error,omitempty"`     // the last save's, cleared when one works
+	Skipped     int              `json:"skipped,omitempty"`      // adversaries too large to save
+	PinsDropped int              `json:"pins_dropped,omitempty"` // live cluster and key pins left out: past their budget or the size cap
+	Truncated   bool             `json:"truncated,omitempty"`    // cut at the size cap
+	Error       string           `json:"error,omitempty"`        // the last save's, cleared when one works
 	Load        TrackerLoadStats `json:"load"`
 }
 
@@ -238,7 +244,7 @@ func (s *TrackerStore) Save() error {
 	for _, r := range snap.advs {
 		r.Act = acts[r.ID]
 	}
-	n, size, skipped, truncated, err := s.write(snap)
+	n, size, skipped, dropped, truncated, err := s.write(snap)
 	s.stMu.Lock()
 	defer s.stMu.Unlock()
 	if err != nil {
@@ -247,7 +253,7 @@ func (s *TrackerStore) Save() error {
 		return err
 	}
 	s.gen = gen
-	s.st.Saved, s.st.Adversaries, s.st.Bytes, s.st.Skipped, s.st.Truncated, s.st.Error = now, n, size, skipped, truncated, ""
+	s.st.Saved, s.st.Adversaries, s.st.Bytes, s.st.Skipped, s.st.PinsDropped, s.st.Truncated, s.st.Error = now, n, size, skipped, dropped, truncated, ""
 	return nil
 }
 
@@ -325,13 +331,15 @@ func (t *Tracker) saveSnapLocked(now time.Time) *trackerSnap {
 		realm, user, _ := strings.Cut(k, "\x00")
 		snap.cans = append(snap.cans, &canRec{T: "can", Realm: realm, User: user, Name: t.canaries[k].name})
 	}
+	keySigs := t.keyPinSigsLocked(now)
 	for _, sg := range t.sigs {
 		if now.Sub(sg.last) > sigWindow(sg.rule) {
 			continue
 		}
 		c := clusterRoot(sg.cl)
 		addCl(c)
-		snap.sigs = append(snap.sigs, &sigRec{T: "sig", Rule: sg.rule, Key: encStr(sg.key), Cluster: c.ID, Last: sg.last, Links: sg.links, Shared: sg.shared, JA4: slices.Clone(sg.ja4)})
+		snap.sigs = append(snap.sigs, &sigRec{T: "sig", Rule: sg.rule, Key: encStr(sg.key), Cluster: c.ID, Last: sg.last, Links: sg.links, Shared: sg.shared, JA4: slices.Clone(sg.ja4),
+			pinned: sg.rule == "sshkey" && keySigs[sg.key]})
 	}
 	if !t.day.IsZero() {
 		snap.hdr.Day, snap.hdr.DayCalls, snap.hdr.DayTokens = t.day, t.dayCalls, t.dayTokens
@@ -356,16 +364,17 @@ func (t *Tracker) saveSnapLocked(now time.Time) *trackerSnap {
 }
 
 // write writes snap to a temporary file in the folder and renames it over the file: the header,
-// then the clusters and signals (newest first, up to trackerSigBytes or a quarter of
-// trackerFileMax), the canaries, the model spend, the cluster pins (newest first, up to
-// trackerPinBytes or a sixteenth of trackerFileMax), the key pins (newest first, up to a quarter
-// of that) and the adversaries (those past recon first,
-// newest first in each), then the trailer. The file never passes trackerFileMax: a line that does not fit
-// is left out, and the next one tried. Load reads every line before it uses any, so the order is free.
-func (s *TrackerStore) write(snap *trackerSnap) (advs int, size int64, skipped int, truncated bool, err error) {
+// then the clusters and signals (the sshkey signals of live key pins first, then newest first, up
+// to trackerSigBytes or a quarter of trackerFileMax), the canaries, the model spend, the cluster
+// pins (newest first, up to trackerPinBytes or a sixteenth of trackerFileMax), the key pins (newest
+// first, up to trackerKeyPinBytes or an eighth of trackerFileMax) and the adversaries (those past
+// recon first, newest first in each), then the trailer. The file never passes trackerFileMax: a
+// line that does not fit is left out, and the next one tried. dropped counts the pins left out.
+// Load reads every line before it uses any, so the order is free.
+func (s *TrackerStore) write(snap *trackerSnap) (advs int, size int64, skipped, dropped int, truncated bool, err error) {
 	f, err := os.CreateTemp(filepath.Dir(s.path), ".tracker-*.tmp")
 	if err != nil {
-		return 0, 0, 0, false, err
+		return 0, 0, 0, 0, false, err
 	}
 	tmp := f.Name()
 	defer func() {
@@ -375,7 +384,7 @@ func (s *TrackerStore) write(snap *trackerSnap) (advs int, size int64, skipped i
 		}
 	}()
 	if err = f.Chmod(0o600); err != nil {
-		return 0, 0, 0, false, err
+		return 0, 0, 0, 0, false, err
 	}
 	bw := bufio.NewWriterSize(f, 64<<10)
 	n := 0
@@ -396,7 +405,15 @@ func (s *TrackerStore) write(snap *trackerSnap) (advs int, size int64, skipped i
 		return true
 	}
 	put(mustJSON(snap.hdr))
-	slices.SortFunc(snap.sigs, func(x, y *sigRec) int { return cmp.Or(y.Last.Compare(x.Last), cmp.Compare(x.Rule+x.Key, y.Rule+y.Key)) })
+	slices.SortFunc(snap.sigs, func(x, y *sigRec) int {
+		if x.pinned != y.pinned { // a live key pin's signal has first claim on the budget
+			if x.pinned {
+				return -1
+			}
+			return 1
+		}
+		return cmp.Or(y.Last.Compare(x.Last), cmp.Compare(x.Rule+x.Key, y.Rule+y.Key))
+	})
 	saved := map[string]bool{}
 	for _, r := range snap.advs {
 		saved[r.ID] = true
@@ -442,25 +459,31 @@ func (s *TrackerStore) write(snap *trackerSnap) (advs int, size int64, skipped i
 		}
 	}
 	pinB, pinMaxB := 0, min(trackerPinBytes, int(trackerFileMax/16))
-	for _, r := range snap.pins { // shell lane: cluster pins, newest first, up to their budget
+	for i, r := range snap.pins { // shell lane: cluster pins, newest first, up to their budget
 		b := mustJSON(r)
 		if pinB += len(b) + 1; pinB > pinMaxB {
+			dropped += len(snap.pins) - i
 			break
 		}
 		if fits(b) {
 			put(b)
 			n++
+		} else {
+			dropped++
 		}
 	}
-	kpinB := 0
-	for _, r := range snap.kpins { // the key pins, newest first, up to a quarter of the pins' budget
+	kpinB, kpinMaxB := 0, min(trackerKeyPinBytes, int(trackerFileMax/8))
+	for i, r := range snap.kpins { // the key pins, newest first, up to their budget
 		b := mustJSON(r)
-		if kpinB += len(b) + 1; kpinB > pinMaxB/4 {
+		if kpinB += len(b) + 1; kpinB > kpinMaxB {
+			dropped += len(snap.kpins) - i
 			break
 		}
 		if fits(b) {
 			put(b)
 			n++
+		} else {
+			dropped++
 		}
 	}
 	// those past recon first, as eviction keeps them longer: a flood of new sources must not push
@@ -484,18 +507,18 @@ func (s *TrackerStore) write(snap *trackerSnap) (advs int, size int64, skipped i
 	}
 	put(mustJSON(endRec{T: "end", N: n}))
 	if err = bw.Flush(); err != nil {
-		return 0, 0, 0, false, err
+		return 0, 0, 0, 0, false, err
 	}
 	if err = f.Sync(); err != nil {
-		return 0, 0, 0, false, err
+		return 0, 0, 0, 0, false, err
 	}
 	if err = f.Close(); err != nil {
-		return 0, 0, 0, false, err
+		return 0, 0, 0, 0, false, err
 	}
 	if err = os.Rename(tmp, s.path); err != nil {
-		return 0, 0, 0, false, err
+		return 0, 0, 0, 0, false, err
 	}
-	return advs, size, skipped, truncated, nil
+	return advs, size, skipped, dropped, truncated, nil
 }
 
 // trackerRead is what a file held, checked line by line.

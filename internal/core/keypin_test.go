@@ -3,7 +3,13 @@ package core
 import (
 	"crypto/ed25519"
 	"crypto/rand"
+	"crypto/rsa"
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/hex"
+	"fmt"
 	"io"
+	"math/big"
 	"net"
 	"os"
 	"slices"
@@ -12,6 +18,8 @@ import (
 	"time"
 
 	"golang.org/x/crypto/ssh"
+
+	"labrea/internal/shell"
 )
 
 // testKey is a new ed25519 key: its signer and its authorized_keys line, with no comment.
@@ -345,6 +353,246 @@ func TestKeyPinsSaved(t *testing.T) {
 	d, _ := tr3.Resolve(nil, "ssh|203.0.113.40")
 	if _, _, _, ok := tr3.KeyLogon(d, fp, "root", "db03"); !ok || tr3.clusterID(tr3.Root(d).ID) != id {
 		t.Errorf("logon after the sweep: ok %v, cluster %s, events %v", ok, tr3.clusterID(tr3.Root(d).ID), buf3.events("cluster_link"))
+	}
+}
+
+// TestPlantedKeyRemoved: a planter's write that takes its key out of the account's authorized_keys,
+// or a removal of the file or a folder above it, ends the pin; a later write of the key is a new
+// plant, logged again. Another planter's pin stays.
+func TestPlantedKeyRemoved(t *testing.T) {
+	s, buf := trackServer(t)
+	sg1, line1 := testKey(t)
+	sg2, line2 := testKey(t)
+	fp1, fp2 := ssh.FingerprintSHA256(sg1.PublicKey()), ssh.FingerprintSHA256(sg2.PublicKey())
+	a, _ := s.T.Resolve(nil, "ssh|192.0.2.10")
+	run := func(adv *Adversary, cmd string) {
+		t.Helper()
+		if _, ok := s.sshRun(adv, "bwp-db01", "root", nil, cmd); !ok {
+			t.Fatalf("%s did not run", cmd)
+		}
+	}
+	pinned := func(fp string) bool { return s.T.KeyPinned(fp, "root", "bwp-db01") }
+	plant(t, s, a, line1)
+	run(a, "echo '"+line2+"' > /root/.ssh/authorized_keys")
+	if pinned(fp1) || !pinned(fp2) {
+		t.Fatalf("after the rewrite: key 1 %v, key 2 %v", pinned(fp1), pinned(fp2))
+	}
+	b, _ := s.T.Resolve(nil, "ssh|198.51.100.20")
+	plant(t, s, b, line1) // key 1 is free again: b's now
+	run(a, "cp /root/.ssh/authorized_keys /tmp/k; rm -f /tmp/k")
+	if !pinned(fp2) {
+		t.Fatal("a removal of another file ended the pin")
+	}
+	run(a, "rm -rf /root/.ssh")
+	if pinned(fp2) || !pinned(fp1) {
+		t.Fatalf("after a's removal of the folder: a's key %v, b's key %v", pinned(fp2), pinned(fp1))
+	}
+	plant(t, s, a, line2)
+	n := 0
+	for _, e := range buf.events("key_planted") {
+		if e["key"] == fp2 {
+			n++
+		}
+	}
+	if !pinned(fp2) || n != 2 {
+		t.Fatalf("the key written again: pinned %v, %d key_planted events", pinned(fp2), n)
+	}
+}
+
+// rsaLine is an authorized_keys line of an RSA key with a modulus of bits bits, made without key
+// generation: only its size matters.
+func rsaLine(t *testing.T, bits int) (ssh.PublicKey, string) {
+	t.Helper()
+	n := new(big.Int).Lsh(big.NewInt(1), uint(bits-1))
+	pub, err := ssh.NewPublicKey(&rsa.PublicKey{N: n.Add(n, big.NewInt(1)), E: 65537})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return pub, strings.TrimSpace(string(ssh.MarshalAuthorizedKey(pub)))
+}
+
+// TestPlantedKeyRSASize: an RSA key sshd would refuse for its size, too small or too large to check
+// cheaply, is not planted, logged or offered a logon; a certificate is judged by its key.
+func TestPlantedKeyRSASize(t *testing.T) {
+	s, buf := trackServer(t)
+	a, _ := s.T.Resolve(nil, "ssh|192.0.2.10")
+	huge, hugeLine := rsaLine(t, rsaKeyMaxBits+16)
+	small, smallLine := rsaLine(t, 512)
+	sg, line := testKey(t)
+	plant(t, s, a, hugeLine)
+	plant(t, s, a, smallLine)
+	plant(t, s, a, line)
+	if pl := buf.events("key_planted"); len(pl) != 1 || pl[0]["key"] != ssh.FingerprintSHA256(sg.PublicKey()) {
+		t.Fatalf("key_planted %v", pl)
+	}
+	if s.T.KeyPinned(ssh.FingerprintSHA256(huge), "root", "bwp-db01") || s.T.KeyPinned(ssh.FingerprintSHA256(small), "root", "bwp-db01") {
+		t.Fatal("an RSA key of a size sshd refuses was pinned")
+	}
+	for bits, want := range map[int]bool{512: false, rsaKeyMinBits - 1: false, rsaKeyMinBits: true, rsaKeyMaxBits: true, rsaKeyMaxBits + 1: false} {
+		if pub, _ := rsaLine(t, bits); sshdTakes(pub) != want {
+			t.Errorf("%d bits: %v", bits, !want)
+		}
+	}
+	if sshdTakes(&ssh.Certificate{Key: huge, CertType: ssh.UserCert}) || !sshdTakes(&ssh.Certificate{Key: sg.PublicKey(), CertType: ssh.UserCert}) || !sshdTakes(sg.PublicKey()) {
+		t.Error("a certificate is not judged by its key")
+	}
+}
+
+// TestKeyFilesQuota: the planter's files a key logon gets count against the logon's overlay quota:
+// authorized_keys first, then by path; a file whose text does not fit keeps its size and SHA-256.
+func TestKeyFilesQuota(t *testing.T) {
+	s, _ := trackServer(t)
+	planter, _ := s.T.Resolve(nil, "ssh|192.0.2.10")
+	a, _ := s.T.Resolve(nil, "ssh|198.51.100.20")
+	const keys = "/root/.ssh/authorized_keys"
+	_, line := testKey(t)
+	blob := strings.Repeat("x", 3<<20)
+	sum := sha256.Sum256([]byte(blob))
+	ch := map[string]shell.Change{keys: {Data: line + "\n"}}
+	for _, p := range []string{"/tmp/a", "/tmp/b", "/tmp/c"} {
+		ch[p] = shell.Change{Data: blob}
+	}
+	s.ov(planter).PutFiles("bwp-db01", ch)
+	left := s.ov(a).QuotaLeft()
+	s.keyFiles(a, planter, "bwp-db01")
+	got := s.ov(a).Files("bwp-db01")
+	total, cut := 0, 0
+	for p, c := range got {
+		total += len(c.Data) + len(p)
+		if c.Data == "" && p != keys {
+			if cut++; c.Size != 3<<20 || c.SHA256 != hex.EncodeToString(sum[:]) {
+				t.Errorf("%s: size %d, sha256 %s", p, c.Size, c.SHA256)
+			}
+		}
+	}
+	if total > left || got[keys].Data != line+"\n" || len(got) != 4 || cut == 0 || got["/tmp/c"].Data != "" {
+		t.Fatalf("%d bytes of %d left, %d files, %d cut, authorized_keys %q", total, left, len(got), cut, got[keys].Data)
+	}
+}
+
+// TestKeyPinMerge: when the planter merges into another adversary, that adversary holds the pin:
+// its rewrite of the key keeps it (logged no more), and a logon finds it as the planter.
+func TestKeyPinMerge(t *testing.T) {
+	tr, _, _ := trackTracker(t)
+	sg, _ := testKey(t)
+	fp := ssh.FingerprintSHA256(sg.PublicKey())
+	x, _ := tr.Resolve(nil, "ssh|192.0.2.10")
+	z, _ := tr.Resolve(nil, "ssh|198.51.100.20")
+	if pinned, fresh := tr.PlantKey(x, fp, "ssh-ed25519", "", "root", "bwp-db01", true); !pinned || !fresh {
+		t.Fatalf("plant: pinned %v fresh %v", pinned, fresh)
+	}
+	tr.mu.Lock()
+	tr.merge(root(z), root(x))
+	tr.mu.Unlock()
+	if pinned, fresh := tr.PlantKey(x, fp, "ssh-ed25519", "", "root", "bwp-db01", true); !pinned || fresh {
+		t.Fatalf("rewrite after the merge: pinned %v fresh %v", pinned, fresh)
+	}
+	d, _ := tr.Resolve(nil, "ssh|203.0.113.30")
+	if _, _, planter, ok := tr.KeyLogon(d, fp, "root", "bwp-db01"); !ok || planter == nil || planter.ID != tr.Root(z).ID ||
+		tr.clusterID(tr.Root(d).ID) != tr.clusterID(tr.Root(z).ID) {
+		t.Errorf("logon: ok %v planter %v cluster %s, want %s", ok, planter, tr.clusterID(tr.Root(d).ID), tr.clusterID(tr.Root(z).ID))
+	}
+}
+
+// TestKeyPlantedPeriod: key_planted is logged at a planter's first write of a key, then at most once
+// in each pinTTL from that write, however often the planter writes it again.
+func TestKeyPlantedPeriod(t *testing.T) {
+	s, buf := trackServer(t)
+	clk := newTrackClock()
+	s.T.now = clk.now
+	_, line := testKey(t)
+	a, _ := s.T.Resolve(nil, "ssh|192.0.2.10")
+	for i, w := range []struct {
+		after time.Duration
+		n     int
+	}{
+		{0, 1},
+		{time.Hour, 1},
+		{pinTTL - 2*time.Hour, 1}, // pinTTL - 1h after the first: the pin lives on each rewrite
+		{2 * time.Hour, 2},        // pinTTL + 1h after the first
+		{time.Hour, 2},
+	} {
+		clk.add(w.after)
+		plant(t, s, a, line)
+		if n := len(buf.events("key_planted")); n != w.n {
+			t.Fatalf("write %d: %d key_planted events, want %d", i, n, w.n)
+		}
+	}
+}
+
+// TestKeyPinSignalKept: the sshkey signal of a live key pin is not trimmed when the signals are
+// full, and a save writes it first, so a logon with the key still joins the planter's cluster.
+func TestKeyPinSignalKept(t *testing.T) {
+	defer func(n int) { sigMax = n }(sigMax)
+	sigMax = 50
+	tr, _, clk := trackTracker(t)
+	sg, _ := testKey(t)
+	fp := ssh.FingerprintSHA256(sg.PublicKey())
+	a, _ := tr.Resolve(nil, "ssh|192.0.2.10")
+	tr.Advance(a, 3) // saved first among the adversaries, so its cluster comes back
+	id := tr.Root(a).ID
+	tr.PlantKey(a, fp, "ssh-ed25519", "", "root", "bwp-db01", true)
+	for i := range 200 {
+		clk.add(time.Second)
+		b, _ := tr.Resolve(nil, fmt.Sprintf("ssh|198.51.100.%d", 1+i))
+		tr.Signal(b, "ssh", fmt.Sprintf("SSH-2.0-trim-%d", i), "")
+	}
+	tr.mu.Lock()
+	_, kept := tr.sigs["sshkey\x00"+fp+"|"+id]
+	n := len(tr.sigs)
+	tr.mu.Unlock()
+	if !kept || n > sigMax {
+		t.Fatalf("kept %v, %d signals", kept, n)
+	}
+	defer func(n int64) { trackerFileMax = n }(trackerFileMax)
+	trackerFileMax = 16 << 10 // room for some of the signals only
+	path := trackPath(t)
+	tr2, _, _ := trackReload(t, tr, path, clk)
+	raw, _ := os.ReadFile(path)
+	if !strings.Contains(string(raw), `"rule":"sshkey"`) {
+		t.Fatalf("the pin's signal was not saved: %s", raw)
+	}
+	d, _ := tr2.Resolve(nil, "ssh|203.0.113.40")
+	if _, _, _, ok := tr2.KeyLogon(d, fp, "root", "bwp-db01"); !ok || tr2.clusterID(tr2.Root(d).ID) != tr2.clusterID(id) {
+		t.Errorf("logon after the restart: ok %v, cluster %s, want %s", ok, tr2.clusterID(tr2.Root(d).ID), tr2.clusterID(id))
+	}
+}
+
+// TestKeyPinsSaveBudget: keyPinMax pins of a usual size all go to tracker.jsonl; past the key pins'
+// budget the newest are saved and the save counts the rest (pins_dropped).
+func TestKeyPinsSaveBudget(t *testing.T) {
+	tr, _, clk := trackTracker(t)
+	path := trackPath(t)
+	for i := range keyPinMax {
+		if i%keyPinAdvMax == 0 {
+			clk.add(time.Second)
+		}
+		a, _ := tr.Resolve(nil, fmt.Sprintf("ssh|198.51.100.%d", 1+i/keyPinAdvMax))
+		sum := sha256.Sum256(fmt.Append(nil, i))
+		fp := "SHA256:" + base64.RawStdEncoding.EncodeToString(sum[:])
+		if pinned, _ := tr.PlantKey(a, fp, "ssh-ed25519", fmt.Sprintf("deploy-%04d@build.example.test", i), "root", "bwp-db01", true); !pinned {
+			t.Fatalf("pin %d was not made", i)
+		}
+	}
+	lines := func() int {
+		raw, _ := os.ReadFile(path)
+		return strings.Count(string(raw), `"t":"kpin"`)
+	}
+	st := NewTrackerStore(path, tr)
+	if err := st.Save(); err != nil {
+		t.Fatal(err)
+	}
+	if n := lines(); n != keyPinMax || st.Stats().PinsDropped != 0 {
+		t.Fatalf("%d key pin lines saved, %d dropped", n, st.Stats().PinsDropped)
+	}
+	defer func(n int64) { trackerFileMax = n }(trackerFileMax)
+	trackerFileMax = 1 << 20
+	st = NewTrackerStore(path, tr) // a store of its own: the first saved this state already
+	if err := st.Save(); err != nil {
+		t.Fatal(err)
+	}
+	if n, d := lines(), st.Stats().PinsDropped; n == 0 || d == 0 || n+d != keyPinMax {
+		t.Fatalf("%d key pin lines saved, %d dropped", n, d)
 	}
 }
 

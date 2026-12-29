@@ -11,6 +11,8 @@ import (
 	"time"
 
 	"golang.org/x/crypto/ssh"
+
+	"labrea/internal/shell"
 )
 
 // TestSetPassword: a password set in a shell replaces the session's pin and pins the account for
@@ -253,5 +255,82 @@ func TestSSHTerminalPasswd(t *testing.T) {
 	}
 	if ev := eventsNamed(log, "cred_set"); len(ev) != 1 || ev[0]["password"] != "Orchid-Basalt-31" || ev[0]["method"] != "passwd" || ev[0]["user"] != "root" {
 		t.Fatalf("cred_set: %v", ev)
+	}
+}
+
+// TestSSHTerminalPasswdRefused: when the core's hold refuses the session at passwd's prompt, the
+// session ends with 255, as a refused command does; no prompt follows.
+func TestSSHTerminalPasswdRefused(t *testing.T) {
+	p, err := LoadPersona("../../personas/brindlewood/persona.yaml", "../../plugins")
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := NewServer(p, NewTelemetry(&lockedBuf{}))
+	s.Pool, s.NoDelay = pool, true
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	go s.ServeSSH(ln, "bwp-db01")
+	cl, err := ssh.Dial("tcp", ln.Addr().String(), &ssh.ClientConfig{User: "root", Auth: []ssh.AuthMethod{ssh.Password("Kestrel-Lantern-58")},
+		HostKeyCallback: ssh.InsecureIgnoreHostKey(), Timeout: 5 * time.Second})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cl.Close()
+	se, _ := cl.NewSession()
+	se.RequestPty("xterm", 40, 80, ssh.TerminalModes{})
+	in, _ := se.StdinPipe()
+	out, _ := se.StdoutPipe()
+	se.Shell()
+	const prompt = "root@bwp-db01:~# "
+	var got []byte
+	for buf := make([]byte, 4096); !bytes.Contains(got, []byte(prompt)); {
+		n, err := out.Read(buf)
+		if err != nil {
+			t.Fatalf("no prompt: %v %q", err, got)
+		}
+		got = append(got, buf[:n]...)
+	}
+	s.T.mu.Lock()
+	s.T.budget.AllHeldBytes, s.T.heldB = 1, 2 // the server holds too much: the next hold is refused
+	s.T.mu.Unlock()
+	io.WriteString(in, "passwd\r")
+	rest, _ := io.ReadAll(out)
+	err = se.Wait()
+	if e, ok := err.(*ssh.ExitError); !ok || e.ExitStatus() != 255 {
+		t.Fatalf("exit: %v", err)
+	}
+	if bytes.Contains(rest, []byte("password")) || bytes.Contains(rest, []byte(prompt)) {
+		t.Fatalf("output after the refusal: %q", rest)
+	}
+}
+
+// TestCredSetInWorld: a password set on a host of a world inside the maze is pinned and logged by
+// that world's server, for its account there; when the world is not loaded any more it is logged
+// with the world and pins nothing.
+func TestCredSetInWorld(t *testing.T) {
+	log := &lockedBuf{}
+	s := worldsOn(t, "worlds-credset", NewTelemetry(log))
+	d := gateOf(t, s, "subsidiary-gw")
+	c := loadNow(t, s, d)
+	a, _ := s.T.Resolve(nil, "ssh|192.0.2.10")
+	host := strings.ToLower(d.DB)
+	s.credSet(s.T.Root(a), shell.Cloud{Service: "cred_set", Class: "chpasswd", Principal: "root@" + d.ID + "|" + d.DB, Call: "Lark-Meadow-77"})
+	if !c.T.Pinned(a, "ssh", "root@"+host, "Lark-Meadow-77") || s.T.Pinned(a, "ssh", "root@"+host, "Lark-Meadow-77") {
+		t.Error("the password was not pinned in its world only")
+	}
+	ev := eventsNamed(log, "cred_set")
+	if len(ev) != 1 || ev[0]["world"] != d.ID || ev[0]["host"] != host || ev[0]["password"] != "Lark-Meadow-77" || ev[0]["method"] != "chpasswd" {
+		t.Fatalf("cred_set: %v", ev)
+	}
+	s.credSet(s.T.Root(a), shell.Cloud{Service: "cred_set", Class: "passwd", Principal: "root@zz-gone|DB01", Call: "Fern-Cobalt-92"})
+	ev = eventsNamed(log, "cred_set")
+	if len(ev) != 2 || ev[1]["world"] != "zz-gone" || ev[1]["host"] != "db01" || ev[1]["password"] != "Fern-Cobalt-92" {
+		t.Fatalf("cred_set: %v", ev)
+	}
+	if s.T.Pinned(a, "ssh", "root@db01", "Fern-Cobalt-92") {
+		t.Error("a password set in a world not loaded was pinned")
 	}
 }

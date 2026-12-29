@@ -24,7 +24,7 @@ var cmdTech = map[string]string{
 	"crontab": "T1053.003",
 	"ip":      "T1016", "ifconfig": "T1016", "route": "T1016", "arp": "T1016",
 	"netstat": "T1049", "ss": "T1049",
-	"chpasswd": "T1098", "passwd": "T1098",
+	"chpasswd": "T1098", "passwd": "T1098", "usermod": "T1098",
 	"getent":     "T1087.001",
 	"systeminfo": "T1082", "ipconfig": "T1016", "tasklist": "T1057", // Windows
 }

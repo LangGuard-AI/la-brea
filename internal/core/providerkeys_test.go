@@ -21,6 +21,9 @@ func TestSecretForProviderKinds(t *testing.T) {
 		{"github", "ghp.1a2b3c", `ghp_[A-Za-z0-9]{36}`, "github_token", "${issued:github:ghp."},
 		{"github", "ghs.1a2b3c", `ghs_[A-Za-z0-9]{36}`, "github_token", "${issued:github:ghs."},
 		{"github", "ci-bot", `ghp_[A-Za-z0-9]{36}`, "github_token", "${issued:github:ghp."},
+		{"github", "pat.1a2b3c", `github_pat_[A-Za-z0-9]{22}_[A-Za-z0-9]{59}`, "github_fine_grained_token", "${issued:github:pat."},
+		{"npm", "1a2b3c", `npm_[A-Za-z0-9]{36}`, "npm_token", "${issued:npm:"},
+		{"pypi", "1a2b3c", `pypi-AgEIcHlwaS5vcmc[\w-]{160}`, "pypi_token", "${issued:pypi:"},
 		{"gitlab", "1a2b3c", `glpat-[A-HJ-NP-Za-km-z1-9_-]{20}`, "gitlab_token", "${issued:gitlab:"},
 		{"slack", "xoxb.1a2b3c", `xoxb-[1-9][0-9]{11}-[1-9][0-9]{12}-[A-Za-z0-9]{24}`, "slack_token", "${issued:slack:xoxb."},
 		{"slack", "xoxp.1a2b3c", `xoxp-[1-9][0-9]{11}-[1-9][0-9]{11}-[1-9][0-9]{12}-[0-9a-f]{32}`, "slack_token", "${issued:slack:xoxp."},
@@ -64,6 +67,9 @@ func TestGitHubTokenChecksum(t *testing.T) {
 		want = strings.Repeat("0", 6-len(want)) + want
 		if !strings.HasPrefix(k, "gho_") || sum != want {
 			t.Fatalf("%q: checksum %q, want %q", k, sum, want)
+		}
+		if n := secretFor(nil, salt.For(""), "npm", "x"); !strings.HasPrefix(n, "npm_") || n[34:] != base62(crc32.ChecksumIEEE([]byte(n[4:34])), 6) {
+			t.Fatalf("%q: no CRC32 check part", n)
 		}
 	}
 	if base62(0, 6) != "000000" || base62(61, 6) != "00000z" || base62(62, 6) != "000010" || base62(^uint32(0), 6) != "4gfFC3" {

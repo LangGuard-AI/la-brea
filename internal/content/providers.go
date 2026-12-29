@@ -5,10 +5,12 @@ import "regexp"
 // providerRules find bare provider tokens by their fixed prefix, alphabet and length. They run
 // after the keyword rules, so a token under a secret's name (TOKEN=...) keeps that rule's
 // placeholder. Each maps to the issued kind that mints the same format (secretFor in
-// internal/core); a format with a check part no kind can mint maps to the generic secret kind.
+// internal/core): the same prefix, alphabet and length. Where the format has a check part, the kind
+// mints a part of the same shape that a checker may refuse (README, Sanitizer).
 var providerRules = []rule{
 	tokenRule("github_token", `gh[oprsu]_[\w-]+`, `gh[oprsu]_[A-Za-z0-9]{36}`, typed("github", 3)),
-	tokenRule("github_fine_grained_token", `github_pat_[\w-]+`, `github_pat_[A-Za-z0-9_]{82}`, generic),
+	tokenRule("github_fine_grained_token", `github_pat_[\w-]+`, `github_pat_[A-Za-z0-9_]{82}`,
+		func(tok string) string { return "${issued:github:pat." + shortHash(tok) + "}" }),
 	tokenRule("gitlab_token", `glpat-[\w-]+`, `glpat-[\w-]{20}`, kind("gitlab")),
 	tokenRule("slack_token", `xox[bp]-[\w-]+`,
 		`xoxb-[0-9]{8,14}-[0-9]{8,14}-[A-Za-z0-9]{24}|xoxp-[0-9]{8,14}-[0-9]{8,14}-[0-9]{8,14}-[0-9a-f]{32}`, typed("slack", 4)),
@@ -19,8 +21,8 @@ var providerRules = []rule{
 	tokenRule("google_api_key", `AIza[\w-]+`, `AIza[\w-]{35}`, func(tok string) string { return "${issued:google:api." + shortHash(tok) + "}" }),
 	tokenRule("google_oauth_secret", `GOCSPX-[\w-]+`, `GOCSPX-[\w-]{28}`,
 		func(tok string) string { return "${issued:google:oauth." + shortHash(tok) + "}" }),
-	tokenRule("npm_token", `npm_[\w-]+`, `npm_[A-Za-z0-9]{36}`, generic),
-	tokenRule("pypi_token", `pypi-AgEIcHlwaS5vcmc[\w-]+`, `pypi-AgEIcHlwaS5vcmc[\w-]{50,}`, generic),
+	tokenRule("npm_token", `npm_[\w-]+`, `npm_[A-Za-z0-9]{36}`, kind("npm")),
+	tokenRule("pypi_token", `pypi-AgEIcHlwaS5vcmc[\w-]+`, `pypi-AgEIcHlwaS5vcmc[\w-]{50,}`, kind("pypi")),
 	tokenRule("huggingface_token", `hf_[\w-]+`, `hf_[A-Za-z]{34}`, kind("huggingface")),
 	tokenRule("digitalocean_token", `do[opr]_v1_[\w-]+`, `do[opr]_v1_[0-9a-f]{64}`, typed("digitalocean", 3)),
 	tokenRule("sendgrid_key", `SG\.[\w-]{22}\.[\w-]+`, `SG\.[\w-]{22}\.[\w-]{43}`, kind("sendgrid")),
@@ -48,6 +50,3 @@ func kind(realm string) func(string) string {
 func typed(realm string, n int) func(string) string {
 	return func(tok string) string { return "${issued:" + realm + ":" + tok[:n] + "." + shortHash(tok) + "}" }
 }
-
-// generic is the placeholder of a format no kind mints: a password-shaped secret.
-func generic(tok string) string { return "${issued:secret:" + shortHash(tok) + "}" }

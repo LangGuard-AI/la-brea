@@ -961,6 +961,7 @@ func (t *Tracker) merge(a, b *Adversary) {
 	a.keys = append(a.keys, b.keys...)
 	b.keys = nil
 	t.trimKeysLocked(a)
+	t.mergeKeyPinsLocked(a.ID, b.ID)
 	b.merged = a
 	if x, y := clusterRoot(a.cl), clusterRoot(b.cl); x != nil && y != nil && x != y && !a.operator {
 		t.joinClusters(x, y, "cred", a)

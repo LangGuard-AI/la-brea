@@ -159,7 +159,7 @@ func (s *Server) sshConn(c net.Conn, host string, keys []ssh.Signer) {
 				"client": clean(string(m.ClientVersion()), sshIdentMax)}
 			sshClientFields(ev, rec.State())
 			s.Tel.Log("listener", ev)
-			if s.T.KeyPinned(fp, m.User(), hostKey) {
+			if sshdTakes(k) && s.T.KeyPinned(fp, m.User(), hostKey) { // a key too large to check is never accepted
 				return &ssh.Permissions{Extensions: map[string]string{sshKeyExt: fp}}, nil
 			}
 			return nil, errors.New("denied")
@@ -404,6 +404,9 @@ func (s *Server) shellLoop(ch ssh.Channel, in *bufio.Reader, a *Adversary, host,
 				continue
 			}
 			if code, ok := s.sshPasswd(ch, in, a, host, user, sess, cmd, pty); ok {
+				if code == sshGone { // as sshRun's failure below
+					return 255
+				}
 				last, sess.Last = code, code
 				prompt()
 				continue
