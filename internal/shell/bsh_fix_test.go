@@ -18,8 +18,9 @@ import (
 )
 
 // TestBshMultilineProc: a multi-line ssh command's bash has its /proc entry for what bash reads
-// itself (a redirection), its cmdline keeps the command as one argument, its environ is what sshd
-// gave it, and ps shows the command's newlines as '?'.
+// itself (a redirection), its cmdline keeps the command as one argument and its environ is what sshd
+// gave it. bash runs the last line's ps in place of itself (exec), so ps has $$ under sshd and there
+// is no bash row; with exit after it bash stays, and ps shows the command's newlines as '?'.
 func TestBshMultilineProc(t *testing.T) {
 	h := rootHost(t)
 	line := "echo $$\nread -r l < /proc/$$/status; echo \"$l\"\nexport FOO=1\ncat < /proc/$$/environ; echo\nreadlink /proc/$$/exe\ncat /proc/$$/cmdline; echo\nps -ef"
@@ -41,8 +42,15 @@ func TestBshMultilineProc(t *testing.T) {
 	if !strings.Contains(rest, "\nbash\x00-c\x00"+line+"\x00\n") {
 		t.Errorf("cmdline: %q", rest)
 	}
-	if !regexp.MustCompile(`\nroot +` + l[0] + ` +\d+ +0 \d\d:\d\d \? +00:00:00 bash -c ` + regexp.QuoteMeta(strings.ReplaceAll(line, "\n", "?")) + `\n`).MatchString(rest) {
-		t.Errorf("ps -ef:\n%s", rest)
+	m := regexp.MustCompile(`\nroot +` + l[0] + ` +(\d+) +0 \d\d:\d\d \? +00:00:00 ps -ef\n`).FindStringSubmatch(rest)
+	if m == nil || strings.Contains(rest, "bash -c") || !regexp.MustCompile(`\nroot +`+m[1]+` .* sshd: root@notty\n`).MatchString(rest) {
+		t.Errorf("ps -ef, run in place of bash:\n%s", rest)
+	}
+	line += "\nexit 0"
+	self, rest, _ := strings.Cut(bshCommand(h.Clone(), line).Stdout, "\n")
+	if !regexp.MustCompile(`\nroot +`+self+` +\d+ +0 \d\d:\d\d \? +00:00:00 bash -c `+regexp.QuoteMeta(strings.ReplaceAll(line, "\n", "?"))+`\n`).MatchString(rest) ||
+		!regexp.MustCompile(`\nroot +\d+ +`+self+` +0 \d\d:\d\d \? +00:00:00 ps -ef\n`).MatchString(rest) {
+		t.Errorf("ps -ef under bash -c:\n%s", rest)
 	}
 }
 

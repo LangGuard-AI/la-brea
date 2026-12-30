@@ -130,6 +130,14 @@ type sh struct {
 	born      time.Time         // when the shell started, for $SECONDS
 	hist      []string          // the login's typed lines, for history
 	histClear bool              // history -c dropped the lines read from ~/.bash_history
+
+	// bash -c's exec of its last command (see oneshot): 1 + the depth whose next program bash runs in
+	// place of itself, the string of a bash -c that runs as the process at $$, the program bash ran
+	// and the forks before it (a program started since is its child).
+	execLast  int
+	cstr      string
+	execd     []string
+	execForks int
 }
 
 // errUncovered marks input the emulator does not cover; the whole unit goes to the model.
@@ -155,13 +163,17 @@ func (s *sh) script(src, stdin string) (stdout, stderr string, code int) {
 	}
 	var o, e strings.Builder
 	skip, skipLine := false, false
+	last := -1 // the item bash runs in place of itself if its command is a program
+	if s.oneshot(src) {
+		last = execsLast(src, items)
+	}
 	s.scripts++
 	if s.lines && s.scripts == 1 {
 		base = 1
 	}
 	defer func(b int) { s.scripts--; s.lnBase = b }(s.lnBase)
 	s.lnBase = base
-	for _, it := range items {
+	for i, it := range items {
 		if skipLine {
 			skipLine = !it.nl
 			continue
@@ -175,7 +187,11 @@ func (s *sh) script(src, stdin string) (stdout, stderr string, code int) {
 		if !skip {
 			s.bg, s.bgPID = it.op == "&", 0
 			sleep0, tgt0, n0 := s.out.Sleep, len(s.out.Targets), len(s.h.Started)
+			if i == last {
+				s.execLast = s.depth + 1
+			}
 			po, pe := s.pipeline(it.pipe, stdin)
+			s.execLast = 0
 			if s.bg {
 				pe = s.bgJob(it.pipe, sleep0, tgt0, n0, pe)
 			}
@@ -2224,13 +2240,18 @@ func (s *sh) shellVar(n string) string {
 }
 
 // shellProc is the shell as ps and /proc show it: a terminal login's -bash, ssh's command's
-// bash -c under the session's sshd, else the sh -c a web shell runs.
+// bash -c under the session's sshd (or the program it ran in place of itself), else the sh -c a
+// web shell runs.
 func (s *sh) shellProc() Proc {
 	if live := s.h.sessProcs(); live != nil {
 		return live[len(live)-1]
 	}
 	if c := s.conn; c != nil && c.line != "" {
-		return Proc{s.pid(), max(1, c.notty), s.h.User, "bash -c " + c.line}
+		cmd := "bash -c " + c.line
+		if s.execd != nil {
+			cmd = strings.Join(s.execd, " ")
+		}
+		return Proc{s.pid(), max(1, c.notty), s.h.User, cmd}
 	}
 	return Proc{s.pid(), 1, s.h.User, "sh -c -"}
 }
@@ -2239,6 +2260,105 @@ func (s *sh) shellProc() Proc {
 // shell's own: a terminal login's line, or ssh's command.
 func (s *sh) clocked() bool {
 	return s.h.live != nil || s.conn != nil && s.conn.line != ""
+}
+
+// bash 5.1 (jammy's) does not fork for the last command of a bash -c string (ONESHOT in
+// evalstring.c: should_suppress_fork, and optimize_fork for a list): it execs the program, which
+// takes the shell's pid and parent, so ps, pgrep, top and /proc/$$ show the program, not bash -c.
+
+// oneshot reports whether src is the whole string of a bash -c that runs as the process at $$: ssh's
+// command, or a bash -c that it ran in place of itself (cstr).
+func (s *sh) oneshot(src string) bool {
+	own := s.cstr != "" && src == s.cstr
+	s.cstr = ""
+	top := s.depth == 0 && s.conn != nil && s.conn.line != "" && src == s.conn.line && s.h.live == nil
+	return s.name == "bash" && s.scripts == 0 && (top || own)
+}
+
+// execsLast is the index of the item bash runs in place of itself when its command is a program,
+// else -1: the last command, a simple one with no redirection, not timed, not in a pipeline and not
+// in the background, alone in the string's last list or after its last ; (or after only && and ||),
+// with nothing left to read after its line and no trap set.
+func execsLast(src string, items []item) int {
+	n := len(items)
+	if n == 0 {
+		return -1
+	}
+	if c := items[n-1].pipe; items[n-1].op == "&" || len(c) != 1 || c[0].comp != nil || len(c[0].redirs) > 0 || len(c[0].words) == 0 || c[0].words[0] == "time" {
+		return -1
+	}
+	for i := n - 2; i >= 0 && !items[i].nl; i-- {
+		if op := items[i].op; op == ";" || op == "&" {
+			if !listEnds(src, items, i) && (op == "&" || i != n-2) {
+				return -1
+			}
+			break
+		}
+	}
+	toks, err := lex(src)
+	if err != nil {
+		return -1
+	}
+	j := -1
+	for k, t := range toks {
+		if t.op == "" && t.word == "trap" && cmdPos(toks, k) {
+			return -1 // shortcut: a trap command anywhere stops it, run or not
+		}
+		if t.op != "\n" {
+			j = k
+		}
+	}
+	here := false // a heredoc on the last line: its body follows the line
+	for k := j; k >= 0 && toks[k].op != "\n"; k-- {
+		here = here || toks[k].body != nil
+	}
+	switch after := toks[j+1:]; {
+	case len(after) > 1, len(after) == 1 && !here && after[0].end < len(src):
+		return -1 // more lines (blank, a comment) after the last command's: bash had not read to the end
+	}
+	return n - 1
+}
+
+// listEnds reports whether a newline after items[k]'s ; or & ends that list, so that the items after
+// it are bash's next command: the string up to their line reads as items[:k+1], none left open.
+func listEnds(src string, items []item, k int) bool {
+	ln := items[k+1].line
+	if ln <= items[k].line {
+		return false
+	}
+	at := 0
+	for range ln - 1 {
+		i := strings.IndexByte(src[at:], '\n')
+		if i < 0 {
+			return false
+		}
+		at += i + 1
+	}
+	pre, err := lexParse(src[:at], true)
+	return err == nil && len(pre) == k+1 && pre[k].op != "&&" && pre[k].op != "||"
+}
+
+// execNow reports whether the command running is the program bash ran in place of itself, not one
+// that program started.
+func (s *sh) execNow() bool { return s.execd != nil && s.forks == s.execForks }
+
+// cmdPID is the pid of the command running now, as ps, top and /proc show it: the shell's own for the
+// program bash ran in place of itself, else the next after the shell and what the line started.
+func (s *sh) cmdPID() int {
+	now, self := s.now(), s.pid()
+	if s.execNow() {
+		return self
+	}
+	pid := self + 1
+	if s.clocked() {
+		pid = max(pid, s.h.pidAt(now)+s.forks-1)
+	}
+	for _, p := range s.h.Started {
+		if p.alive(now) {
+			pid = max(pid, p.PID+1)
+		}
+	}
+	return pid
 }
 
 // now is the session's clock: the real time, plus what the line's sleeps would have taken so far.
@@ -2259,19 +2379,13 @@ func (s *sh) pid() int {
 }
 
 // reader is the command args as /proc shows it while it runs: the pid ps would get in its place
-// (cmdPs), under the shell.
+// (cmdPID), under the shell. The program bash ran in place of itself is the shell's process.
 func (s *sh) reader(args []string) procReader {
-	now, self := s.now(), s.pid()
-	shell, pid := s.shellProc(), self+1
-	if s.clocked() {
-		pid = max(pid, s.h.pidAt(now)+s.forks-1)
+	shell := s.shellProc()
+	if s.execNow() {
+		return procReader{self: shell, shell: shell, env: s.env, cwd: s.cwd}
 	}
-	for _, p := range s.h.Started {
-		if p.alive(now) {
-			pid = max(pid, p.PID+1)
-		}
-	}
-	return procReader{self: Proc{pid, shell.PID, s.h.User, strings.Join(args, " ")}, shell: shell, env: s.env, cwd: s.cwd, shellEnv: s.env0}
+	return procReader{self: Proc{s.cmdPID(), shell.PID, s.h.User, strings.Join(args, " ")}, shell: shell, env: s.env, cwd: s.cwd, shellEnv: s.env0}
 }
 
 // shellReader is bash itself reading /proc, for a redirection or a glob: /proc/self is the shell.
@@ -2662,6 +2776,9 @@ func (s *sh) exec(words []string, stdin string) (string, string) {
 		return o, e
 	}
 	if fn, ok := builtins[name]; ok {
+		if name != "exec" && name != "command" { // bash 5.1 drops command as a prefix, so its program may be exec'd
+			s.execLast = 0 // it runs in the shell: what it starts is a child
+		}
 		return s.call(fn, words, stdin)
 	}
 	p, found := s.lookPath(name)
@@ -2680,7 +2797,11 @@ func (s *sh) exec(words []string, stdin string) (string, string) {
 		s.last = 126
 		return "", s.prefix() + name + ": Permission denied\n"
 	}
-	s.forks++
+	if s.execLast == s.depth+1 { // bash -c's last command: bash execs it, so it keeps the shell's pid
+		s.execLast, s.execd, s.execForks = 0, slices.Clone(words), s.forks
+	} else {
+		s.forks++
+	}
 	if _, binary := s.h.Sizes[r]; !binary {
 		if o, e, ok := s.program(r, words, stdin); ok {
 			return o, e

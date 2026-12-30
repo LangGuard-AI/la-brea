@@ -835,6 +835,10 @@ func cmdSh(c *call) int {
 	}
 	sub.cflag = len(a) >= 2 && a[0] == "-c"
 	sub.lines, sub.lineno = sub.cflag && name == "bash", 0
+	sub.execLast, sub.cstr = 0, ""
+	if name == "bash" && sub.cflag && c.s.execNow() { // ssh's bash ran this one in place of itself: it may do the same
+		sub.cstr = src
+	}
 	o, e, code := sub.script(src, c.in)
 	c.s.steps = sub.steps
 	c.out.WriteString(o)
@@ -3084,7 +3088,8 @@ func cmdWhoBoot(c *call) int {
 
 // cmdPsAt is ps. For ssh's command the shell is bash -c under the session's sshd (sshd: user@notty),
 // started when the command came, on no terminal; plain ps lists the user's processes with no
-// terminal, as procps selects them when it has none.
+// terminal, as procps selects them when it has none. A ps that bash ran in place of itself has the
+// shell's row.
 func cmdPsAt(c *call) int {
 	cn := c.s.conn
 	if c.h.live != nil || cn == nil || cn.line == "" {
@@ -3096,14 +3101,11 @@ func cmdPsAt(c *call) int {
 		return uncov
 	}
 	self, now := c.s.pid(), c.s.now()
-	procs, shell := c.h.running(now), c.s.shellProc()
-	ps := max(self+1, c.h.pidAt(now)+c.s.forks-1)
-	for _, p := range c.h.Started {
-		if p.alive(now) {
-			ps = max(ps, p.PID+1)
-		}
+	procs, shell, ps := c.h.running(now), c.s.shellProc(), c.s.cmdPID()
+	procs = append(procs, shell)
+	if ps != shell.PID {
+		procs = append(procs, Proc{ps, self, c.h.User, "ps " + args})
 	}
-	procs = append(procs, shell, Proc{ps, self, c.h.User, "ps " + args})
 	slices.SortStableFunc(procs, func(a, b Proc) int { return a.PID - b.PID })
 	born := c.s.born
 	if born.IsZero() {
@@ -3148,6 +3150,8 @@ func cmdPsAt(c *call) int {
 			if st.PPID != self && st.PPID != 1 && !slices.ContainsFunc(procs, func(q Proc) bool { return q.PID == st.PPID }) {
 				p.PPID = 1 // its shell has gone: init adopted it
 			}
+		case p.PID == ps && ps == self: // bash's process, a session leader, running ps now
+			stat, start, cpu, tm = "Rs", born.UTC().Format("15:04"), 0, "0:00"
 		case p.PID == ps:
 			stat, start, cpu, tm = "R", now.UTC().Format("15:04"), 0, "0:00"
 		case p.PID == self:

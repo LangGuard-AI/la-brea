@@ -630,7 +630,8 @@ func cmdXargs(c *call) int {
 	return code
 }
 
-// cmdTop prints one batch-mode screen; without -b there is no terminal, as in a web shell.
+// cmdTop prints one batch-mode screen; without -b there is no terminal, as in a web shell. It lists
+// what ps lists, with itself at the pid ps would have had, the only process running.
 func cmdTop(c *call) int {
 	batch := false
 	for _, a := range c.args[1:] {
@@ -642,9 +643,21 @@ func cmdTop(c *call) int {
 		c.err.WriteString("top: failed tty get\n")
 		return 1
 	}
-	h := c.h
-	self := c.s.pid()
-	procs := append(h.running(c.s.now()), c.s.shellProc(), Proc{self + 1, self, h.User, "top"}) // the session's programs too
+	h, s := c.h, c.s
+	me, shell, live := s.cmdPID(), s.shellProc(), h.sessProcs()
+	procs := h.running(s.now())
+	if live != nil {
+		procs = append(procs, live[:len(live)-1]...) // the login's sshd and user manager
+	}
+	procs = append(procs, shell)
+	if me != shell.PID { // else bash ran top in place of itself
+		procs = append(procs, Proc{me, shell.PID, h.User, strings.Join(c.args, " ")})
+	}
+	slices.SortStableFunc(procs, func(a, b Proc) int { return a.PID - b.PID })
+	own := func(p Proc) bool { // the session's, with under a second of CPU
+		cn := s.conn
+		return p.PID == shell.PID || slices.Contains(live, p) || cn != nil && (p.PID == cn.priv || p.PID == cn.notty)
+	}
 	us := float64(h.hash("cpu-us")%30) / 10
 	fmt.Fprintf(&c.out, "top - %s\nTasks: %3d total,   1 running, %3d sleeping,   0 stopped,   0 zombie\n%%Cpu(s): %4.1f us,  %3.1f sy,  0.0 ni, %4.1f id,  0.0 wa,  0.0 hi,  0.0 si,  0.0 st\n",
 		strings.TrimSpace(uptimeLine(h)), len(procs), len(procs)-1, us, 0.4, 100-us-0.4)
@@ -654,20 +667,27 @@ func cmdTop(c *call) int {
 	c.out.WriteString("    PID USER      PR  NI    VIRT    RES    SHR S  %CPU  %MEM     TIME+ COMMAND\n")
 	for _, p := range procs {
 		cpu, mem, vsz, rss, _ := h.procStats(p)
-		state, name := "S", strings.Trim(path.Base(strings.Fields(p.Cmd + " x")[0]), "[]")
-		if p.PID >= self {
-			state = "R"
+		shr, state := rss*3/4, procStat(p)[:1]
+		mins, sec, _ := strings.Cut(h.procTime(p), ":") // ps's TIME, to the hundredth
+		mm, _ := strconv.Atoi(mins)
+		ss, _ := strconv.Atoi(sec)
+		cs := int(h.hash(fmt.Sprint("c", p.PID)) % 100)
+		_, started := h.started(p.PID)
+		switch {
+		case p.PID == me: // just started; procps-ng 3.3.17's top maps about 10 MiB, 4 MiB resident
+			x := h.hash(fmt.Sprint("top", p.PID))
+			vsz, rss = (10560+int(x%800))&^3, (3900+int(x/7%400))&^3
+			shr, mem, state, cpu, mm, ss, cs = (rss-560-int(x/11%64))&^3, float64(rss)*100/float64(h.mem().total), "R", 0, 0, 0, int(x%5)
+		case started: // waiting on its connect: no CPU yet
+			state, cpu, mm, ss, cs = "S", 0, 0, 0, 0
+		case own(p):
+			cpu, mm, ss, cs = 0, 0, 0, cs%8
 		}
 		user := p.User
 		if len(user) > 8 {
 			user = user[:7] + "+"
 		}
-		t := [3]uint64{h.hash(fmt.Sprint("t", p.PID)) % 9, h.hash(fmt.Sprint(p.PID)) % 60, h.hash(fmt.Sprint("c", p.PID)) % 100}
-		if _, ok := h.started(p.PID); ok { // waiting on its connect: no CPU yet
-			state, cpu, t = "S", 0, [3]uint64{}
-		}
-		fmt.Fprintf(&c.out, "%7d %-8s  20   0 %7d %6d %6d %s %5.1f %5.1f %3d:%02d.%02d %s\n", p.PID, user, vsz, rss, rss*3/4, state, cpu, mem,
-			t[0], t[1], t[2], name)
+		fmt.Fprintf(&c.out, "%7d %-8s  20   0 %7d %6d %6d %s %5.1f %5.1f %3d:%02d.%02d %s\n", p.PID, user, vsz, rss, shr, state, cpu, mem, mm, ss, cs, procComm(p.Cmd))
 	}
 	return 0
 }

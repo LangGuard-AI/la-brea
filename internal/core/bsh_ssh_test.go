@@ -17,7 +17,8 @@ import (
 
 // TestBshSSHExecSession runs commands over real SSH from a client address the listener gives: ssh's
 // command is bash -c under sshd: user@notty, with the client in SSH_CONNECTION and SSH_CLIENT, no
-// PostgreSQL service env, and each connection's shell its own pid.
+// PostgreSQL service env, and each connection's shell its own pid. bash runs the command's last
+// program in place of itself (exec), so that ps has $$ under sshd: user@notty and no bash row.
 func TestBshSSHExecSession(t *testing.T) {
 	l := newSSHLab(t)
 	addr := l.listen("11.50.0.7")
@@ -64,9 +65,13 @@ func TestBshSSHExecSession(t *testing.T) {
 	}
 	out = run(cl, "echo $$; ps -ef")
 	self := strings.SplitN(out, "\n", 2)[0]
-	if !regexp.MustCompile(`\nbwpadmin +`+self+` +\d+ +0 \d\d:\d\d \? +00:00:00 bash -c echo \$\$; ps -ef\n`).MatchString(out) ||
-		!strings.Contains(out, " sshd: bwpadmin@notty\n") || !strings.Contains(out, " sshd: bwpadmin [priv]\n") {
+	m := regexp.MustCompile(`\nbwpadmin +` + self + ` +(\d+) +0 \d\d:\d\d \? +00:00:00 ps -ef\n`).FindStringSubmatch(out)
+	if m == nil || strings.Contains(out, "bash -c") || !regexp.MustCompile(`\nbwpadmin +`+m[1]+` .* sshd: bwpadmin@notty\n`).MatchString(out) ||
+		!strings.Contains(out, " sshd: bwpadmin [priv]\n") {
 		t.Errorf("ps: %s", out)
+	}
+	if out := run(cl, "ps -ef; exit 0"); !strings.Contains(out, " bash -c ps -ef; exit 0\n") {
+		t.Errorf("ps under bash -c: %s", out)
 	}
 	other := strings.TrimSpace(run(dial(), "echo $$"))
 	if other == self || other == "" {
