@@ -535,7 +535,8 @@ func TestModelProgramThroughNemesIIS(t *testing.T) {
 	}
 }
 
-// Over SSH, two bots that run one uncovered command as root on the database host print one model
+// Over SSH, two bots that run one uncovered command as root on the database host, with the same
+// records in the prompt (the maze gives most sessions their own peers: twins), print one model
 // call's answer, the second with no budget spent, and model_shared names it. A bot logged on as
 // postgres gets its own answer.
 func TestModelAnswersSharedOverSSH(t *testing.T) {
@@ -552,14 +553,15 @@ func TestModelAnswersSharedOverSSH(t *testing.T) {
 	}
 	host := p.DBHost()
 	cmd := `python3 -c "import uuid; print(uuid.getnode())"`
-	run := func(ip, user string) (*Adversary, string) {
+	tw := twins(t, s, host, "root", cmd, 2)
+	run := func(a *Adversary, user string) string {
 		t.Helper()
-		a, _ := s.T.Resolve(nil, "ssh|"+ip)
 		res, _ := s.sshRun(a, host, user, nil, cmd)
-		return a, res.Stdout
+		return res.Stdout
 	}
-	_, first := run("198.51.100.71", "root")
-	b, second := run("198.51.100.72", "root")
+	first := run(tw[0], "root")
+	b := tw[1]
+	second := run(b, "root")
 	if first != "answer-1\n" || second != first || calls.Load() != 1 {
 		t.Fatalf("first %q, second %q, %d model calls", first, second, calls.Load())
 	}
@@ -569,7 +571,8 @@ func TestModelAnswersSharedOverSSH(t *testing.T) {
 	if ev := eventsNamed(log, "model_shared"); len(ev) != 1 || ev[0]["adversary"] != s.T.Root(b).ID || !strings.HasPrefix(fmt.Sprint(ev[0]["unit"]), "python3 -c ") {
 		t.Errorf("model_shared: %v", ev)
 	}
-	if _, pg := run("198.51.100.73", "postgres"); pg == first || calls.Load() != 2 {
+	pgBot, _ := s.T.Resolve(nil, "ssh|198.51.100.73")
+	if pg := run(pgBot, "postgres"); pg == first || calls.Load() != 2 {
 		t.Errorf("postgres: %q, %d model calls", pg, calls.Load())
 	}
 }

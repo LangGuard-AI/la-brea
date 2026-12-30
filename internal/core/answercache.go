@@ -36,20 +36,26 @@ import (
 // host each got their own invented output. A session's overlay still holds the answers its shell
 // reads: fallback puts a shared answer there as it puts a fresh one.
 //
-// The key is the seed fingerprint (another seed or persona is another company), the world, the
-// host's name in lower case, the account the unit runs as (the Linux user, the Windows account),
-// the working directory the prompt named, and the unit as the shell built it, piped input
-// included. Only an answer the checks accepted goes in. What only one session has stays in that
-// session (shareView). A dropped program's run and an assembly call are keyed by the binary's hash,
-// so they are shared. A session that asks a unit another session is asking waits for that call.
+// The key is a hash of what the model is given: the seed fingerprint (another seed or persona is
+// another company), the unit, the system prompt and the prompt's records, with only the text that
+// changes from call to call taken out (hostModel.stable: the Linux clock line, the client end of the
+// request's connection on Windows). Two sessions share an answer only when the model saw the same
+// records byte for byte, so an answer holds nothing that is the asker's alone: the receiver's own
+// prompt holds the same text. The host, the account, the folder, the files the unit names, the users,
+// processes and peers are all in the records. Only an answer the checks accepted goes in, and the
+// receiver's own checks run on it again before it is used (fit): one they refuse, such as an uptime
+// that is too old now, is removed and asked again. shareView is a second guard: what it finds of the
+// asker's own (its address, a secret, a maze peer, a file it wrote) stays in its session. A session
+// that asks a unit another session is asking waits for that call.
 //
 // With -seed-file the answers live in answers.jsonl beside it, saved every answerSaveEvery when one
-// was added and at shutdown, and read at start. Without it they last until the process exits.
+// was added and at shutdown, and read at start. A record holds the key's hash, not the prompt.
+// Without -seed-file they last until the process exits.
 
 const (
 	// answerVersion is in the fingerprint: bump it when the prompts or checks change what an answer
 	// may say, and the old answers are not used.
-	answerVersion   = 1
+	answerVersion   = 2
 	answerEntryMax  = 64 << 10        // one answer's text: a larger one stays in its session
 	answerSaveEvery = 2 * time.Minute // as tracker.jsonl: a crash loses at most this much
 	answerLineMax   = 1 << 20         // a longer line ends the read: no answer La Brea writes is that long
@@ -57,39 +63,38 @@ const (
 
 // Variables for the tests.
 var (
-	answerMax      = 20000    // answers kept; past it the least recently used goes
-	answerBytesMax = 32 << 20 // their text
+	answerMax      = 20000            // answers kept; past it the least recently used goes
+	answerBytesMax = 32 << 20         // their text
+	callWait       = 20 * time.Second // one model call at most; a request waits fallbackCalls of them
 )
 
 // answerRec is one shared answer, as answers.jsonl holds it.
 type answerRec struct {
 	FP     string                  `json:"fp"`
-	World  string                  `json:"world,omitempty"`
-	Host   string                  `json:"host"` // lower case
-	As     string                  `json:"as"`   // the Linux user, or the Windows account in lower case
-	Cwd    string                  `json:"cwd"`
-	Unit   string                  `json:"unit"`
+	Key    string                  `json:"key"` // answerKeyOf, in hex
 	Stdout string                  `json:"stdout"`
 	Exit   int                     `json:"exit"`
 	Writes map[string]string       `json:"writes,omitempty"` // a Windows answer's files, written at each use
 	Files  map[string]shell.Change `json:"files,omitempty"`  // a Linux answer's files, made when a session gets it
 }
 
-// key identifies the answer: the fields before it, each with its length, so none runs into the next.
-func (r *answerRec) key() string {
+// answerKeyOf is the key of the answer for unit when the model is given system and records (the
+// prompt's user message without what changes from call to call): each field with its length, so none
+// runs into the next.
+func answerKeyOf(fp, unit, system, records string) string {
 	h := sha256.New()
-	for _, f := range []string{r.FP, r.World, r.Host, r.As, r.Cwd, r.Unit} {
+	for _, f := range []string{fp, unit, system, records} {
 		var n [8]byte
 		binary.BigEndian.PutUint64(n[:], uint64(len(f)))
 		h.Write(n[:])
 		h.Write([]byte(f))
 	}
-	return string(h.Sum(nil))
+	return hex.EncodeToString(h.Sum(nil))
 }
 
 // size is what the answer counts against answerBytesMax.
 func (r *answerRec) size() int {
-	n := len(r.World) + len(r.Host) + len(r.As) + len(r.Cwd) + len(r.Unit) + len(r.Stdout)
+	n := len(r.Key) + len(r.Stdout)
 	for p, d := range r.Writes {
 		n += len(p) + len(d)
 	}
@@ -112,7 +117,7 @@ type AnswerCache struct {
 	byKey  map[string]*list.Element // key -> its entry in lru
 	lru    *list.List               // of *answerEntry, most recently used first
 	bytes  int
-	gen    uint64 // bumped by each answer added
+	gen    uint64 // bumped by each answer added or removed
 	saved  uint64 // gen at the last save
 	flight map[string]*answerFlight
 	path   string // answers.jsonl; "" keeps the answers in memory only
@@ -148,7 +153,7 @@ func answerFP(persona string) string {
 var answerCaches sync.Map // weak.Pointer[Server] -> *AnswerCache
 
 // SharedAnswers is the deployment's shared model answers, made at first use. Every world inside the
-// maze uses its root's: the world is part of the key.
+// maze uses its root's: the world's own records are in the key.
 func (s *Server) SharedAnswers() *AnswerCache {
 	r := s.root()
 	k := weak.Make(r)
@@ -173,6 +178,11 @@ func (c *AnswerCache) Len() int {
 	return len(c.byKey)
 }
 
+// keyOf is the key of unit's answer in this cache (answerKeyOf).
+func (c *AnswerCache) keyOf(unit, system, records string) string {
+	return answerKeyOf(c.fp, unit, system, records)
+}
+
 // get is the answer for key k, if one is kept.
 func (c *AnswerCache) get(k string) (*answerRec, bool) {
 	c.mu.Lock()
@@ -192,7 +202,7 @@ func (c *AnswerCache) add(r *answerRec) *answerRec {
 	if n > answerEntryMax {
 		return r
 	}
-	k := r.key()
+	k := r.Key
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if e, ok := c.byKey[k]; ok {
@@ -203,10 +213,44 @@ func (c *AnswerCache) add(r *answerRec) *answerRec {
 	c.bytes += n
 	c.gen++
 	for len(c.byKey) > answerMax || c.bytes > answerBytesMax {
-		e := c.lru.Back()
-		old := c.lru.Remove(e).(*answerEntry)
-		delete(c.byKey, old.key)
-		c.bytes -= old.size
+		c.removeLocked(c.lru.Back())
+	}
+	return r
+}
+
+// drop removes r, unless another answer has its key by now.
+func (c *AnswerCache) drop(r *answerRec) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if e, ok := c.byKey[r.Key]; ok && e.Value.(*answerEntry).rec == r {
+		c.removeLocked(e)
+		c.gen++ // the next save leaves it out
+	}
+}
+
+func (c *AnswerCache) removeLocked(e *list.Element) {
+	old := c.lru.Remove(e).(*answerEntry)
+	delete(c.byKey, old.key)
+	c.bytes -= old.size
+}
+
+// fit reports whether the asker's own checks accept r, a shared answer for unit (hostModel.accepts).
+// One they refuse is removed, so a new answer can take its place.
+func (c *AnswerCache) fit(m hostModel, unit string, r *answerRec) bool {
+	if m.accepts(unit, r) {
+		return true
+	}
+	c.drop(r)
+	return false
+}
+
+// put adds r, the asker's accepted answer for unit, and gives the answer the asker prints: the one
+// kept for the key when the asker's checks accept it, else r, which takes the refused one's place.
+func (c *AnswerCache) put(m hostModel, unit string, r *answerRec) *answerRec {
+	for range 2 {
+		if kept := c.add(r); kept == r || c.fit(m, unit, kept) {
+			return kept
+		}
 	}
 	return r
 }
@@ -272,7 +316,8 @@ func (c *AnswerCache) land(k string, f *answerFlight) {
 // Load reads the answers of this fingerprint from path, most recently used first, up to the bounds,
 // and keeps path for Save. It never fails the start: a missing file is no answers, a broken line or
 // one of another fingerprint is skipped, and a line over answerLineMax ends the read. It first
-// removes the temporary files of a save that was killed.
+// removes the temporary files of a save that was killed. A loaded answer is checked as any shared
+// one is, by the session that uses it (fit).
 func (c *AnswerCache) Load(path string) (n, skipped int) {
 	c.mu.Lock()
 	c.path = path
@@ -291,7 +336,7 @@ func (c *AnswerCache) Load(path string) (n, skipped int) {
 	sc.Buffer(make([]byte, 64<<10), answerLineMax)
 	for sc.Scan() {
 		r := &answerRec{}
-		if json.Unmarshal(sc.Bytes(), r) != nil || r.FP != c.fp || r.Unit == "" {
+		if json.Unmarshal(sc.Bytes(), r) != nil || r.FP != c.fp || r.Key == "" {
 			skipped++
 			continue
 		}
@@ -302,7 +347,7 @@ func (c *AnswerCache) Load(path string) (n, skipped int) {
 	}
 	c.mu.Lock()
 	for _, r := range recs {
-		k, size := r.key(), r.size()
+		k, size := r.Key, r.size()
 		if _, dup := c.byKey[k]; dup || size > answerEntryMax {
 			skipped++
 			continue
@@ -320,8 +365,8 @@ func (c *AnswerCache) Load(path string) (n, skipped int) {
 }
 
 // Save writes the answers to the file Load named, most recently used first, as a new file renamed
-// over the old one (mode 0600), unless none was added since the last save. On an error the old file
-// stays.
+// over the old one (mode 0600), unless none was added or removed since the last save. On an error
+// the old file stays.
 func (c *AnswerCache) Save() error {
 	c.saveMu.Lock()
 	defer c.saveMu.Unlock()
@@ -409,13 +454,12 @@ func removeAnswerTemps(p string) {
 	}
 }
 
-// shareView is what fallback checks a unit and its answer against before it shares them: what only
-// the asking session has stays in that session.
+// shareView is what fallback checks a unit and its answer against before it shares them, a second
+// guard after the key: what only the asking session has stays in that session.
 type shareView struct {
-	rec     answerRec // the key's fields but the unit
-	cwd     string    // as the prompt names it
+	cwd     string // as the prompt names it
 	windows bool
-	ips     []string // the asker's addresses
+	ips     []string // the asker's addresses, and the client's of the connection the prompt lists
 	own     []string // its maze peers seen from the host: names and addresses, in lower case
 	// the files it wrote or removed on the host (not folders), and the names of those it made there
 	// (Linux: created; Windows: any it wrote), 3 bytes or more. On Windows in lower case, with \.
@@ -428,13 +472,8 @@ type shareView struct {
 func (s *Server) shareView(a *Adversary, host string, m hostModel) *shareView {
 	name := cmp.Or(m.host, host)
 	v := &shareView{cwd: m.cwd, windows: m.account != "", pathSet: map[string]bool{}}
-	v.rec = answerRec{FP: s.SharedAnswers().fp, Host: strings.ToLower(name), As: m.user, Cwd: m.cwd}
-	if v.windows {
-		v.rec.As, v.rec.Cwd = strings.ToLower(m.account), strings.ToLower(m.cwd)
-	}
 	root := s.T.Root(a)
 	if s.P != nil && s.P.world != nil {
-		v.rec.World = s.P.world.ID
 		for n, addr := range s.P.world.MazePeers(root.ID, name) {
 			for _, x := range []string{n, addr} {
 				if x != "" {
@@ -444,6 +483,9 @@ func (s *Server) shareView(a *Adversary, host string, m hostModel) *shareView {
 		}
 	}
 	v.ips = s.T.addrsOf(root)
+	if m.peer != "" && !slices.Contains(v.ips, m.peer) {
+		v.ips = append(v.ips, m.peer)
+	}
 	ov := s.ov(a)
 	seen := map[string]bool{}
 	for _, k := range []string{host, name, strings.ToLower(name), strings.ToUpper(name)} { // the keys its writes are kept under
@@ -588,12 +630,25 @@ func (s *Server) useShared(a *Adversary, ov *world.Overlay, okey, akey, unit str
 	return true
 }
 
-// callDeadline is when a model call made now ends: in 20 seconds, or at the caller's deadline if
-// sooner.
-func callDeadline(ctx context.Context) time.Time {
-	dl := time.Now().Add(20 * time.Second)
+// requestDeadline is when a request's fallback stops waiting for the model: fallbackCalls calls'
+// time from now, or the caller's deadline or that of the fetch whose page it serves, if sooner.
+// Every wait for another session's call and every call of its own ends by it.
+func requestDeadline(ctx context.Context) time.Time {
+	dl := time.Now().Add(fallbackCalls * callWait)
 	if d, ok := ctx.Deadline(); ok && d.Before(dl) {
 		dl = d
+	}
+	if d, ok := ctx.Value(deadlineKey{}).(time.Time); ok && d.Before(dl) {
+		dl = d
+	}
+	return dl
+}
+
+// callDeadline is when a model call made now ends: callWait from now, or the request's deadline dl
+// if sooner.
+func callDeadline(dl time.Time) time.Time {
+	if d := time.Now().Add(callWait); d.Before(dl) {
+		return d
 	}
 	return dl
 }

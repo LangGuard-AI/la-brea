@@ -481,10 +481,18 @@ func winModelOf(h *winshell.Host) hostModel {
 		parse:  func(u, reply string) (shell.Answer, bool) { return winshell.ParseAnswer(h, u, reply) },
 		tokens: winshell.ReplyTokens,
 	}
-	if h != nil { // the host's own name and the folder the prompt names key the shared answers
+	if h != nil { // the host's own name and the folder the prompt names, for the shared answers' second guard
 		m.host, m.cwd = h.Hostname, h.Cwd
 		if len(h.Users) > 0 {
 			m.account = h.Users[0].Name
+		}
+		if c := h.Conn; c != nil {
+			// The prompt lists the request's connection with the client's address and port, which change
+			// from call to call: the shared answers' key leaves the client out, and an answer that holds
+			// the client's address stays in its session.
+			row := c.Local + " to " + c.Remote + " (PID "
+			m.stable = func(user string) string { return strings.Replace(user, row, c.Local+" to the client (PID ", 1) }
+			m.peer = c.Remote[:max(strings.LastIndexByte(c.Remote, ':'), 0)]
 		}
 	}
 	return m
