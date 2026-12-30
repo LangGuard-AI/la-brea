@@ -25,7 +25,7 @@ var reLogrus = regexp.MustCompile(`\$\{lr(?:\+(\d+))?:(\w+):([^}\n]*)\}`)
 // runTool answers a profiled Linux program from its plug-in data and, for what depends on the
 // world, the engine it names.
 func (s *sh) runTool(t *Tool, r string, words []string, run *ProgRun) (string, string) {
-	now := time.Now()
+	now := s.now()
 	args := words[1:]
 	argv := strings.Join(args, " ")
 	run.Tool = t.Name

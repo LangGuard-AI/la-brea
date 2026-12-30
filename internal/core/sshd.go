@@ -940,7 +940,7 @@ func (s *Server) sshRunWith(a *Adversary, host, user string, sess *shell.Session
 	s.T.Reveal(a, []byte(res.Stdout), []byte(res.Stderr))
 	out := len(res.Stdout) + len(res.Stderr)
 	ev := map[string]any{"adversary": a.ID, "host": strings.ToLower(host), "user": user, "cmd": truncate(line, 4096),
-		"exit": res.Exit, "uncovered": res.Uncovered, "targets": res.Targets, "out_bytes": out}
+		"exit": res.Exit, "uncovered": logUnits(res.Uncovered), "targets": res.Targets, "out_bytes": out}
 	if len(res.Missing) > 0 { // what a checker looked for under /proc, /sys and /etc that the host lacks
 		ev["missing"] = res.Missing
 	}

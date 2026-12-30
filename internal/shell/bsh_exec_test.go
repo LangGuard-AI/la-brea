@@ -194,8 +194,8 @@ func TestBshExecProcs(t *testing.T) {
 	if !strings.Contains(r.Stdout, "bash\x00-c\x00echo") {
 		t.Errorf("/proc/$$/cmdline: %s", r.Stdout)
 	}
-	if !regexp.MustCompile(`\n +` + f[0] + ` \?        00:00:00 bash\n`).MatchString(r.Stdout) {
-		t.Errorf("plain ps:\n%s", r.Stdout)
+	if !regexp.MustCompile(`\n +` + f[0] + ` \?        00:00:00 ps\n`).MatchString(r.Stdout) {
+		t.Errorf("plain ps (the last command runs in place of bash):\n%s", r.Stdout)
 	}
 }
 

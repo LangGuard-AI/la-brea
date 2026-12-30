@@ -995,20 +995,3 @@ func (h *Host) meminfoAt(t time.Time) string {
 	}
 	return b.String()
 }
-
-// freeHuman is free -h's size: three significant digits in Ki/Mi/Gi, B for zero.
-func freeHuman(kb int64) string {
-	if kb == 0 {
-		return "0B"
-	}
-	v, units := float64(kb), []string{"Ki", "Mi", "Gi", "Ti"}
-	i := 0
-	for v >= 1024 && i < len(units)-1 {
-		v /= 1024
-		i++
-	}
-	if v < 10 {
-		return fmt.Sprintf("%.1f%s", v, units[i])
-	}
-	return fmt.Sprintf("%.0f%s", v, units[i])
-}

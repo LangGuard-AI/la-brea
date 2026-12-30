@@ -266,7 +266,7 @@ func (s *Server) webshell(m *Module, a *Adversary, r *http.Request, out outFn) *
 	} else {
 		resp = out(res.Status, outcome, []byte(res.Body), res.ContentType+"; charset=utf-8")
 	}
-	resp.sleep = time.Duration(min(res.Sleep, 300) * float64(time.Second))
+	resp.sleep = shell.SleepHold(res.Sleep)
 	resp.inMB = float64(len(req.Body)+len(req.File)) / (1 << 20)
 	return resp
 }
