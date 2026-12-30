@@ -290,9 +290,17 @@ func checkText(t *testing.T, seed int, host string, files map[string]string, dro
 func TestVaryBrindlewood50(t *testing.T) {
 	defer salt.Set(nil)
 	base := loadSeed(t, "")
+	pods := map[string]string{} // a pod's container host -> its app: the seed draws the name
+	if c := base.Cluster; c != nil {
+		for _, p := range c.Pods {
+			if p.Host != "" {
+				pods[p.Host] = p.Labels["app"]
+			}
+		}
+	}
 	var core []string
 	for _, h := range base.Hosts {
-		if m := base.marks[strings.ToLower(h.Hostname)]; m == nil || m.chance == 0 {
+		if m := base.marks[strings.ToLower(h.Hostname)]; (m == nil || m.chance == 0) && pods[h.Hostname] == "" {
 			core = append(core, h.Hostname)
 		}
 	}
@@ -308,6 +316,13 @@ func TestVaryBrindlewood50(t *testing.T) {
 		for _, n := range core {
 			if w.Host(n) == nil && w.WinHost(n) == nil { // world.Load expands choices but renames nothing
 				t.Errorf("seed %d: core host %s missing", i, n)
+			}
+		}
+		for _, app := range pods {
+			if !slices.ContainsFunc(w.Cluster.Pods, func(p k8s.Pod) bool {
+				return p.Labels["app"] == app && p.Host == p.Name && w.Host(p.Host) != nil
+			}) {
+				t.Errorf("seed %d: no %s pod with its container host", i, app)
 			}
 		}
 		hosts[len(w.Hosts)+len(w.WinHosts)] = true

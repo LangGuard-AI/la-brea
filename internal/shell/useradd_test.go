@@ -95,10 +95,10 @@ func TestUseradd(t *testing.T) {
 			t.Errorf("%s: %+v", cmd, out)
 		}
 	}
-	// The uses it does not cover go to the model; with no answer they get an installed program's
-	// refusal, not the syntax error of an emulated command.
+	// The uses it does not cover go to the model; with no answer root's run prints nothing and
+	// exits 0, not the syntax error of an emulated command.
 	for _, cmd := range []string{"useradd", "useradd --help", "useradd -r svc", "useradd -D", "useradd -m -M x1", "useradd -o x1"} {
-		if out := Run(rootHost(t), cmd, ""); len(out.Uncovered) != 1 || out.Exit != 126 || out.Stderr != "sh: 1: useradd: Permission denied\n" {
+		if out := Run(rootHost(t), cmd, ""); len(out.Uncovered) != 1 || out.Exit != 0 || out.Stderr != "" || out.Stdout != "" {
 			t.Errorf("%s: %+v", cmd, out)
 		}
 	}

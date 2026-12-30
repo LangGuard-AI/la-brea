@@ -4,7 +4,7 @@
 ip neigh
 => "{\"stdout\": \"10.20.3.1 dev eth0 lladdr 12:34:56:78:9a:bc REACHABLE\\n\", \"exit\": 0}"
 who -a
-=> "{\"stdout\": \"           system boot  2026-11-29 08:12\\n           run-level 5  2026-11-29 08:12\\nLOGIN      ttyS0        2026-11-29 08:12               912 id=tyS0\\nLOGIN      tty1         2026-11-29 08:12               915 id=tty1\\n\", \"exit\": 0}"
+=> "{\"stdout\": \"           system boot  2026-10-19 22:23\\n           run-level 5  2026-10-19 22:23\\nLOGIN      ttyS0        2026-10-19 22:23               912 id=tyS0\\nLOGIN      tty1         2026-10-19 22:23               915 id=tty1\\n\", \"exit\": 0}"
 python3 -c import os;print(os.popen("ip -4 addr").read())
 => "{\"stdout\": \"1: lo: <LOOPBACK,UP,LOWER_UP> mtu 65536 qdisc noqueue state UNKNOWN group default qlen 1000\\n    inet 127.0.0.1/8 scope host lo\\n       valid_lft forever preferred_lft forever\\n2: eth0: <BROADCAST,MULTICAST,UP,LOWER_UP> mtu 1500 qdisc mq state UP group default qlen 1000\\n    inet 10.20.3.15/24 metric 100 brd 10.20.3.255 scope global eth0\\n       valid_lft forever preferred_lft forever\\n\\n\", \"exit\": 0}"
 python3 -c import os;print(os.popen("ss -ltn").read())
