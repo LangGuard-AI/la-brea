@@ -1,13 +1,17 @@
 package shell
 
 import (
+	"bytes"
 	"cmp"
-	"crypto/ed25519"
+	"crypto/ecdsa"
 	"crypto/md5"
+	"crypto/rsa"
 	"crypto/sha256"
+	"crypto/x509"
 	"encoding/base64"
 	"encoding/binary"
 	"encoding/hex"
+	"encoding/pem"
 	"fmt"
 	"hash/fnv"
 	"maps"
@@ -2295,8 +2299,8 @@ func (h *Host) BootTime() time.Time { return h.bootTime() }
 // PidAt is the pid the host gave a process started at t (see pidAt).
 func (h *Host) PidAt(t time.Time) int { return h.pidAt(t) }
 
-// up is how long the host has been up.
-func (h *Host) up() time.Duration { return time.Since(h.bootTime()) }
+// up is how long the host has been up, on the run's clock (after its sleeps).
+func (h *Host) up() time.Duration { return h.now().Sub(h.bootTime()) }
 
 func cmdUptime(c *call) int {
 	now := c.s.now()
@@ -3005,7 +3009,7 @@ func cmdPsAt(c *call) int {
 	if form != "" && form != "aux" && form != "auxw" && form != "auxww" && form != "ef" && form != "efww" && form != "eF" {
 		return uncov
 	}
-	self, now := c.s.pid(), time.Now()
+	self, now := c.s.pid(), c.s.now()
 	procs, shell := c.h.running(now), c.s.shellProc()
 	ps := max(self+1, c.h.pidAt(now)+c.s.forks-1)
 	for _, p := range c.h.Started {
@@ -3080,14 +3084,25 @@ func cmdPsAt(c *call) int {
 			user = user[:7] + "+"
 		}
 		if bsd {
-			fmt.Fprintf(&c.out, "%-8s %7d %4.1f %4.1f %6d %5d %-8s %-4s %5s %6s %s\n", user, p.PID, cpu, mem, vsz, rss, pt, stat, start, tm, p.Cmd)
+			fmt.Fprintf(&c.out, "%-8s %7d %4.1f %4.1f %6d %5d %-8s %-4s %5s %6s %s\n", user, p.PID, cpu, mem, vsz, rss, pt, stat, start, tm, psArgs(p.Cmd))
 		} else {
 			m, sec, _ := strings.Cut(tm, ":")
 			mm, _ := strconv.Atoi(m)
-			fmt.Fprintf(&c.out, "%-8s %7d %7d  0 %5s %-8s %02d:%02d:%s %s\n", user, p.PID, p.PPID, start, pt, mm/60, mm%60, sec, p.Cmd)
+			fmt.Fprintf(&c.out, "%-8s %7d %7d  0 %5s %-8s %02d:%02d:%s %s\n", user, p.PID, p.PPID, start, pt, mm/60, mm%60, sec, psArgs(p.Cmd))
 		}
 	}
 	return 0
+}
+
+// psArgs is a command line as procps prints it: each control character (a multi-line bash -c's
+// newlines) as '?'.
+func psArgs(cmd string) string {
+	return strings.Map(func(r rune) rune {
+		if r < ' ' || r == 0x7f {
+			return '?'
+		}
+		return r
+	}, cmd)
 }
 
 // cmdHistory is bash's history: an interactive login's lines, those read from ~/.bash_history at
@@ -3175,8 +3190,9 @@ func isKeyword(s *sh, n string) bool {
 	return keywords[n] || n == "in"
 }
 
-// cmdSSHKeygen is ssh-keygen -l (-f file, -E sha256|md5): a host key's fingerprint, the one sshd
-// shows a client, or a public key or known_hosts file's. Making keys goes to the model.
+// cmdSSHKeygen is ssh-keygen -l (-f file, -E sha256|md5) as OpenSSH 8.9 reads the file: the keys of
+// a public key, authorized_keys or known_hosts file, or a private key's (fingerprintPrivate). Making
+// keys goes to the model.
 func cmdSSHKeygen(c *call) int {
 	list, file, hash := false, "", "sha256"
 	args := c.args[1:]
@@ -3212,24 +3228,24 @@ func cmdSSHKeygen(c *call) int {
 	if !list || file == "" || hash != "sha256" && hash != "md5" {
 		return uncov
 	}
-	p := c.path(file)
-	if kind, ok := strings.CutPrefix(strings.TrimSuffix(strings.TrimSuffix(p, ".pub"), "_key"), "/etc/ssh/ssh_host_"); ok {
-		alg := map[string]string{"rsa": "ssh-rsa", "ecdsa": "ecdsa-sha2-nistp256", "ed25519": "ssh-ed25519"}[kind]
-		if l := c.s.hostKeyLine(alg); l != "" {
-			f := strings.Fields(l)
-			if out, ok := keyFingerprint(f[0]+" "+f[1]+" root@"+c.h.Hostname, hash); ok {
-				c.out.WriteString(out)
-				return 0
-			}
-		}
-	}
-	data, err := c.h.read(p)
-	if err != nil { // fatal(): the message alone, ended as the log writes it
-		fmt.Fprintf(&c.err, "%s: %v\r\n", file, err)
+	fatal := func(msg string) int { // fatal(): the message alone, ended as the log writes it
+		c.err.WriteString(msg + "\r\n")
 		return 255
 	}
+	p := c.path(file)
+	if _, k := c.h.stat(p); k == dir { // fopen opens it, and no line reads as a key
+		return fatal(file + " is not a public key file.")
+	}
+	data, err := c.h.read(p)
+	if err != nil {
+		return fatal("ssh-keygen: " + file + ": " + err.Error())
+	}
+	ls := lines(data)
+	if len(ls) > 0 && !strings.HasPrefix(strings.TrimLeft(ls[0], " \t"), "#") && strings.Contains(ls[0], "PRIVATE KEY") {
+		return c.fingerprintPrivate(file, p, data, hash, fatal)
+	}
 	n := 0
-	for _, l := range lines(data) {
+	for _, l := range ls {
 		f := strings.Fields(l)
 		if len(f) >= 3 && !strings.HasPrefix(f[0], "ssh-") && !strings.HasPrefix(f[0], "ecdsa-") { // known_hosts: the names first
 			l = f[1] + " " + f[2] + " " + f[0]
@@ -3240,10 +3256,201 @@ func cmdSSHKeygen(c *call) int {
 		}
 	}
 	if n == 0 {
-		fmt.Fprintf(&c.err, "%s is not a public key file.\n", file)
-		return 255
+		return fatal(file + " is not a public key file.")
 	}
 	return 0
+}
+
+// fingerprintPrivate is ssh-keygen -l on a private key file (OpenSSH's fingerprint_private): the
+// key and comment of file.pub when it holds a key (no comment: the .pub file's name), else the
+// public key in the file's header; the comment of the private part when there is none yet, which
+// only an unencrypted key that checks out gives.
+func (c *call) fingerprintPrivate(file, p, data, hash string, fatal func(string) int) int {
+	var blob []byte
+	comment, has := "", false
+	if pub, err := c.h.read(p + ".pub"); err == nil {
+		for _, l := range lines(pub) {
+			if strings.HasPrefix(l, "-----BEGIN") {
+				break
+			}
+			f := strings.Fields(l)
+			if len(f) < 2 || strings.HasPrefix(f[0], "#") {
+				continue
+			}
+			if b, err := base64.StdEncoding.DecodeString(f[1]); err == nil && keyBlobType(b) == f[0] {
+				blob, comment, has = b, file+".pub", true
+				if len(f) > 2 {
+					comment = strings.Join(f[2:], " ")
+				}
+				break
+			}
+		}
+	}
+	if blob == nil {
+		blob, _, _, _ = opensshKey(data)
+	}
+	if !has {
+		if k, cm, hasCm := privateKey(data); k != nil {
+			if blob == nil {
+				blob = k
+			}
+			comment, has = cm, hasCm
+		}
+	}
+	if blob == nil {
+		return fatal(file + " is not a key file.")
+	}
+	if !has {
+		comment = "no comment"
+	}
+	out, ok := blobFingerprint(blob, comment, hash)
+	if !ok {
+		return fatal(file + " is not a key file.")
+	}
+	c.out.WriteString(out)
+	return 0
+}
+
+// opensshKey reads an OpenSSH private key file: the public key blob of its header, its private
+// section and its cipher. pub is nil if the file is not one or its header's key does not read.
+func opensshKey(data string) (pub, sect []byte, cipher string, ok bool) {
+	_, body, found := strings.Cut(data, "-----BEGIN OPENSSH PRIVATE KEY-----")
+	body, _, end := strings.Cut(body, "-----END OPENSSH PRIVATE KEY-----")
+	if !found || !end {
+		return nil, nil, "", false
+	}
+	b, err := base64.StdEncoding.DecodeString(strings.Join(strings.Fields(body), ""))
+	if err != nil {
+		return nil, nil, "", false
+	}
+	b, found = bytes.CutPrefix(b, []byte("openssh-key-v1\x00"))
+	r := sshFields{b}
+	ciph, ok1 := r.next()
+	_, ok2 := r.next() // the KDF and its options
+	_, ok3 := r.next()
+	if !found || !ok1 || !ok2 || !ok3 || len(r.b) < 4 || binary.BigEndian.Uint32(r.b) != 1 {
+		return nil, nil, "", false
+	}
+	r.b = r.b[4:]
+	pub, ok1 = r.next()
+	sect, ok2 = r.next()
+	if !ok1 || keyBlobType(pub) == "" {
+		return nil, nil, "", false
+	}
+	if _, valid := blobFingerprint(pub, "", "sha256"); !valid {
+		return nil, nil, "", false
+	}
+	return pub, sect, string(ciph), ok2
+}
+
+// privateKey opens a private key file with no passphrase, as sshkey_load_private does: an OpenSSH
+// key that is not encrypted, whose check words match, whose key is the header's and whose padding is
+// 1, 2, 3...; or a PEM RSA or ECDSA key, which has no comment. It gives the public blob (nil if it
+// does not open) and the comment, if the file has one.
+func privateKey(data string) ([]byte, string, bool) {
+	pub, sect, cipher, ok := opensshKey(data)
+	if !ok {
+		return pemKey(data), "", false
+	}
+	if cipher != "none" || len(sect) < 8 || len(sect)%8 != 0 || binary.BigEndian.Uint32(sect) != binary.BigEndian.Uint32(sect[4:]) {
+		return nil, "", false
+	}
+	r := sshFields{sect[8:]}
+	typ, _ := r.next()
+	var own []byte // the public blob the private part gives
+	switch string(typ) {
+	case "ssh-ed25519":
+		pk, ok1 := r.next()
+		sk, ok2 := r.next()
+		if !ok1 || !ok2 || len(pk) != 32 || len(sk) != 64 {
+			return nil, "", false
+		}
+		own = edBlob(pk)
+	case "ssh-rsa": // n, e, d, iqmp, p, q
+		f := make([][]byte, 6)
+		for i := range f {
+			if f[i], ok = r.next(); !ok {
+				return nil, "", false
+			}
+		}
+		own = append(append(sshStr(typ), sshStr(f[1])...), sshStr(f[0])...)
+	case "ecdsa-sha2-nistp256", "ecdsa-sha2-nistp384", "ecdsa-sha2-nistp521": // curve, Q, d
+		curve, ok1 := r.next()
+		q, ok2 := r.next()
+		_, ok3 := r.next()
+		if !ok1 || !ok2 || !ok3 {
+			return nil, "", false
+		}
+		own = append(append(sshStr(typ), sshStr(curve)...), sshStr(q)...)
+	default:
+		return nil, "", false
+	}
+	comment, ok := r.next()
+	if !ok || !bytes.Equal(own, pub) {
+		return nil, "", false
+	}
+	for i, b := range r.b {
+		if b != byte(i+1) {
+			return nil, "", false
+		}
+	}
+	return pub, string(comment), true
+}
+
+// pemKey is the public blob of a PEM RSA or ECDSA private key (PKCS#1, SEC 1 or PKCS#8) that is not
+// encrypted, as OpenSSH 8.9 reads one through OpenSSL; nil for another.
+func pemKey(data string) []byte {
+	blk, _ := pem.Decode([]byte(data))
+	if blk == nil || blk.Headers["Proc-Type"] != "" {
+		return nil
+	}
+	var k any
+	var err error
+	switch blk.Type {
+	case "RSA PRIVATE KEY":
+		k, err = x509.ParsePKCS1PrivateKey(blk.Bytes)
+	case "EC PRIVATE KEY":
+		k, err = x509.ParseECPrivateKey(blk.Bytes)
+	case "PRIVATE KEY":
+		k, err = x509.ParsePKCS8PrivateKey(blk.Bytes)
+	}
+	if err != nil {
+		return nil
+	}
+	switch k := k.(type) {
+	case *rsa.PrivateKey:
+		return append(append(sshStr([]byte("ssh-rsa")), sshMpint(big.NewInt(int64(k.E)))...), sshMpint(k.N)...)
+	case *ecdsa.PrivateKey:
+		curve := map[int]string{256: "nistp256", 384: "nistp384", 521: "nistp521"}[k.Curve.Params().BitSize]
+		q, err := k.PublicKey.ECDH()
+		if err != nil || curve == "" {
+			return nil
+		}
+		return append(append(sshStr([]byte("ecdsa-sha2-"+curve)), sshStr([]byte(curve))...), sshStr(q.Bytes())...)
+	}
+	return nil
+}
+
+// sshFields reads SSH strings (a length, then the bytes) from b.
+type sshFields struct{ b []byte }
+
+func (r *sshFields) next() ([]byte, bool) {
+	if len(r.b) < 4 {
+		return nil, false
+	}
+	n := int(binary.BigEndian.Uint32(r.b))
+	if n > len(r.b)-4 {
+		return nil, false
+	}
+	v := r.b[4 : 4+n]
+	r.b = r.b[4+n:]
+	return v, true
+}
+
+// keyBlobType is the type a public key blob names first, or "".
+func keyBlobType(blob []byte) string {
+	t, _ := (&sshFields{blob}).next()
+	return string(t)
 }
 
 // keyFingerprint is ssh-keygen -l's line for a public key line (type, base64 blob, comment).
@@ -3253,32 +3460,42 @@ func keyFingerprint(line, hash string) (string, bool) {
 		return "", false
 	}
 	blob, err := base64.StdEncoding.DecodeString(f[1])
-	if err != nil {
+	if err != nil || keyBlobType(blob) != f[0] {
 		return "", false
 	}
 	comment := "no comment"
 	if len(f) > 2 {
 		comment = strings.Join(f[2:], " ")
 	}
+	return blobFingerprint(blob, comment, hash)
+}
+
+// blobFingerprint is ssh-keygen -l's line for a public key blob: its size, its hash, the comment
+// and its type.
+func blobFingerprint(blob []byte, comment, hash string) (string, bool) {
+	r := sshFields{blob}
+	typ, _ := r.next()
 	bits, kind := 0, ""
-	switch f[0] {
+	switch t := string(typ); t {
 	case "ssh-ed25519":
-		bits, kind = 256, "ED25519"
-	case "ecdsa-sha2-nistp256", "ecdsa-sha2-nistp384", "ecdsa-sha2-nistp521":
-		bits, kind = map[string]int{"256": 256, "384": 384, "521": 521}[f[0][len(f[0])-3:]], "ECDSA"
-	case "ssh-rsa": // the blob is the type, e and n: the bits are n's
-		rest, parts := blob, [][]byte{}
-		for len(rest) >= 4 && len(parts) < 3 {
-			k := int(binary.BigEndian.Uint32(rest))
-			if k > len(rest)-4 {
-				return "", false
-			}
-			parts, rest = append(parts, rest[4:4+k]), rest[4+k:]
-		}
-		if len(parts) < 3 {
+		if pk, ok := r.next(); !ok || len(pk) != 32 {
 			return "", false
 		}
-		bits, kind = new(big.Int).SetBytes(parts[2]).BitLen(), "RSA"
+		bits, kind = 256, "ED25519"
+	case "ecdsa-sha2-nistp256", "ecdsa-sha2-nistp384", "ecdsa-sha2-nistp521":
+		curve, ok1 := r.next()
+		_, ok2 := r.next()
+		if !ok1 || !ok2 || string(curve) != t[len("ecdsa-sha2-"):] {
+			return "", false
+		}
+		bits, kind = map[string]int{"256": 256, "384": 384, "521": 521}[t[len(t)-3:]], "ECDSA"
+	case "ssh-rsa": // e and n: the bits are n's
+		_, ok1 := r.next()
+		n, ok2 := r.next()
+		if !ok1 || !ok2 {
+			return "", false
+		}
+		bits, kind = new(big.Int).SetBytes(n).BitLen(), "RSA"
 	default:
 		return "", false
 	}
@@ -3297,30 +3514,320 @@ func keyFingerprint(line, hash string) (string, bool) {
 	return fmt.Sprintf("%d %s %s (%s)\n", bits, fp, comment, kind), true
 }
 
-// hostKeyLine is sshd's host key of type alg as an authorized_keys line: the one the core sent,
-// else the shell's own for the host.
-func (s *sh) hostKeyLine(alg string) string {
-	for _, l := range s.hostKeys {
-		if strings.HasPrefix(l, alg+" ") {
-			return strings.TrimSpace(l)
+// shadowTool is a shadow-utils 4.8.1 program as Ubuntu 22.04 builds it: its getopt options (a long
+// option with no letter has a byte of its own below ' '), its usage text, and the options that name
+// another tree (chroot, prefix), which it reads before the others.
+type shadowTool struct {
+	short map[byte]bool
+	long  map[string]byte
+	usage string
+	root  []string
+}
+
+var shadowTools = map[string]shadowTool{
+	"useradd": {
+		map[byte]bool{1: false, 2: false, 3: false, 'b': true, 'c': true, 'd': true, 'D': false, 'e': true, 'f': true, 'g': true, 'G': true, 'h': false,
+			'k': true, 'K': true, 'l': false, 'm': false, 'M': false, 'N': false, 'o': false, 'p': true, 'r': false, 'R': true, 'P': true, 's': true,
+			'u': true, 'U': false, 'Z': true},
+		map[string]byte{"badnames": 1, "base-dir": 'b', "btrfs-subvolume-home": 2, "comment": 'c', "home-dir": 'd', "defaults": 'D',
+			"expiredate": 'e', "inactive": 'f', "gid": 'g', "groups": 'G', "help": 'h', "skel": 'k', "key": 'K', "no-log-init": 'l',
+			"create-home": 'm', "no-create-home": 'M', "no-user-group": 'N', "non-unique": 'o', "password": 'p', "system": 'r', "root": 'R',
+			"prefix": 'P', "shell": 's', "uid": 'u', "user-group": 'U', "selinux-user": 'Z', "extrausers": 3},
+		usageText("useradd [options] LOGIN\n       useradd -D\n       useradd -D [options]", [][2]string{
+			{"    --badnames", "do not check for bad names"},
+			{"-b, --base-dir BASE_DIR", "base directory for the home directory of the\nnew account"},
+			{"    --btrfs-subvolume-home", "use BTRFS subvolume for home directory"},
+			{"-c, --comment COMMENT", "GECOS field of the new account"},
+			{"-d, --home-dir HOME_DIR", "home directory of the new account"},
+			{"-D, --defaults", "print or change default useradd configuration"},
+			{"-e, --expiredate EXPIRE_DATE", "expiration date of the new account"},
+			{"-f, --inactive INACTIVE", "password inactivity period of the new account"},
+			{"-g, --gid GROUP", "name or ID of the primary group of the new\naccount"},
+			{"-G, --groups GROUPS", "list of supplementary groups of the new\naccount"},
+			{"-h, --help", "display this help message and exit"},
+			{"-k, --skel SKEL_DIR", "use this alternative skeleton directory"},
+			{"-K, --key KEY=VALUE", "override /etc/login.defs defaults"},
+			{"-l, --no-log-init", "do not add the user to the lastlog and\nfaillog databases"},
+			{"-m, --create-home", "create the user's home directory"},
+			{"-M, --no-create-home", "do not create the user's home directory"},
+			{"-N, --no-user-group", "do not create a group with the same name as\nthe user"},
+			{"-o, --non-unique", "allow to create users with duplicate\n(non-unique) UID"},
+			{"-p, --password PASSWORD", "encrypted password of the new account"},
+			{"-r, --system", "create a system account"},
+			{"-R, --root CHROOT_DIR", "directory to chroot into"},
+			{"-P, --prefix PREFIX_DIR", "prefix directory where are located the /etc/* files"},
+			{"-s, --shell SHELL", "login shell of the new account"},
+			{"-u, --uid UID", "user ID of the new account"},
+			{"-U, --user-group", "create a group with the same name as the user"},
+			{"-Z, --selinux-user SEUSER", "use a specific SEUSER for the SELinux user mapping"},
+			{"    --extrausers", "Use the extra users database"},
+		}),
+		[]string{"-R", "--root", "-P", "--prefix"},
+	},
+	"usermod": {
+		map[byte]bool{'a': false, 'b': false, 'c': true, 'd': true, 'e': true, 'f': true, 'g': true, 'G': true, 'h': false, 'l': true, 'L': false,
+			'm': false, 'o': false, 'p': true, 'P': true, 'R': true, 's': true, 'u': true, 'U': false, 'v': true, 'V': true, 'w': true, 'W': true, 'Z': true},
+		map[string]byte{"append": 'a', "badnames": 'b', "comment": 'c', "home": 'd', "expiredate": 'e', "inactive": 'f', "gid": 'g', "groups": 'G',
+			"help": 'h', "login": 'l', "lock": 'L', "move-home": 'm', "non-unique": 'o', "password": 'p', "prefix": 'P', "root": 'R', "shell": 's',
+			"uid": 'u', "unlock": 'U', "add-subuids": 'v', "del-subuids": 'V', "add-subgids": 'w', "del-subgids": 'W', "selinux-user": 'Z'},
+		usageText("usermod [options] LOGIN", [][2]string{
+			{"-a, --append", "append the user to the supplemental GROUPS\nmentioned by the -G option without removing\nthe user from other groups"},
+			{"-b, --badnames", "allow bad names"},
+			{"-c, --comment COMMENT", "new value of the GECOS field"},
+			{"-d, --home HOME_DIR", "new home directory for the user account"},
+			{"-e, --expiredate EXPIRE_DATE", "set account expiration date to EXPIRE_DATE"},
+			{"-f, --inactive INACTIVE", "set password inactive after expiration\nto INACTIVE"},
+			{"-g, --gid GROUP", "force use GROUP as new primary group"},
+			{"-G, --groups GROUPS", "new list of supplementary GROUPS"},
+			{"-h, --help", "display this help message and exit"},
+			{"-l, --login NEW_LOGIN", "new value of the login name"},
+			{"-L, --lock", "lock the user account"},
+			{"-m, --move-home", "move contents of the home directory to the\nnew location (use only with -d)"},
+			{"-o, --non-unique", "allow using duplicate (non-unique) UID"},
+			{"-p, --password PASSWORD", "use encrypted password for the new password"},
+			{"-P, --prefix PREFIX_DIR", "prefix directory where are located the /etc/* files"},
+			{"-R, --root CHROOT_DIR", "directory to chroot into"},
+			{"-s, --shell SHELL", "new login shell for the user account"},
+			{"-u, --uid UID", "new UID for the user account"},
+			{"-U, --unlock", "unlock the user account"},
+			{"-v, --add-subuids FIRST-LAST", "add range of subordinate uids"},
+			{"-V, --del-subuids FIRST-LAST", "remove range of subordinate uids"},
+			{"-w, --add-subgids FIRST-LAST", "add range of subordinate gids"},
+			{"-W, --del-subgids FIRST-LAST", "remove range of subordinate gids"},
+			{"-Z, --selinux-user SEUSER", "new SELinux user mapping for the user account"},
+		}),
+		[]string{"-R", "--root", "-P", "--prefix"},
+	},
+	"userdel": {
+		map[byte]bool{1: false, 'f': false, 'h': false, 'r': false, 'R': true, 'P': true, 'Z': false},
+		map[string]byte{"force": 'f', "help": 'h', "remove": 'r', "root": 'R', "prefix": 'P', "extrausers": 1, "selinux-user": 'Z'},
+		usageText("userdel [options] LOGIN", [][2]string{
+			{"-f, --force", "force some actions that would fail otherwise\ne.g. removal of user still logged in\nor files, even if not owned by the user"},
+			{"-h, --help", "display this help message and exit"},
+			{"-r, --remove", "remove home directory and mail spool"},
+			{"-R, --root CHROOT_DIR", "directory to chroot into"},
+			{"-P, --prefix PREFIX_DIR", "prefix directory where are located the /etc/* files"},
+			{"    --extrausers", "Use the extra users database"},
+			{"-Z, --selinux-user", "remove any SELinux user mapping for the user"},
+		}),
+		[]string{"-R", "--root", "-P", "--prefix"},
+	},
+	"groupadd": {
+		map[byte]bool{1: false, 'f': false, 'g': true, 'h': false, 'K': true, 'o': false, 'p': true, 'r': false, 'R': true, 'P': true},
+		map[string]byte{"force": 'f', "gid": 'g', "help": 'h', "key": 'K', "non-unique": 'o', "password": 'p', "system": 'r', "root": 'R',
+			"prefix": 'P', "extrausers": 1},
+		usageText("groupadd [options] GROUP", [][2]string{
+			{"-f, --force", "exit successfully if the group already exists,\nand cancel -g if the GID is already used"},
+			{"-g, --gid GID", "use GID for the new group"},
+			{"-h, --help", "display this help message and exit"},
+			{"-K, --key KEY=VALUE", "override /etc/login.defs defaults"},
+			{"-o, --non-unique", "allow to create groups with duplicate\n(non-unique) GID"},
+			{"-p, --password PASSWORD", "use this encrypted password for the new group"},
+			{"-r, --system", "create a system account"},
+			{"-R, --root CHROOT_DIR", "directory to chroot into"},
+			{"-P, --prefix PREFIX_DIR", "directory prefix"},
+			{"    --extrausers", "Use the extra users database"},
+		}),
+		[]string{"-R", "--root", "-P", "--prefix"},
+	},
+	"groupdel": {
+		map[byte]bool{1: false, 'h': false, 'R': true, 'P': true, 'f': false},
+		map[string]byte{"help": 'h', "root": 'R', "prefix": 'P', "force": 'f', "extrausers": 1},
+		usageText("groupdel [options] GROUP", [][2]string{
+			{"-h, --help", "display this help message and exit"},
+			{"-R, --root CHROOT_DIR", "directory to chroot into"},
+			{"-P, --prefix PREFIX_DIR", "prefix directory where are located the /etc/* files"},
+			{"-f, --force", "delete group even if it is the primary group of a user"},
+			{"    --extrausers", "Use the extra users database"},
+		}),
+		[]string{"-R", "--root", "-P", "--prefix"},
+	},
+	"gpasswd": {
+		map[byte]bool{1: false, 'a': true, 'A': true, 'd': true, 'h': false, 'Q': true, 'r': false, 'R': false, 'M': true},
+		map[string]byte{"add": 'a', "delete": 'd', "help": 'h', "root": 'Q', "remove-password": 'r', "restrict": 'R', "administrators": 'A',
+			"members": 'M', "extrausers": 1},
+		"Usage: gpasswd [option] GROUP\n\nOptions:\n" +
+			"  -a, --add USER                add USER to GROUP\n" +
+			"  -d, --delete USER             remove USER from GROUP\n" +
+			"  -h, --help                    display this help message and exit\n" +
+			"  -Q, --root CHROOT_DIR         directory to chroot into\n" +
+			"  -r, --remove-password         remove the GROUP's password\n" +
+			"  -R, --restrict                restrict access to GROUP to its members\n" +
+			"  -M, --members USER,...        set the list of members of GROUP\n" +
+			"      --extrausers              use the extra users database\n" +
+			"  -A, --administrators ADMIN,...\n" +
+			"                                set the list of administrators for GROUP\n" +
+			"Except for the -A and -M options, the options cannot be combined.\n",
+		[]string{"-Q", "--root"},
+	},
+	"chage": {
+		map[byte]bool{'d': true, 'E': true, 'h': false, 'i': false, 'I': true, 'l': false, 'm': true, 'M': true, 'R': true, 'W': true},
+		map[string]byte{"lastday": 'd', "expiredate": 'E', "help": 'h', "iso8601": 'i', "inactive": 'I', "list": 'l', "mindays": 'm',
+			"maxdays": 'M', "root": 'R', "warndays": 'W'},
+		usageText("chage [options] LOGIN", [][2]string{
+			{"-d, --lastday LAST_DAY", "set date of last password change to LAST_DAY"},
+			{"-E, --expiredate EXPIRE_DATE", "set account expiration date to EXPIRE_DATE"},
+			{"-h, --help", "display this help message and exit"},
+			{"-i, --iso8601", "use YYYY-MM-DD when printing dates"},
+			{"-I, --inactive INACTIVE", "set password inactive after expiration\nto INACTIVE"},
+			{"-l, --list", "show account aging information"},
+			{"-m, --mindays MIN_DAYS", "set minimum number of days before password\nchange to MIN_DAYS"},
+			{"-M, --maxdays MAX_DAYS", "set maximum number of days before password\nchange to MAX_DAYS"},
+			{"-R, --root CHROOT_DIR", "directory to chroot into"},
+			{"-W, --warndays WARN_DAYS", "set expiration warning days to WARN_DAYS"},
+		}),
+		[]string{"-R", "--root"},
+	},
+	"passwd": {
+		map[byte]bool{'a': false, 'd': false, 'e': false, 'h': false, 'i': true, 'k': false, 'l': false, 'n': true, 'q': false, 'r': true, 'R': true,
+			'S': false, 'u': false, 'w': true, 'x': true},
+		map[string]byte{"all": 'a', "delete": 'd', "expire": 'e', "help": 'h', "inactive": 'i', "keep-tokens": 'k', "lock": 'l', "mindays": 'n',
+			"quiet": 'q', "repository": 'r', "root": 'R', "status": 'S', "unlock": 'u', "warndays": 'w', "maxdays": 'x'},
+		passwdUsage,
+		[]string{"-R", "--root"},
+	},
+}
+
+// shadowFixed answers the forms of the shadow tools that need no model, as shadow-utils 4.8.1 on
+// Ubuntu 22.04 prints them: --help (the usage on stdout, 0); an option error, or no or too many
+// operands (the usage on stderr, 2); useradd -D; passwd -S [LOGIN]. ok is false for any other form,
+// and for one with an option whose argument the tool checks first.
+func shadowFixed(s *sh, words []string) (o, e string, code int, ok bool) {
+	prog := path.Base(words[0])
+	t, found := shadowTools[prog]
+	if !found {
+		return "", "", 0, false
+	}
+	args := words[1:]
+	for _, a := range args {
+		if slices.Contains(t.root, a) || strings.HasPrefix(a, "--root=") || strings.HasPrefix(a, "--prefix=") {
+			return "", "", 0, false // another tree: the tool reads it before anything else
 		}
 	}
-	if len(s.hostKeys) > 0 {
-		return ""
+	opts, rest, bad, clear := getopt(prog, args, t.short, t.long)
+	if !clear {
+		return "", "", 0, false // an ambiguous option
 	}
-	h, enc := s.h, base64.StdEncoding.EncodeToString
-	switch alg {
-	case "ssh-ed25519":
-		return alg + " " + enc(edBlob(HostKey(h.World, h.Hostname).Public().(ed25519.PublicKey)))
-	case "ecdsa-sha2-nistp256":
-		k := HostKeyECDSA(h.World, h.Hostname)
-		q := append(append([]byte{4}, k.X.FillBytes(make([]byte, 32))...), k.Y.FillBytes(make([]byte, 32))...)
-		return alg + " " + enc(append(append(sshStr([]byte(alg)), sshStr([]byte("nistp256"))...), sshStr(q)...))
-	case "ssh-rsa":
-		k := HostKeyRSA(h.World, h.Hostname)
-		return alg + " " + enc(append(append(sshStr([]byte(alg)), sshMpint(big.NewInt(int64(k.E)))...), sshMpint(k.N)...))
+	flags := ""
+	for _, x := range opts {
+		switch {
+		case x.c == 'h':
+			return t.usage, "", 0, true
+		case t.short[x.c]:
+			return "", "", 0, false
+		}
+		flags += string(rune(x.c))
 	}
-	return ""
+	switch {
+	case bad != "":
+		return "", bad + t.usage, 2, true
+	case prog == "passwd":
+		if flags == "S" && len(rest) <= 1 {
+			o, e, code = passwdStatus(s.h, rest)
+			return o, e, code, true
+		}
+		return "", "", 0, false
+	case prog == "useradd" && flags == "D" && len(rest) == 0:
+		return useraddDefaults(s.h), "", 0, true
+	case prog == "useradd" && strings.Contains(flags, "D"):
+		return "", "", 0, false
+	case len(rest) != 1:
+		return "", t.usage, 2, true
+	}
+	return "", "", 0, false
+}
+
+// passwdStatus is passwd -S [LOGIN] (print_status): the name, L (locked), NP (no password) or P,
+// then from /etc/shadow the day of the last change and the aging fields (-1 when empty). Only
+// root may ask about another account.
+func passwdStatus(h *Host, rest []string) (string, string, int) {
+	name := h.User
+	if len(rest) == 1 {
+		name = rest[0]
+	}
+	if h.user(name) == nil && !h.inPasswd(name) {
+		return "", "passwd: user '" + name + "' does not exist\n", 1
+	}
+	uid := func(n string) int {
+		if u := h.user(n); u != nil {
+			return u.UID
+		}
+		return -1
+	}
+	if h.User != "root" && name != h.User && (uid(name) < 0 || uid(name) != uid(h.User)) {
+		return "", "passwd: You may not view or modify password information for " + name + ".\n", 1
+	}
+	status := func(pw string) string {
+		switch {
+		case strings.HasPrefix(pw, "*") || strings.HasPrefix(pw, "!"):
+			return "L"
+		case pw == "":
+			return "NP"
+		}
+		return "P"
+	}
+	for _, l := range lines(h.content("/etc/shadow")) {
+		f := strings.Split(l, ":")
+		if f[0] != name || len(f) != 9 && len(f) != 5 {
+			continue
+		}
+		n := make([]int64, 5) // last change, min, max, warn, inactive
+		valid := true
+		for i := range n {
+			n[i] = -1
+			if i+2 < len(f) && f[i+2] != "" {
+				v, err := strconv.ParseInt(f[i+2], 10, 64)
+				n[i], valid = v, valid && err == nil
+			}
+		}
+		if !valid { // getspnam skips a line that does not read
+			continue
+		}
+		return fmt.Sprintf("%s %s %s %d %d %d %d\n", name, status(f[1]), time.Unix(n[0]*86400, 0).UTC().Format("01/02/2006"), n[1], n[2], n[3], n[4]), "", 0
+	}
+	pw := "x"
+	for _, l := range lines(h.content("/etc/passwd")) {
+		if f := strings.Split(l, ":"); len(f) > 1 && f[0] == name {
+			pw = f[1]
+			break
+		}
+	}
+	return name + " " + status(pw) + "\n", "", 0
+}
+
+// useraddDefaults is useradd -D: what /etc/default/useradd sets over useradd's own defaults, or
+// Ubuntu's file (SHELL=/bin/sh) when there is none.
+func useraddDefaults(h *Host) string {
+	keys := []string{"GROUP", "HOME", "INACTIVE", "EXPIRE", "SHELL", "SKEL", "CREATE_MAIL_SPOOL"}
+	v := map[string]string{"GROUP": "100", "HOME": "/home", "INACTIVE": "-1", "EXPIRE": "", "SHELL": "/bin/sh", "SKEL": "/etc/skel", "CREATE_MAIL_SPOOL": "no"}
+	if d, err := h.read("/etc/default/useradd"); err == nil {
+		v["SHELL"] = ""
+		for _, l := range lines(d) {
+			k, val, ok := strings.Cut(l, "=")
+			if _, known := v[k]; !ok || !known {
+				continue
+			}
+			switch k {
+			case "GROUP":
+				if id := h.groupID(val); id >= 0 {
+					v[k] = strconv.Itoa(id)
+				}
+			case "INACTIVE":
+				n, err := strconv.ParseInt(val, 10, 64)
+				if err != nil {
+					n = -1
+				}
+				v[k] = strconv.FormatInt(n, 10)
+			default:
+				v[k] = val
+			}
+		}
+	}
+	var b strings.Builder
+	for _, k := range keys {
+		b.WriteString(k + "=" + v[k] + "\n")
+	}
+	return b.String()
 }
 
 // uptimeAt is uptime's line at now, the session's clock.

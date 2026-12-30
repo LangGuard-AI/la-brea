@@ -118,14 +118,17 @@ type sh struct {
 	nullOut   bool    // stdout is /dev/null
 	piped     bool    // the running command's stdout goes into a pipe
 	notices   []string
-	lines     bool      // bash -c: an error names the line of the string it is on (lineno)
-	lineno    int       // the line of the string the running command starts on
-	cflag     bool      // run as bash -c: $- has c
-	conn      *conn     // the ssh connection the shell runs for (Exec), else nil
-	born      time.Time // when the shell started, for $SECONDS
-	hostKeys  []string  // sshd's host keys (authorized_keys lines), for ssh-keygen -l
-	hist      []string  // the login's typed lines, for history
-	histClear bool      // history -c dropped the lines read from ~/.bash_history
+	lines     bool              // bash -c: an error names the line of the string it is on (lineno)
+	lineno    int               // the line of the string the running command starts on
+	ln        int               // the line of the string the next script starts on (a body, a function), else 0
+	lnBase    int               // the line of the string the running script starts on; 0: it keeps lineno
+	funcLn    map[string]int    // the line of the string each function's body starts on
+	env0      map[string]string // ssh's command: the environment sshd gave bash, for /proc/$$/environ
+	cflag     bool              // run as bash -c: $- has c
+	conn      *conn             // the ssh connection the shell runs for (Exec), else nil
+	born      time.Time         // when the shell started, for $SECONDS
+	hist      []string          // the login's typed lines, for history
+	histClear bool              // history -c dropped the lines read from ~/.bash_history
 }
 
 // errUncovered marks input the emulator does not cover; the whole unit goes to the model.
@@ -137,6 +140,8 @@ type errArith string
 // script runs a whole command string. A construct the emulator does not parse makes the whole
 // string one uncovered unit, so the model sees it entire.
 func (s *sh) script(src, stdin string) (stdout, stderr string, code int) {
+	base := s.ln // a body's or a function's: the line of the string it starts on
+	s.ln = 0
 	if len(src) > maxInput || s.depth > maxDepth {
 		return "", "", 2
 	}
@@ -150,7 +155,11 @@ func (s *sh) script(src, stdin string) (stdout, stderr string, code int) {
 	var o, e strings.Builder
 	skip, skipLine := false, false
 	s.scripts++
-	defer func() { s.scripts-- }()
+	if s.lines && s.scripts == 1 {
+		base = 1
+	}
+	defer func(b int) { s.scripts--; s.lnBase = b }(s.lnBase)
+	s.lnBase = base
 	for _, it := range items {
 		if skipLine {
 			skipLine = !it.nl
@@ -159,8 +168,8 @@ func (s *sh) script(src, stdin string) (stdout, stderr string, code int) {
 		if s.exited || s.brk || s.cont {
 			break
 		}
-		if s.lines && s.scripts == 1 {
-			s.lineno = it.line
+		if s.lines && base > 0 {
+			s.lineno = base + it.line - 1
 		}
 		if !skip {
 			s.bg, s.bgPID = it.op == "&", 0
@@ -499,6 +508,16 @@ func (s *sh) uncovered(unit, stdin string) (string, string, int) {
 	}
 	s.last = code
 	return o, e, code
+}
+
+// uncoveredWords is uncovered for one command's words. The shadow tools' usage texts, useradd -D
+// and passwd -S need no model (shadowFixed).
+func (s *sh) uncoveredWords(words []string, stdin string) (string, string, int) {
+	if o, e, code, ok := shadowFixed(s, words); ok {
+		s.last = code
+		return o, e, code
+	}
+	return s.uncovered(strings.Join(words, " "), stdin)
 }
 
 // commandWord reports whether w can name a program: not a reserved word, an assignment, an
@@ -1018,6 +1037,37 @@ type compound struct {
 	conds  []string // if, while, until: conditions; case: each arm's raw patterns joined by NUL
 	bodies []string // for: one body; if: one per condition, plus else
 	src    string   // the whole statement, the unit for the model if its words are not covered
+	// The line of the parsed source each condition's and body's text starts on, for bash -c's errors.
+	condLn, bodyLn []int
+}
+
+// condLine is the line of the parsed source condition i starts on, 0 if not known.
+func (c *compound) condLine(i int) int {
+	if i < len(c.condLn) {
+		return c.condLn[i]
+	}
+	return 0
+}
+
+// bodyLine is the line of the parsed source body i starts on, 0 if not known.
+func (c *compound) bodyLine(i int) int {
+	if i < len(c.bodyLn) {
+		return c.bodyLn[i]
+	}
+	return 0
+}
+
+// lineCounter gives the line of src at a byte offset, counting on from the last offset asked.
+func lineCounter(src string) func(p int) int {
+	at, n := 0, 1
+	return func(p int) int {
+		if p < at {
+			at, n = 0, 1
+		}
+		n += strings.Count(src[at:p], "\n")
+		at = p
+		return n
+	}
 }
 
 type item struct {
@@ -1035,6 +1085,7 @@ func parse(src string, toks []token, bash bool) ([]item, error) {
 	var items []item
 	var pipe []simple
 	var cur simple
+	lineAt := lineCounter(src)
 	start, ln, lnAt := -1, 1, 0 // where the item starts, and the line counted up to lnAt
 	lineOf := func() int {
 		if start > lnAt {
@@ -1074,11 +1125,11 @@ func parse(src string, toks []token, bash bool) ([]item, error) {
 				if k+1 < len(toks) && toks[k].op == "(" && toks[k+1].op == ")" {
 					k += 2
 				}
-				body, j, err := funcBody(src, toks, k)
+				body, at, j, err := funcBody(src, toks, k)
 				if err != nil {
 					return nil, err
 				}
-				cur.comp = &compound{kind: "func", name: toks[i+1].word, bodies: []string{body}, src: src[t.pos:toks[j].end]}
+				cur.comp = &compound{kind: "func", name: toks[i+1].word, bodies: []string{body}, src: src[t.pos:toks[j].end], bodyLn: []int{lineAt(at)}}
 				i = j
 				continue
 			}
@@ -1088,11 +1139,11 @@ func parse(src string, toks []token, bash bool) ([]item, error) {
 			cur.words = append(cur.words, t.word)
 		case "(":
 			if len(cur.words) == 1 && cur.comp == nil && len(cur.redirs) == 0 && validName(cur.words[0]) && i+2 < len(toks) && toks[i+1].op == ")" {
-				body, j, err := funcBody(src, toks, i+2)
+				body, at, j, err := funcBody(src, toks, i+2)
 				if err != nil {
 					return nil, err
 				}
-				cur.comp = &compound{kind: "func", name: cur.words[0], bodies: []string{body}, src: src[toks[i-1].pos:toks[j].end]}
+				cur.comp = &compound{kind: "func", name: cur.words[0], bodies: []string{body}, src: src[toks[i-1].pos:toks[j].end], bodyLn: []int{lineAt(at)}}
 				cur.words, i = nil, j
 				continue
 			}
@@ -1116,7 +1167,7 @@ func parse(src string, toks []token, bash bool) ([]item, error) {
 			if end < 0 {
 				return nil, fmt.Errorf("end of file unexpected (expecting \")\")")
 			}
-			cur.comp = &compound{kind: "sub", bodies: []string{src[t.end:toks[end].pos]}, src: src[t.pos:toks[end].end]}
+			cur.comp = &compound{kind: "sub", bodies: []string{src[t.end:toks[end].pos]}, src: src[t.pos:toks[end].end], bodyLn: []int{lineAt(t.end)}}
 			i = end
 		case ")", ";;", "<&", "<>":
 			return nil, errUnc{}
@@ -1188,13 +1239,14 @@ func cmdPos(toks []token, k int) bool {
 }
 
 // funcBody reads a function's body from token k on: a { } group's inside, or a whole if, loop,
-// case or ( subshell ), which then runs as the body. It returns the body and its last token.
-func funcBody(src string, toks []token, k int) (string, int, error) {
+// case or ( subshell ), which then runs as the body. It returns the body, the offset in src it
+// starts at, and its last token.
+func funcBody(src string, toks []token, k int) (string, int, int, error) {
 	for k < len(toks) && toks[k].op == "\n" {
 		k++
 	}
 	if k >= len(toks) {
-		return "", 0, fmt.Errorf("end of file unexpected")
+		return "", 0, 0, fmt.Errorf("end of file unexpected")
 	}
 	if toks[k].op == "(" {
 		d := 0
@@ -1204,26 +1256,26 @@ func funcBody(src string, toks []token, k int) (string, int, error) {
 				d++
 			case ")":
 				if d--; d == 0 {
-					return src[toks[k].pos:toks[j].end], j, nil
+					return src[toks[k].pos:toks[j].end], toks[k].pos, j, nil
 				}
 			}
 		}
-		return "", 0, fmt.Errorf("end of file unexpected (expecting \")\")")
+		return "", 0, 0, fmt.Errorf("end of file unexpected (expecting \")\")")
 	}
 	switch w := toks[k].word; {
 	case toks[k].op != "":
-		return "", 0, errUnc{}
+		return "", 0, 0, errUnc{}
 	case w == "{" || w == "if" || w == "while" || w == "until" || w == "for" || w == "select" || w == "case":
 		g, j, err := parseCompound(src, toks, k)
 		if err != nil {
-			return "", 0, err
+			return "", 0, 0, err
 		}
 		if w == "{" {
-			return g.bodies[0], j, nil
+			return g.bodies[0], toks[k].end, j, nil
 		}
-		return g.src, j, nil
+		return g.src, toks[k].pos, j, nil
 	}
-	return "", 0, errUnc{}
+	return "", 0, 0, errUnc{}
 }
 
 // parseCompound reads the for loop or if statement starting at toks[i]; it returns the index of
@@ -1256,6 +1308,8 @@ func parseCompound(src string, toks []token, i int) (*compound, int, error) {
 		return nil, 0, fmt.Errorf("end of file unexpected (expecting \"%s\")", map[string]string{"for": "done", "select": "done", "if": "fi", "while": "done", "until": "done", "case": "esac", "{": "}"}[kw])
 	}
 	body := func(a, b int) string { return src[toks[a].end:toks[b].pos] }
+	lines := lineCounter(src)
+	lineAt := func(a int) int { return lines(toks[a].end) } // where body(a, b) starts
 	c := &compound{kind: kw, src: src[toks[i].pos:toks[end].end]}
 	if kw == "{" { // a group: runs in this shell, unlike ( subshell )
 		if len(marks) != 1 || toks[end].word != "}" {
@@ -1264,6 +1318,7 @@ func parseCompound(src string, toks []token, i int) (*compound, int, error) {
 		if c.bodies = []string{body(i, end)}; strings.Trim(c.bodies[0], " \t\n;") == "" {
 			return nil, 0, fmt.Errorf("\"}\" unexpected")
 		}
+		c.bodyLn = []int{lineAt(i)}
 		return c, end, nil
 	}
 	if kw == "for" || kw == "select" {
@@ -1283,7 +1338,7 @@ func parseCompound(src string, toks []token, i int) (*compound, int, error) {
 				return nil, 0, fmt.Errorf("\"%s\" unexpected", toks[k].word+toks[k].op)
 			}
 		}
-		c.bodies = []string{body(marks[0], end)}
+		c.bodies, c.bodyLn = []string{body(marks[0], end)}, []int{lineAt(marks[0])}
 		return c, end, nil
 	}
 	if kw == "while" || kw == "until" {
@@ -1291,6 +1346,7 @@ func parseCompound(src string, toks []token, i int) (*compound, int, error) {
 			return nil, 0, fmt.Errorf("\"%s\" unexpected", toks[marks[0]].word)
 		}
 		c.conds, c.bodies = []string{body(i, marks[0])}, []string{body(marks[0], end)}
+		c.condLn, c.bodyLn = []int{lineAt(i)}, []int{lineAt(marks[0])}
 		if strings.Trim(c.conds[0], " \t\n;") == "" {
 			return nil, 0, fmt.Errorf("\"do\" unexpected")
 		}
@@ -1338,6 +1394,7 @@ func parseCompound(src string, toks []token, i int) (*compound, int, error) {
 			}
 			c.conds = append(c.conds, strings.Join(pats, "\x00"))
 			c.bodies = append(c.bodies, src[toks[start].end:toks[min(k, end)].pos])
+			c.bodyLn = append(c.bodyLn, lineAt(start))
 		}
 		return c, end, nil
 	}
@@ -1347,13 +1404,13 @@ func parseCompound(src string, toks []token, i int) (*compound, int, error) {
 		w := toks[m].word
 		switch {
 		case w == "then" && want == "then":
-			c.conds = append(c.conds, body(prev, m))
+			c.conds, c.condLn = append(c.conds, body(prev, m)), append(c.condLn, lineAt(prev))
 			want = "body"
 		case (w == "elif" || w == "else" || w == "fi") && want == "body":
-			c.bodies = append(c.bodies, body(prev, m))
+			c.bodies, c.bodyLn = append(c.bodies, body(prev, m)), append(c.bodyLn, lineAt(prev))
 			want = map[string]string{"elif": "then", "else": "else", "fi": "end"}[w]
 		case w == "fi" && want == "else":
-			c.bodies = append(c.bodies, body(prev, m))
+			c.bodies, c.bodyLn = append(c.bodies, body(prev, m)), append(c.bodyLn, lineAt(prev))
 			want = "end"
 		default:
 			return nil, 0, fmt.Errorf("\"%s\" unexpected", w)
@@ -1369,9 +1426,10 @@ func parseCompound(src string, toks []token, i int) (*compound, int, error) {
 // compound runs a for, while, until, if, case, ( subshell ) or { group }; its output goes through the command's redirections.
 func (s *sh) compound(c *compound, stdin string) (string, string) {
 	s.depth++
-	defer func() { s.depth-- }()
+	defer func(ln int) { s.depth--; s.lineno = ln }(s.lineno)
 	var o, e strings.Builder
-	run := func(src string) {
+	run := func(src string, line int) {
+		s.bodyAt(line)
 		po, pe, _ := s.script(src, stdin)
 		o.WriteString(po)
 		e.WriteString(pe)
@@ -1379,17 +1437,24 @@ func (s *sh) compound(c *compound, stdin string) (string, string) {
 	}
 	switch c.kind {
 	case "{":
-		run(c.bodies[0])
+		run(c.bodies[0], c.bodyLine(0))
 		return o.String(), e.String()
 	case "func":
 		if s.funcs == nil {
 			s.funcs = map[string]string{}
 		}
 		s.funcs[c.name], s.last = c.bodies[0], 0
+		if s.funcLn == nil {
+			s.funcLn = map[string]int{}
+		}
+		s.funcLn[c.name] = 0
+		if s.lnBase > 0 && c.bodyLine(0) > 0 {
+			s.funcLn[c.name] = s.lnBase + c.bodyLine(0) - 1
+		}
 		return "", ""
 	case "sub": // a subshell: its directory, variables, functions and exit stay inside
 		env, cwd, funcs := maps.Clone(s.env), s.cwd, maps.Clone(s.funcs)
-		run(c.bodies[0])
+		run(c.bodies[0], c.bodyLine(0))
 		s.env, s.cwd, s.funcs, s.exited = env, cwd, funcs, false
 		return o.String(), e.String()
 	case "while", "until":
@@ -1403,7 +1468,7 @@ func (s *sh) compound(c *compound, stdin string) (string, string) {
 			// The condition reads the loop's input: read takes a line, anything else all of it.
 			// shortcut: the body reads nothing of it (while read l; do cat; done gets no lines in cat); share it if bots rely on that.
 			stdin, s.took = in, len(in)
-			run(c.conds[0])
+			run(c.conds[0], c.condLine(0))
 			in = in[min(s.took, len(in)):]
 			if s.exited || s.brk || s.cont {
 				s.loopEnd()
@@ -1412,7 +1477,7 @@ func (s *sh) compound(c *compound, stdin string) (string, string) {
 			if (s.last == 0) != (c.kind == "while") {
 				break
 			}
-			run(c.bodies[0])
+			run(c.bodies[0], c.bodyLine(0))
 			last = s.last
 			if s.loopEnd() {
 				break
@@ -1429,7 +1494,7 @@ func (s *sh) compound(c *compound, stdin string) (string, string) {
 		for i, pats := range c.conds {
 			for _, p := range strings.Split(pats, "\x00") {
 				if caseMatch(s, p, word) {
-					run(c.bodies[i])
+					run(c.bodies[i], c.bodyLine(i))
 					return o.String(), e.String()
 				}
 			}
@@ -1458,7 +1523,7 @@ func (s *sh) compound(c *compound, stdin string) (string, string) {
 				break
 			}
 			s.env[c.name] = v
-			run(c.bodies[0])
+			run(c.bodies[0], c.bodyLine(0))
 			if s.loopEnd() {
 				break
 			}
@@ -1466,20 +1531,28 @@ func (s *sh) compound(c *compound, stdin string) (string, string) {
 		return o.String(), e.String()
 	}
 	for i, cond := range c.conds {
-		run(cond)
+		run(cond, c.condLine(i))
 		if s.exited {
 			return o.String(), e.String()
 		}
 		if s.last == 0 {
-			run(c.bodies[i])
+			run(c.bodies[i], c.bodyLine(i))
 			return o.String(), e.String()
 		}
 	}
 	s.last = 0
 	if len(c.bodies) > len(c.conds) {
-		run(c.bodies[len(c.conds)])
+		run(c.bodies[len(c.conds)], c.bodyLine(len(c.conds)))
 	}
 	return o.String(), e.String()
+}
+
+// bodyAt makes the next script a body that starts on line (of the running script's source), so
+// bash -c's errors and $LINENO in it name the line of the string they are on.
+func (s *sh) bodyAt(line int) {
+	if s.lnBase > 0 && line > 0 {
+		s.ln = s.lnBase + line - 1
+	}
 }
 
 // ---- expansion ----
@@ -2178,7 +2251,7 @@ func (s *sh) pid() int {
 // reader is the command args as /proc shows it while it runs: the pid ps would get in its place
 // (cmdPs), under the shell.
 func (s *sh) reader(args []string) procReader {
-	now, self := time.Now(), s.pid()
+	now, self := s.now(), s.pid()
 	shell, pid := s.shellProc(), self+1
 	if s.clocked() {
 		pid = max(pid, s.h.pidAt(now)+s.forks-1)
@@ -2188,7 +2261,13 @@ func (s *sh) reader(args []string) procReader {
 			pid = max(pid, p.PID+1)
 		}
 	}
-	return procReader{self: Proc{pid, shell.PID, s.h.User, strings.Join(args, " ")}, shell: shell, env: s.env, cwd: s.cwd}
+	return procReader{self: Proc{pid, shell.PID, s.h.User, strings.Join(args, " ")}, shell: shell, env: s.env, cwd: s.cwd, shellEnv: s.env0}
+}
+
+// shellReader is bash itself reading /proc, for a redirection or a glob: /proc/self is the shell.
+func (s *sh) shellReader() procReader {
+	p := s.shellProc()
+	return procReader{self: p, shell: p, env: s.env, cwd: s.cwd, shellEnv: s.env0}
 }
 
 // subst runs a command substitution: its output, trailing newlines removed.
@@ -2561,10 +2640,12 @@ func (s *sh) exec(words []string, stdin string) (string, string) {
 		s.args, s.loops = words, 0
 		s.inFunc++
 		s.depth++ // bounds recursion (bomb() { bomb | bomb & }; bomb) by maxDepth
+		ln := s.lineno
+		s.ln = s.funcLn[name] // its errors name the lines where it was defined
 		o, e, code := s.script(body, stdin)
 		s.depth--
 		s.inFunc--
-		s.args, s.loops, s.last = args, loops, code
+		s.args, s.loops, s.last, s.lineno = args, loops, code, ln
 		if s.ret {
 			s.ret, s.exited = false, false
 		}
@@ -2610,7 +2691,7 @@ func (s *sh) exec(words []string, stdin string) (string, string) {
 			return s.call(fn, append([]string{base}, words[1:]...), stdin)
 		}
 	}
-	o, e, _ := s.uncovered(strings.Join(words, " "), stdin)
+	o, e, _ := s.uncoveredWords(words, stdin)
 	return o, e
 }
 
@@ -2661,7 +2742,7 @@ func (s *sh) call(fn cmdFn, args []string, stdin string) (string, string) {
 	code := fn(c)
 	restore()
 	if code == uncov {
-		o, e, _ := s.uncovered(strings.Join(args, " "), stdin)
+		o, e, _ := s.uncoveredWords(args, stdin)
 		return o, e
 	}
 	s.last = code
@@ -2840,6 +2921,7 @@ func (s *sh) selectLoop(c *compound, stdin string) (string, string) {
 		if n, err := strconv.Atoi(line); err == nil && n >= 1 && n <= len(items) {
 			s.env[c.name] = items[n-1]
 		}
+		s.bodyAt(c.bodyLine(0))
 		po, pe, _ := s.script(c.bodies[0], "")
 		o.WriteString(po)
 		e.WriteString(pe)

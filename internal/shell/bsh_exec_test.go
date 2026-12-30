@@ -209,7 +209,7 @@ func TestBshPIDsAdvance(t *testing.T) {
 	var ledger []PIDUse
 	pid := func(at time.Time) (int, int) {
 		since := at.Add(-200 * time.Millisecond).UnixMilli()
-		ledger = append(ledger, PIDUse{At: since, N: ConnPIDs(since), Logins: 1})
+		ledger = append(ledger, PIDUse{At: since, N: ConnPIDs(since), Logins: 1, Conn: "198.51.100.7:40000"})
 		r := Exec(ExecRequest{Host: h.Clone(), Line: "echo $$; cut -d' ' -f5 /proc/loadavg", Command: true, Peer: "198.51.100.7:40000",
 			Since: since, At: at.UnixMilli(), PIDs: ledger})
 		ledger = append(ledger, PIDUse{At: at.UnixMilli(), N: r.PIDs})
@@ -345,25 +345,18 @@ func TestBshUncoveredFallback(t *testing.T) {
 	}
 }
 
-// TestBshSSHKeygen: ssh-keygen -l on a host key gives sshd's fingerprint: the key the core sent,
-// else the host's own.
+// TestBshSSHKeygen: ssh-keygen -l on a host key gives sshd's fingerprint, read from the host's key
+// files: the .pub, or the private key's (its .pub's). TestBshSSHKeygenFiles has changed files.
 func TestBshSSHKeygen(t *testing.T) {
 	h := rootHost(t)
 	pub := HostKey(h.World, h.Hostname).Public().(ed25519.PublicKey)
 	sum := sha256.Sum256(edBlob(pub))
 	want := "256 SHA256:" + base64.RawStdEncoding.EncodeToString(sum[:]) + " root@bwp-db01 (ED25519)\n"
-	r := bshCommand(h.Clone(), "ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub")
-	if r.Stdout != want {
-		t.Errorf("own key: %q %q, want %q", r.Stdout, r.Stderr, want)
+	r := bshCommand(h.Clone(), "ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub; ssh-keygen -l -f /etc/ssh/ssh_host_ed25519_key")
+	if r.Stdout != want+want {
+		t.Errorf("own key: %q %q, want %q twice", r.Stdout, r.Stderr, want)
 	}
-	other := ed25519.NewKeyFromSeed(make([]byte, 32)).Public().(ed25519.PublicKey)
-	sum = sha256.Sum256(edBlob(other))
-	line := "ssh-ed25519 " + base64.StdEncoding.EncodeToString(edBlob(other))
-	r = Exec(ExecRequest{Host: h.Clone(), Line: "ssh-keygen -l -f /etc/ssh/ssh_host_ed25519_key", Command: true, HostKeys: []string{line}})
-	if want := "256 SHA256:" + base64.RawStdEncoding.EncodeToString(sum[:]) + " root@bwp-db01 (ED25519)\n"; r.Stdout != want {
-		t.Errorf("sent key: %q %q, want %q", r.Stdout, r.Stderr, want)
-	}
-	if r := bshCommand(h.Clone(), "ssh-keygen -lf /nope.pub"); r.Stderr != "/nope.pub: No such file or directory\r\n" || r.Exit != 255 {
+	if r := bshCommand(h.Clone(), "ssh-keygen -lf /nope.pub"); r.Stderr != "ssh-keygen: /nope.pub: No such file or directory\r\n" || r.Exit != 255 {
 		t.Errorf("missing: %+v", r.Out)
 	}
 }

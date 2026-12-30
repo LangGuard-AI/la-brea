@@ -7,6 +7,8 @@ import (
 	"time"
 
 	"golang.org/x/crypto/ssh"
+
+	"labrea/internal/shell"
 )
 
 // TestBshSSHExecSession runs commands over real SSH from a client address the listener gives: ssh's
@@ -65,5 +67,58 @@ func TestBshSSHExecSession(t *testing.T) {
 	other := strings.TrimSpace(run(dial(), "echo $$"))
 	if other == self || other == "" {
 		t.Errorf("two connections' shells share pid %s", self)
+	}
+	// A multi-line command: bash reads its own /proc entry for a redirection.
+	if out := run(cl, "echo start\nread -r l < /proc/$$/status; echo \"$l\""); out != "start\nName:\tbash\n" {
+		t.Errorf("multi-line /proc/$$: %q", out)
+	}
+}
+
+// TestBshPIDLedgerMerge: past pidLedgerMax entries the older ones merge, but what the ledger counts
+// before a time an open connection holds stays the same, and that connection's login stays whole,
+// so its commands find it by Conn. A released hold is gone.
+func TestBshPIDLedgerMerge(t *testing.T) {
+	key := pidKey("bsh-test", t.Name())
+	defer func() {
+		pidLedger.Lock()
+		delete(pidLedger.m, key)
+		pidLedger.Unlock()
+	}()
+	count := func(at int64) (n int) {
+		for _, u := range pidUses(key) {
+			if u.At < at {
+				n += u.N
+			}
+		}
+		return n
+	}
+	release := pidLogin(key, shell.PIDUse{At: 1300, N: 7, Logins: 1, Conn: "198.51.100.9:4242"})
+	hold := pidHold(key, 1505)
+	for i := range 300 {
+		pidUse(key, shell.PIDUse{At: 1000 + int64(i)*10, N: 1})
+	}
+	for at, want := range map[int64]int{1300: 30, 1505: 51 + 7, 1 << 40: 300 + 7} {
+		if n := count(at); n != want {
+			t.Errorf("before %d: %d pids, want %d", at, n, want)
+		}
+	}
+	l := pidUses(key)
+	if len(l) > pidLedgerMax {
+		t.Errorf("%d entries kept", len(l))
+	}
+	own := false
+	for _, u := range l {
+		own = own || u.Conn == "198.51.100.9:4242" && u.At == 1300 && u.N == 7 && u.Logins == 1
+	}
+	if !own {
+		t.Errorf("the open connection's login was merged: %v", l)
+	}
+	hold()
+	release()
+	pidLedger.Lock()
+	_, held := pidLedger.live[key]
+	pidLedger.Unlock()
+	if held {
+		t.Error("holds kept after release")
 	}
 }

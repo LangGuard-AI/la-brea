@@ -44,11 +44,13 @@ var bashrcAliases = map[string]string{
 }
 
 // PIDUse is pids the ssh connections to a host took, for its pid clock (pidAt): N of them at At
-// (unix ms), of which Logins were logins logind numbered (XDG_SESSION_ID).
+// (unix ms), of which Logins were logins logind numbered (XDG_SESSION_ID). Conn is the client's
+// address (ip:port) of a login's connection, so the connection's commands find their login.
 type PIDUse struct {
-	At     int64 `json:"at"`
-	N      int   `json:"n"`
-	Logins int   `json:"logins,omitempty"`
+	At     int64  `json:"at"`
+	N      int    `json:"n"`
+	Logins int    `json:"logins,omitempty"`
+	Conn   string `json:"conn,omitempty"`
 }
 
 // ConnPIDs is how many pids an ssh login at since (unix ms) takes before its shell starts: sshd's
@@ -166,13 +168,20 @@ func Exec(r ExecRequest) ExecResult {
 		s.env["SHELL"] = "/bin/bash"
 	}
 	s.env["PWD"] = s.cwd
-	s.hostKeys = r.HostKeys
 	s.tty = [2]bool{h.live != nil, h.live != nil}
 	if s.login && h.live != nil && r.Line != "" && (len(s.hist) == 0 || s.hist[len(s.hist)-1] != r.Line) {
 		s.hist = append(s.hist, r.Line) // bash keeps the line before it runs it; HISTCONTROL=ignoreboth drops repeats
 		s.hist = s.hist[max(0, len(s.hist)-1000):]
 	}
+	restore := func() {}
+	if r.Command && s.conn != nil { // bash itself reads /proc too: a redirection, a glob
+		s.env0 = maps.Clone(s.env) // what sshd gave it: bash keeps PWD and SHLVL in its own variables
+		delete(s.env0, "PWD")
+		delete(s.env0, "SHLVL")
+		restore = h.setReader(s.shellReader)
+	}
 	o, e, code := s.script(r.Line, r.Stdin)
+	restore()
 	s.out.Stdout, s.out.Stderr, s.out.Exit, s.out.Missing = o, e, code, h.missing
 	sess := Session{Cwd: s.cwd, Env: s.env, Last: code, Funcs: s.funcs, Aliases: s.aliases, PID: s.sessPID, Forks: s.forks, LastBg: s.lastBg,
 		Hist: s.hist, HistClear: s.histClear}
@@ -223,14 +232,14 @@ func (h *Host) connect(r ExecRequest, at time.Time) *conn {
 // execProcs makes the processes of ssh's command: sshd's privileged half and its session half
 // (sshd: user@notty) from the login, and bash -c from when the command came, above every pid the
 // host's other connections took. It returns the pids it took that the core does not know of (a
-// login it was not told of).
+// login it was not told of). The login is the last one the core recorded for the client's address.
 func (s *sh) execProcs(r ExecRequest, at time.Time) int {
 	h, c := s.h, s.conn
 	since := c.since.UnixMilli()
 	n, own := 0, 0
-	if h.cron != nil {
+	if h.cron != nil && r.Peer != "" {
 		for _, u := range h.cron.uses {
-			if u.At == since && u.Logins > 0 {
+			if u.Logins > 0 && u.Conn == r.Peer {
 				n = u.N
 			}
 		}
