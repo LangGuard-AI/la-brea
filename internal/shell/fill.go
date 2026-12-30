@@ -492,6 +492,7 @@ func (h *Host) Fill() error {
 		}
 	}
 	sort.Slice(h.Procs, func(i, j int) bool { return h.Procs[i].PID < h.Procs[j].PID })
+	h.daemonFiles()
 	h.Listen = append(listen, h.Listen...)
 	env := map[string]string{"PATH": "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin", "LANG": "C.UTF-8"}
 	for k, v := range h.Env {
@@ -640,8 +641,8 @@ func (h *Host) etcLinks(vm bool) {
 }
 
 // sshHostKeys are the host key files ssh-keygen -A wrote at first boot. Their bytes are made when
-// read, from the keys sshd presents. The RSA .pub's size is worked out here, so ls of it makes no key;
-// the private file's size is the length of its bytes, which takes the key (made once, then kept).
+// read, from the keys sshd presents. The RSA pair's sizes are worked out without the key (hostKeySize),
+// so ls and stat of them make no key.
 func (h *Host) sshHostKeys() {
 	for _, t := range []string{"rsa", "ecdsa", "ed25519"} {
 		p := "/etc/ssh/ssh_host_" + t + "_key"
@@ -649,9 +650,6 @@ func (h *Host) sshHostKeys() {
 		h.def(p+".pub", "")
 		h.setMeta(p, "0600 root root")
 		h.setMeta(p+".pub", "0644 root root")
-	}
-	if p := "/etc/ssh/ssh_host_rsa_key.pub"; !h.Authored[p] {
-		h.Sizes[p] = hostRSAPubSize(h.Hostname)
 	}
 }
 

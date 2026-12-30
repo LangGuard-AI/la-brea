@@ -293,16 +293,18 @@ func RenderKeys(d string) string {
 			return string(pub[4:4+binary.BigEndian.Uint32(pub)]) + " " + base64.StdEncoding.EncodeToString(pub) + " " + g[3]
 		}
 		seed := KeySeed(g[4])
-		return openSSHKey(pub, priv, binary.BigEndian.Uint32(seed[28:]))
+		return openSSHKey(pub, priv, binary.BigEndian.Uint32(seed[28:]), 0)
 	})
 }
 
 // openSSHKey is an unencrypted OpenSSH private key file (without its last newline): pub is the
-// public blob, priv the private part (type, keys and comment), check the check word.
-func openSSHKey(pub, priv []byte, check uint32) string {
+// public blob, priv the private part (type, keys and comment), check the check word. The private
+// block (check words, priv and padding) is padded to a multiple of 8 bytes and to at least block
+// bytes; OpenSSH and x/crypto check only that the padding counts 1, 2, 3 and so on.
+func openSSHKey(pub, priv []byte, check uint32, block int) string {
 	p := binary.BigEndian.AppendUint32(binary.BigEndian.AppendUint32(nil, check), check)
 	p = append(p, priv...)
-	for i := byte(1); len(p)%8 != 0; i++ {
+	for i := byte(1); len(p)%8 != 0 || len(p) < block; i++ {
 		p = append(p, i)
 	}
 	b := []byte("openssh-key-v1\x00")
@@ -328,6 +330,7 @@ func openSSHKey(pub, priv []byte, check uint32) string {
 func hostKeyFile(world, host, p string) (string, bool) {
 	name, pub := strings.CutSuffix(path.Base(p), ".pub")
 	var blob, priv []byte
+	block := 0
 	switch name {
 	case "ssh_host_ed25519_key":
 		k := HostKey(world, host)
@@ -346,10 +349,16 @@ func hostKeyFile(world, host, p string) (string, bool) {
 		k := HostKeyRSA(world, host)
 		e := big.NewInt(int64(k.E))
 		blob = append(append(sshStr([]byte("ssh-rsa")), sshMpint(e)...), sshMpint(k.N)...)
+		kp, kq, one := k.Primes[0], k.Primes[1], big.NewInt(1)
+		p1, q1 := new(big.Int).Sub(kp, one), new(big.Int).Sub(kq, one)
+		// d as OpenSSL 3's key generation (SP 800-56B) writes it: the inverse of e mod lcm(p-1, q-1),
+		// so below n/2. The key is the same: d is the same mod p-1 and mod q-1.
+		d := new(big.Int).ModInverse(e, new(big.Int).Div(new(big.Int).Mul(p1, q1), new(big.Int).GCD(nil, nil, p1, q1)))
 		priv = sshStr([]byte("ssh-rsa"))
-		for _, n := range []*big.Int{k.N, e, k.D, new(big.Int).ModInverse(k.Primes[1], k.Primes[0]), k.Primes[0], k.Primes[1]} {
+		for _, n := range []*big.Int{k.N, e, d, new(big.Int).ModInverse(kq, kp), kp, kq} {
 			priv = append(priv, sshMpint(n)...)
 		}
+		block = rsaHostBlock(host)
 	default:
 		return "", false
 	}
@@ -358,16 +367,47 @@ func hostKeyFile(world, host, p string) (string, bool) {
 		return string(blob[4:4+binary.BigEndian.Uint32(blob)]) + " " + base64.StdEncoding.EncodeToString(blob) + " " + comment + "\n", true
 	}
 	sum := sha256.Sum256(blob)
-	return openSSHKey(blob, append(priv, sshStr([]byte(comment))...), binary.BigEndian.Uint32(sum[:4])) + "\n", true
+	return openSSHKey(blob, append(priv, sshStr([]byte(comment))...), binary.BigEndian.Uint32(sum[:4]), block) + "\n", true
 }
+
+// The encoded lengths of a 3072-bit RSA host key's parts. n, p and q always have their top bits
+// set (seededRSA), so each takes a leading zero; d (below n/2) and iqmp (below p) at their longest.
+const (
+	rsaHostPub  = 11 + 7 + 389                         // the public blob: "ssh-rsa", e, n
+	rsaHostPriv = 11 + 389 + 7 + 388 + 197 + 197 + 197 // "ssh-rsa", n, e, d, iqmp, p, q
+)
+
+// rsaHostBlock is the private block of host's RSA key file at its longest: check words, the key's
+// parts and the comment. Every key's file is padded to it, so its size is known without the key.
+func rsaHostBlock(host string) int { return 8 + rsaHostPriv + 4 + len("root@"+host) }
 
 // hostRSAPubSize is the size of host's ssh_host_rsa_key.pub, worked out without making the key (a
 // search of up to a second), so ls can show it: n always has all 3072 bits, so the line's length is
-// fixed. The private file has no such size, as d's and iqmp's lengths vary from key to key: its size
-// is the length of the file hostKeyFile makes from the kept key.
+// fixed.
 func hostRSAPubSize(host string) int64 {
-	blob := int64(11 + 7 + 389) // "ssh-rsa", e, n
-	return 8 + (blob+2)/3*4 + 1 + int64(len("root@"+host)) + 1
+	return 8 + (rsaHostPub+2)/3*4 + 1 + int64(len("root@"+host)) + 1
+}
+
+// hostRSAPrivSize is the size of host's ssh_host_rsa_key, worked out without making the key: the
+// file of any key, with its private block padded to rsaHostBlock.
+func hostRSAPrivSize(host string) int64 {
+	c := len("root@" + host)
+	return int64(len(openSSHKey(make([]byte, rsaHostPub), make([]byte, rsaHostPriv+4+c), 0, rsaHostBlock(host)))) + 1
+}
+
+// hostKeySize is the size of an RSA host key file as ssh-keygen -A wrote it, without making the key;
+// ok is false for any other file, and for one the world wrote or the session changed.
+func (h *Host) hostKeySize(p string) (int64, bool) {
+	if c, kept := h.Files[p]; !kept || c != "" || h.Authored[p] || h.Mtimes[p] != 0 {
+		return 0, false
+	}
+	switch p {
+	case "/etc/ssh/ssh_host_rsa_key":
+		return hostRSAPrivSize(h.Hostname), true
+	case "/etc/ssh/ssh_host_rsa_key.pub":
+		return hostRSAPubSize(h.Hostname), true
+	}
+	return 0, false
 }
 
 // sshModuli is /etc/ssh/moduli as the openssh-server package ships it: the same safe primes on every

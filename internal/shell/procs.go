@@ -2,7 +2,9 @@ package shell
 
 import (
 	"fmt"
+	"hash/fnv"
 	"net/netip"
+	"path"
 	"slices"
 	"strings"
 	"time"
@@ -96,6 +98,41 @@ func stockServices(s salt.S, azure, chrony bool) []Proc {
 		}
 	}
 	return out
+}
+
+// daemonSizes are the sizes of the image's daemon programs (Ubuntu 22.04, amd64), by the path
+// /proc/PID/exe shows for them.
+var daemonSizes = map[string]int64{
+	"/usr/lib/systemd/systemd-journald": 162904, "/usr/lib/systemd/systemd-logind": 268568, "/usr/lib/systemd/systemd-networkd": 1352872,
+	"/usr/lib/systemd/systemd-resolved": 547032, "/usr/lib/systemd/systemd-timesyncd": 55472, "/usr/bin/udevadm": 813048,
+	"/usr/sbin/multipathd": 146344, "/usr/sbin/hv_kvp_daemon": 31064, "/usr/sbin/irqbalance": 64256, "/usr/libexec/polkitd": 117136,
+	"/usr/sbin/rsyslogd": 724560, "/usr/lib/snapd/snapd": 29704376, "/usr/libexec/udisks2/udisksd": 471224,
+	"/usr/bin/dbus-daemon": 249032, "/usr/sbin/chronyd": 342808,
+}
+
+// daemonFiles gives every process's program a file, so that /proc/PID/exe points at one: a stock
+// daemon's at its package's size, any other at a size made from its path. systemd-udevd is a link
+// to udevadm, as systemd 249 installs it.
+func (h *Host) daemonFiles() {
+	if h.kindOf("/usr/lib/systemd/systemd-udevd") == none {
+		h.Links["/usr/lib/systemd/systemd-udevd"] = "../../bin/udevadm"
+	}
+	for _, p := range h.Procs {
+		if strings.HasPrefix(p.Cmd, "[") || strings.HasPrefix(p.Cmd, "postgres: ") { // a kernel thread has no program; a backend's is its postmaster's
+			continue
+		}
+		f := h.procExe(p)
+		if !strings.HasPrefix(f, "/") || isProcPath(f) || strings.ContainsAny(path.Base(f), ":()[] ") || h.kindOf(f) != none {
+			continue
+		}
+		n, ok := daemonSizes[f]
+		if !ok {
+			s := fnv.New32a()
+			s.Write([]byte(f))
+			n = 65536 + int64(s.Sum32()%(2<<20))
+		}
+		h.tool(f, n)
+	}
 }
 
 // stockThreads lays out the kernel threads a host with cpus CPUs starts at boot.
