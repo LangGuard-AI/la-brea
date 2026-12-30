@@ -1,0 +1,68 @@
+<figure class="wide">
+<div class="diagram" tabindex="0" role="group" aria-label="404 seep diagram">
+<svg viewBox="0 0 930 700" role="img" aria-labelledby="seep-title seep-desc" xmlns="http://www.w3.org/2000/svg">
+<title id="seep-title">How the 404 seep works</title>
+<desc id="seep-desc">A visitor or scanner sends a request to your app's domain. A known route gets your own page. On a route miss, the labrea-seep package decides. An excluded request or a real user gets your app's own 404, and nothing is sent. A bait path or a suspect scan is relayed to La Brea over TLS, signed with the site key, from the app's fixed addresses. La Brea's private seep port takes relays only from the site's addresses and checks the address, the signature, the clock and the limits; a refused relay logs a seep_reject event. La Brea answers with a credential sink, which logs the user and the password, a bait file for sites with the bait profile, or a miss, which becomes your app's own 404. The package sends the answer as the app's own reply. The visitor becomes an adversary at La Brea, tied to the site. Its address goes into the feed; your site's details never do. A scanner that later uses the bait's login reaches La Brea's back office directly, and La Brea logs lure_used. When La Brea cannot be reached, suspects wait a short hold and then get your app's own 404.</desc>
+<defs>
+<marker id="seep-ah" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path class="d-head" d="M0 0L10 5L0 10z"/></marker>
+</defs>
+<rect class="d-zone" x="36" y="128" width="330" height="556" rx="12"/>
+<rect class="d-zone" x="564" y="128" width="330" height="556" rx="12"/>
+<text class="d-z" x="201" y="670" text-anchor="middle">Your app's servers</text>
+<text class="d-z" x="729" y="670" text-anchor="middle">La Brea</text>
+<rect class="d-box" x="56" y="24" width="290" height="62" rx="10"/>
+<text class="d-t" x="201" y="49" text-anchor="middle">Visitor or scanner</text>
+<text class="d-s" x="201" y="69" text-anchor="middle">any request to your app's domain</text>
+<rect class="d-box" x="56" y="148" width="290" height="62" rx="10"/>
+<text class="d-t" x="201" y="173" text-anchor="middle">Your web app</text>
+<text class="d-s" x="201" y="193" text-anchor="middle">a known route gets your own page</text>
+<rect class="d-key" x="584" y="148" width="290" height="62" rx="10"/>
+<text class="d-t" x="729" y="173" text-anchor="middle">La Brea's back office</text>
+<text class="d-s" x="729" y="193" text-anchor="middle">the bait's login: a lure_used event</text>
+<rect class="d-key" x="56" y="248" width="290" height="96" rx="10"/>
+<text class="d-t" x="201" y="273" text-anchor="middle">labrea-seep package</text>
+<text class="d-s" x="201" y="293" text-anchor="middle">excluded, or a real user: no relay</text>
+<text class="d-s" x="201" y="311" text-anchor="middle">bait path or suspect scan: relay</text>
+<text class="d-s" x="201" y="329" text-anchor="middle">sends La Brea's answer as its own</text>
+<rect class="d-box" x="56" y="394" width="290" height="62" rx="10"/>
+<text class="d-t" x="201" y="419" text-anchor="middle">Your app's own 404</text>
+<text class="d-s" x="201" y="439" text-anchor="middle">the visitor sees nothing new</text>
+<rect class="d-box" x="56" y="542" width="290" height="80" rx="10" stroke-dasharray="6 5"/>
+<text class="d-t" x="201" y="567" text-anchor="middle">If La Brea cannot be reached</text>
+<text class="d-s" x="201" y="587" text-anchor="middle">suspects wait a short hold,</text>
+<text class="d-s" x="201" y="605" text-anchor="middle">then get your app's own 404</text>
+<rect class="d-key" x="584" y="248" width="290" height="96" rx="10"/>
+<text class="d-t" x="729" y="273" text-anchor="middle">Private seep port</text>
+<text class="d-s" x="729" y="293" text-anchor="middle">only the site's addresses reach it</text>
+<text class="d-s" x="729" y="311" text-anchor="middle">checks address, signature, clock, limit</text>
+<text class="d-s" x="729" y="329" text-anchor="middle">refused: a seep_reject event</text>
+<rect class="d-box" x="584" y="394" width="290" height="100" rx="10"/>
+<text class="d-t" x="729" y="419" text-anchor="middle">La Brea answers</text>
+<text class="d-s" x="729" y="439" text-anchor="middle">credential sink: logs user and password</text>
+<text class="d-s" x="729" y="457" text-anchor="middle">bait file (bait profile): a leaked config</text>
+<text class="d-s" x="729" y="475" text-anchor="middle">anything else: a miss</text>
+<rect class="d-box" x="584" y="542" width="290" height="96" rx="10"/>
+<text class="d-t" x="729" y="567" text-anchor="middle">An adversary, tied to the site</text>
+<text class="d-s" x="729" y="587" text-anchor="middle">with the address your app saw;</text>
+<text class="d-s" x="729" y="605" text-anchor="middle">that address goes to the feed,</text>
+<text class="d-s" x="729" y="623" text-anchor="middle">your site's details never do</text>
+<path class="d-line" d="M170 86V146" marker-end="url(#seep-ah)"/>
+<text class="d-s" x="162" y="114" text-anchor="end">request</text>
+<path class="d-line" d="M232 148V88" marker-end="url(#seep-ah)"/>
+<text class="d-s" x="242" y="114">your app's reply</text>
+<path class="d-dash" d="M346 55H729V146" marker-end="url(#seep-ah)"/>
+<text class="d-s" x="537" y="46" text-anchor="middle">later, with the bait's login</text>
+<path class="d-line" d="M201 210V246" marker-end="url(#seep-ah)"/>
+<text class="d-s" x="211" y="233">route miss</text>
+<path class="d-line" d="M201 344V392" marker-end="url(#seep-ah)"/>
+<text class="d-s" x="211" y="373">no relay, or a miss</text>
+<path class="d-line" d="M346 276H582" marker-end="url(#seep-ah)"/>
+<text class="d-s" x="465" y="266" text-anchor="middle">signed relay over TLS</text>
+<text class="d-s" x="465" y="294" text-anchor="middle">from fixed addresses</text>
+<path class="d-line" d="M584 446H465V318H348" marker-end="url(#seep-ah)"/>
+<text class="d-s" x="514" y="438" text-anchor="middle">answer</text>
+<path class="d-line" d="M729 344V392" marker-end="url(#seep-ah)"/>
+<path class="d-line" d="M729 494V540" marker-end="url(#seep-ah)"/>
+</svg>
+</div>
+<figcaption>How the 404 seep handles a request that misses your app's routes. Every reply comes from your own domain; only the bait's login takes a scanner to La Brea itself.</figcaption></figure>
