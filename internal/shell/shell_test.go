@@ -46,7 +46,7 @@ func TestCommands(t *testing.T) {
 		{"ls -l /usr/bin/sudo", "-rwsr-xr-x 1 root root 232416", 0},
 		{"ls -ld /root", "drwx------", 0},
 		{"ls /nope", "", 2},
-		{"ls -l / | grep bin", "lrwxrwxrwx  1 root root    7", 0},
+		{"ls -l / | grep bin", "bin -> usr/bin", 0},
 		{"find / -perm -4000 -type f 2>/dev/null | sort | head -3", "=/usr/bin/chfn\n/usr/bin/chsh\n/usr/bin/fusermount3\n", 0}, // find reads directories in hash order
 		{"find /etc/cron.d -name 'bw*'", "=/etc/cron.d/bwpay-backup\n", 0},
 		{"echo hi > /tmp/a; cat /tmp/a", "=hi\n", 0},
@@ -746,7 +746,7 @@ func TestOdDdSystemctl(t *testing.T) {
 		`systemctl is-active ssh cron nope; echo $?`:                                                         "active\nactive\ninactive\n3\n",
 		`systemctl status nope`:                                                                              "Unit nope.service could not be found.\n",
 		`systemctl is-enabled ssh.socket fstrim.timer; systemctl is-active ssh.socket fstrim.timer; echo $?`: "disabled\nenabled\ninactive\nactive\n3\n",
-		`systemctl list-unit-files | tail -1`:                                                                "36 unit files listed.\n",
+		`systemctl list-unit-files | tail -1`:                                                                "35 unit files listed.\n",
 		`systemctl list-timers | grep -c 'left '`:                                                            "10\n",
 	} {
 		if o := Run(h, in, ""); o.Stdout+o.Stderr != want || len(o.Uncovered) > 0 {

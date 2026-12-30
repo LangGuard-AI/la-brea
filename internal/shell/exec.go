@@ -77,8 +77,6 @@ type ExecRequest struct {
 	// PIDs are the pids every connection to the host took before this line, which the core keeps:
 	// the pid clock counts them, so each connection's shell has a pid of its own.
 	PIDs []PIDUse `json:"pids,omitempty"`
-	// HostKeys are sshd's host keys (authorized_keys lines), for ssh-keygen -l on them.
-	HostKeys []string `json:"host_keys,omitempty"`
 }
 
 // ExecResult is the line's output, the files it wrote, and the shell's state after it.

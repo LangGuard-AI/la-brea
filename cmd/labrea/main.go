@@ -241,6 +241,11 @@ func main() {
 	if *enable != "" {
 		core.EnablePlugins = strings.Split(*enable, ",")
 	}
+	if *sshL != "" && *sshKey != "" { // first: every host key, in this process and in the sandbox, comes from this seed
+		if err := core.SSHKeyFile(*sshKey); err != nil {
+			log.Fatal(err)
+		}
+	}
 	p, err := core.LoadPersona(*persona, *plugins)
 	if err != nil {
 		log.Fatal(err)
@@ -841,11 +846,6 @@ func main() {
 	if *sshL != "" {
 		if s.Pool == nil {
 			log.Fatal("-ssh-listen needs the sandbox")
-		}
-		if *sshKey != "" {
-			if err := core.SSHKeyFile(*sshKey); err != nil {
-				log.Fatal(err)
-			}
 		}
 		h := s.SSHHost
 		ln, err := net.Listen("tcp", *sshL)

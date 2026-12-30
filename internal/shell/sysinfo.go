@@ -644,7 +644,7 @@ func cmdTop(c *call) int {
 	}
 	h := c.h
 	self := c.s.pid()
-	procs := append(h.running(time.Now()), Proc{self, 1, h.User, "sh"}, Proc{self + 1, self, h.User, "top"}) // the session's programs too
+	procs := append(h.running(c.s.now()), c.s.shellProc(), Proc{self + 1, self, h.User, "top"}) // the session's programs too
 	us := float64(h.hash("cpu-us")%30) / 10
 	fmt.Fprintf(&c.out, "top - %s\nTasks: %3d total,   1 running, %3d sleeping,   0 stopped,   0 zombie\n%%Cpu(s): %4.1f us,  %3.1f sy,  0.0 ni, %4.1f id,  0.0 wa,  0.0 hi,  0.0 si,  0.0 st\n",
 		strings.TrimSpace(uptimeLine(h)), len(procs), len(procs)-1, us, 0.4, 100-us-0.4)
