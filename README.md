@@ -879,6 +879,14 @@ shell's fetch gets from a site (`curl`, `Invoke-WebRequest` to a web shell or a 
 at most 3 more between them. Each session gets 40 calls and 80k tokens. Past that, or with the fallback off, an uncovered command
 prints `sh: 1: X: not found`.
 
+Answers are shared per emulated host and kept across restarts in `answers.jsonl` beside
+`-seed-file`, so the same command on the same host gives the same output to every visitor: the same
+unit, run as the same account in the same working directory, gets the first accepted answer, with
+no model call and nothing from the session's calls, even when its budget is spent. An answer stays
+in its own session when the unit or the answer holds the visitor's address, a secret issued to
+anyone, a maze host it was led to, or a file it wrote on that host. At most 20000 answers (32 MiB)
+are kept; the least recently used goes first.
+
 ### The sandbox
 
 The parsing engines (SQL, the shells, the protocol parsers, file inspection, injected code, Vite,
@@ -899,7 +907,7 @@ package has Go fuzz targets (`go test -fuzz`).
   `adversary_new`, `adversary_detected`, `stage`, `link`, `request`, `cred_tried`, `cred_issued`,
   `cred_set`, `lure_used`, `ssh_cmd`, `ssh_forward`, `sql`, `webshell`, `upload`, `payload_drop`, `payload_run`,
   `script_drop`, `key_planted`, `maze`, `listener`, `dns_query`, `dns_limit`, `accept_error`, `ioc`, `ioc_dropped`, `attack`, `cluster_link`,
-  `cluster_shared`, `tracker_load`, `seep_reject`, `model`, `world_load`, `world_evict`, `world_enter`,
+  `cluster_shared`, `tracker_load`, `seep_reject`, `model`, `model_shared`, `world_load`, `world_evict`, `world_enter`,
   `world_error`, `whitelist` (an operator's change on the status page), `model_settings` (an
   operator's change or test of the model settings on the status page), and the plug-ins' `vite`,
   `drupal`, `vmdir`, `node`, `mcp`, `nemesiis` and `down` (vite and node). The bullets below give their fields. Events from
@@ -970,7 +978,9 @@ package has Go fuzz targets (`go test -fuzz`).
   dropped Windows program's run or an assembly call
   also has `kind` (`program` or `assembly`), and its `unit` is `program: ` or `assembly: ` and the
   facts as JSON. An answer that makes files has `created` (their count) and `files` (the files it
-  writes, without folders). The `uncovered` lists of the shell events (`webshell`, `nemesiis`,
+  writes, without folders). `model_shared` logs a session that got an answer another session's
+  call made, with `adversary`, `unit` and `kind` as in `model`: it cost no call. The `uncovered`
+  lists of the shell events (`webshell`, `nemesiis`,
   `winrm_command` and the others) show units the same way: no unit is logged with the NUL
   character that marks it inside La Brea, which JSON stores such as PostgreSQL jsonb refuse.
 - **Canaries.** `cred_issued` of a canary's secret has `canary`, the canary's name. `lure_used` of a
@@ -1730,7 +1740,8 @@ What `compose.yaml` sets up:
   [deploy/aws.md](deploy/aws.md), HTTPS site on 443, has the certificate steps.
 - **The `state` volume** at `/var/lib/labrea` holds the deployment seed (`deploy_seed`), the SSH host
   key seed (`ssh_host_seed`), the DNS registry (`dns-hosts`), the threat intelligence feed's store
-  (`iocs.json`), the tracked adversaries (`tracker.jsonl`), the model settings saved on the status
+  (`iocs.json`), the tracked adversaries (`tracker.jsonl`), the shared model answers
+  (`answers.jsonl`), the model settings saved on the status
   page with their key (`model.json`), the settings saved there (`settings.json`), the seep root key,
   sites file and kits (`seep.key`, `seep-sites`, `seep-*`), the telemetry spool (`spool/`) and crash inputs (`crashes/`). Keep it: it is what makes this deployment the same company after a
   restart. In Docker, requests from the Docker host come from the bridge gateway, which the default

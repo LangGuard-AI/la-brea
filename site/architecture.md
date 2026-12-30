@@ -48,7 +48,7 @@ Only the core sets delays. Plug-ins give per-stage parameters and the core clamp
 
 ### Model fallback
 
-Off unless you turn it on. For a command no emulator covers, La Brea asks a language model to write the output from the host's records. The answer is checked against the world and thrown away if it invents an address, host, account, path or secret. It is cached for the session and never run.
+Off unless you turn it on. For a command no emulator covers, La Brea asks a language model to write the output from the host's records. The answer is checked against the world and thrown away if it invents an address, host, account, path or secret. It is never run. Answers are shared per emulated host and kept across restarts in `answers.jsonl`, so the same command on the same host gives the same output to every visitor.
 
 ### Telemetry
 

@@ -596,7 +596,8 @@ func main() {
 			log.Fatal(err)
 		}
 	}
-	var store atomic.Pointer[core.TrackerStore] // set once the tracker is loaded; the handler may run before
+	var store atomic.Pointer[core.TrackerStore]  // set once the tracker is loaded; the handler may run before
+	var answers atomic.Pointer[core.AnswerCache] // the shared model answers, set with it
 	go func() {
 		c := make(chan os.Signal, 1)
 		signal.Notify(c, os.Interrupt, syscall.SIGTERM)
@@ -604,6 +605,9 @@ func main() {
 		tel.Flush(5 * time.Second)
 		if st := store.Load(); st != nil {
 			st.Save() // logs its own error
+		}
+		if ac := answers.Load(); ac != nil {
+			ac.Save() // logs its own error
 		}
 		if err := iocs.Save(); err != nil {
 			log.Printf("feed store: %v", err)
@@ -708,6 +712,11 @@ func main() {
 		s.Store = st
 		store.Store(st)
 		go st.Run(nil)
+		// the model's answers too, so a command prints the same to every visitor after a restart
+		ac := s.SharedAnswers()
+		ac.Load(filepath.Join(filepath.Dir(*seedFile), "answers.jsonl"))
+		answers.Store(ac)
+		go ac.Run(nil)
 	}
 	s.SetSeepSites(seepG) // with seep off (nil), this withdraws what earlier seep sites showed
 	if *feedPush != "" {
