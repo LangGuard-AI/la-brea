@@ -5,6 +5,7 @@ import (
 	"labrea/internal/azure"
 	"labrea/internal/k8s"
 	"maps"
+	"math/rand/v2"
 	"path"
 	"regexp"
 	"slices"
@@ -77,6 +78,8 @@ func newSh(h *Host) *sh {
 	if h.Meta == nil {
 		h.Meta = map[string]string{}
 	}
+	h.clock(&s.out.Sleep)
+	h.addSessionTools()
 	return s
 }
 
@@ -116,6 +119,14 @@ type sh struct {
 	nullOut   bool    // stdout is /dev/null
 	piped     bool    // the running command's stdout goes into a pipe
 	notices   []string
+	lines     bool      // bash -c: an error names the line of the string it is on (lineno)
+	lineno    int       // the line of the string the running command starts on
+	cflag     bool      // run as bash -c: $- has c
+	conn      *conn     // the ssh connection the shell runs for (Exec), else nil
+	born      time.Time // when the shell started, for $SECONDS
+	hostKeys  []string  // sshd's host keys (authorized_keys lines), for ssh-keygen -l
+	hist      []string  // the login's typed lines, for history
+	histClear bool      // history -c dropped the lines read from ~/.bash_history
 }
 
 // errUncovered marks input the emulator does not cover; the whole unit goes to the model.
@@ -148,6 +159,9 @@ func (s *sh) script(src, stdin string) (stdout, stderr string, code int) {
 		}
 		if s.exited || s.brk || s.cont {
 			break
+		}
+		if s.lines && s.scripts == 1 {
+			s.lineno = it.line
 		}
 		if !skip {
 			s.bg, s.bgPID = it.op == "&", 0
@@ -421,12 +435,14 @@ func (s *sh) prefixLine(n int) string {
 	return "sh: " + strconv.Itoa(n) + ": "
 }
 
+// prefix starts the shell's error messages: an interactive login's -bash:, bash -c's line of the
+// string (bash: line N:), dash's sh: 1:.
 func (s *sh) prefix() string {
 	if s.login {
 		return "-bash: "
 	}
 	if s.name == "bash" {
-		return "bash: line 1: "
+		return "bash: line " + strconv.Itoa(max(1, s.lineno)) + ": "
 	}
 	return "sh: 1: "
 }
@@ -446,34 +462,127 @@ func (s *sh) uncovered(unit, stdin string) (string, string, int) {
 	if !slices.Contains(s.out.Uncovered, unit) {
 		s.out.Uncovered = append(s.out.Uncovered, unit)
 	}
-	s.last = 127
-	name := strings.Fields(unit + " x")[0]
-	if base := path.Base(name); (builtins[base] != nil || commands[base] != nil) && !accountTools[base] {
-		// Emulated, but not this use of it (an awk program, an expansion): a syntax error.
-		s.last = 2
-		switch base {
-		case "awk", "gawk":
-			return "", "awk: line 1: syntax error at or near end of line\n", 2
-		case "sed":
-			s.last = 1
-			return "", "sed: -e expression #1, char 0: no previous regular expression\n", 1
+	line, _, _ := strings.Cut(unit, StdinSep)
+	f := strings.Fields(line + " x")
+	name, args := f[0], f[1:len(f)-1]
+	base := path.Base(name)
+	_, installed := s.lookPath(name)
+	emulated := (builtins[base] != nil || commands[base] != nil) && !accountTools[base]
+	o, e, code := "", "", 0
+	switch {
+	case !installed && builtins[base] == nil && commandWord(name): // not on the host
+		e, code = s.prefix()+name+": not found\n", 127
+		if s.name == "bash" {
+			e = s.prefix() + name + ": command not found\n"
 		}
-		return "", s.prefix() + "Syntax error: Bad substitution\n", 2
+	case emulated && (base == "awk" || base == "gawk"): // a program the emulator does not run
+		e, code = "awk: line 1: syntax error at or near end of line\n", 2
+	case emulated && base == "sed":
+		e, code = "sed: -e expression #1, char 0: no previous regular expression\n", 1
+	case strings.Contains(line, "${") && s.name != "bash": // a bash expansion dash has not
+		e, code = s.prefix()+"Syntax error: Bad substitution\n", 2
+	case badOption(base, args) != 0:
+		x := badOption(base, args)
+		e, code = fmt.Sprintf("%s: invalid option -- '%c'\n%s", name, x, coreutilsTry(name)), 2
+		if coreutils[base] { // coreutils' usage status, but ls's and sort's 2 and env's 125
+			code = 1
+			if c, ok := map[string]int{"ls": 2, "dir": 2, "vdir": 2, "sort": 2, "env": 125}[base]; ok {
+				code = c
+			}
+		}
+	case len(args) == 0 && needsOperand[base] != "":
+		e, code = name+": "+needsOperand[base]+"\n"+coreutilsTry(name), 1
+	case fileTools[base] && missingFile(s, args) != "":
+		e, code = name+": "+missingFile(s, args)+": No such file or directory\n", 1
+	case installed && !emulated && !coreutils[base] && s.h.User != "root":
+		// a program the user may not run: root may run whatever is installed
+		e, code = s.prefix()+name+": Permission denied\n", 126
 	}
-	if p, ok := s.lookPath(name); ok && coreutils[path.Base(name)] && strings.HasPrefix(s.h.resolve(p, true), "/usr/bin/") {
-		// coreutils is installed for every user (0755): a program of it is never refused
-		s.last = 1
-		line, _, _ := strings.Cut(unit, StdinSep)
-		return "", coreutilsUsage(path.Base(name), strings.Fields(line)[1:]), 1
+	s.last = code
+	return o, e, code
+}
+
+// commandWord reports whether w can name a program: not a reserved word, an assignment, an
+// expansion or a construct the parser left whole.
+func commandWord(w string) bool {
+	return !keywords[w] && !strings.ContainsAny(w, "=()[]{}<>|&;$`'\"\\*?!")
+}
+
+// badOption is the first short option of args that tool does not have (GNU getopt's invalid option),
+// or 0: only for the tools in gnuOpts, whose letters are known. A letter followed by ':' takes a value,
+// by '::' an optional one in the same word.
+func badOption(tool string, args []string) byte {
+	opts, known := gnuOpts[tool]
+	if !known {
+		return 0
 	}
-	if _, ok := s.lookPath(name); ok { // installed: `which` finds it, so it may not be "not found"
-		s.last = 126
-		return "", s.prefix() + name + ": Permission denied\n", 126
+	for i := 0; i < len(args); i++ {
+		a := args[i]
+		if a == "--" {
+			return 0
+		}
+		if len(a) < 2 || a[0] != '-' || a[1] == '-' || isDigits(a[1:]) {
+			continue
+		}
+		for j := 1; j < len(a); j++ {
+			if a[j] >= '0' && a[j] <= '9' && (tool == "head" || tool == "tail") {
+				break // head -5, tail -20
+			}
+			k := strings.IndexByte(opts, a[j])
+			if k < 0 || a[j] == ':' {
+				return a[j]
+			}
+			if k+1 < len(opts) && opts[k+1] == ':' {
+				if j == len(a)-1 && !(k+2 < len(opts) && opts[k+2] == ':') {
+					i++ // the value is the next word
+				}
+				break
+			}
+		}
 	}
-	if s.name == "bash" {
-		return "", s.prefix() + name + ": command not found\n", 127
+	return 0
+}
+
+// gnuOpts are the short options (getopt's string) of GNU tools whose letters are known, so an
+// unknown one gets the tool's own complaint without asking the model.
+var gnuOpts = map[string]string{
+	"who": "abdHlmpqrsTtuw", "uname": "asnrvmpio", "id": "agGnruzZ", "cat": "AbeEnstTuv", "wc": "clLmw",
+	"ls": "aAbBcCdDfFgGhHiI:klLmnNopqQrRsSt:T:uUvw:xXZ1", "head": "c:n:qvz", "tail": "c:fFn:qs:vz",
+	"date": "d:f:I::Rr:s:u", "sleep": "", "whoami": "", "tty": "s", "groups": "", "nproc": "",
+	"df": "aB:hHiklPt:Tvx:", "stat": "c:Lft", "readlink": "efmnqsvz", "realpath": "eLmPqsz", "basename": "as:z",
+	"dirname": "z", "mkdir": "m:pvZ", "rmdir": "pv", "rm": "dfiIrRv", "cp": "abdfHilLnPprRsS:t:TuvxZ", "mv": "bfint:TuvS:Z",
+	"touch": "acd:fhmr:t:", "chmod": "cfvR", "chown": "cfhvRHLP", "chgrp": "cfhvRHLP", "ln": "bdFfiLnPrsS:t:Tv",
+	"sort": "bcCdfghik:mMnRo:rsS:t:T:uVz", "uniq": "cdDf:is:uw:z", "cut": "b:c:d:f:nsz", "tr": "cCdst",
+	"tee": "aip", "env": "0iu:vC:S:", "printenv": "0", "seq": "f:s:w", "base64": "diw:", "md5sum": "bctwz",
+	"sha1sum": "bctwz", "sha256sum": "bctwz", "sha512sum": "bctwz", "users": "", "logname": "", "hostid": "",
+}
+
+// needsOperand are coreutils programs that do nothing without an operand, and their complaint.
+var needsOperand = map[string]string{"basename": "missing operand", "chmod": "missing operand", "chown": "missing operand",
+	"chgrp": "missing operand", "mkdir": "missing operand", "rmdir": "missing operand", "rm": "missing operand",
+	"stat": "missing operand", "readlink": "missing operand", "realpath": "missing operand", "dirname": "missing operand",
+	"link": "missing operand", "unlink": "missing operand", "mknod": "missing operand", "mkfifo": "missing operand",
+	"cp": "missing file operand", "mv": "missing file operand", "ln": "missing file operand", "touch": "missing file operand",
+	"install": "missing file operand", "shred": "missing file operand"}
+
+// fileTools are coreutils programs that read the files they are given.
+var fileTools = map[string]bool{"b2sum": true, "base32": true, "basenc": true, "cksum": true, "comm": true, "csplit": true,
+	"expand": true, "fmt": true, "fold": true, "join": true, "nl": true, "od": true, "paste": true, "pr": true, "ptx": true,
+	"shuf": true, "split": true, "sum": true, "tac": true, "tsort": true, "unexpand": true, "sha1sum": true, "sha224sum": true,
+	"sha384sum": true, "sha512sum": true, "md5sum": true, "sha256sum": true, "base64": true, "cat": true, "head": true,
+	"tail": true, "wc": true, "sort": true, "uniq": true}
+
+// missingFile is the first operand of args that names no file, or "".
+func missingFile(s *sh, args []string) string {
+	for _, a := range args {
+		if a == "-" || strings.HasPrefix(a, "-") {
+			continue
+		}
+		if _, k := s.h.stat(s.h.abs(s.cwd, a)); k == none {
+			return a
+		}
 	}
-	return "", s.prefix() + name + ": not found\n", 127
+	return ""
 }
 
 // StdinSep separates a command from its piped input in an uncovered unit.
@@ -916,6 +1025,7 @@ type item struct {
 	pipe []simple
 	op   string // what follows: ; & && ||
 	nl   bool   // the last item on its line
+	line int    // the line of the source it starts on, for bash -c's errors
 }
 
 var keywords = map[string]bool{"if": true, "then": true, "else": true, "elif": true, "fi": true, "for": true, "while": true,
@@ -926,6 +1036,14 @@ func parse(src string, toks []token, bash bool) ([]item, error) {
 	var items []item
 	var pipe []simple
 	var cur simple
+	start, ln, lnAt := -1, 1, 0 // where the item starts, and the line counted up to lnAt
+	lineOf := func() int {
+		if start > lnAt {
+			ln += strings.Count(src[lnAt:start], "\n")
+			lnAt = start
+		}
+		return ln
+	}
 	endCmd := func() error {
 		if cur.empty() {
 			return fmt.Errorf("\"%s\" unexpected", "|")
@@ -936,6 +1054,9 @@ func parse(src string, toks []token, bash bool) ([]item, error) {
 	}
 	for i := 0; i < len(toks); i++ {
 		t := toks[i]
+		if start < 0 && t.op != "\n" {
+			start = t.pos
+		}
 		switch t.op {
 		case "":
 			if cur.comp != nil {
@@ -1018,8 +1139,8 @@ func parse(src string, toks []token, bash bool) ([]item, error) {
 			if err := endCmd(); err != nil {
 				return nil, err
 			}
-			items = append(items, item{pipe, op, t.op == "\n"})
-			pipe = nil
+			items = append(items, item{pipe: pipe, op: op, nl: t.op == "\n", line: lineOf()})
+			pipe, start = nil, -1
 		default: // redirection
 			if i+1 >= len(toks) || toks[i+1].op != "" {
 				return nil, fmt.Errorf("redirection unexpected")
@@ -1041,7 +1162,7 @@ func parse(src string, toks []token, bash bool) ([]item, error) {
 		return nil, fmt.Errorf("end of file unexpected")
 	}
 	if len(pipe) > 0 {
-		items = append(items, item{pipe, ";", true})
+		items = append(items, item{pipe: pipe, op: ";", nl: true, line: lineOf()})
 	}
 	return items, nil
 }
@@ -1911,7 +2032,7 @@ func (s *sh) param(n string) string {
 		}
 		return ""
 	case "-":
-		return ""
+		return s.flagsVar()
 	}
 	if isDigits(n) {
 		k, _ := strconv.Atoi(n)
@@ -1920,8 +2041,132 @@ func (s *sh) param(n string) string {
 		}
 		return ""
 	}
-	return s.env[n]
+	if v, ok := s.env[n]; ok {
+		return v
+	}
+	return s.shellVar(n)
 }
+
+// flagsVar is $-: an interactive login's (himBHs), bash reading commands from ssh with no terminal
+// (hBs), bash -c's (hBc), a bash script's (hB); dash's -c sets none it shows.
+func (s *sh) flagsVar() string {
+	switch {
+	case s.name != "bash":
+		return ""
+	case s.login && s.h.live != nil:
+		return "himBHs"
+	case s.login:
+		return "hBs"
+	case s.cflag:
+		return "hBc"
+	}
+	return "hB"
+}
+
+// shellVar is a variable the shell sets for itself and does not export, so env does not list it.
+func (s *sh) shellVar(n string) string {
+	switch n {
+	case "IFS":
+		return " \t\n"
+	case "OPTIND":
+		return "1"
+	case "PPID":
+		return strconv.Itoa(s.shellProc().PPID)
+	case "PS2":
+		return "> "
+	case "PS4":
+		return "+ "
+	}
+	if s.name != "bash" {
+		return ""
+	}
+	interactive := s.login && s.h.live != nil
+	uid := 0
+	if u := s.h.user(s.h.User); u != nil {
+		uid = u.UID
+	}
+	born := s.born
+	if born.IsZero() {
+		born = s.start
+	}
+	switch n {
+	case "HOSTNAME":
+		return s.h.Hostname
+	case "UID", "EUID":
+		return strconv.Itoa(uid)
+	case "BASHPID":
+		return strconv.Itoa(s.pid())
+	case "SHLVL":
+		return "1"
+	case "BASH_VERSION":
+		return "5.1.16(1)-release"
+	case "BASH_VERSINFO":
+		return "5"
+	case "BASH":
+		if p, ok := s.lookPath("bash"); ok { // bash looks its name up on PATH: /usr/bin comes first on Ubuntu's
+			return p
+		}
+		return "/usr/bin/bash"
+	case "HOSTTYPE":
+		return "x86_64"
+	case "OSTYPE":
+		return "linux-gnu"
+	case "MACHTYPE":
+		return "x86_64-pc-linux-gnu"
+	case "RANDOM":
+		return strconv.Itoa(rand.IntN(32768))
+	case "SECONDS":
+		return strconv.Itoa(int(s.now().Sub(born).Seconds()))
+	case "LINENO":
+		return strconv.Itoa(max(1, s.lineno))
+	case "EPOCHSECONDS":
+		return strconv.FormatInt(s.now().Unix(), 10)
+	case "EPOCHREALTIME":
+		t := s.now()
+		return fmt.Sprintf("%d.%06d", t.Unix(), t.Nanosecond()/1000)
+	case "BASH_SUBSHELL":
+		return "0"
+	case "SHELLOPTS":
+		if interactive {
+			return "braceexpand:emacs:hashall:histexpand:history:interactive-comments:monitor"
+		}
+		return "braceexpand:hashall:interactive-comments"
+	}
+	if interactive { // set by ~/.bashrc and by bash for an interactive shell
+		switch n {
+		case "HISTFILE":
+			return s.env["HOME"] + "/.bash_history"
+		case "HISTSIZE":
+			return "1000"
+		case "HISTFILESIZE":
+			return "2000"
+		case "HISTCONTROL":
+			return "ignoreboth"
+		}
+	}
+	return ""
+}
+
+// shellProc is the shell as ps and /proc show it: a terminal login's -bash, ssh's command's
+// bash -c under the session's sshd, else the sh -c a web shell runs.
+func (s *sh) shellProc() Proc {
+	if live := s.h.sessProcs(); live != nil {
+		return live[len(live)-1]
+	}
+	if c := s.conn; c != nil && c.line != "" {
+		return Proc{s.pid(), max(1, c.notty), s.h.User, "bash -c " + c.line}
+	}
+	return Proc{s.pid(), 1, s.h.User, "sh -c -"}
+}
+
+// clocked reports whether what the line starts takes its pids from the host's pid clock, after the
+// shell's own: a terminal login's line, or ssh's command.
+func (s *sh) clocked() bool {
+	return s.h.live != nil || s.conn != nil && s.conn.line != ""
+}
+
+// now is the session's clock: the real time, plus what the line's sleeps would have taken so far.
+func (s *sh) now() time.Time { return s.h.now() }
 
 // pid is the shell's process id: above every listed process, stable within a session's host.
 func (s *sh) pid() int {
@@ -1935,9 +2180,8 @@ func (s *sh) pid() int {
 // (cmdPs), under the shell.
 func (s *sh) reader(args []string) procReader {
 	now, self := time.Now(), s.pid()
-	shell, pid := Proc{self, 1, s.h.User, "sh -c -"}, self+1
-	if live := s.h.sessProcs(); live != nil {
-		shell = live[len(live)-1]
+	shell, pid := s.shellProc(), self+1
+	if s.clocked() {
 		pid = max(pid, s.h.pidAt(now)+s.forks-1)
 	}
 	for _, p := range s.h.Started {
@@ -1956,7 +2200,7 @@ func (s *sh) subst(cmd string) string {
 		sub.env[k] = v
 	}
 	sub.depth++
-	sub.exited, sub.scripts = false, 0
+	sub.exited, sub.scripts, sub.lines = false, 0, false // its errors name the outer line
 	o, _, code := sub.script(cmd, "")
 	s.steps, s.forks = sub.steps, sub.forks+1
 	s.last = code
@@ -2233,7 +2477,7 @@ func (s *sh) devTCP(p string) (string, bool) {
 			if open, known := s.h.portOpen(addrs[0], n); open {
 				return "", true
 			} else if known {
-				return "bash: connect: Connection refused\nbash: line 1: " + p + ": Connection refused\n", false
+				return s.connectErr(p, "Connection refused"), false
 			}
 		}
 	}
@@ -2245,7 +2489,17 @@ func (s *sh) devTCP(p string) (string, bool) {
 	case "dns":
 		msg = "Name or service not known"
 	}
-	return "bash: connect: " + msg + "\nbash: line 1: " + p + ": " + msg + "\n", false
+	return s.connectErr(p, msg), false
+}
+
+// connectErr is bash's message for a /dev/tcp redirection that could not connect: the shell's name,
+// then the redirection with the line it is on.
+func (s *sh) connectErr(p, msg string) string {
+	head := "bash: "
+	if s.login {
+		head = "-bash: "
+	}
+	return head + "connect: " + msg + "\n" + s.prefix() + p + ": " + msg + "\n"
 }
 
 // command expands and runs one command's words.
@@ -2365,7 +2619,7 @@ func (s *sh) runScript(src string, words []string, stdin string) (string, string
 	sub := *s
 	sub.depth++
 	sub.args, sub.funcs, sub.inFunc = words, nil, 0 // a script starts with no functions
-	sub.exited, sub.last, sub.scripts = false, 0, 0
+	sub.exited, sub.last, sub.scripts, sub.cflag = false, 0, 0, false
 	sub.env = make(map[string]string, len(s.env))
 	for k, v := range s.env {
 		sub.env[k] = v

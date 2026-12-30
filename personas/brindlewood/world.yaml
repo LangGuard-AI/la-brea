@@ -1372,6 +1372,8 @@ hosts:
     listen:
       - {proto: tcp, local: "0.0.0.0:5432", pid: 812, prog: postgres}
       - {proto: tcp6, local: "[::]:5432", pid: 812, prog: postgres}
+    # PostgreSQL's environment as pg_ctlcluster starts it: what a shell COPY ... PROGRAM runs inherits,
+    # and what /proc/812/environ shows. An ssh login gets sshd's and PAM's instead.
     env:
       PGLOCALEDIR: /usr/share/locale
       PGSYSCONFDIR: /etc/postgresql-common

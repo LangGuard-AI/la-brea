@@ -2,14 +2,18 @@ package shell
 
 import (
 	"cmp"
+	"crypto/ed25519"
 	"crypto/md5"
 	"crypto/sha256"
 	"encoding/base64"
+	"encoding/binary"
 	"encoding/hex"
 	"fmt"
 	"hash/fnv"
 	"maps"
 	"math"
+	"math/big"
+	"math/rand/v2"
 	"path"
 	"slices"
 	"sort"
@@ -58,8 +62,10 @@ var longFlags = map[string]map[string]byte{
 	"mkdir": {"parents": 'p', "verbose": 'v', "mode": 'm'}, "rm": {"recursive": 'r', "force": 'f', "verbose": 'v'},
 	"cp": {"force": 'f', "verbose": 'v', "archive": 'a'}, "mv": {"force": 'f', "verbose": 'v'},
 	"df": {"human-readable": 'h'}, "free": {"human": 'h', "mebi": 'm', "kibi": 'k'}, "md5sum": {"binary": 'b'}, "sha256sum": {"binary": 'b'},
-	"hostname": {"all-ip-addresses": 'I', "ip-address": 'i', "fqdn": 'f', "long": 'f', "short": 's', "domain": 'd'},
-	"seq":      {"separator": 's'}, "mktemp": {"directory": 'd', "quiet": 'q', "dry-run": 'u'}, "w": {"no-header": 'h', "short": 's'},
+	"hostname": {"all-ip-addresses": 'I', "ip-address": 'i', "fqdn": 'f', "long": 'f', "short": 's', "domain": 'd',
+		"all-fqdns": 'A', "alias": 'a'},
+	"tty": {"silent": 's', "quiet": 's'},
+	"seq": {"separator": 's'}, "mktemp": {"directory": 'd', "quiet": 'q', "dry-run": 'u'}, "w": {"no-header": 'h', "short": 's'},
 	"pgrep": {"full": 'f', "list-name": 'l', "list-full": 'a', "exact": 'x', "newest": 'n', "oldest": 'o', "count": 'c', "euid": 'u'},
 	"ss":    {"tcp": 't', "udp": 'u', "listening": 'l', "all": 'a', "numeric": 'n', "processes": 'p', "extended": 'e', "ipv4": '4'},
 }
@@ -155,12 +161,12 @@ func init() {
 		"test": cmdTest, "[": cmdTest, "kill": cmdKill, "type": cmdType, "command": cmdCommand, "eval": cmdEval,
 		".": cmdSource, "source": cmdSource, "exec": cmdExec, "umask": cmdUmask, "wait": func(*call) int { return 0 },
 		"ulimit": cmdUlimit, "alias": cmdAlias, "unalias": cmdUnalias, "jobs": cmdJobs, "disown": cmdDisown,
-		"read": cmdRead,
+		"read": cmdRead, "history": cmdHistory, "time": cmdTime,
 	}
 	commands = map[string]cmdFn{
 		"sh": cmdSh, "dash": cmdSh, "bash": cmdSh, "id": cmdID, "whoami": cmdWhoami, "groups": cmdGroups, "hostname": cmdHostname,
 		"uname": cmdUname, "cat": cmdCat, "ls": cmdLs, "head": cmdHead, "tail": cmdTail, "wc": cmdWc, "grep": cmdGrep,
-		"find": cmdFind, "ps": cmdPs, "ss": cmdSs, "ip": cmdIP, "env": cmdEnv, "printenv": cmdPrintenv, "which": cmdWhich,
+		"find": cmdFind, "ps": cmdPsAt, "ss": cmdSs, "ip": cmdIP, "env": cmdEnv, "printenv": cmdPrintenv, "which": cmdWhich,
 		"base64": cmdBase64, "md5sum": cmdSum, "sha256sum": cmdSum, "sort": cmdSort, "uniq": cmdUniq, "cut": cmdCut,
 		"tr": cmdTr, "tee": cmdTee, "touch": cmdTouch, "mkdir": cmdMkdir, "rm": cmdRm, "cp": cmdCp, "mv": cmdMv,
 		"chmod": cmdChmod, "date": cmdDate, "uptime": cmdUptime, "sleep": cmdSleep, "df": cmdDf, "free": cmdFree,
@@ -173,10 +179,12 @@ func init() {
 		"nproc": cmdNproc, "lscpu": cmdLscpu, "systemd-detect-virt": cmdDetectVirt, "dmidecode": cmdDmidecode,
 		"getent": cmdGetent, "w": cmdW, "last": cmdLast, "nohup": cmdWrap, "setsid": cmdWrap, "nice": cmdWrap, "timeout": cmdWrap,
 		"stdbuf": cmdWrap, "pkill": cmdPkill, "killall": cmdPkill, "expr": cmdExpr, "mktemp": cmdMktemp, "tac": cmdTac, "yes": cmdYes,
-		"who": cmdWho, "users": cmdWho, "mount": cmdMount, "findmnt": cmdFindmnt,
+		"who": cmdWhoBoot, "users": cmdWho, "mount": cmdMount, "findmnt": cmdFindmnt,
 		"ld-linux-x86-64.so.2": cmdLdso, "pgrep": cmdPgrep, "node": cmdNode, "nodejs": cmdNode,
 		"stat": cmdStat, "readlink": cmdReadlink, "realpath": cmdRealpath,
 		"chpasswd": cmdChpasswd, "passwd": cmdPasswd, "useradd": cmdUseradd, "usermod": cmdUsermod,
+		"tty": cmdTty, "hostnamectl": cmdHostnamectl, "timedatectl": cmdTimedatectl, "ssh-keygen": cmdSSHKeygen,
+		"dnsdomainname": cmdDomainname, "domainname": cmdDomainname,
 	}
 }
 
@@ -636,6 +644,10 @@ func cmdType(c *call) int {
 			fmt.Fprintf(&c.out, "%s is aliased to `%s'\n", n, v)
 			continue
 		}
+		if isKeyword(c.s, n) {
+			fmt.Fprintf(&c.out, "%s is a shell keyword\n", n)
+			continue
+		}
 		if _, ok := c.s.funcs[n]; ok {
 			fmt.Fprintf(&c.out, "%s is a function\n", n)
 			continue
@@ -813,6 +825,12 @@ func cmdSh(c *call) int {
 	for k, v := range c.s.env {
 		sub.env[k] = v
 	}
+	if name == "bash" { // bash counts itself in the shell level it exports
+		n, _ := strconv.Atoi(sub.env["SHLVL"])
+		sub.env["SHLVL"] = strconv.Itoa(n + 1)
+	}
+	sub.cflag = len(a) >= 2 && a[0] == "-c"
+	sub.lines, sub.lineno = sub.cflag && name == "bash", 0
 	o, e, code := sub.script(src, c.in)
 	c.s.steps = sub.steps
 	c.out.WriteString(o)
@@ -969,19 +987,37 @@ func cmdGroups(c *call) int {
 }
 
 func cmdHostname(c *call) int {
-	set, _, rest, ok := c.flags("Iifsd", "")
-	if !ok || len(rest) > 0 {
-		if ok && len(rest) == 1 {
+	set, _, rest, ok := c.flags("IifsdAa", "")
+	if !ok || len(rest) > 1 {
+		return uncov
+	}
+	if len(rest) == 1 { // root's sets the kernel's name until the next boot, saying nothing
+		if c.h.User != "root" {
 			c.errf("you must be root to change the host name")
 			return 1
 		}
-		return uncov
+		return 0
 	}
 	switch {
 	case set['I']:
 		c.out.WriteString(c.h.Addr + " \n")
-	case set['i']:
-		c.out.WriteString("127.0.1.1\n")
+	case set['i']: // the name resolved as getaddrinfo does: /etc/hosts, then DNS
+		addrs, _, _, res := c.h.lookup(c.h.Hostname)
+		if res != resOK || len(addrs) == 0 {
+			addrs = []string{c.h.Addr}
+		}
+		c.out.WriteString(strings.Join(addrs, " ") + "\n")
+	case set['A']: // the names of the host's addresses, each with a space after
+		for _, n := range c.h.fqdns() {
+			c.out.WriteString(n + " ")
+		}
+		c.out.WriteString("\n")
+	case set['a']:
+		_, _, aliases, _ := c.h.hostsFile(c.h.Hostname)
+		for _, n := range aliases {
+			c.out.WriteString(n + " ")
+		}
+		c.out.WriteString("\n")
 	case set['d'] && c.h.azure():
 		c.out.WriteString(c.h.searchDomain() + "\n")
 	case set['d']:
@@ -2207,7 +2243,7 @@ func chmodMode(spec string, mode, umask uint32) (uint32, bool) {
 }
 
 func cmdDate(c *call) int {
-	now := time.Now().UTC()
+	now := c.s.now().UTC()
 	if len(c.args) == 1 {
 		c.out.WriteString(now.Format("Mon Jan _2 15:04:05 MST 2006") + "\n")
 		return 0
@@ -2263,7 +2299,8 @@ func (h *Host) PidAt(t time.Time) int { return h.pidAt(t) }
 func (h *Host) up() time.Duration { return time.Since(h.bootTime()) }
 
 func cmdUptime(c *call) int {
-	up := c.h.up()
+	now := c.s.now()
+	up := now.Sub(c.h.bootTime())
 	d, hh, mm := int(up.Hours())/24, int(up.Hours())%24, int(up.Minutes())%60
 	if len(c.args) > 1 {
 		if c.args[1] == "-p" {
@@ -2285,7 +2322,7 @@ func cmdUptime(c *call) int {
 		}
 		return uncov
 	}
-	c.out.WriteString(uptimeLine(c.h))
+	c.out.WriteString(uptimeAt(c.h, now))
 	return 0
 }
 
@@ -2795,13 +2832,514 @@ func cmdDirname(c *call) int {
 	return 0
 }
 
+// cmdLsbRelease is lsb_release (lsb-release 11.1): the fields asked for, in its order, -s for the
+// values alone; -v (the default) and -a say on stderr that there are no LSB modules.
 func cmdLsbRelease(c *call) int {
-	if len(c.args) != 2 || c.args[1] != "-a" {
+	long := map[string]byte{"--version": 'v', "--id": 'i', "--description": 'd', "--release": 'r', "--codename": 'c', "--all": 'a', "--short": 's'}
+	set := map[byte]bool{}
+	bad := func(o string) int {
+		fmt.Fprintf(&c.err, "Usage: lsb_release [options]\n\nlsb_release: error: no such option: %s\n", o)
+		return 2
+	}
+	for _, a := range c.args[1:] {
+		if f, ok := long[a]; ok {
+			set[f] = true
+			continue
+		}
+		switch {
+		case strings.HasPrefix(a, "--"):
+			return bad(a)
+		case len(a) < 2 || a[0] != '-':
+			return uncov
+		}
+		for i := 1; i < len(a); i++ {
+			if strings.IndexByte("vidrcas", a[i]) < 0 {
+				return bad("-" + a[i:i+1])
+			}
+			set[a[i]] = true
+		}
+	}
+	if !set['a'] && !set['i'] && !set['d'] && !set['r'] && !set['c'] {
+		set['v'] = true
+	}
+	if set['v'] || set['a'] {
+		c.err.WriteString("No LSB modules are available.\n")
+	}
+	for _, f := range []struct {
+		k         byte
+		label, to string
+	}{{'i', "Distributor ID", "Ubuntu"}, {'d', "Description", osPretty(c.h)}, {'r', "Release", "22.04"}, {'c', "Codename", "jammy"}} {
+		switch {
+		case !set['a'] && !set[f.k]:
+		case set['s']:
+			c.out.WriteString(f.to + "\n")
+		default:
+			fmt.Fprintf(&c.out, "%s:\t%s\n", f.label, f.to)
+		}
+	}
+	return 0
+}
+
+// osPretty is the system's name as /etc/os-release gives it (PRETTY_NAME).
+func osPretty(h *Host) string {
+	for _, l := range lines(h.content("/etc/os-release")) {
+		if v, ok := strings.CutPrefix(l, "PRETTY_NAME="); ok {
+			return strings.Trim(v, `"`)
+		}
+	}
+	return "Ubuntu 22.04.5 LTS"
+}
+
+// fqdns are the names of the host's address, as hostname -A finds them: Azure DNS's for the VM,
+// else the names with a domain /etc/hosts gives it.
+func (h *Host) fqdns() []string {
+	if h.azure() {
+		return []string{h.Hostname + "." + h.searchDomain()}
+	}
+	var out []string
+	for _, n := range h.hostsByAddr(h.Addr) {
+		if strings.Contains(n, ".") {
+			out = append(out, n)
+		}
+	}
+	return out
+}
+
+// cmdHostnamectl is systemd 249's hostnamectl on the host's Hyper-V VM, with the machine and boot
+// ids /etc/machine-id and /proc show and the kernel uname -r shows.
+func cmdHostnamectl(c *call) int {
+	args := c.args[1:]
+	switch {
+	case len(args) == 0 || len(args) == 1 && args[0] == "status":
+	case len(args) == 1 && args[0] == "hostname":
+		c.out.WriteString(c.h.Hostname + "\n")
+		return 0
+	case len(args) == 2 && (args[0] == "set-hostname" || args[0] == "hostname"):
+		if c.h.User == "root" {
+			return 0
+		}
+		c.err.WriteString("Could not set static hostname: Interactive authentication required.\n")
+		return 1
+	default:
 		return uncov
 	}
-	c.err.WriteString("No LSB modules are available.\n")
-	c.out.WriteString("Distributor ID:\tUbuntu\nDescription:\tUbuntu 22.04.5 LTS\nRelease:\t22.04\nCodename:\tjammy\n")
+	for _, kv := range [][2]string{{"Static hostname", c.h.Hostname}, {"Icon name", "computer-vm"}, {"Chassis", "vm"},
+		{"Machine ID", strings.TrimSpace(c.h.content("/etc/machine-id"))}, {"Boot ID", strings.ReplaceAll(c.h.bootID(), "-", "")},
+		{"Virtualization", "microsoft"}, {"Operating System", osPretty(c.h)}, {"Kernel", "Linux " + c.h.Release()},
+		{"Architecture", "x86-64"}, {"Hardware Vendor", "Microsoft Corporation"}, {"Hardware Model", "Virtual Machine"}} {
+		fmt.Fprintf(&c.out, "%16s: %s\n", kv[0], kv[1])
+	}
 	return 0
+}
+
+// cmdTimedatectl is timedatectl status: UTC, synchronized, on the session's clock.
+func cmdTimedatectl(c *call) int {
+	if len(c.args) > 2 || len(c.args) == 2 && c.args[1] != "status" {
+		return uncov
+	}
+	now := c.s.now().UTC()
+	const f = "Mon 2006-01-02 15:04:05"
+	for _, kv := range [][2]string{{"Local time", now.Format(f) + " UTC"}, {"Universal time", now.Format(f) + " UTC"},
+		{"RTC time", now.Format(f)}, {"Time zone", "Etc/UTC (UTC, +0000)"}, {"System clock synchronized", "yes"},
+		{"NTP service", "active"}, {"RTC in local TZ", "no"}} {
+		fmt.Fprintf(&c.out, "%25s: %s\n", kv[0], kv[1])
+	}
+	return 0
+}
+
+// cmdDomainname is dnsdomainname (hostname -d) and domainname (the NIS domain, never set).
+func cmdDomainname(c *call) int {
+	if len(c.args) > 1 {
+		return uncov
+	}
+	switch {
+	case c.args[0] != "dnsdomainname":
+		c.out.WriteString("(none)\n")
+	case c.h.azure():
+		c.out.WriteString(c.h.searchDomain() + "\n")
+	default:
+		c.out.WriteString("\n")
+	}
+	return 0
+}
+
+// cmdTty is tty: the login's terminal; ssh's command has none, nor has piped input.
+func cmdTty(c *call) int {
+	set, _, rest, ok := c.flags("s", "")
+	if !ok || len(rest) > 0 {
+		return uncov
+	}
+	tty := c.h.live != nil && c.in == ""
+	if !set['s'] {
+		if tty {
+			c.out.WriteString("/dev/pts/0\n")
+		} else {
+			c.out.WriteString("not a tty\n")
+		}
+	}
+	if !tty {
+		return 1
+	}
+	return 0
+}
+
+// cmdWhoBoot is who -b (the last boot) on top of cmdWho.
+func cmdWhoBoot(c *call) int {
+	if len(c.args) == 2 && (c.args[1] == "-b" || c.args[1] == "--boot") {
+		fmt.Fprintf(&c.out, "%-8s %-12s %s\n", "", "system boot", c.h.bootTime().UTC().Format("2006-01-02 15:04"))
+		return 0
+	}
+	return cmdWho(c)
+}
+
+// cmdPsAt is ps. For ssh's command the shell is bash -c under the session's sshd (sshd: user@notty),
+// started when the command came, on no terminal; plain ps lists the user's processes with no
+// terminal, as procps selects them when it has none.
+func cmdPsAt(c *call) int {
+	cn := c.s.conn
+	if c.h.live != nil || cn == nil || cn.line == "" {
+		return cmdPs(c)
+	}
+	args := strings.Join(c.args[1:], " ")
+	form := strings.TrimPrefix(args, "-")
+	if form != "" && form != "aux" && form != "auxw" && form != "auxww" && form != "ef" && form != "efww" && form != "eF" {
+		return uncov
+	}
+	self, now := c.s.pid(), time.Now()
+	procs, shell := c.h.running(now), c.s.shellProc()
+	ps := max(self+1, c.h.pidAt(now)+c.s.forks-1)
+	for _, p := range c.h.Started {
+		if p.alive(now) {
+			ps = max(ps, p.PID+1)
+		}
+	}
+	procs = append(procs, shell, Proc{ps, self, c.h.User, "ps " + args})
+	slices.SortStableFunc(procs, func(a, b Proc) int { return a.PID - b.PID })
+	born := c.s.born
+	if born.IsZero() {
+		born = now
+	}
+	ownPID := func(pid int) bool { return pid == self || pid == ps || pid == cn.priv || pid == cn.notty }
+	if form == "" {
+		c.out.WriteString("    PID TTY          TIME CMD\n")
+		for _, p := range procs {
+			tty, tm := "?", c.h.procTime(p)
+			if st, ok := c.h.started(p.PID); ok {
+				tty, tm = c.h.ttyOf(st), "0:00"
+			}
+			if p.User != c.h.User || tty != "?" {
+				continue
+			}
+			if ownPID(p.PID) {
+				tm = "0:00"
+			}
+			m, sec, _ := strings.Cut(tm, ":")
+			mm, _ := strconv.Atoi(m)
+			fmt.Fprintf(&c.out, "%7d %-8s %02d:%02d:%s %s\n", p.PID, tty, mm/60, mm%60, sec, procComm(p.Cmd))
+		}
+		return 0
+	}
+	bsd := strings.HasPrefix(form, "a")
+	if bsd {
+		c.out.WriteString("USER         PID %CPU %MEM    VSZ   RSS TTY      STAT START   TIME COMMAND\n")
+	} else {
+		c.out.WriteString("UID          PID    PPID  C STIME TTY          TIME CMD\n")
+	}
+	for _, p := range procs {
+		cpu, mem, vsz, rss, start := c.h.procStats(p)
+		stat, pt, tm := procStat(p), "?", c.h.procTime(p)
+		st, started := c.h.started(p.PID)
+		switch {
+		case started:
+			stat, pt, tm, cpu, start = "S", c.h.ttyOf(st), "0:00", 0, psStart(time.Unix(st.Start, 0))
+			if st.Thread {
+				stat = "Sl"
+			}
+			if st.PPID != self && st.PPID != 1 && !slices.ContainsFunc(procs, func(q Proc) bool { return q.PID == st.PPID }) {
+				p.PPID = 1 // its shell has gone: init adopted it
+			}
+		case p.PID == ps:
+			stat, start, cpu, tm = "R", now.UTC().Format("15:04"), 0, "0:00"
+		case p.PID == self:
+			stat, start, cpu, tm = "Ss", born.UTC().Format("15:04"), 0, "0:00"
+		case ownPID(p.PID):
+			stat, start, cpu, tm = "S", psStart(cn.since), 0, "0:00"
+			if p.PID == cn.priv {
+				stat = "Ss"
+			}
+		case strings.HasPrefix(p.Cmd, "[kworker/") && p.PID > 1000 || p.PID > c.h.pidAt(c.h.bootTime().Add(time.Hour)):
+			start, cpu = psStart(c.h.startOf(p.PID)), 0
+		default:
+			m, sec, _ := strings.Cut(tm, ":")
+			mm, _ := strconv.Atoi(m)
+			ss, _ := strconv.Atoi(sec)
+			cpu = float64(mm*60+ss) * 100 / max(1, c.h.up().Seconds())
+		}
+		user := p.User
+		if len(user) > 8 && bsd {
+			user = user[:7] + "+"
+		}
+		if bsd {
+			fmt.Fprintf(&c.out, "%-8s %7d %4.1f %4.1f %6d %5d %-8s %-4s %5s %6s %s\n", user, p.PID, cpu, mem, vsz, rss, pt, stat, start, tm, p.Cmd)
+		} else {
+			m, sec, _ := strings.Cut(tm, ":")
+			mm, _ := strconv.Atoi(m)
+			fmt.Fprintf(&c.out, "%-8s %7d %7d  0 %5s %-8s %02d:%02d:%s %s\n", user, p.PID, p.PPID, start, pt, mm/60, mm%60, sec, p.Cmd)
+		}
+	}
+	return 0
+}
+
+// cmdHistory is bash's history: an interactive login's lines, those read from ~/.bash_history at
+// login and then the session's, numbered as bash keeps them (HISTSIZE 1000); a shell that is not
+// interactive keeps none.
+func cmdHistory(c *call) int {
+	s := c.s
+	if s.name != "bash" {
+		c.err.WriteString(s.prefix() + "history: not found\n")
+		return 127
+	}
+	if !s.login || s.h.live == nil {
+		return 0
+	}
+	args := c.args[1:]
+	n := -1
+	switch {
+	case len(args) == 1 && args[0] == "-c":
+		s.hist, s.histClear = nil, true
+		return 0
+	case len(args) == 1 && (args[0] == "-w" || args[0] == "-a"):
+		return 0
+	case len(args) == 1 && isDigits(args[0]):
+		n, _ = strconv.Atoi(args[0])
+	case len(args) > 0:
+		return uncov
+	}
+	var all []string
+	if !s.histClear {
+		read := lines(s.h.content(s.env["HOME"] + "/.bash_history"))
+		all = append(all, read[max(0, len(read)-2000):]...) // bash cuts the file to HISTFILESIZE
+	}
+	all = append(all, s.hist...)
+	from := max(0, len(all)-1000)
+	if n >= 0 {
+		from = max(from, len(all)-n)
+	}
+	for i := from; i < len(all); i++ {
+		fmt.Fprintf(&c.out, "%5d  %s\n", i+1, all[i])
+	}
+	return 0
+}
+
+// cmdTime is bash's time keyword: the command's output, then how long it took on stderr, in
+// bash's default TIMEFORMAT (POSIX's with -p). dash has no such word.
+func cmdTime(c *call) int {
+	s := c.s
+	if s.name != "bash" {
+		c.err.WriteString(s.prefix() + "time: not found\n")
+		return 127
+	}
+	args, posix := c.args[1:], false
+	if len(args) > 0 && args[0] == "-p" {
+		args, posix = args[1:], true
+	}
+	before, code := s.out.Sleep, 0
+	if len(args) > 0 {
+		o, e := s.exec(args, c.in)
+		c.out.WriteString(o)
+		c.err.WriteString(e)
+		code = s.last
+	}
+	took := s.out.Sleep - before + float64(1+rand.IntN(4))/1000
+	user, sys := float64(rand.IntN(3))/1000, float64(rand.IntN(3))/1000
+	long := func(v float64) string {
+		m := int(v) / 60
+		return fmt.Sprintf("%dm%.3fs", m, v-float64(m*60))
+	}
+	if posix {
+		fmt.Fprintf(&c.err, "real %.2f\nuser %.2f\nsys %.2f\n", took, user, sys)
+	} else {
+		fmt.Fprintf(&c.err, "\nreal\t%s\nuser\t%s\nsys\t%s\n", long(took), long(user), long(sys))
+	}
+	return code
+}
+
+// bashOnlyKeywords are bash's reserved words dash has not.
+var bashOnlyKeywords = map[string]bool{"[[": true, "]]": true, "function": true, "select": true, "time": true, "coproc": true}
+
+// isKeyword reports whether n is a reserved word of the shell, for type.
+func isKeyword(s *sh, n string) bool {
+	if bashOnlyKeywords[n] {
+		return s.name == "bash"
+	}
+	return keywords[n] || n == "in"
+}
+
+// cmdSSHKeygen is ssh-keygen -l (-f file, -E sha256|md5): a host key's fingerprint, the one sshd
+// shows a client, or a public key or known_hosts file's. Making keys goes to the model.
+func cmdSSHKeygen(c *call) int {
+	list, file, hash := false, "", "sha256"
+	args := c.args[1:]
+	for i := 0; i < len(args); i++ {
+		a := args[i]
+		if len(a) < 2 || a[0] != '-' {
+			return uncov
+		}
+		for j := 1; j < len(a); j++ {
+			switch a[j] {
+			case 'l':
+				list = true
+			case 'f', 'E':
+				v := a[j+1:]
+				if v == "" {
+					if i+1 >= len(args) {
+						return uncov
+					}
+					i++
+					v = args[i]
+				}
+				if a[j] == 'f' {
+					file = v
+				} else {
+					hash = strings.ToLower(v)
+				}
+				j = len(a)
+			default:
+				return uncov
+			}
+		}
+	}
+	if !list || file == "" || hash != "sha256" && hash != "md5" {
+		return uncov
+	}
+	p := c.path(file)
+	if kind, ok := strings.CutPrefix(strings.TrimSuffix(strings.TrimSuffix(p, ".pub"), "_key"), "/etc/ssh/ssh_host_"); ok {
+		alg := map[string]string{"rsa": "ssh-rsa", "ecdsa": "ecdsa-sha2-nistp256", "ed25519": "ssh-ed25519"}[kind]
+		if l := c.s.hostKeyLine(alg); l != "" {
+			f := strings.Fields(l)
+			if out, ok := keyFingerprint(f[0]+" "+f[1]+" root@"+c.h.Hostname, hash); ok {
+				c.out.WriteString(out)
+				return 0
+			}
+		}
+	}
+	data, err := c.h.read(p)
+	if err != nil { // fatal(): the message alone, ended as the log writes it
+		fmt.Fprintf(&c.err, "%s: %v\r\n", file, err)
+		return 255
+	}
+	n := 0
+	for _, l := range lines(data) {
+		f := strings.Fields(l)
+		if len(f) >= 3 && !strings.HasPrefix(f[0], "ssh-") && !strings.HasPrefix(f[0], "ecdsa-") { // known_hosts: the names first
+			l = f[1] + " " + f[2] + " " + f[0]
+		}
+		if out, ok := keyFingerprint(l, hash); ok {
+			c.out.WriteString(out)
+			n++
+		}
+	}
+	if n == 0 {
+		fmt.Fprintf(&c.err, "%s is not a public key file.\n", file)
+		return 255
+	}
+	return 0
+}
+
+// keyFingerprint is ssh-keygen -l's line for a public key line (type, base64 blob, comment).
+func keyFingerprint(line, hash string) (string, bool) {
+	f := strings.Fields(line)
+	if len(f) < 2 {
+		return "", false
+	}
+	blob, err := base64.StdEncoding.DecodeString(f[1])
+	if err != nil {
+		return "", false
+	}
+	comment := "no comment"
+	if len(f) > 2 {
+		comment = strings.Join(f[2:], " ")
+	}
+	bits, kind := 0, ""
+	switch f[0] {
+	case "ssh-ed25519":
+		bits, kind = 256, "ED25519"
+	case "ecdsa-sha2-nistp256", "ecdsa-sha2-nistp384", "ecdsa-sha2-nistp521":
+		bits, kind = map[string]int{"256": 256, "384": 384, "521": 521}[f[0][len(f[0])-3:]], "ECDSA"
+	case "ssh-rsa": // the blob is the type, e and n: the bits are n's
+		rest, parts := blob, [][]byte{}
+		for len(rest) >= 4 && len(parts) < 3 {
+			k := int(binary.BigEndian.Uint32(rest))
+			if k > len(rest)-4 {
+				return "", false
+			}
+			parts, rest = append(parts, rest[4:4+k]), rest[4+k:]
+		}
+		if len(parts) < 3 {
+			return "", false
+		}
+		bits, kind = new(big.Int).SetBytes(parts[2]).BitLen(), "RSA"
+	default:
+		return "", false
+	}
+	fp := "SHA256:"
+	if hash == "md5" {
+		sum := md5.Sum(blob)
+		hx := make([]string, len(sum))
+		for i, b := range sum {
+			hx[i] = fmt.Sprintf("%02x", b)
+		}
+		fp = "MD5:" + strings.Join(hx, ":")
+	} else {
+		sum := sha256.Sum256(blob)
+		fp += base64.RawStdEncoding.EncodeToString(sum[:])
+	}
+	return fmt.Sprintf("%d %s %s (%s)\n", bits, fp, comment, kind), true
+}
+
+// hostKeyLine is sshd's host key of type alg as an authorized_keys line: the one the core sent,
+// else the shell's own for the host.
+func (s *sh) hostKeyLine(alg string) string {
+	for _, l := range s.hostKeys {
+		if strings.HasPrefix(l, alg+" ") {
+			return strings.TrimSpace(l)
+		}
+	}
+	if len(s.hostKeys) > 0 {
+		return ""
+	}
+	h, enc := s.h, base64.StdEncoding.EncodeToString
+	switch alg {
+	case "ssh-ed25519":
+		return alg + " " + enc(edBlob(HostKey(h.World, h.Hostname).Public().(ed25519.PublicKey)))
+	case "ecdsa-sha2-nistp256":
+		k := HostKeyECDSA(h.World, h.Hostname)
+		q := append(append([]byte{4}, k.X.FillBytes(make([]byte, 32))...), k.Y.FillBytes(make([]byte, 32))...)
+		return alg + " " + enc(append(append(sshStr([]byte(alg)), sshStr([]byte("nistp256"))...), sshStr(q)...))
+	case "ssh-rsa":
+		k := HostKeyRSA(h.World, h.Hostname)
+		return alg + " " + enc(append(append(sshStr([]byte(alg)), sshMpint(big.NewInt(int64(k.E)))...), sshMpint(k.N)...))
+	}
+	return ""
+}
+
+// uptimeAt is uptime's line at now, the session's clock.
+func uptimeAt(h *Host, now time.Time) string {
+	up := now.Sub(h.bootTime())
+	d, hh, mm := int(up.Hours())/24, int(up.Hours())%24, int(up.Minutes())%60
+	s := "" // as procps prints it: days if any, then hh:mm, or minutes under the hour
+	if d == 1 {
+		s = "1 day, "
+	} else if d > 1 {
+		s = fmt.Sprintf("%d days, ", d)
+	}
+	if hh > 0 {
+		s += fmt.Sprintf("%2d:%02d", hh, mm)
+	} else {
+		s += fmt.Sprintf("%d min", mm)
+	}
+	l := h.loadAvg(now)
+	return fmt.Sprintf(" %s up %s, %s,  load average: %.2f, %.2f, %.2f\n", now.UTC().Format("15:04:05"), s, h.users(), l[0], l[1], l[2])
 }
 
 // cmdAlias lists, shows or defines aliases, as bash prints them.
