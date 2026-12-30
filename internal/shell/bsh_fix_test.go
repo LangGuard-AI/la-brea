@@ -54,6 +54,7 @@ func TestBshSleepClockAll(t *testing.T) {
 	r := bshCommand(h.Clone(), "sleep 120; touch /tmp/x; stat -c %Y /tmp/x; date +%s; free -k | awk 'NR==2{print $4}'; awk '/^MemFree:/{print $2}' /proc/meminfo; w | head -1; uptime; "+
 		"cut -d' ' -f22 /proc/self/stat; cut -d' ' -f1 /proc/uptime; ps -ef | tail -n 1")
 	after := time.Now()
+	lead := SleepHold(120) // what sleep 120 moves the clock by
 	l := strings.Split(r.Stdout, "\n")
 	if len(l) < 9 {
 		t.Fatalf("%q %q", r.Stdout, r.Stderr)
@@ -61,17 +62,18 @@ func TestBshSleepClockAll(t *testing.T) {
 	if d := atoi(l[1]) - atoi(l[0]); d < 0 || d > 1 {
 		t.Errorf("mtime %s, date %s", l[0], l[1])
 	}
-	if l[2] != l[3] {
+	// free and /proc/meminfo read the clock apart: the memory's 5 s bucket may change between them.
+	if bucket := func(t time.Time) int64 { return t.Unix() / int64(memBucket/time.Second) }; l[2] != l[3] && bucket(before.Add(lead)) == bucket(after.Add(lead+time.Second)) {
 		t.Errorf("free %s, MemFree %s", l[2], l[3])
 	}
-	if w, u := strings.Fields(l[4]), strings.Fields(l[5]); len(w) == 0 || len(u) == 0 || w[0] != u[0] && clockOf(u[0])-clockOf(w[0]) != 1 {
+	if w, u := strings.Fields(l[4]), strings.Fields(l[5]); len(w) == 0 || len(u) == 0 || (clockOf(u[0])-clockOf(w[0])+86400)%86400 > 1 { // a second apart at most, also over midnight
 		t.Errorf("w %q, uptime %q", l[4], l[5])
 	}
 	up, _ := strconv.ParseFloat(l[7], 64)
 	if d := float64(atoi(l[6]))/100 - up; math.Abs(d) > 2 {
 		t.Errorf("start %s ticks, uptime %s", l[6], l[7])
 	}
-	if f := strings.Fields(l[8]); len(f) < 8 || f[7] != "ps" || f[4] != before.Add(120*time.Second).UTC().Format("15:04") && f[4] != after.Add(121*time.Second).UTC().Format("15:04") {
+	if f := strings.Fields(l[8]); len(f) < 8 || f[7] != "ps" || f[4] != before.Add(lead).UTC().Format("15:04") && f[4] != after.Add(lead+time.Second).UTC().Format("15:04") {
 		t.Errorf("ps STIME: %q", l[8])
 	}
 }

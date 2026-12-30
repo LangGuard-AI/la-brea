@@ -66,7 +66,7 @@ func Run(h *Host, cmd, stdin string) Out {
 }
 
 func newSh(h *Host) *sh {
-	s := &sh{h: h, cwd: h.Cwd, name: "sh", env: map[string]string{}, out: &Out{}, start: time.Now()}
+	s := &sh{h: h, cwd: h.Cwd, name: "sh", env: map[string]string{}, out: &Out{}, start: time.Now(), ownPID: new(int)}
 	h.readB, h.credit, h.credSets, h.missing = 0, 0, 0, nil
 	for k, v := range h.Env {
 		s.env[k] = v
@@ -110,6 +110,7 @@ type sh struct {
 	ret       bool    // return ran: leave the innermost function
 	sshpass   string  // the password sshpass hands the ssh it runs
 	sessPID   int     // an interactive session's shell pid, kept from its first line
+	ownPID    *int    // else the shell's pid, from its start, taken when first asked: its subshells share it
 	bg        bool    // the pipeline running was started with &: a program returns at once
 	setsid    bool    // setsid runs the program: a new session, no terminal
 	bgPID     int     // the program the running pipeline started in the background
@@ -213,7 +214,7 @@ func (s *sh) script(src, stdin string) (stdout, stderr string, code int) {
 func (s *sh) bgJob(pipe []simple, sleep0 float64, tgt0, n0 int, pe string) string {
 	held := s.out.Sleep - sleep0
 	s.out.Sleep = sleep0
-	now := time.Now()
+	now := s.now()
 	pid, code := s.bgPID, s.last
 	if pid == 0 {
 		pid = s.h.pidAt(now) + s.forks
@@ -287,7 +288,7 @@ func (s *sh) liveJobs() []Started {
 		return nil
 	}
 	for _, p := range s.h.Started {
-		if p.Job > 0 && p.Login == s.h.live.Since && p.alive(time.Now()) {
+		if p.Job > 0 && p.Login == s.h.live.Since && p.alive(s.now()) {
 			out = append(out, p)
 		}
 	}
@@ -298,7 +299,7 @@ func (s *sh) liveJobs() []Started {
 // jobNotices are bash's reports of jobs that finished since the last prompt: the ones that gave
 // up on their own and the ones this line ended (kill marks them in notices).
 func (s *sh) jobNotices() string {
-	now := time.Now()
+	now := s.now()
 	var ended []Started
 	for _, p := range s.h.Started {
 		if p.Job > 0 && p.Login == s.h.live.Since && !p.alive(now) {
@@ -2243,12 +2244,18 @@ func (s *sh) clocked() bool {
 // now is the session's clock: the real time, plus what the line's sleeps would have taken so far.
 func (s *sh) now() time.Time { return s.h.now() }
 
-// pid is the shell's process id: above every listed process, stable within a session's host.
+// pid is the shell's process id: above every listed process, stable within a session's host, and
+// fixed for the run (the pid clock at its start), so a sleep does not move it.
 func (s *sh) pid() int {
-	if s.sessPID != 0 {
+	switch {
+	case s.sessPID != 0:
 		return s.sessPID
+	case s.ownPID == nil: // not a run's shell (newSh)
+		return s.h.pidAt(s.now())
+	case *s.ownPID == 0:
+		*s.ownPID = s.h.pidAt(s.start)
 	}
-	return s.h.pidAt(s.now())
+	return *s.ownPID
 }
 
 // reader is the command args as /proc shows it while it runs: the pid ps would get in its place

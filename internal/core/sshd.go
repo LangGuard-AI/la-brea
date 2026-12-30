@@ -912,9 +912,17 @@ func (s *Server) sshRunWith(a *Adversary, host, user string, sess *shell.Session
 		}
 	}
 	s.ov(a).PutFiles(view().Hostname, res.Files)
+	// How far the line's sleeps moved its clock: the hold below covers it.
+	slept := shell.SleepHold(res.Sleep)
 	if res.PIDs > 0 && (sess == nil || sess.From == "") { // a terminal login's are kept when it ends (shellLoop)
 		// Recorded now, not at the start: a connection that asked the pid clock meanwhile saw none of them.
-		pidUse(pk, shell.PIDUse{At: time.Now().UnixMilli(), N: res.PIDs})
+		// With the pids the host's clock gives out over slept, so a connection during the reply's hold
+		// gets pids above the ones the line showed after its sleeps.
+		end, n := time.UnixMilli(time.Now().UnixMilli()), res.PIDs
+		if slept > 0 {
+			n += view().PIDsBetween(end, end.Add(slept))
+		}
+		pidUse(pk, shell.PIDUse{At: end.UnixMilli(), N: n})
 	}
 	// The cloud events wait for the hold and get its delay_ms. SSH has no User-Agent or fingerprint
 	// for ua and fp.
@@ -942,9 +950,10 @@ func (s *Server) sshRunWith(a *Adversary, host, user string, sess *shell.Session
 	}
 	s.Tel.Log("ssh_cmd", ev)
 	s.payloads(a, host, "linux", res.Files, res.Runs)
-	// pauseExtra at the command's stage: the hold advances the adversary to it
+	// pauseExtra at the command's stage: the hold advances the adversary to it. It lasts slept at
+	// least (Dmax is shell.MaxHold), so the clock the line showed is not ahead of the reply.
 	t0 := time.Now()
-	held := s.hold(a, s.adPlugin().Delay, stage, time.Duration(res.Sleep*float64(time.Second)), out)
+	held := s.hold(a, s.adPlugin().Delay, stage, slept, out)
 	co.k.done(time.Since(t0))
 	return res, held
 }
