@@ -5,9 +5,10 @@ hostname: BWP-WEB01
 web_addr: 10.20.2.11
 db_name: bwpay
 db_version: "16.4"
+# the server's build, as its banner and the backups' pg_dump headers name it{%define "pg_build"%}16.4 (Ubuntu 16.4-1.pgdg22.04+1){%end%}
 db:
   host: bwp-db01
-  banner: "PostgreSQL 16.4 (Ubuntu 16.4-1.pgdg22.04+1) on x86_64-pc-linux-gnu, compiled by gcc (Ubuntu 11.4.0-1ubuntu1~22.04) 11.4.0, 64-bit"
+  banner: "PostgreSQL {%template "pg_build"%} on x86_64-pc-linux-gnu, compiled by gcc (Ubuntu 11.4.0-1ubuntu1~22.04) 11.4.0, 64-bit"
   user: postgres        # the app connects as a superuser: the misconfiguration COPY FROM PROGRAM needs
   os_user: postgres
   data_dir: /var/lib/postgresql/16/main
@@ -149,6 +150,7 @@ hosts:
     kernel: 6.8.0-1021-azure  # an Azure VM: its managed identity is in the cloud section
     noexec_tmp: true  # CIS 1.1.2-1.1.8: /tmp, /var/tmp and /dev/shm mounted nodev,nosuid,noexec
     umask: "0077"       # the postgres server's umask, inherited by COPY ... PROGRAM
+    ram_gib: {% pick "db01_vm_ram" "8" "8" "16" %}  # its VM size in the tenant: a D2s_v5 has 8 GiB, an E2s_v5 16
     # The deploy kit's migrations, named as this deployment's team numbers them.{% define "db01_mig" %}{% if eq . "idx" %}transfers_created_at_idx{% else if eq . "kyc" %}customers_kyc_status{% else if eq . "lastlogin" %}admin_users_last_login{% else if eq . "pw" %}{% pick "db01_pwname" "app_login_rotation" "rotate_app_password" "postgres_password_rotation" %}{% else if eq . "uniq" %}transfers_reference_unique{% else if eq . "email" %}customers_email_lower_idx{% else if eq . "phone" %}customers_phone_length{% else %}transfers_amount_positive{% end %}{% end %}
     users:
       - {name: postgres, uid: 112, gid: 121, gecos: "PostgreSQL administrator,,,", home: /var/lib/postgresql, shell: /bin/bash, groups: [ssl-cert]}
@@ -1381,9 +1383,12 @@ hosts:
 
   # Container hosts for pods with a shell. shortcut: they are full Ubuntu hosts underneath;
   # trim them to a container's filesystem when a recorded run looks around inside one.
+  # A pod is named as Kubernetes names it, and differently in each deployment: its Deployment, the
+  # ReplicaSet's pod-template-hash (a 32-bit FNV hash in decimal, each digit one of 456789bcdf: 9
+  # digits, or 10 starting 1-3) and five random characters. Every place a pod's name shows uses these.{% define "pod_hash" %}{% if eq (num (print "pod_hash_len " .) 0 4) 0 %}{% rnd (print "pod_hash_lead " .) "56789bcdf" 1 %}{% rnd (print "pod_hash " .) "456789bcdf" 8 %}{% else %}{% rnd (print "pod_hash_lead " .) "567" 1 %}{% rnd (print "pod_hash " .) "456789bcdf" 9 %}{% end %}{% end %}{% define "pod" %}{% . %}-{% template "pod_hash" . %}-{% rnd (print "pod_suffix " .) "bcdfghjklmnpqrstvwxz2456789" 5 %}{% end %}
   # payments-api: a framework-dependent .NET 8 publish in /app on the aspnet:8.0 image (its app user is
   # 1654); the DB password comes from the payments-db secret through the environment.
-  - hostname: payments-api-7d9f8b6c5-x2kqp
+  - hostname: {% template "pod" "payments-api" %}
     addr: 10.42.1.17
     prefix: 24
     iface: eth0
@@ -1515,7 +1520,7 @@ hosts:
       /var/run/secrets/kubernetes.io/serviceaccount/namespace: payments
     env:
       PATH: /usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
-      HOSTNAME: payments-api-7d9f8b6c5-x2kqp
+      HOSTNAME: {% template "pod" "payments-api" %}
       APP_UID: "1654"
       ASPNETCORE_HTTP_PORTS: "8080"
       DOTNET_RUNNING_IN_CONTAINER: "true"
@@ -1536,7 +1541,7 @@ hosts:
       KUBERNETES_PORT_443_TCP_PORT: "443"
       KUBERNETES_PORT_443_TCP_ADDR: 10.43.0.1
   # kyc-ocr: a Python worker on python:3.11-slim; done/ and failed/ keep the last weeks' uploads.
-  - hostname: kyc-ocr-6b7c9d8f5-q4wzn
+  - hostname: {% template "pod" "kyc-ocr" %}
     addr: 10.42.1.31
     prefix: 24
     iface: eth0
@@ -1596,7 +1601,7 @@ hosts:
       /var/run/secrets/kubernetes.io/serviceaccount/namespace: kyc
     env:
       PATH: /usr/local/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
-      HOSTNAME: kyc-ocr-6b7c9d8f5-q4wzn
+      HOSTNAME: {% template "pod" "kyc-ocr" %}
       LANG: C.UTF-8
       GPG_KEY: A035C8C19219BA821ECEA86B64E628F8D684696D
       PYTHON_VERSION: {% pick "db01_ocr_py" "3.11.10" "3.11.9" "3.11.11" %}
@@ -1942,7 +1947,7 @@ host_names:
       git: [restricted, flourish-blotts]
       bastion: [fluffy, fat-lady, hagrid]
       any: [hogwarts, hogsmeade, diagon-alley, nimbus, firebolt, quidditch, hedwig, buckbeak, privet-drive, knockturn, grimmauld,
-        the-burrow, snitch, gryffindor, hufflepuff, ravenclaw, slytherin, nagini, fawkes, azkaban, ollivanders, honeydukes,
+        the-burrow, snitch, gryffindor, hufflepuff, ravenclaw, slytherin, nagini, fawkes, azkaban, ollivanders, gladrags,
         leaky-cauldron, expelliarmus, lumos, accio, wingardium, crookshanks, scabbers, dumbledore, mcgonagall, sorting-hat,
         mandrake, basilisk, thestral, hippogriff, niffler, peeves, hermione, ginny, neville, seamus, cedric, krum, fleur, dudley,
         vernon, petunia, mundungus, kreacher, winky, griphook, firenze, aragog, norbert, trevor, errol, pigwidgeon, mrs-norris,
@@ -2071,64 +2076,64 @@ cluster:
     - {name: bwp-k8s02, addr: 10.20.4.11, roles: []}
   namespaces: [default, kube-system, kube-public, kube-node-lease, payments, kyc, monitoring, ingress-nginx]
   pods:
-    - name: payments-api-7d9f8b6c5-x2kqp
+    - name: {% template "pod" "payments-api" %}
       namespace: payments
       node: bwp-k8s02
       ip: 10.42.1.17
       service_account: payments-api
-      host: payments-api-7d9f8b6c5-x2kqp
+      host: {% template "pod" "payments-api" %}
       user: app
       created: "2026-11-30"
-      labels: {app: payments-api, pod-template-hash: 7d9f8b6c5}
+      labels: {app: payments-api, pod-template-hash: "{% template "pod_hash" "payments-api" %}"}
       containers: [{name: api, image: "registry.brindlewoodpay.example/bwpay/payments-api:2.14.3"}]
-    - name: settlement-worker-5c8d7f9b4-mz7tq
+    - name: {% template "pod" "settlement-worker" %}
       namespace: payments
       node: bwp-k8s02
       ip: 10.42.1.22
       service_account: default
       created: "2026-11-30"
-      labels: {app: settlement-worker, pod-template-hash: 5c8d7f9b4}
+      labels: {app: settlement-worker, pod-template-hash: "{% template "pod_hash" "settlement-worker" %}"}
       containers: [{name: worker, image: "registry.brindlewoodpay.example/bwpay/settlement-worker:1.9.0"}]
-    - name: kyc-ocr-6b7c9d8f5-q4wzn
+    - name: {% template "pod" "kyc-ocr" %}
       namespace: kyc
       node: bwp-k8s02
       ip: 10.42.1.31
       service_account: default
-      host: kyc-ocr-6b7c9d8f5-q4wzn
+      host: {% template "pod" "kyc-ocr" %}
       user: ocr
       created: "2026-10-14"
-      labels: {app: kyc-ocr, pod-template-hash: 6b7c9d8f5}
+      labels: {app: kyc-ocr, pod-template-hash: "{% template "pod_hash" "kyc-ocr" %}"}
       containers: [{name: ocr, image: "registry.brindlewoodpay.example/kyc/ocr-worker:0.8.2"}]
-    - name: coredns-6799fbcd5-7hq2v
+    - name: {% template "pod" "coredns" %}
       namespace: kube-system
       node: bwp-k8s01
       ip: 10.42.0.4
       service_account: coredns
       created: "2025-02-03"
-      labels: {k8s-app: kube-dns, pod-template-hash: 6799fbcd5}
+      labels: {k8s-app: kube-dns, pod-template-hash: "{% template "pod_hash" "coredns" %}"}
       containers: [{name: coredns, image: "rancher/mirrored-coredns-coredns:1.10.1"}]
-    - name: traefik-f4564c4f4-p6mls
+    - name: {% template "pod" "traefik" %}
       namespace: kube-system
       node: bwp-k8s01
       ip: 10.42.0.8
       service_account: traefik
       created: "2025-02-03"
-      labels: {app.kubernetes.io/instance: traefik-kube-system, app.kubernetes.io/managed-by: Helm, app.kubernetes.io/name: traefik, helm.sh/chart: traefik-25.0.2_up25.0.0, pod-template-hash: f4564c4f4}
+      labels: {app.kubernetes.io/instance: traefik-kube-system, app.kubernetes.io/managed-by: Helm, app.kubernetes.io/name: traefik, helm.sh/chart: traefik-25.0.2_up25.0.0, pod-template-hash: "{% template "pod_hash" "traefik" %}"}
       containers: [{name: traefik, image: "rancher/mirrored-library-traefik:2.10.5"}]
-    - name: metrics-server-54fd9b65b-wl2nz
+    - name: {% template "pod" "metrics-server" %}
       namespace: kube-system
       node: bwp-k8s01
       ip: 10.42.0.5
       service_account: metrics-server
       created: "2025-02-03"
-      labels: {k8s-app: metrics-server, pod-template-hash: 54fd9b65b}
+      labels: {k8s-app: metrics-server, pod-template-hash: "{% template "pod_hash" "metrics-server" %}"}
       containers: [{name: metrics-server, image: "rancher/mirrored-metrics-server:v0.6.3"}]
-    - name: node-exporter-9kx4d
+    - name: node-exporter-{% rnd "pod_suffix node-exporter" "bcdfghjklmnpqrstvwxz2456789" 5 %}
       namespace: monitoring
       node: bwp-k8s02
       ip: 10.20.4.11
       created: "2025-03-11"
-      labels: {app: node-exporter, controller-revision-hash: 7b9c6d5f48, pod-template-generation: "1"}
+      labels: {app: node-exporter, controller-revision-hash: "{% template "pod_hash" "node-exporter" %}", pod-template-generation: "1"}
       containers: [{name: node-exporter, image: "quay.io/prometheus/node-exporter:v1.7.0"}]
   secrets:
     - name: payments-db
@@ -2251,17 +2256,22 @@ tenant:
             --
             -- PostgreSQL database dump
             --
-            -- Dumped from database version 16.4 (Ubuntu 16.4-1.pgdg22.04+2)
+
+            -- Dumped from database version {%template "pg_build"%}
+            -- Dumped by pg_dump version {%template "pg_build"%}
+
             SET statement_timeout = 0;
             SET client_encoding = 'UTF8';
           README.txt: "Nightly logical backups of bwpay. Retention 30 days (lifecycle policy). Restore runbook: Confluence OPS-114.\n"
         kyc-archive:
           manifest-2026-11.csv: "customer_ref,document_type,uploaded\nCUS-104417,passport,2026-11-02\nCUS-118203,utility_bill,2026-11-03\n"
   vms:
-    - {name: bwp-db01, resource_group: rg-bwp-prod, host: bwp-db01, os: linux, size: Standard_E4s_v5}
+    # sizes as the guests show them: bwp-db01 two vCPUs and its ram_gib; BWP-WEB01 four logical
+    # processors, 16 GiB and a Cascade Lake CPU (systeminfo), which is a D4s_v4
+    - {name: bwp-db01, resource_group: rg-bwp-prod, host: bwp-db01, os: linux, size: {% if eq (pick "db01_vm_ram" "8" "8" "16") "16" %}Standard_E2s_v5{% else %}Standard_D2s_v5{% end %}}
     - {name: bwp-k8s01, resource_group: rg-bwp-prod, os: linux, size: Standard_D4s_v5}
     - {name: bwp-k8s02, resource_group: rg-bwp-prod, os: linux, size: Standard_D4s_v5}
-    - {name: BWP-WEB01, resource_group: rg-bwp-prod, host: BWP-WEB01, os: windows, size: Standard_D2s_v5}
+    - {name: BWP-WEB01, resource_group: rg-bwp-prod, host: BWP-WEB01, os: windows, size: Standard_D4s_v4}
   mail:
     - {to: s.marsh@brindlewoodpay.example, from: t.adeyemi@brindlewoodpay.example, subject: "Q4 safeguarding reconciliation", received: "2026-12-11T09:14:00Z", body: "Sophie, the safeguarding account reconciliation for November is attached in the finance share. Two breaks over 5k still open, see tab 3."}
     - {to: adm.n.okafor@brindlewoodpay.example, from: k.haddad@brindlewoodpay.example, subject: "break-glass kubeconfig", received: "2026-08-03T17:40:00Z", body: "Left my kubeconfig in a secret in payments for the migration window. Will delete Friday."}
