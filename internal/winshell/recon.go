@@ -189,10 +189,13 @@ func (r *run) wmic(c *call) int {
 			"Caption": "Microsoft Windows Server 2019 Datacenter", "Version": "10.0.17763", "BuildNumber": "17763", "OSArchitecture": "64-bit",
 			"CSName": h.Hostname, "SystemDirectory": `C:\Windows\system32`, "RegisteredUser": "N/A", "Organization": "", "SerialNumber": fmt.Sprintf("00430-%05d-%05d-AA%03d", h.hash("pid1")%100000, h.hash("pid2")%100000, h.hash("pid3")%1000),
 			"Name": `Microsoft Windows Server 2019 Datacenter|C:\Windows|\Device\Harddisk0\Partition2`, "ServicePackMajorVersion": "0", "WindowsDirectory": `C:\Windows`,
+			// The boot time, the clock and the memory systeminfo shows.
+			"LastBootUpTime": dmtf(h.boot().Add(time.Second / 2)), "LocalDateTime": dmtf(h.now().Truncate(time.Millisecond)),
+			"TotalVisibleMemorySize": fmt.Sprint(physMemMB << 10), "FreePhysicalMemory": fmt.Sprint(h.availMB()<<10 + int64(h.hash("freekb")%1024)),
 		}}},
 		"computersystem": {[]string{"Domain", "Manufacturer", "Model", "Name", "PrimaryOwnerName", "TotalPhysicalMemory"}, []map[string]string{{
 			"Domain": h.DNSDomain, "Manufacturer": "Microsoft Corporation", "Model": "Virtual Machine", "Name": h.Hostname, "PrimaryOwnerName": "N/A",
-			"TotalPhysicalMemory": "17178820608", "PartOfDomain": "TRUE", "DomainRole": "3", "UserName": "", "Workgroup": "", "SystemType": "x64-based PC",
+			"TotalPhysicalMemory": fmt.Sprint(int64(physMemMB) << 20), "PartOfDomain": "TRUE", "DomainRole": "3", "UserName": "", "Workgroup": "", "SystemType": "x64-based PC",
 		}}},
 		"logicaldisk": {[]string{"DeviceID", "DriveType", "FreeSpace", "ProviderName", "Size", "VolumeName"}, []map[string]string{
 			{"DeviceID": "C:", "Name": "C:", "Caption": "C:", "DriveType": "3", "FreeSpace": free, "Size": disk, "FileSystem": "NTFS", "VolumeName": "", "ProviderName": "", "Description": "Local Fixed Disk"},
@@ -229,7 +232,8 @@ func (r *run) wmic(c *call) int {
 	switch {
 	case len(args) >= 2 && args[1] == "list" && (len(args) == 2 || args[2] == "brief"):
 		cols = cl.brief
-	case len(args) >= 3 && args[1] == "get":
+	// A format switch (/value, /format:list) goes to the model too (default), which knows its layout.
+	case len(args) >= 3 && args[1] == "get" && !strings.Contains(strings.Join(args[2:], ""), "/"):
 		for _, f := range strings.Split(strings.Join(strings.Fields(c.raw)[2:], ""), ",") {
 			if f == "" {
 				continue
@@ -270,6 +274,10 @@ func (r *run) wmic(c *call) int {
 	c.printf("\n")
 	return 0
 }
+
+// dmtf is t as WMI gives a datetime: the wall clock to the microsecond and the offset from UTC in
+// minutes, +000 on this host (systeminfo's Time Zone).
+func dmtf(t time.Time) string { return t.UTC().Format("20060102150405.000000") + "+000" }
 
 // stockServices are the running services of a Server 2019 IIS member server: name, display name, shared process.
 var stockServices = [][3]string{
@@ -516,7 +524,7 @@ func (r *run) netTime(c *call) int {
 		c.errorf("System error 53 has occurred.\n\n%s\n\n", netErrors[53])
 		return 2
 	}
-	c.printf("Current time at \\\\%s is %s\n\nThe command completed successfully.\n\n", host, time.Now().Format("1/2/2006 3:04:05 PM"))
+	c.printf("Current time at \\\\%s is %s\n\nThe command completed successfully.\n\n", host, r.h.now().Format("1/2/2006 3:04:05 PM"))
 	return 0
 }
 
