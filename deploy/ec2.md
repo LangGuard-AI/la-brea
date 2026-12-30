@@ -622,7 +622,7 @@ the checks accept has `"accepted":true`. `"err"` names a failure, for example:
 
 To turn the fallback off, click Turn off on the status page, or remove the four flags and
 `LABREA_MODEL_BODY`, then restart. Settings saved on the status page win over the flags until you
-click Use the start flags there. After Turn off, the start log says `shell model fallback off:
+click Forget these settings there (with no model flags, that turns the fallback off). After Turn off, the start log says `shell model fallback off:
 turned off on the admin page (/var/lib/labrea/model.json)`.
 
 ### 5. Cost
