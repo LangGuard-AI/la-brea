@@ -11,6 +11,8 @@ A lure kit is a fake leaked config file that you serve from your own web site, o
 
 Nobody has a reason to use those credentials except someone who harvested the leak, so a lure is a tripwire that tells you where the attacker found you. When a scanner logs in with a kit's credentials, La Brea tracks it as its own adversary, logs a `lure_used` event, and the status page shows which lure it came through. After that it gets the same slow company as every other bot.
 
+{% include lure-diagram.html %}
+
 ## What a kit holds
 
 `labrea -lure <name>` writes a folder, `./lure-<name>/` by default (`-lure-out DIR` to change it):
@@ -76,6 +78,8 @@ La Brea answers a relayed request in one of three ways:
 - **Credential sink** (every site). When the app relays a login attempt, La Brea logs the user name and the password.
 - **Bait file** (sites with the `bait` profile). The scanner gets a leaked configuration file. The back-office login in it works only at La Brea, with values of its own for each visitor, so the scanner's next steps happen there.
 - **Miss.** Anything else: the visitor gets your app's own 404.
+
+{% include seep-diagram.html %}
 
 Real users of your app send nothing to La Brea in normal use. The app side is `labrea-seep`, a JavaScript package for Node.js, Bun and Deno apps on Express, Connect, Koa and Hono (Bun is not tested in this release). The least setup is one package file, one environment variable (`SEEP_SITE`) and one line of code. A Java package, for Tomcat 10.1/11 and Spring Boot 3.2+, and adapters for Fastify, NestJS and Next.js come later.
 

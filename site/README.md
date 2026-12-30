@@ -15,8 +15,8 @@ bundle exec jekyll serve      # then open http://127.0.0.1:4000/
 ```
 
 - `index.md`, `quickstart.md`, `architecture.md`, `deploy.md`, `lures.md`, `plugins.md`,
-  `network.md`: the hand-written pages. The home page's picture and the architecture diagram are
-  inline SVG in `_includes/`.
+  `network.md`: the hand-written pages. The home page's picture, the architecture diagram and the
+  lure and 404 seep diagrams are inline SVG in `_includes/`.
 - `/docs/` has no source file here. The plugin renders it at build time from the repository's own
   markdown: the sections that `repo_docs` in `_config.yml` lists, by heading. A heading that is
   gone fails the build.
