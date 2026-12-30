@@ -423,8 +423,8 @@ func (s *Server) serveOne(c net.Conn, h http.Handler, host, front string) {
 	srv.Close()
 }
 
-// Limits on the new RSA host keys that forwards to port 22 make. Each is a prime search of about
-// 0.4 s of one CPU, and the maze has more Linux hosts than the key cache keeps. Past either limit
+// Limits on the new RSA host keys that forwards to port 22 make. Each is a prime search of up to
+// 0.5 s of one CPU, and the maze has more Linux hosts than the key cache keeps. Past either limit
 // the hop times out. Variables for the tests.
 var (
 	rsaNewPerSec, rsaNewBurst = 1.0, 16.0        // new keys a second, all adversaries together
