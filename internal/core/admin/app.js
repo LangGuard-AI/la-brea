@@ -886,7 +886,7 @@ function showModel(v) {
   else now.replaceChildren(status("muted", "○", v.source === "admin" ? "Off: turned off on this page" : "Off: no model flags"));
   if (v.source === "admin" && !v.file) now.append(" ", status("warning", "!", "Kept in memory only (no -seed-file): a restart goes back to the start flags"));
   $("m-flags").hidden = v.source !== "admin";
-  $("m-flags").textContent = v.flags ? "Use the start flags" : "Use the start flags (off)";
+  $("m-flags").textContent = v.flags ? "Forget these settings (use the start flags)" : "Forget these settings (fallback turns off)";
   $("m-off").disabled = !v.on;
   $("m-url").value = v.url || "";
   $("m-model").value = v.model || "";
@@ -947,7 +947,7 @@ $("m-auth").onchange = syncAuth;
 $("m-form").onsubmit = (e) => { e.preventDefault(); modelAction(modelForm("save"), "Saving", "Saved: in use now"); };
 $("m-test").onclick = () => { if ($("m-form").reportValidity()) modelAction(modelForm("test"), "Testing: one call to the model", ""); };
 $("m-off").onclick = () => modelAction({ action: "off" }, "Turning off", "Turned off");
-$("m-flags").onclick = () => modelAction({ action: "flags" }, "Going back to the start flags", "The start flags apply");
+$("m-flags").onclick = () => modelAction({ action: "flags" }, "Forgetting these settings", state.model && state.model.flags ? "Forgotten: the start flags apply" : "Forgotten: the fallback is off");
 async function poll() {
   try {
     await refresh();
