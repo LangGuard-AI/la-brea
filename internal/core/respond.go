@@ -270,7 +270,8 @@ func (s *Server) sql(m *Module, a *Adversary, r *http.Request, out outFn) *Respo
 // configured it does nothing. The pages one fetch serves (fetch) share one count of fallbackCalls,
 // so a request makes at most twice fallbackCalls: its own and its fetched pages'. Windows answers
 // and asked marks are the account's (m.account): the prompt names the account and its rights, so
-// another account's run asks again.
+// another account's run asks again. The client hanging up does not end a call: its answer is kept
+// for the session's next request. A deadline the caller set (an SSH command's) still ends it.
 func (s *Server) fallback(ctx context.Context, a *Adversary, host string, units []string, m hostModel) bool {
 	llm := s.llm() // one client for the whole request, whatever the admin page changes meanwhile
 	if llm == nil {
@@ -303,7 +304,11 @@ func (s *Server) fallback(ctx context.Context, a *Adversary, host string, units 
 			break // a budget is spent: no later unit gets a call either
 		}
 		calls.Add(1)
-		cctx, cancel := context.WithTimeout(ctx, 20*time.Second)
+		dl := time.Now().Add(20 * time.Second)
+		if d, ok := ctx.Deadline(); ok && d.Before(dl) {
+			dl = d
+		}
+		cctx, cancel := context.WithDeadline(context.WithoutCancel(ctx), dl)
 		reply, tokens, err := llm.Complete(cctx, system, user, m.replyTokens(unit))
 		cancel()
 		s.T.ModelTokens(a, tokens)
