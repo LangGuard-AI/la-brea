@@ -460,6 +460,10 @@ func (s *sh) prefix() string {
 // a command it cannot run. Piped input is part of the unit (after StdinSep, first 1000 bytes), so
 // `cat a | python3 x.py` and `cat b | python3 x.py` get their own answers and the model sees the input.
 func (s *sh) uncovered(unit, stdin string) (string, string, int) {
+	line := unit
+	if s.name == "bash" { // bash's answers and dash's (sh -c) are kept apart
+		unit += bashMark
+	}
 	if stdin != "" {
 		unit += StdinSep + truncStr(stdin, 1000)
 	}
@@ -470,7 +474,6 @@ func (s *sh) uncovered(unit, stdin string) (string, string, int) {
 	if !slices.Contains(s.out.Uncovered, unit) {
 		s.out.Uncovered = append(s.out.Uncovered, unit)
 	}
-	line, _, _ := strings.Cut(unit, StdinSep)
 	f := strings.Fields(line + " x")
 	name, args := f[0], f[1:len(f)-1]
 	base := path.Base(name)

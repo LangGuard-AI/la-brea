@@ -36,13 +36,17 @@ func TestModelFactsFollowLinks(t *testing.T) {
 	}
 }
 
-// The model is told the command runs as bash -c, as ssh exec and the login shell run it, and the
-// facts block is the same on each call (the shared cache keys on the prompt).
+// The model is told the shell that runs the command: bash -c for a unit ssh exec or a login runs
+// (it ends with the bash mark), /bin/sh -c (dash) for Run's. The facts block is the same on each
+// call (the shared cache keys on the prompt).
 func TestModelPromptBash(t *testing.T) {
 	h := mfxHost(t)
-	system, user, _ := Prompt(h, "masscan -p22 10.20.1.0/24")
+	system, user, _ := Prompt(h, "masscan -p22 10.20.1.0/24\t# bash")
 	if !strings.Contains(system, "one command, run as bash -c by the user shown") || strings.Contains(system, "/bin/sh") {
 		t.Errorf("shell:\n%s", system)
+	}
+	if dash, _, _ := Prompt(h, "masscan -p22 10.20.1.0/24"); !strings.Contains(dash, "one command, run as /bin/sh -c (dash, not bash) by the user shown") {
+		t.Errorf("sh:\n%s", dash)
 	}
 	_, again, _ := Prompt(h.Clone(), "masscan -p22 10.20.1.0/24")
 	cut := func(s string) string { s, _, _ = strings.Cut(s, "Now, as uptime prints it:"); return s }
@@ -173,9 +177,10 @@ func TestModelCPUAndMemory(t *testing.T) {
 		{"lscpu -e", lsE + "  2    0      0    2 2:2:2:0          yes\n  3    0      0    3 3:3:3:0          yes\n", false},
 		{"lscpu -p", lsP, true},
 		{"lscpu -p", lsP + "2,2,0,0,,2,2,2,0\n", false},
-		{"lscpu -J", "CPU(s):                          64", false},
-		{"lscpu -J", "Model name:                      AMD EPYC 7763 64-Core Processor", false},
-		{"lscpu -J", "Model name:    " + strings.Join(strings.Fields(f.cpu), "  "), true},
+		{"lscpu -J", lscpuJSON(run("lscpu"), false), true},
+		{"lscpu -J", lscpuJSON("CPU(s):                          64", false), false},
+		{"lscpu -J", lscpuJSON("Model name:                      AMD EPYC 7763 64-Core Processor", false), false},
+		{"lscpu -J", lscpuJSON("Model name:    "+strings.Join(strings.Fields(f.cpu), "  "), false), true},
 		{"python3 x.py", "processor\t: 3\nmodel name\t: " + f.cpu, false},
 		{"python3 x.py", "processor\t: 1\nmodel name\t: " + f.cpu, true},
 		// Commands whose whole output is the CPU count.
