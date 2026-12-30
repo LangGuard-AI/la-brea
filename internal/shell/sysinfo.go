@@ -28,6 +28,14 @@ func cmdLscpu(c *call) int {
 		return uncov
 	}
 	name, model, step, _, cache := c.h.cpu()
+	threads, cores := c.h.cpuTopology()
+	l1d, l1i, l2 := c.h.coreCaches()
+	per := func(kib int) string { // lscpu sums a cache over its instances, one per core
+		if cores == 1 {
+			return lscpuSize(kib) + " (1 instance)"
+		}
+		return fmt.Sprintf("%s (%d instances)", lscpuSize(kib*cores), cores)
+	}
 	fmt.Fprintf(&c.out, `Architecture:                    x86_64
 CPU op-mode(s):                  32-bit, 64-bit
 Address sizes:                   46 bits physical, 48 bits virtual
@@ -38,21 +46,37 @@ Vendor ID:                       GenuineIntel
 Model name:                      %s
 CPU family:                      6
 Model:                           %d
-Thread(s) per core:              1
-Core(s) per socket:              2
+Thread(s) per core:              %d
+Core(s) per socket:              %d
 Socket(s):                       1
 Stepping:                        %d
 BogoMIPS:                        %.2f
 Hypervisor vendor:               Microsoft
 Virtualization type:             full
-L1d cache:                       64 KiB (2 instances)
-L1i cache:                       64 KiB (2 instances)
-L2 cache:                        2 MiB (2 instances)
-L3 cache:                        %.1f MiB (1 instance)
+L1d cache:                       %s
+L1i cache:                       %s
+L2 cache:                        %s
+L3 cache:                        %s (1 instance)
 NUMA node(s):                    1
 NUMA node0 CPU(s):               0,1
-`, name, model, step, c.h.bogomips(), float64(cache)/1024)
+`, name, model, threads, cores, step, c.h.bogomips(), per(l1d), per(l1i), per(l2), lscpuSize(cache))
 	return 0
+}
+
+// lscpuSize is a size in KiB as util-linux writes it: KiB under a MiB, else MiB to one decimal, with
+// no decimal when it rounds to zero.
+func lscpuSize(kib int) string {
+	if kib < 1024 {
+		return fmt.Sprintf("%d KiB", kib)
+	}
+	n, frac := kib/1024, (kib%1024+50)/100
+	if frac == 10 {
+		n, frac = n+1, 0
+	}
+	if frac == 0 {
+		return fmt.Sprintf("%d MiB", n)
+	}
+	return fmt.Sprintf("%d.%d MiB", n, frac)
 }
 
 func cmdDetectVirt(c *call) int {

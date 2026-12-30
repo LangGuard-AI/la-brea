@@ -102,7 +102,6 @@ func TestPfsHostKeyFiles(t *testing.T) {
 		if err != nil || ssh.FingerprintSHA256(signer.PublicKey()) != ssh.FingerprintSHA256(want) {
 			t.Errorf("%s: %v %q", p, err, o.Stdout)
 		}
-		// a 3072-bit RSA key file's size can differ by one pad block from the worked-out one, about once in 65,536 keys for this name
 		for _, f := range []string{p, p + ".pub"} {
 			o := Run(h.Clone(), "stat -c '%a %U %s' "+f+"; wc -c < "+f, "")
 			fl := strings.Fields(o.Stdout)

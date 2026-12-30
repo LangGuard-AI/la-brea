@@ -35,28 +35,48 @@ var kthreads = map[bool][]string{
 
 var perCPU = []string{"cpuhp/%d", "idle_inject/%d", "migration/%d", "ksoftirqd/%d", "+1", "kworker/%d:0H-events_highpri"}
 
-// The hypervisor's threads and disks, after the generic set.
-var hvThreads = []string{"hv_vmbus_con", "hv_pri_chan", "hv_sub_chan", "+1", "scsi_eh_2", "scsi_tmf_2", "scsi_eh_3", "scsi_tmf_3", "+3",
-	"hv_balloon", "+12", "jbd2/sda1-8", "ext4-rsv-conver", "+30", "kaluad", "kmpath_rdacd", "kmpathd", "kmpath_handlerd"}
-var vmwThreads = []string{"mpt_poll_0", "+1", "mpt/0", "+1", "scsi_eh_2", "scsi_tmf_2", "+6", "irq/16-vmwgfx", "ttm", "+20",
-	"jbd2/dm-0-8", "ext4-rsv-conver", "+30", "kaluad", "kmpath_rdacd", "kmpathd", "kmpath_handlerd"}
-
-// stockServices are the image's daemons by boot pid, before the per-machine offset; 0 pid: not on this kind of host.
-func stockServices(s salt.S, azure, chrony bool) []Proc {
-	az, vm, ch, ts := 0, 1, 0, 1
+// hvThreads are a Hyper-V guest's threads after the generic set: VMBus's work queues, the storvsc
+// hosts' error handlers, the balloon driver, the root file system's journal and multipath's queues.
+// Azure's root is sda1; a server install's is LVM's dm-0 (its kdmflush queue first), with /boot on
+// sda2 mounted later. A work queue's rescuer takes the queue's name, after "kworker/R-" on 6.x, cut
+// to the kernel's 15 characters.
+func hvThreads(six, azure bool) []string {
+	wq := func(name string) string {
+		if six {
+			name = "kworker/R-" + name
+		}
+		return name[:min(len(name), 15)]
+	}
+	out := []string{wq("hv_vmbus_con"), wq("hv_pri_chan"), wq("hv_sub_chan"), "+1"}
+	if six { // later kernels add a queue for rescinded channels
+		out = []string{wq("hv_vmbus_con"), wq("hv_vmbus_rescind"), wq("hv_pri_chan"), wq("hv_sub_chan")}
+	}
+	out = append(out, "scsi_eh_2", wq("scsi_tmf_2"), "scsi_eh_3", wq("scsi_tmf_3"), "+3", "hv_balloon")
+	mpath := []string{"+30", wq("kaluad"), wq("kmpath_rdacd"), wq("kmpathd"), wq("kmpath_handlerd")}
 	if azure {
-		az, vm = 1, 0
+		out = append(out, "+12", "jbd2/sda1-8", wq("ext4-rsv-conversion"))
+		return append(out, mpath...)
+	}
+	out = append(out, "+11", wq("kdmflush"), "jbd2/dm-0-8", wq("ext4-rsv-conversion"))
+	return append(append(out, mpath...), "+2", "jbd2/sda2-8", wq("ext4-rsv-conversion"))
+}
+
+// stockServices are the image's daemons by boot pid, before the per-machine offset; 0 pid: not on this
+// kind of host. Every host is a Hyper-V guest, on-prem or on Azure, so each runs the KVP daemon.
+func stockServices(s salt.S, azure, chrony bool) []Proc {
+	az, ch, ts := 0, 0, 1
+	if azure {
+		az = 1
 	}
 	if chrony {
 		ch, ts = 1, 0
 	}
 	ps := []Proc{
 		{1, 0, "root", "/sbin/init"}, {389, 1, "root", "/lib/systemd/systemd-journald"}, {414, 1, "root", "/sbin/multipathd -d -s"},
-		{431, 1, "root", "/lib/systemd/systemd-udevd"}, {588 * vm, 1, "root", "/usr/bin/VGAuthService"},
-		{591 * vm, 1, "root", "/usr/bin/vmtoolsd"}, {602, 1, "systemd-network", "/lib/systemd/systemd-networkd"},
+		{431, 1, "root", "/lib/systemd/systemd-udevd"}, {602, 1, "systemd-network", "/lib/systemd/systemd-networkd"},
 		{604, 1, "systemd-resolve", "/lib/systemd/systemd-resolved"}, {611 * ts, 1, "systemd-timesync", "/lib/systemd/systemd-timesyncd"},
 		{611 * ch, 1, "_chrony", "/usr/sbin/chronyd -F 1"}, {612 * ch, 611, "_chrony", "/usr/sbin/chronyd -F 1"},
-		{663 * az, 1, "root", "/usr/sbin/hv_kvp_daemon -n"}, {688, 1, "root", "/usr/sbin/cron -f -P"},
+		{663, 1, "root", "/usr/sbin/hv_kvp_daemon -n"}, {688, 1, "root", "/usr/sbin/cron -f -P"},
 		{689, 1, "messagebus", "@dbus-daemon --system --address=systemd: --nofork --nopidfile --systemd-activation --syslog-only"},
 		{690, 1, "root", "/usr/sbin/irqbalance --foreground"}, {691, 1, "root", "/usr/bin/python3 /usr/bin/networkd-dispatcher --run-startup-triggers"},
 		{692, 1, "root", "/usr/libexec/polkitd --no-debug"}, {694, 1, "syslog", "/usr/sbin/rsyslogd -n -iNONE"},
@@ -81,12 +101,7 @@ func stockServices(s salt.S, azure, chrony bool) []Proc {
 // stockThreads lays out the kernel threads a host with cpus CPUs starts at boot.
 func (h *Host) stockThreads(cpus int) []Proc {
 	six := strings.HasPrefix(h.Kernel, "6.")
-	names := append([]string(nil), kthreads[six]...)
-	if h.azure() {
-		names = append(names, hvThreads...)
-	} else {
-		names = append(names, vmwThreads...)
-	}
+	names := append(append([]string(nil), kthreads[six]...), hvThreads(six, h.azure())...)
 	var out []Proc
 	pid := 2
 	add := func(n string) {
@@ -222,7 +237,7 @@ func procStat(p Proc) string {
 	case c == "[ksmd]" || c == "[khugepaged]":
 		return "SN"
 	case strings.HasPrefix(c, "["):
-		if k := strings.TrimSuffix(c[1:], "]"); strings.Contains("rcu_gp rcu_par_gp slub_flushwq netns mm_percpu_wq inet_frag_wq writeback kintegrityd kblockd blkcg_punt_bio tpm_dev_wq ata_sff md edac-poller devfreq_wq kthrotld acpi_thermal_pm mld ipv6_addrconf kstrp zswap-shrink charger_manager ext4-rsv-conver kaluad kmpath_rdacd kmpathd kmpath_handlerd ttm scsi_tmf_0 scsi_tmf_1 scsi_tmf_2 scsi_tmf_3 vfio-irqfd-clea", k) {
+		if k := strings.TrimSuffix(c[1:], "]"); strings.Contains("rcu_gp rcu_par_gp slub_flushwq netns mm_percpu_wq inet_frag_wq writeback kintegrityd kblockd blkcg_punt_bio tpm_dev_wq ata_sff md edac-poller devfreq_wq kthrotld acpi_thermal_pm mld ipv6_addrconf kstrp zswap-shrink charger_manager ext4-rsv-conver kaluad kmpath_rdacd kmpathd kmpath_handlerd kdmflush hv_vmbus_con hv_pri_chan hv_sub_chan scsi_tmf_0 scsi_tmf_1 scsi_tmf_2 scsi_tmf_3 vfio-irqfd-clea", k) {
 			return "I<"
 		}
 		return "S"
@@ -236,13 +251,12 @@ func procStat(p Proc) string {
 		return "Ss+"
 	case strings.Contains(c, "polkitd") || strings.Contains(c, "rsyslogd") || strings.Contains(c, "snapd") || strings.Contains(c, "udisksd") ||
 		strings.Contains(c, "unattended-upgrade") || strings.Contains(c, "irqbalance") || strings.Contains(c, "timesyncd") ||
-		strings.Contains(c, "vmtoolsd") || strings.Contains(c, "waagent") || strings.Contains(c, "containerd") || strings.Contains(c, "dockerd") ||
+		strings.Contains(c, "waagent") || strings.Contains(c, "containerd") || strings.Contains(c, "dockerd") ||
 		strings.Contains(c, "k3s") || strings.Contains(c, "node_exporter") || strings.Contains(c, "gitea"):
 		return "Ssl"
 	case strings.HasPrefix(c, "postgres: ") || strings.Contains(c, "-bash") || strings.HasSuffix(c, "[priv]") || c == "/sbin/init" ||
 		strings.Contains(c, "systemd") || strings.HasPrefix(c, "sshd: /usr/sbin") || strings.Contains(c, "cron") || strings.Contains(c, "dbus") ||
-		strings.Contains(c, "/postgres ") || strings.HasPrefix(c, "/usr/bin/python3 /usr/bin/networkd") || strings.Contains(c, "hv_kvp") ||
-		strings.Contains(c, "VGAuth"):
+		strings.Contains(c, "/postgres ") || strings.HasPrefix(c, "/usr/bin/python3 /usr/bin/networkd") || strings.Contains(c, "hv_kvp"):
 		return "Ss"
 	}
 	return "S"
@@ -256,7 +270,7 @@ var shapes = []struct {
 	rate     float64
 }{
 	{"/sbin/init", 167800, 12900, 0.12}, {"/lib/systemd/systemd-journald", 64200, 26800, 0.09}, {"/sbin/multipathd", 280200, 27100, 0.06},
-	{"/lib/systemd/systemd-udevd", 25700, 6400, 0.02}, {"/usr/bin/VGAuthService", 51700, 10600, 0.004}, {"/usr/bin/vmtoolsd", 241800, 8700, 0.4},
+	{"/lib/systemd/systemd-udevd", 25700, 6400, 0.02},
 	{"/lib/systemd/systemd-networkd", 16400, 7900, 0.02}, {"/lib/systemd/systemd-resolved", 25500, 12900, 0.05},
 	{"/lib/systemd/systemd-timesyncd", 89400, 6600, 0.01}, {"/usr/sbin/chronyd", 18900, 3500, 0.006}, {"/usr/sbin/hv_kvp_daemon", 6600, 1500, 0.01}, {"/usr/sbin/cron", 6900, 2800, 0.012},
 	{"@dbus-daemon", 8800, 4900, 0.02}, {"/usr/sbin/irqbalance", 82700, 3900, 0.05}, {"/usr/bin/python3 /usr/bin/networkd-dispatcher", 32700, 19400, 0.001},
@@ -267,7 +281,7 @@ var shapes = []struct {
 	{"sshd: ", 17300, 10700, 0}, {"ps ", 10500, 3500, 0}, {"/lib/systemd/systemd --user", 17100, 9700, 0}, {"(sd-pam)", 169100, 5000, 0}, {"-bash", 9000, 5500, 0},
 	{"[rcu_sched]", 0, 0, 0.18}, {"[rcu_preempt]", 0, 0, 0.21}, {"[ksoftirqd/", 0, 0, 0.04}, {"[migration/", 0, 0, 0.004},
 	{"[kcompactd0]", 0, 0, 0.006}, {"[jbd2/", 0, 0, 0.02}, {"[kswapd0]", 0, 0, 0.002}, {"[khungtaskd]", 0, 0, 0.001},
-	{"[hv_balloon]", 0, 0, 0.008}, {"[mpt_poll_0]", 0, 0, 0.01}, {"[kworker/0:1H", 0, 0, 0.004}, {"[kworker/1:1H", 0, 0, 0.004},
+	{"[hv_balloon]", 0, 0, 0.008}, {"[kworker/0:1H", 0, 0, 0.004}, {"[kworker/1:1H", 0, 0, 0.004},
 	{"[", 0, 0, 0},
 }
 
