@@ -1784,7 +1784,7 @@ func (s *Server) winrmCall(m *Module, a *Adversary, r *http.Request, sess *winrm
 	} else {
 		h.Set("Content-Type", proto.SealedType)
 	}
-	resp.sleep, sess.took = time.Duration(min(sess.took, 300)*float64(time.Second)), 0 // the core scheduler caps the reply at DMax
+	resp.sleep, sess.took = shell.SleepHold(sess.took), 0 // the core scheduler caps the reply at DMax
 	return resp
 }
 

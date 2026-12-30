@@ -13,6 +13,7 @@ import (
 	"strings"
 	"time"
 
+	"labrea/internal/shell"
 	"labrea/internal/vite"
 )
 
@@ -233,7 +234,7 @@ func (x *mcpReq) flush(ok bool) {
 // holds; false if the session is over its budget. The events logged so far go out after it.
 func (x *mcpReq) hold(stage int, work float64, size int) bool {
 	t0 := time.Now()
-	ok := x.s.hold(x.a, x.m.plugin.Delay, stage, time.Duration(work*float64(time.Second)), size)
+	ok := x.s.hold(x.a, x.m.plugin.Delay, stage, shell.SleepHold(work), size)
 	x.held, x.delay = true, time.Since(t0)
 	x.cloud.hold(x.delay)
 	x.flush(ok)

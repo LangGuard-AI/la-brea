@@ -243,7 +243,7 @@ func (s *Server) sql(m *Module, a *Adversary, r *http.Request, out outFn) *Respo
 		}
 		s.Tel.Log("sql", map[string]any{"adversary": a.ID, "kinds": res.Kinds, "code": res.Code, "programs": res.Programs,
 			"connects": res.Connects, "files_read": res.FilesRead, "files_written": slices.Sorted(maps.Keys(res.Files)),
-			"uncovered": res.Uncovered, "updates": len(res.Updates), "sleep": res.Sleep})
+			"uncovered": logUnits(res.Uncovered), "updates": len(res.Updates), "sleep": res.Sleep})
 	}
 	data := map[string]any{"Searched": true, "Input": input, "Columns": res.Columns, "Rows": res.Rows}
 	if res.Error != "" {
@@ -258,7 +258,7 @@ func (s *Server) sql(m *Module, a *Adversary, r *http.Request, out outFn) *Respo
 		rs.errTmpl.Execute(&b, map[string]any{"Message": res.Code + ": " + res.Error})
 		resp = out(500, outcome, b.Bytes(), "text/html; charset=utf-8")
 	}
-	resp.sleep = time.Duration(min(res.Sleep, 300) * float64(time.Second))
+	resp.sleep = shell.SleepHold(res.Sleep)
 	return resp
 }
 
@@ -457,12 +457,13 @@ func logUnit(unit string) string {
 	if unitKind(unit) != "" {
 		return unit[1:]
 	}
-	return unit
+	u, _ := shell.UnitShell(unit)
+	return u
 }
 
 // logUnits is logUnit of each unit.
 func logUnits(units []string) []string {
-	if !slices.ContainsFunc(units, func(u string) bool { return unitKind(u) != "" }) {
+	if len(units) == 0 {
 		return units
 	}
 	out := make([]string, len(units))

@@ -2347,7 +2347,7 @@ func cmdSleep(c *call) int {
 		v = strings.TrimSuffix(v, "s")
 	}
 	n, err := strconv.ParseFloat(v, 64)
-	if err != nil || n < 0 {
+	if err != nil || !(n >= 0) { // GNU sleep refuses nan
 		c.errf("invalid time interval ‘%s’", c.args[1])
 		return 1
 	}

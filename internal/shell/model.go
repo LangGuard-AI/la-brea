@@ -616,13 +616,13 @@ func HasToken(s, v string) bool {
 }
 
 // pyNameCall is a Python call whose value is the host name.
-const pyNameCall = `(?:socket\.(?:gethostname|getfqdn)\(\)|platform\.node\(\)|os\.uname\(\)(?:\.nodename|\[1\]))`
+const pyNameCall = `(?:(?:socket\.)?(?:gethostname|getfqdn)\(\)|platform\.(?:node\(\)|uname\(\)(?:\.node|\[1\]))|os\.uname\(\)(?:\.nodename|\[1\]))`
 
 // pyPrintsName reports whether Python code prints a host name call's value as is: the call, or a
 // variable set to it, alone in print() or sys.stdout.write(), alone in an f-string, or alone in a "%s"
 // or "{}" format. A value changed on the way (a slice, a method, a sum, a hash) is not.
 func pyPrintsName(code string) bool {
-	if !strings.Contains(code, "socket.") && !strings.Contains(code, "platform.node") && !strings.Contains(code, "os.uname") {
+	if !strings.Contains(code, "gethostname") && !strings.Contains(code, "getfqdn") && !strings.Contains(code, "platform.") && !strings.Contains(code, "os.uname") {
 		return false
 	}
 	e := pyNameCall

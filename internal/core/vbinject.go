@@ -498,7 +498,7 @@ func (s *Server) vbinject(m *Module, a *Adversary, r *http.Request, out outFn) *
 	}
 	if res.Error != "" { // a compile error or an exception the page did not catch
 		resp := out(500, outcome, rs.errorPage, "text/html; charset=utf-8")
-		resp.sleep = time.Duration(min(res.Sleep, 300) * float64(time.Second))
+		resp.sleep = shell.SleepHold(res.Sleep)
 		resp.inMB = nb.mb()
 		return resp
 	}
@@ -516,7 +516,7 @@ func (s *Server) vbinject(m *Module, a *Adversary, r *http.Request, out outFn) *
 		}, hv[1])
 		resp.Header.Add(hv[0], truncate(v, 1024))
 	}
-	resp.sleep = time.Duration(min(res.Sleep, 300) * float64(time.Second))
+	resp.sleep = shell.SleepHold(res.Sleep)
 	return resp
 }
 

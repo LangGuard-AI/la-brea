@@ -764,7 +764,7 @@ func cmdSs(c *call) int {
 	}
 	// The session's own programs: a server mode's listener, and an implant's connects that the
 	// egress firewall drops (SYN-SENT until they time out; a refused one is gone at once).
-	now := time.Now()
+	now := c.s.now()
 	own := func(p Started, fd int) string { // each socket its own descriptor, from 3
 		if !set['p'] {
 			return ""

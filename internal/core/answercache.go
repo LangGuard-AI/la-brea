@@ -586,7 +586,8 @@ func (v *shareView) unitOK(t *Tracker, a *Adversary, unit string) bool {
 	if strings.HasPrefix(unit, "fetch ") || !utf8.ValidString(unit) || v.private(t, a, unit) {
 		return false
 	}
-	return unitKind(unit) != "" || !v.namesPath(unit)
+	cmd, _ := shell.UnitShell(unit)
+	return unitKind(unit) != "" || !v.namesPath(cmd)
 }
 
 // namesPath reports whether unit names one of the session's files: whole, or as a word relative to
