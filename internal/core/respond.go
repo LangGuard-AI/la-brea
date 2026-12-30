@@ -328,7 +328,14 @@ func (s *Server) fallback(ctx context.Context, a *Adversary, host string, units 
 		}
 		if share {
 			r, f, late := shared.await(sk, dl)
-			if r != nil && shared.fit(m, unit, r) {
+			if r != nil && !shared.fit(m, unit, r) {
+				// The answer that came was refused and removed: wait for the call that replaces it, or lead
+				// it, so the sessions that waited with this one do not each call the model.
+				if r, f, late = shared.await(sk, dl); r != nil && !shared.fit(m, unit, r) {
+					r = nil // refused again: the call leads no flight
+				}
+			}
+			if r != nil {
 				added = s.useShared(a, ov, okey, akey, unit, r) || added
 				continue
 			}
@@ -336,7 +343,7 @@ func (s *Server) fallback(ctx context.Context, a *Adversary, host string, units 
 				ov.DropAnswer(key, unit)
 				continue
 			}
-			fl = f // nil when the answer that came was refused: the call leads no flight
+			fl = f
 		}
 		if !s.T.ModelCall(a) {
 			ov.DropAnswer(key, unit)

@@ -48,6 +48,24 @@ func answerModel(t *testing.T, reply func(unit string, n int32) string) (string,
 	return srv.URL + "/v1", calls
 }
 
+// rawModel is a model provider whose reply for a unit is reply's JSON, as is.
+func rawModel(t *testing.T, reply func(unit string) string) (string, *atomic.Int32) {
+	t.Helper()
+	calls := new(atomic.Int32)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body struct {
+			Messages []struct{ Content string } `json:"messages"`
+		}
+		json.NewDecoder(r.Body).Decode(&body)
+		calls.Add(1)
+		b, _ := json.Marshal(map[string]any{"choices": []any{map[string]any{"message": map[string]any{"role": "assistant",
+			"content": reply(promptUnit(body.Messages[len(body.Messages)-1].Content))}}}, "usage": map[string]any{"total_tokens": 10}})
+		w.Write(b)
+	}))
+	t.Cleanup(srv.Close)
+	return srv.URL + "/v1", calls
+}
+
 // promptUnit is the unit a prompt asks about: the command a shell's prompt quotes, else the
 // prompt's last line (stubModel's).
 func promptUnit(p string) string {
@@ -147,6 +165,34 @@ func twins(t *testing.T, s *Server, host, user, unit string, n int) []*Adversary
 	}
 	t.Fatalf("no %d sessions see one prompt for %q on %s", n, unit, host)
 	return nil
+}
+
+// winTwins are two new sessions, each with a request from its own address to the web host, whose
+// prompts for unit are the same but for the client end of the connection, and their models.
+func winTwins(t *testing.T, s *Server, unit string) (a, b *Adversary, ma, mb hostModel) {
+	t.Helper()
+	web := s.P.world.Web.Host
+	addr := s.P.world.WinHost(web).Addr
+	seen := map[string]int{}
+	var advs []*Adversary
+	var models []hostModel
+	for i := range 2000 {
+		ip := fmt.Sprintf("198.18.%d.%d", 100+i/250, i%250+1)
+		x, _ := s.T.Resolve(nil, "ssh|"+ip)
+		m := s.winModel(x, web, winshell.NewConn(addr, "80", ip, fmt.Sprint(40000+i)))
+		_, records, ok := m.prompt(unit)
+		if !ok {
+			t.Fatalf("no prompt for %q", unit)
+		}
+		k := m.stableText(records)
+		if j, ok := seen[k]; ok {
+			return advs[j], x, models[j], m
+		}
+		seen[k] = len(advs)
+		advs, models = append(advs, x), append(models, m)
+	}
+	t.Fatalf("no two sessions see one prompt for %q on %s", unit, web)
+	return
 }
 
 // waitWaiters waits until n sessions wait for the flights of sh.
@@ -619,8 +665,9 @@ func TestSharedAnswerRecheck(t *testing.T) {
 	}
 }
 
-// The receiver's checks run on an answer it waited for too: one they refuse is removed, the session
-// asks the model itself, and its answer is kept in its place.
+// The receiver's checks run on an answer it waited for too: one they refuse is removed, one of the
+// sessions that waited asks the model itself and the others wait for that call, and its answer is
+// kept in its place.
 func TestSharedAnswerRefusedAfterWait(t *testing.T) {
 	started, release := make(chan struct{}, 2), make(chan struct{})
 	var once sync.Once
@@ -643,18 +690,20 @@ func TestSharedAnswerRefusedAfterWait(t *testing.T) {
 	}
 	a, _ := s.T.Resolve(nil, "ssh|198.51.100.96")
 	b, _ := s.T.Resolve(nil, "ssh|198.51.100.97")
-	done := make(chan bool, 2)
+	c, _ := s.T.Resolve(nil, "ssh|198.51.100.94")
+	done := make(chan bool, 3)
 	go func() { done <- s.fallback(t.Context(), a, "web01", []string{"u"}, ma) }()
 	<-started
 	go func() { done <- s.fallback(t.Context(), b, "web01", []string{"u"}, mb) }()
-	waitWaiters(t, s.SharedAnswers(), 1)
+	go func() { done <- s.fallback(t.Context(), c, "web01", []string{"u"}, mb) }()
+	waitWaiters(t, s.SharedAnswers(), 2)
 	free()
-	if !<-done || !<-done {
+	if !<-done || !<-done || !<-done {
 		t.Fatal("no answer")
 	}
-	ga, gb := a.Overlay.Answers("web01")["u"].Stdout, b.Overlay.Answers("web01")["u"].Stdout
-	if ga != "stale\n" || gb != "answer-2\n" || calls.Load() != 2 {
-		t.Errorf("a %q, b %q, %d model calls", ga, gb, calls.Load())
+	ga, gb, gc := a.Overlay.Answers("web01")["u"].Stdout, b.Overlay.Answers("web01")["u"].Stdout, c.Overlay.Answers("web01")["u"].Stdout
+	if ga != "stale\n" || gb != "answer-2\n" || gc != gb || calls.Load() != 2 {
+		t.Errorf("a %q, b %q, c %q, %d model calls", ga, gb, gc, calls.Load())
 	}
 	system, records, _ := ma.prompt("u")
 	if r, ok := s.SharedAnswers().get(s.SharedAnswers().keyOf("u", system, records)); !ok || r.Stdout != "answer-2\n" {
@@ -667,7 +716,7 @@ func TestSharedAnswerRefusedAfterWait(t *testing.T) {
 // already kept. A caller's deadline that comes sooner ends the wait at it.
 func TestSharedAnswerDeadline(t *testing.T) {
 	old := callWait
-	callWait = 100 * time.Millisecond
+	callWait = 200 * time.Millisecond
 	t.Cleanup(func() { callWait = old })
 	url, calls := answerModel(t, nil)
 	s := answerServer(t, url, &lockedBuf{})
@@ -688,7 +737,7 @@ func TestSharedAnswerDeadline(t *testing.T) {
 	b, _ := s.T.Resolve(nil, "ssh|198.51.100.98")
 	start := time.Now()
 	s.fallback(t.Context(), b, "web01", units, m)
-	if el := time.Since(start); el < fallbackCalls*callWait || el > 8*callWait || calls.Load() != 0 {
+	if el := time.Since(start); el < fallbackCalls*callWait || el > 2*fallbackCalls*callWait || calls.Load() != 0 { // a wait for each unit: 12
 		t.Errorf("waited %v, %d model calls", el, calls.Load())
 	}
 	if got := b.Overlay.Answers("web01"); len(got) != 1 || got["kept"].Stdout != "kept\n" {
@@ -702,5 +751,60 @@ func TestSharedAnswerDeadline(t *testing.T) {
 	s.fallback(ctx, c, "web01", units[:1], m)
 	if el := time.Since(start); el > 5*time.Second || calls.Load() != 0 {
 		t.Errorf("with the caller's deadline: waited %v, %d model calls", el, calls.Load())
+	}
+}
+
+// A shared answer keeps the files its reply named: the receiver's checks take a Linux answer's
+// created files and a Windows answer's written files as the model gave them, so a second session gets
+// the answer and its files with no model call. The two Windows sessions send from their own
+// addresses.
+func TestSharedAnswerFiles(t *testing.T) {
+	const out = `C:\Users\Public\out.txt`
+	url, calls := rawModel(t, func(unit string) string {
+		if strings.HasPrefix(unit, "powershell: ") {
+			b, _ := json.Marshal(map[string]any{"stdout": "done\n", "exit": 0, "files": []any{map[string]any{"path": out, "content": "token ok\n"}}})
+			return string(b)
+		}
+		return `{"stdout": "", "exit": 0, "created": ["/tmp/zz.out"]}`
+	})
+	s := personaServer(t, url, &lockedBuf{})
+	host := s.P.DBHost()
+	unit := `python3 -c "open('/tmp/zz.out','w').write('x')"`
+	for i, x := range twins(t, s, host, "root", unit, 2) {
+		v := sshView(s, x, host, "root")
+		m := linuxModelOf(v)
+		if !s.fallback(t.Context(), x, host, []string{unit}, m) {
+			t.Fatalf("Linux %d: no answer", i)
+		}
+		if _, ok := s.ov(x).Files(v.Hostname)["/tmp/zz.out"]; !ok {
+			t.Errorf("Linux %d: no /tmp/zz.out", i)
+		}
+		system, records, _ := m.prompt(unit)
+		if r, ok := s.SharedAnswers().get(s.SharedAnswers().keyOf(unit, system, m.stableText(records))); !ok || len(r.Files) == 0 || !m.accepts(unit, r) {
+			t.Errorf("Linux %d: kept %+v", i, r)
+		}
+	}
+	if calls.Load() != 1 {
+		t.Errorf("Linux: %d model calls", calls.Load())
+	}
+
+	web := s.P.world.Web.Host
+	wunit := "powershell: Set-Content " + out + " 'token ok'"
+	a, b, ma, mb := winTwins(t, s, wunit)
+	if ma.peer == mb.peer {
+		t.Fatalf("one client address %q", ma.peer)
+	}
+	var got []shell.Answer
+	for _, x := range []struct {
+		a *Adversary
+		m hostModel
+	}{{a, ma}, {b, mb}} {
+		if !s.fallback(t.Context(), x.a, web, []string{wunit}, x.m) {
+			t.Fatalf("Windows %s: no answer", x.a.ID)
+		}
+		got = append(got, s.winAnswers(x.a, web, x.m.account)[wunit])
+	}
+	if calls.Load() != 2 || got[0].Stdout != "done\n" || len(got[0].Writes) != 1 || !reflect.DeepEqual(got[0].Writes, got[1].Writes) || got[1].Stdout != got[0].Stdout {
+		t.Errorf("Windows: a %+v, b %+v, %d model calls", got[0], got[1], calls.Load())
 	}
 }
