@@ -241,11 +241,6 @@ func main() {
 	if *enable != "" {
 		core.EnablePlugins = strings.Split(*enable, ",")
 	}
-	if *sshL != "" && *sshKey != "" { // first: every host key, in this process and in the sandbox, comes from this seed
-		if err := core.SSHKeyFile(*sshKey); err != nil {
-			log.Fatal(err)
-		}
-	}
 	p, err := core.LoadPersona(*persona, *plugins)
 	if err != nil {
 		log.Fatal(err)
@@ -621,6 +616,11 @@ func main() {
 	}()
 	if err := p.SetPublicPorts(tarpit().Plugins); err != nil { // before the self-tests and any session
 		log.Fatal(err)
+	}
+	if *sshL != "" && *sshKey != "" { // before the server, the sandbox and any listener: every host key comes from this seed
+		if err := core.SSHKeyFile(*sshKey); err != nil {
+			log.Fatal(err)
+		}
 	}
 	s := core.NewServer(p, tel)
 	if err := s.Lim.SetFloor(time.Duration(floor)); err != nil { // before any listener or world takes s.Lim
