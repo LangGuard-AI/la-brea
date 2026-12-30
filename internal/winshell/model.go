@@ -263,8 +263,9 @@ func Prompt(h *Host, unit string) (system, user string, ok bool) {
 		h = &v
 	}
 	var b strings.Builder
-	fmt.Fprintf(&b, "Host: %s, address %s/%d, gateway %s, domain %s (%s), Windows Server 2019 Datacenter 10.0.17763, up %d days\n",
+	fmt.Fprintf(&b, "Host: %s, address %s/%d, gateway %s, domain %s (%s), up %d days\n",
 		h.Hostname, h.Addr, h.Prefix, h.Gateway, h.DNSDomain, h.Domain, int(time.Since(h.boot()).Hours()/24))
+	b.WriteString(h.facts().text())
 	// The working directory is a folder the attacker named (cd in WinRM), and a name may hold a line
 	// break: it is quoted, and so are the names lists and process names, so none adds a line.
 	fmt.Fprintf(&b, "Account: %s (%s), privileges: %s\nWorking directory (JSON string): %s\n", u.Name, u.SID, strings.Join(u.Privs, ", "), quoteJSON(h.Cwd))
@@ -552,9 +553,11 @@ func ParseAnswer(h *Host, unit, reply string) (shell.Answer, bool) {
 
 // answerKept applies the Windows checks to text, an answer's output or a file it writes: tasklist
 // names (tasksKnown), connection rows and connections out (linesKnown), hashes, tickets and secret
-// values (credsKnown), and the values the files the records show give their keys.
+// values (credsKnown), the values the files the records show give their keys, and the host's own
+// names and OS build (sameHost).
 func (h *Host) answerKept(unit, records, text string) bool {
-	return h.tasksKnown(unit, text) && h.linesKnown(unit, text) && credsKnown(records, text) && shell.KeepsValues(h.unitFiles(unit), text)
+	return h.tasksKnown(unit, text) && h.linesKnown(unit, text) && credsKnown(records, text) && shell.KeepsValues(h.unitFiles(unit), text) &&
+		h.sameHost(unit, text)
 }
 
 // tasksKnown reports whether tasklist rows name only the host's processes (or ones the command names).
@@ -971,4 +974,148 @@ func (h *Host) answerWrites(a shell.Answer) {
 	for _, p := range slices.Sorted(maps.Keys(a.Writes)) {
 		h.write(p, a.Writes[p], noInfo)
 	}
+}
+
+// winFacts are the values that identify the host, as its own systeminfo, ver and set print them: the
+// model is told exactly these, and its answers are held to them.
+type winFacts struct {
+	name, fqdn, netbios, dns string
+	info                     map[string]string // systeminfo's "Label: value" lines
+	cpu, cpus, build         string
+}
+
+func (h *Host) facts() winFacts {
+	c := &call{name: "systeminfo"}
+	(&run{h: h, out: &Out{}}).systeminfo(c)
+	f := winFacts{name: h.Hostname, fqdn: strings.ToLower(h.Hostname), netbios: h.Domain, dns: h.DNSDomain, info: map[string]string{}, cpus: h.Env["NUMBER_OF_PROCESSORS"]}
+	if h.DNSDomain != "" {
+		f.fqdn += "." + strings.ToLower(h.DNSDomain)
+	}
+	for _, l := range strings.Split(c.out.String(), "\n") {
+		t := strings.TrimSpace(l)
+		if strings.HasPrefix(t, "[01]:") && f.cpu == "" && f.info["Processor(s)"] != "" { // the first processor
+			f.cpu = strings.TrimSpace(strings.TrimPrefix(t, "[01]:"))
+		} else if k, v, ok := strings.Cut(t, ":"); ok && !strings.HasPrefix(l, " ") {
+			f.info[k] = strings.TrimSpace(v)
+		}
+	}
+	if _, b, ok := strings.Cut(f.info["OS Version"], "Build "); ok {
+		f.build = strings.TrimSpace(b)
+	}
+	return f
+}
+
+// text is the facts as the records give them.
+func (f winFacts) text() string {
+	domain := "workgroup WORKGROUP"
+	if f.dns != "" {
+		domain = fmt.Sprintf("domain %s (NetBIOS %s)", f.dns, f.netbios)
+	}
+	return fmt.Sprintf("Host facts (the server's own commands show exactly these): computer name %s, full name %s, %s; %s, OS Version %s (ver: [Version %s]), %s; "+
+		"System Manufacturer %s, System Model %s, BIOS %s; processor %s, NUMBER_OF_PROCESSORS %s; Total Physical Memory %s; Time Zone %s; System Boot Time %s\n",
+		f.name, f.fqdn, domain, f.info["OS Name"], f.info["OS Version"], winVersion, f.info["System Type"],
+		f.info["System Manufacturer"], f.info["System Model"], f.info["BIOS Version"], f.cpu, f.cpus, f.info["Total Physical Memory"], f.info["Time Zone"], f.info["System Boot Time"])
+}
+
+// Identity values in an answer.
+var (
+	// Lines that name this computer: systeminfo and ipconfig /all (Host Name), net config (Computer
+	// name, Full Computer name, Server Name), WMI and Get-ComputerInfo (CSName, CsName, CsDNSHostName,
+	// __SERVER), set, net share. Test-NetConnection's ComputerName is the target's: not checked.
+	winNameLabel = regexp.MustCompile(`(?i)^\s*(?:host name|computer name|full computer name|server name|csname|csdnshostname|__server)(?:(?:\s*\.)*\s*:|\s{2,})\s*(\S+)\s*$`)
+	winSharedAt  = regexp.MustCompile(`(?i)^\s*shared resources at \\\\([^\\\s]+)`)
+	winComputer  = regexp.MustCompile(`(?i)^\s*computername=(\S+)\s*$`)
+	// The machine account (NAME$): set's USERNAME and klist's Client, with its realm.
+	winMachine = regexp.MustCompile(`(?i)^\s*(?:username=|(?:#\d+>\s*)?client:\s*)([A-Za-z0-9-]+)\$(?:\s*@\s*(\S+))?\s*$`)
+	winUserDom = regexp.MustCompile(`(?i)^\s*userdomain=(.+?)\s*$`)
+	winDNSDom  = regexp.MustCompile(`(?i)^\s*userdnsdomain=(\S+)\s*$`)
+	// The computer's domain: systeminfo, WMI and Get-ComputerInfo (padded "Domain" labels, CsDomain),
+	// ipconfig /all, net config workstation. A bare "Domain:" (a cookie, a tool's target) is not checked.
+	winDomainLabel = regexp.MustCompile(`(?i)^\s*(?:domain:\s{2,}|domain\s{2,}:|cs ?domain\s*:|primary dns suffix(?:\s*\.)*\s*:|workstation domain dns name\s{2,}|workstation domain\s{2,})\s*(\S*)\s*$`)
+	// The OS build: ver, systeminfo, [Environment]::OSVersion, WMI, Get-ComputerInfo and the registry.
+	// A bare "Build" is not checked: .NET prints its own (4.0.30319).
+	winBuilds = []*regexp.Regexp{
+		regexp.MustCompile(`\[Version 10\.0\.(\d+)`),
+		regexp.MustCompile(`(?i)\bN/A Build (\d+)`),
+		regexp.MustCompile(`Microsoft Windows NT 10\.0\.(\d+)`),
+		regexp.MustCompile(`(?i)^\s*os ?version(?:\s*\.)*\s*:\s*10\.0\.(\d+)`),
+		regexp.MustCompile(`(?i)^\s*(?:os ?build ?number|build ?number|current ?build(?: ?number)?)\s*(?::|REG_SZ)\s*(\d+)\s*$`),
+	}
+	// The OS name, in the lines that give it (systeminfo, WMI, Get-ComputerInfo, the registry, net
+	// config server): only its Windows version is checked, as net config already names another edition.
+	winOSLabel    = regexp.MustCompile(`(?i)^\s*(?:os ?name|caption|cs ?caption|windows ?product ?name|product ?name|software version)(?:(?:\s*\.)*\s*:|\s+REG_SZ\s+|\s{2,})\s*((?:Microsoft )?Windows .+?)\s*$`)
+	winFamily     = regexp.MustCompile(`(?i)\bwindows (?:server )?(20\d\d|11|10|8\.1|8|7|vista|xp)\b`)
+	winNameReader = regexp.MustCompile(`(?i)^(?:hostname(?:\.exe)?|echo %computername%|powershell: *(?:\$env:computername|hostname(?:\.exe)?|\[(?:system\.)?environment\]::machinename|\[(?:system\.)?net\.dns\]::gethostname\(\)|\(\s*(?:get-wmiobject|gwmi|get-ciminstance)\s+(?:-class(?:name)?\s+)?win32_computersystem\s*\)\.name))\s*$`)
+)
+
+// sameHost reports whether text keeps the host's identity: its computer name, domain and OS build
+// and version, where an answer's lines give them. A value the command or the files it names give
+// may be repeated: only a clear, parseable contradiction drops the answer.
+func (h *Host) sameHost(unit, text string) bool {
+	f := h.facts()
+	given := strings.ToLower(unit)
+	for _, d := range h.unitFiles(unit) {
+		given += "\n" + strings.ToLower(d)
+	}
+	named := func(v string) bool { return v != "" && strings.Contains(given, strings.ToLower(v)) }
+	isName := func(v string) bool {
+		v = strings.TrimSuffix(strings.TrimPrefix(v, `\\`), "$")
+		switch {
+		case v == "." || strings.EqualFold(v, "localhost") || named(v):
+			return true
+		case strings.Contains(v, "."):
+			return strings.EqualFold(v, f.fqdn)
+		}
+		return strings.EqualFold(v, f.name)
+	}
+	isDomain := func(v string) bool { // a local account's domain is the computer
+		return v == "" || named(v) || strings.EqualFold(v, f.dns) || strings.EqualFold(v, f.netbios) || strings.EqualFold(v, f.name) ||
+			f.dns == "" && strings.EqualFold(v, "WORKGROUP")
+	}
+	family := ""
+	if m := winFamily.FindStringSubmatch(f.info["OS Name"]); m != nil {
+		family = strings.ToLower(m[1])
+	}
+	var lines []string
+	for _, l := range strings.Split(text, "\n") {
+		if l = strings.TrimRight(l, "\r"); strings.TrimSpace(l) != "" {
+			lines = append(lines, l)
+		}
+	}
+	for _, l := range lines {
+		for _, re := range []*regexp.Regexp{winNameLabel, winSharedAt, winComputer} {
+			if m := re.FindStringSubmatch(l); m != nil && !isName(m[1]) {
+				return false
+			}
+		}
+		if m := winMachine.FindStringSubmatch(l); m != nil && (!isName(m[1]) || m[2] != "" && f.dns != "" && !strings.EqualFold(m[2], f.dns) && !named(m[2])) {
+			return false
+		}
+		if m := winUserDom.FindStringSubmatch(l); m != nil && !isDomain(m[1]) && !strings.EqualFold(m[1], `IIS APPPOOL`) && !strings.EqualFold(m[1], "NT AUTHORITY") {
+			return false
+		}
+		if m := winDNSDom.FindStringSubmatch(l); m != nil && !strings.EqualFold(m[1], f.dns) && !named(m[1]) {
+			return false
+		}
+		if m := winDomainLabel.FindStringSubmatch(l); m != nil && !isDomain(m[1]) {
+			return false
+		}
+		for _, re := range winBuilds {
+			if m := re.FindStringSubmatch(l); m != nil && f.build != "" && m[1] != f.build && !named(m[1]) {
+				return false
+			}
+		}
+		if m := winOSLabel.FindStringSubmatch(l); m != nil && family != "" {
+			if fm := winFamily.FindStringSubmatch(m[1]); fm != nil && strings.ToLower(fm[1]) != family && !named(m[1]) {
+				return false
+			}
+		}
+	}
+	// A command whose whole output is the computer name.
+	if len(lines) == 1 && winNameReader.MatchString(strings.TrimSpace(unit)) {
+		if one := strings.TrimSpace(lines[0]); !strings.ContainsAny(one, " \t") && !isName(one) {
+			return false
+		}
+	}
+	return true
 }
