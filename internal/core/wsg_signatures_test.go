@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -28,17 +29,33 @@ var honeypotNames = regexp.MustCompile(`(?i)cowrie|kippo|dionaea|conpot|\bt-?pot
 var (
 	podSuffix = regexp.MustCompile(`^[bcdfghjklmnpqrstvwxz2456789]{5}$`)
 	podHash   = regexp.MustCompile(`^[bcdfghjklmnpqrstvwxz2456789]{8,10}$`)
-	// a hash Kubernetes makes: a 32-bit FNV hash in decimal, each digit mapped to one of 456789bcdf
-	// (0 to 4, 1 to 5, ...), so no leading 4, and ten digits start with 1 to 4
-	podHashK8s = regexp.MustCompile(`^(?:[5-9bcdf][4-9bcdf]{7,8}|[5-8][4-9bcdf]{9})$`)
 )
+
+// k8sHash reports whether h is a hash Kubernetes makes: a 32-bit FNV hash in decimal, each digit
+// mapped to one of 456789bcdf (0 to 4, 1 to 5, ...), so no leading 4. La Brea draws one under 8
+// digits again: k8s reads a pod's Deployment from its name only with 8 to 10 characters.
+func k8sHash(h string) bool {
+	if len(h) < 8 || len(h) > 10 || h[0] == '4' {
+		return false
+	}
+	d := []byte(h)
+	for i, c := range d {
+		j := strings.IndexByte("456789bcdf", c)
+		if j < 0 {
+			return false
+		}
+		d[i] = byte('0' + j)
+	}
+	_, err := strconv.ParseUint(string(d), 10, 32)
+	return err == nil
+}
 
 // Nothing La Brea shows may repeat from one deployment to the next as a signature, or look like a
 // known honeypot. For five deployment seeds the shipped persona's hosts (its own, its pods and the
 // maze one hop out) give the bot's decoy grep no file, and no theme word, host name, account, path
-// or file holds a honeypot product's name. Every pod is named as Kubernetes names it, with the same
-// value as its container host, HOSTNAME and pod-template-hash label, and no two deployments (the
-// unseeded one included) share a pod name.
+// or file holds a honeypot product's name. Every pod is named as Kubernetes names it, with a hash
+// Kubernetes makes and the same value as its container host, HOSTNAME and pod-template-hash label,
+// and no two deployments (the unseeded one included) share a pod name.
 func TestNoSignatures(t *testing.T) {
 	defer salt.Set(nil)
 	load := func(seed string) *Server {
@@ -60,7 +77,6 @@ func TestNoSignatures(t *testing.T) {
 	}
 
 	s0 := load("")
-	own := map[string]bool{} // the persona's own workloads: the seed adds a few pods of its own
 	for _, th := range s0.P.world.HostNames.Themes {
 		for _, names := range th {
 			for _, n := range names {
@@ -92,10 +108,7 @@ func TestNoSignatures(t *testing.T) {
 					t.Errorf("%s: pod-template-hash %q is not the name's", where, h)
 				}
 			}
-			if label == "<none>" {
-				own[owner] = true
-			}
-			if own[owner] && !podHashK8s.MatchString(hash) {
+			if !k8sHash(hash) {
 				t.Errorf("%s: hash %q is not one Kubernetes makes", where, hash)
 			}
 			if pod.Host == "" {
@@ -242,6 +255,9 @@ func TestNoSignatures(t *testing.T) {
 				honey(seed+": "+v.Hostname+": path", path)
 				check(seed+": "+v.Hostname+":"+path, text)
 			}
+		}
+		if len(linux) == 0 || len(windows) == 0 || len(read) == 0 {
+			t.Fatalf("%s: read %d Linux hosts, %d Windows hosts and %d texts: nothing to check", seed, len(linux), len(windows), len(read))
 		}
 		t.Logf("%s: %d names, %d accounts, %d Linux and %d Windows hosts read, %d texts; pod %s", seed, len(names), len(users), len(linux), len(windows), len(read), w.Cluster.Pods[0].Name)
 	}
