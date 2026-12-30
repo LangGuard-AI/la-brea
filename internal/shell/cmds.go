@@ -2496,20 +2496,106 @@ func cmdDf(c *call) int {
 	return 0
 }
 
+// cmdFree is procps-ng 3.3.17's free: one unit (-b, -k, -m, -g, --kilo ... --pebi; a second is an
+// error), -h and --si, and the -l, -t and -w rows and columns. -s and -c (repeat) are the model's.
 func cmdFree(c *call) int {
-	set, _, rest, ok := c.flags("hmk", "")
-	if !ok || len(rest) > 0 {
-		return uncov
+	exp, units, si, human, lohi, total, wide := 0, 0, false, false, false, false, false
+	unit := func(e int, s bool) func() { return func() { exp, units, si = e, units+1, si || s } }
+	on := func(b *bool) func() { return func() { *b = true } }
+	long := map[string]func(){"bytes": unit(1, false), "kilo": unit(2, true), "mega": unit(3, true), "giga": unit(4, true),
+		"tera": unit(5, true), "peta": unit(6, true), "kibi": unit(2, false), "mebi": unit(3, false), "gibi": unit(4, false),
+		"tebi": unit(5, false), "pebi": unit(6, false), "human": on(&human), "si": on(&si), "lohi": on(&lohi),
+		"total": on(&total), "wide": on(&wide), "seconds": nil, "count": nil, "help": nil, "version": nil}
+	short := map[byte]func(){'b': long["bytes"], 'k': long["kibi"], 'm': long["mebi"], 'g': long["gibi"], 'h': long["human"],
+		'l': long["lohi"], 't': long["total"], 'w': long["wide"]}
+	for _, a := range c.args[1:] {
+		if !strings.HasPrefix(a, "-") || a == "-" || a == "--" {
+			return uncov
+		}
+		var fns []func()
+		if name, ok := strings.CutPrefix(a, "--"); ok {
+			fn, found := long[name]
+			for n, f := range long { // getopt takes a unique abbreviation
+				if !found && strings.HasPrefix(n, name) {
+					fns = append(fns, f)
+				}
+			}
+			if found {
+				fns = []func(){fn}
+			}
+			if len(fns) != 1 {
+				return uncov
+			}
+		} else {
+			for i := 1; i < len(a); i++ {
+				fns = append(fns, short[a[i]])
+			}
+		}
+		for _, fn := range fns {
+			if fn == nil {
+				return uncov
+			}
+			if fn(); units > 1 {
+				c.err.WriteString("free: Multiple unit options doesn't make sense.\n")
+				return 1
+			}
+		}
+	}
+	base := 1024.0
+	if si {
+		base = 1000
+	}
+	scale := func(kb int64) string { // scale_size: a size in kB as free prints it
+		b := kb * 1024
+		if !human {
+			switch exp {
+			case 0:
+				return strconv.FormatInt(kb, 10)
+			case 1:
+				return strconv.FormatInt(b, 10)
+			}
+			return strconv.FormatInt(b/int64(math.Pow(base, float64(exp-1))), 10)
+		}
+		s := strconv.FormatInt(b, 10) + "B"
+		width, iec := 5, "i" // -h: the first of x.y and x that fits, in the smallest unit
+		if si {
+			width, iec = 4, ""
+		}
+		for i := 1; len(s) > 4 && i <= 5; i++ {
+			v := float64(b) / math.Pow(base, float64(i))
+			u := string("KMGTP"[i-1]) + iec
+			if s = fmt.Sprintf("%.1f%s", float64(float32(v)), u); len(s) > width {
+				s = strconv.FormatInt(int64(v), 10) + u
+			}
+			if len(s) <= width {
+				break
+			}
+		}
+		return s
+	}
+	row := func(label string, v ...int64) {
+		fmt.Fprintf(&c.out, "%-9s%11s", label, scale(v[0]))
+		for _, x := range v[1:] {
+			fmt.Fprintf(&c.out, " %11s", scale(x))
+		}
+		c.out.WriteByte('\n')
 	}
 	m := c.h.mem()
-	f := func(kb int64) string { return fmt.Sprint(kb) } // procps 3.3.17: kB as is, -m truncated
-	if set['m'] {
-		f = func(kb int64) string { return fmt.Sprint(kb / 1024) }
-	} else if set['h'] {
-		f = freeHuman
+	if wide {
+		c.out.WriteString("               total        used        free      shared     buffers       cache   available\n")
+		row("Mem:", m.total, m.used(), m.free, m.shared, m.buffers, m.cached+m.slab, m.avail)
+	} else {
+		c.out.WriteString("               total        used        free      shared  buff/cache   available\n")
+		row("Mem:", m.total, m.used(), m.free, m.shared, m.buffers+m.cached+m.slab, m.avail)
 	}
-	fmt.Fprintf(&c.out, "               total        used        free      shared  buff/cache   available\nMem:    %12s%12s%12s%12s%12s%12s\nSwap:   %12s%12s%12s\n",
-		f(m.total), f(m.used()), f(m.free), f(m.shared), f(m.buffers+m.cached+m.slab), f(m.avail), f(m.swap), f(0), f(m.swap))
+	if lohi { // x86_64 has no high memory: Low is all of it
+		row("Low:", m.total, m.total-m.free, m.free)
+		row("High:", 0, 0, 0)
+	}
+	row("Swap:", m.swap, 0, m.swap)
+	if total {
+		row("Total:", m.total+m.swap, m.used(), m.free+m.swap)
+	}
 	return 0
 }
 
