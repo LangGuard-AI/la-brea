@@ -723,6 +723,9 @@ func (h *Host) size(p string, k kind) int64 {
 		t, _ := h.linkOf(p)
 		return int64(len(t))
 	}
+	if n, ok := h.hostKeySize(p); ok { // the RSA key's files: ls, stat and find make no key
+		return n
+	}
 	if s, ok := h.Bulk[p]; ok {
 		return s.Size
 	}
