@@ -12,6 +12,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"golang.org/x/crypto/ssh"
@@ -187,6 +188,10 @@ func (s *Server) sshConn(c net.Conn, host string, keys []ssh.Signer) {
 	}
 	defer conn.Close()
 	user := conn.User()
+	// The login: sshd's privileged and session halves and PAM's helpers take their pids now.
+	lk := &sshLink{peer: c.RemoteAddr().String(), since: time.Now()}
+	since := lk.since.UnixMilli()
+	pidUse(pidKey(s.P.world.ID, host), shell.PIDUse{At: since, N: shell.ConnPIDs(since), Logins: 1})
 	var key map[string]any // a planted key's logon: its signature is checked now
 	if conn.Permissions != nil && conn.Permissions.Extensions[sshKeyExt] != "" {
 		fp := conn.Permissions.Extensions[sshKeyExt]
@@ -242,7 +247,7 @@ func (s *Server) sshConn(c net.Conn, host string, keys []ssh.Signer) {
 				if err != nil {
 					return
 				}
-				s.sshSession(ch, creqs, a, host, user, c.RemoteAddr().String())
+				s.sshSession(ch, creqs, a, host, user, lk)
 			})
 		default:
 			nc.Reject(ssh.UnknownChannelType, "unknown channel type")
@@ -265,14 +270,27 @@ const (
 	sshMaxForwards = 16
 )
 
+// sshLink is the ssh connection a session came over: the client's address (ip:port) and when it
+// logged on, and a session's terminal type (pty-req's TERM).
+type sshLink struct {
+	peer  string
+	since time.Time
+	term  string
+}
+
 // sshSession answers one session channel: a shell (with or without a terminal) or one command.
-func (s *Server) sshSession(ch ssh.Channel, reqs <-chan *ssh.Request, a *Adversary, host, user, peer string) {
+func (s *Server) sshSession(ch ssh.Channel, reqs <-chan *ssh.Request, a *Adversary, host, user string, conn *sshLink) {
 	defer ch.Close()
-	pty := false
+	lk := *conn // the terminal is this channel's
+	peer, pty := lk.peer, false
 	for req := range reqs {
 		switch req.Type {
 		case "pty-req":
 			pty = true
+			if len(req.Payload) >= 4 {
+				n := int(binary.BigEndian.Uint32(req.Payload))
+				lk.term = string(req.Payload[4:min(4+n, len(req.Payload))])
+			}
 			req.Reply(true, nil)
 		case "env", "window-change", "auth-agent-req@openssh.com":
 			req.Reply(req.Type == "window-change", nil) // sshd's AcceptEnv takes LANG only; nothing else is set
@@ -284,7 +302,7 @@ func (s *Server) sshSession(ch ssh.Channel, reqs <-chan *ssh.Request, a *Adversa
 				cmd = string(req.Payload[4:min(4+n, len(req.Payload))])
 			}
 			s.execSignal(a, peer, cmd) // track lane: the command's template links clusters
-			res, ok := s.sshRun(a, host, user, nil, cmd)
+			res, ok := s.sshRunWith(a, host, user, nil, cmd, "", &lk)
 			code := 255
 			if ok {
 				ch.Write([]byte(ttyOut(res.Stdout, pty)))
@@ -301,7 +319,7 @@ func (s *Server) sshSession(ch ssh.Channel, reqs <-chan *ssh.Request, a *Adversa
 					r.Reply(r.Type == "window-change", nil)
 				}
 			}()
-			code := s.sshShell(ch, a, host, user, peer, pty)
+			code := s.sshShell(ch, a, host, user, peer, pty, lk.term)
 			ch.SendRequest("exit-status", false, binary.BigEndian.AppendUint32(nil, uint32(code)))
 			return
 		default: // subsystem (sftp), x11-req and the rest
@@ -311,25 +329,34 @@ func (s *Server) sshSession(ch ssh.Channel, reqs <-chan *ssh.Request, a *Adversa
 }
 
 // sshShell reads lines as bash at a terminal does: echo, backspace, ^C, ^D, and the prompt.
-func (s *Server) sshShell(ch ssh.Channel, a *Adversary, host, user, peer string, pty bool) int {
-	return s.shellLoop(ch, bufio.NewReader(ch), a, host, user, peer, "", pty, 0)
+func (s *Server) sshShell(ch ssh.Channel, a *Adversary, host, user, peer string, pty bool, term string) int {
+	return s.shellLoop(ch, bufio.NewReader(ch), a, host, user, peer, "", pty, 0, term)
 }
 
 // shellLoop is one shell on host; an interactive ssh to a host the session can reach runs a nested
 // shellLoop on the same terminal until it exits, as a real ssh client would. peer "" is a shell
 // started inside the session (root's sudo -i or su): no login banner and no utmp entry. cwd "" is a
 // login shell: it starts in the account's home and says "logout" when it exits. A shell given cwd
-// (sudo -s, su) starts there and says "exit", as bash does.
-func (s *Server) shellLoop(ch ssh.Channel, in *bufio.Reader, a *Adversary, host, user, peer, cwd string, pty bool, depth int) int {
+// (sudo -s, su) starts there and says "exit", as bash does. term is the terminal's type (TERM).
+func (s *Server) shellLoop(ch ssh.Channel, in *bufio.Reader, a *Adversary, host, user, peer, cwd string, pty bool, depth int, term string) int {
 	v := s.hostView(a, host)
 	login, bye := cwd == "", "exit\r\n"
 	if login {
 		cwd, bye = sshHome(v, user), "logout\r\n"
 	}
-	sess := &shell.Session{Cwd: cwd}
+	sess := &shell.Session{Cwd: cwd, Peer: peer, Term: term}
+	pk, used := pidKey(s.P.world.ID, host), 0
+	if now := time.Now().UnixMilli(); login && peer != "" && depth > 0 { // an ssh from the session: a login of its own
+		pidUse(pk, shell.PIDUse{At: now, N: shell.ConnPIDs(now), Logins: 1})
+	}
 	if ip, port, err := net.SplitHostPort(peer); err == nil && pty { // a terminal login: utmp, wtmp and auth.log have it
 		sess.From, sess.Since = ip, time.Now().Unix()
 		sess.Port, _ = strconv.Atoi(port)
+		defer func() { // the pids the login took, for the host's later connections
+			if used > 0 {
+				pidUse(pk, shell.PIDUse{At: time.Now().UnixMilli(), N: used})
+			}
+		}()
 	}
 	name := v.Hostname
 	prompt := func() {
@@ -417,7 +444,7 @@ func (s *Server) shellLoop(ch ssh.Channel, in *bufio.Reader, a *Adversary, host,
 			}
 			ch.Write([]byte(ttyOut(res.Stdout, pty)))
 			ch.Write([]byte(ttyOut(res.Stderr, pty)))
-			*sess, last = res.Sess, res.Exit
+			*sess, last, used = res.Sess, res.Exit, res.PIDs
 		}
 		prompt()
 	}
@@ -504,7 +531,7 @@ func (s *Server) sshSudo(ch ssh.Channel, in *bufio.Reader, a *Adversary, host, u
 		} else if dir == "" {
 			dir = cwd
 		}
-		return s.shellLoop(ch, in, a, host, as, "", dir, pty, depth+1), true
+		return s.shellLoop(ch, in, a, host, as, "", dir, pty, depth+1, ""), true
 	}
 	if shell.SudoArgError(f) != "" {
 		return 0, false // sudo reports an option error before it asks for a password; the engine has the text
@@ -815,7 +842,7 @@ func (s *Server) sshHop(ch ssh.Channel, in *bufio.Reader, a *Adversary, from, fr
 	}
 	t.Tel.Log("ssh_hop", map[string]any{"adversary": a.ID, "from": strings.ToLower(from), "host": hk, "user": user, "depth": depth + 1})
 	t.linuxResults(a, "", nil, []string{t.wkey(hk)}) // ssh_hop placed it, with its from: t may be the far side's, which from is not in
-	code := t.shellLoop(ch, in, a, hk, user, net.JoinHostPort(v.Addr, fmt.Sprint(32768+rand.IntN(28232))), "", pty, depth+1)
+	code := t.shellLoop(ch, in, a, hk, user, net.JoinHostPort(v.Addr, fmt.Sprint(32768+rand.IntN(28232))), "", pty, depth+1, "")
 	fmt.Fprintf(ch, "Connection to %s closed.\r\n", dest)
 	return code, true
 }
@@ -828,7 +855,23 @@ func (s *Server) sshRun(a *Adversary, host, user string, sess *shell.Session, li
 
 // sshRunIn is sshRun with stdin as the line's input.
 func (s *Server) sshRunIn(a *Adversary, host, user string, sess *shell.Session, line, stdin string) (shell.ExecResult, bool) {
+	return s.sshRunWith(a, host, user, sess, line, stdin, nil)
+}
+
+// sshRunWith is sshRunIn for ssh's command over lk (nil for a line typed at a prompt): bash -c sees
+// the connection's addresses, its login's pids, and the pids every connection to the host took.
+func (s *Server) sshRunWith(a *Adversary, host, user string, sess *shell.Session, line, stdin string, lk *sshLink) (shell.ExecResult, bool) {
 	a = s.T.Root(a)
+	at, pk := time.Now().UnixMilli(), pidKey(s.P.world.ID, host)
+	pids := pidUses(pk)
+	var hostKeys []string
+	if strings.Contains(line, "ssh-keygen") { // ssh-keygen -l on the host keys: sshd's own
+		if keys, err := s.sshHostKeys(host); err == nil {
+			for _, k := range keys {
+				hostKeys = append(hostKeys, strings.TrimSpace(string(ssh.MarshalAuthorizedKey(k.PublicKey()))))
+			}
+		}
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel()
 	view := func() *shell.Host {
@@ -845,7 +888,13 @@ func (s *Server) sshRunIn(a *Adversary, host, user string, sess *shell.Session, 
 			return res, false
 		}
 		// with no session the line is ssh's command, not one typed at the prompt
-		if err := s.Pool.Call("sh", shell.ExecRequest{Host: view(), Line: line, Sess: sess, Command: sess == nil, Stdin: stdin}, &res); err != nil {
+		v := view()
+		req := shell.ExecRequest{Host: v, Line: line, Sess: sess, Command: sess == nil, Stdin: stdin, At: at, PIDs: pids,
+			Local: net.JoinHostPort(v.Addr, "22"), HostKeys: hostKeys}
+		if lk != nil {
+			req.Peer, req.Since = lk.peer, lk.since.UnixMilli()
+		}
+		if err := s.Pool.Call("sh", req, &res); err != nil {
 			s.Tel.Log("engine_error", map[string]any{"adversary": a.ID, "engine": "sh", "err": err.Error()})
 			return res, false
 		}
@@ -869,6 +918,9 @@ func (s *Server) sshRunIn(a *Adversary, host, user string, sess *shell.Session, 
 		}
 	}
 	s.ov(a).PutFiles(view().Hostname, res.Files)
+	if res.PIDs > 0 && (sess == nil || sess.From == "") { // a terminal login's are kept when it ends (shellLoop)
+		pidUse(pk, shell.PIDUse{At: at, N: res.PIDs})
+	}
 	// The cloud events wait for the hold and get its delay_ms. SSH has no User-Agent or fingerprint
 	// for ua and fp.
 	co := cloudOut{k: &cloudSink{}}
@@ -900,6 +952,50 @@ func (s *Server) sshRunIn(a *Adversary, host, user string, sess *shell.Session, 
 	held := s.hold(a, s.adPlugin().Delay, stage, time.Duration(res.Sleep*float64(time.Second)), out)
 	co.k.done(time.Since(t0))
 	return res, held
+}
+
+// pidLedger is the pids the ssh connections to each host (world and name) took, shared by every
+// adversary and connection, so the host's pid clock moves on between them and each connection's
+// shell has a pid of its own. It lives as long as the process.
+var pidLedger = struct {
+	sync.Mutex
+	m map[string][]shell.PIDUse
+}{m: map[string][]shell.PIDUse{}}
+
+const (
+	pidLedgerHosts = 4096 // hosts kept: past it one is dropped
+	pidLedgerMax   = 128  // entries a host keeps: past it the older half merge into one
+)
+
+func pidKey(world, host string) string { return world + "|" + strings.ToLower(host) }
+
+// pidUse records u for the host key.
+func pidUse(key string, u shell.PIDUse) {
+	pidLedger.Lock()
+	defer pidLedger.Unlock()
+	l, ok := pidLedger.m[key]
+	if !ok && len(pidLedger.m) >= pidLedgerHosts {
+		for k := range pidLedger.m {
+			delete(pidLedger.m, k)
+			break
+		}
+	}
+	l = append(l, u)
+	if len(l) > pidLedgerMax { // the sums at later times stay the same
+		m := shell.PIDUse{}
+		for _, x := range l[:len(l)/2] {
+			m.At, m.N, m.Logins = max(m.At, x.At), m.N+x.N, m.Logins+x.Logins
+		}
+		l = append([]shell.PIDUse{m}, l[len(l)/2:]...)
+	}
+	pidLedger.m[key] = l
+}
+
+// pidUses is a copy of what the host key's connections took.
+func pidUses(key string) []shell.PIDUse {
+	pidLedger.Lock()
+	defer pidLedger.Unlock()
+	return slices.Clone(pidLedger.m[key])
 }
 
 func sshHome(v *shell.Host, user string) string {
