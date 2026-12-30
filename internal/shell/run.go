@@ -1453,9 +1453,9 @@ func (s *sh) compound(c *compound, stdin string) (string, string) {
 		}
 		return "", ""
 	case "sub": // a subshell: its directory, variables, functions and exit stay inside
-		env, cwd, funcs := maps.Clone(s.env), s.cwd, maps.Clone(s.funcs)
+		env, cwd, funcs, funcLn := maps.Clone(s.env), s.cwd, maps.Clone(s.funcs), maps.Clone(s.funcLn)
 		run(c.bodies[0], c.bodyLine(0))
-		s.env, s.cwd, s.funcs, s.exited = env, cwd, funcs, false
+		s.env, s.cwd, s.funcs, s.funcLn, s.exited = env, cwd, funcs, funcLn, false
 		return o.String(), e.String()
 	case "while", "until":
 		s.loops++
@@ -2698,7 +2698,7 @@ func (s *sh) exec(words []string, stdin string) (string, string) {
 func (s *sh) runScript(src string, words []string, stdin string) (string, string) {
 	sub := *s
 	sub.depth++
-	sub.args, sub.funcs, sub.inFunc = words, nil, 0 // a script starts with no functions
+	sub.args, sub.funcs, sub.funcLn, sub.inFunc = words, nil, nil, 0 // a script starts with no functions
 	sub.exited, sub.last, sub.scripts, sub.cflag = false, 0, 0, false
 	sub.env = make(map[string]string, len(s.env))
 	for k, v := range s.env {

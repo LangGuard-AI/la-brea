@@ -50,8 +50,10 @@ func TestBshMultilineProc(t *testing.T) {
 // /proc/meminfo), w's header (as uptime), ps's STIME and a process's start in /proc.
 func TestBshSleepClockAll(t *testing.T) {
 	h := rootHost(t)
+	before := time.Now()
 	r := bshCommand(h.Clone(), "sleep 120; touch /tmp/x; stat -c %Y /tmp/x; date +%s; free -k | awk 'NR==2{print $4}'; awk '/^MemFree:/{print $2}' /proc/meminfo; w | head -1; uptime; "+
 		"cut -d' ' -f22 /proc/self/stat; cut -d' ' -f1 /proc/uptime; ps -ef | tail -n 1")
+	after := time.Now()
 	l := strings.Split(r.Stdout, "\n")
 	if len(l) < 9 {
 		t.Fatalf("%q %q", r.Stdout, r.Stderr)
@@ -69,7 +71,7 @@ func TestBshSleepClockAll(t *testing.T) {
 	if d := float64(atoi(l[6]))/100 - up; math.Abs(d) > 2 {
 		t.Errorf("start %s ticks, uptime %s", l[6], l[7])
 	}
-	if f := strings.Fields(l[8]); len(f) < 8 || f[7] != "ps" || f[4] != time.Now().Add(120*time.Second).UTC().Format("15:04") && f[4] != time.Now().Add(121*time.Second).UTC().Format("15:04") {
+	if f := strings.Fields(l[8]); len(f) < 8 || f[7] != "ps" || f[4] != before.Add(120*time.Second).UTC().Format("15:04") && f[4] != after.Add(121*time.Second).UTC().Format("15:04") {
 		t.Errorf("ps STIME: %q", l[8])
 	}
 }
@@ -93,6 +95,9 @@ func TestBshLinenoCompound(t *testing.T) {
 		{"{ echo a\nnosuch; }", "a\n", "bash: line 2: nosuch: command not found\n"},
 		{"(\nnosuch\n)", "", "bash: line 2: nosuch: command not found\n"},
 		{"if false; then\n  :\nelse\n  nosuch\nfi; nosuch2", "", "bash: line 4: nosuch: command not found\nbash: line 5: nosuch2: command not found\n"},
+		// A function defined again in a subshell or a script is not the shell's.
+		{"f() {\n  nosuch\n}\n(f() { :; })\nf", "", "bash: line 2: nosuch: command not found\n"},
+		{"f() {\n  nosuch\n}\nprintf '\\n\\n\\nf() { :; }\\n' > /tmp/fl.sh; chmod +x /tmp/fl.sh; /tmp/fl.sh\nf", "", "bash: line 2: nosuch: command not found\n"},
 	} {
 		if r := bshCommand(h.Clone(), c.line); r.Stdout != c.out || r.Stderr != c.err {
 			t.Errorf("%q: %q %q, want %q %q", c.line, r.Stdout, r.Stderr, c.out, c.err)
@@ -101,20 +106,21 @@ func TestBshLinenoCompound(t *testing.T) {
 }
 
 // TestBshExecLoginByConn: ssh's command finds its login in the ledger by the connection's client
-// address, also after a merge moved its time; another connection's login is not its own.
+// address, also after a merge moved its time; another connection's login at the same time is not
+// its own.
 func TestBshExecLoginByConn(t *testing.T) {
 	h := rootHost(t)
 	now := time.Now()
 	since := now.Add(-time.Second).UnixMilli()
-	run := func(conn string) ExecResult {
-		ledger := []PIDUse{{At: since - 40, N: 20, Logins: 1, Conn: conn}}
+	run := func(at int64, conn string) ExecResult {
+		ledger := []PIDUse{{At: at, N: 20, Logins: 1, Conn: conn}}
 		return Exec(ExecRequest{Host: h.Clone(), Line: "true", Command: true, Peer: "198.51.100.7:51234", Local: h.Addr + ":22",
 			Since: since, At: now.UnixMilli(), PIDs: ledger})
 	}
-	if r := run("198.51.100.7:51234"); r.PIDs != 1 {
+	if r := run(since-40, "198.51.100.7:51234"); r.PIDs != 1 {
 		t.Errorf("own login: %d pids, want 1", r.PIDs)
 	}
-	if r := run("198.51.100.8:40000"); r.PIDs != 1+ConnPIDs(since) {
+	if r := run(since, "198.51.100.8:40000"); r.PIDs != 1+ConnPIDs(since) {
 		t.Errorf("another's login: %d pids, want %d", r.PIDs, 1+ConnPIDs(since))
 	}
 }
