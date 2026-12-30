@@ -168,11 +168,9 @@ func (s *Server) Admin(token, feedToken string, listeners *[]Listening) http.Han
 		if s.T.IOC != nil && s.T.IOC.ASN != nil { // -asn-db: each listed address's network, for the Networks view
 			asn := map[string]any{}
 			for _, v := range advs {
-				for _, ip := range v.IPs {
-					if a, err := netip.ParseAddr(ip); err == nil {
-						if as, name, cc, ok := s.T.IOC.ASN.Lookup(a); ok {
-							asn[ip] = map[string]any{"as": as, "name": name, "country": cc}
-						}
+				for _, ip := range v.IPs { // keyed by the entry; a seep entry by the address its site attested
+					if as, name, cc, ok := s.T.asOf(listedAddr(ip)); ok {
+						asn[ip] = map[string]any{"as": as, "name": name, "country": cc}
 					}
 				}
 			}

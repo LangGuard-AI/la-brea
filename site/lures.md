@@ -88,28 +88,42 @@ Real users of your app send nothing to La Brea in normal use. The app side is `l
 
 ### Set up La Brea's side
 
-1. Choose a `LABREA_SEEP_KEY` of 32 characters or more, and keep it. Every site key comes from it. `install.sh` makes one when you run it with `LABREA_SEEP=1`.
-2. Run La Brea with `-seep-listen` on a private address, `-seep-sites` naming a sites file (it may be empty, but it must exist), and the deployment's `-seed-file`.
-3. Make the site's kit with the same key and seed file. `-seep-endpoint` is the address and port your app connects to:
+First get from the app's owners the egress addresses of every instance of the app and the app's public domain names. Then open the status page's [Settings view]({{ '/status-page/' | relative_url }}#settings):
+
+1. Turn seep on. Under Flags, Seep, set `-seep-listen` to an address of this host and a port that no public service uses, for example the tarpit address and a free port. Leave `-seep-endpoint` empty when La Brea runs with `-public-ip`: the kits then name the public address with that port. Otherwise set it to the address and port that the apps connect to. Save, then press Restart La Brea. At this start La Brea makes two files beside the seed file: `seep.key`, the key that every site key comes from, and `seep-sites`, the sites file. Back up `seep.key` with the seed file.
+2. Add the site on the 404 seep card: its name, its profile (`quiet` for credential sinks only, `bait` for credential sinks and bait files), its egress addresses, its domains, Dedicated (when the addresses are networks that only this site uses) and its state (`on`, or `hold-only` or `off`, see [Stop a site](#stop-a-site)). La Brea checks the site, makes its kit, writes the sites file and reads it again, with no restart. If a check fails, the card shows why and the file does not change.
+3. Download the site's kit (Download kit, on the site's row) and the package, `labrea-seep-0.1.0.tgz`. Give the app's owners the package file, the kit (as a secret) and the site's profile. The log names each kit download, never the kit.
+4. Open the private port to the site's egress addresses, in the security group or the firewall. Under the sites table, the card shows one AWS CLI command for each address. The page cannot change AWS: run each command yourself, with the ID of the tarpit interface's security group.
+
+The card changes the sites file only when La Brea can write it. An older install kept the file in `/etc/labrea/seep-sites`, which La Brea cannot write. There the card lists the sites, says why it cannot change them, and still downloads the kits. Run `install.sh` again: it moves the file to `/var/lib/labrea/seep-sites` and keeps its lines.
+
+**From the shell.** Each step also has a shell form:
+
+1. The key. La Brea uses `LABREA_SEEP_KEY` (32 characters or more) when it is set, and `seep.key` beside the seed file when it is not. Without either, La Brea makes `seep.key` at its first start with `-seep-listen`.
+2. Run La Brea with `-seep-listen` on a private address and the deployment's `-seed-file`. `-seep-sites` names the sites file, by default `seep-sites` beside the seed file, which La Brea makes when it is missing.
+3. Make the site's kit with the same key and seed file, as La Brea's user. `-seep-endpoint` is the address and port your app connects to:
 
    ```
-   LABREA_SEEP_KEY=... labrea -seed-file deploy_seed -seep-kit shop@1 -seep-endpoint <address>:<port>
+   labrea -seed-file deploy_seed -seep-kit shop@1 -seep-endpoint <address>:<port>
    ```
 
-   The kit is three files beside the seed file: `seep-shop@1.json` for the app (the site key, La Brea's certificate and pin, and the endpoint), and the listener's certificate and key, which must stay there.
-4. Add one line for the site to the sites file, `NAME@GEN PROFILE ADDR[,ADDR] DOMAIN[,DOMAIN]`, for example `shop@1 quiet 198.51.100.7 shop.example.com`: the site's name and key generation, the profile (`quiet` or `bait`), its egress addresses and its public domains.
-5. Open the private port to the site's addresses, and send La Brea `SIGHUP` to read the sites file again. The log says `seep sites reloaded`.
-6. Get the package. On the status page, open Settings and, on the 404 seep card, download `labrea-seep-0.1.0.tgz`. Give the app's owners the package file, the site file (as a secret) and the site's profile.
+   `-seep-kit` reads the key as La Brea does, and never makes `seep.key`. The kit is three files beside the seed file: `seep-shop@1.json` for the app (the site key, La Brea's certificate and pin, and the endpoint), and the listener's certificate and key, which must stay there.
+4. Add one line for the site to the sites file, `NAME@GEN PROFILE ADDR[,ADDR] DOMAIN[,DOMAIN] [dedicated] [hold-only|off]`, for example `shop@1 quiet 198.51.100.7 shop.example.com`: the site's name and key generation, the profile, its egress addresses, its public domains, and the optional words.
+5. Open the private port to the site's addresses, and send La Brea `SIGHUP` to read the sites file again. The log says `seep sites reloaded`, or why it kept the sites in use.
+6. The package comes from the status page only: download it on the 404 seep card.
 
-In Docker, set `LABREA_SEEP_KEY` in the shell or `.env` and run `docker compose up -d` first, so the container has the key. The root filesystem is read-only, so make the kit on the state volume, copy it out, and copy the sites file in:
+On a host set up with `install.sh`, turn seep on in the status page as above, or run `install.sh` with `LABREA_SEEP=1`. It adds the listener, an empty `/var/lib/labrea/seep-sites` and `LABREA_SEEP_KEY` in the secrets file. It adds no key when `seep.key` exists already: the variable wins over the file, so a new key would change every site key.
+
+In Docker, turn on the status page first: uncomment the `-admin-listen` and admin port lines in `compose.yaml` and set `LABREA_ADMIN_TOKEN`. In Settings, Flags, Seep, set `-seep-listen` to `0.0.0.0` and a port, and `-seep-endpoint` to the host's public address and the same port: the kits cannot name `0.0.0.0`. Uncomment the seep port line in `compose.yaml`, with the same port, run `docker compose up -d`, then press Restart La Brea. `seep.key`, the sites file and the kits are on the state volume. Publish the port only behind a firewall that lets in the sites' egress addresses alone. For a `bait` site, also set `LABREA_DOMAIN_TLD` and turn on the bait plug-in in the Settings view, or with an `-enable-plugins` line (the README's list of shipped plug-ins gives its name).
+
+From the shell in Docker, uncomment the `-seep-listen` and seep port lines in `compose.yaml` and run `docker compose up -d`. La Brea makes `seep.key` on the state volume, unless `LABREA_SEEP_KEY` is set in the shell or `.env`. The root filesystem is read-only, so make the kit on the state volume, copy it out, copy the sites file in, and reload:
 
 ```
 docker compose exec labrea /app/labrea -seed-file /var/lib/labrea/deploy_seed -seep-kit shop@1 -seep-endpoint <address>:<port>
 docker compose cp labrea:/var/lib/labrea/seep-shop@1.json ./seep-shop@1.json
 docker compose cp ./seep-sites labrea:/var/lib/labrea/seep-sites
+docker compose kill -s HUP labrea
 ```
-
-Then uncomment the `-seep-listen`, `-seep-sites` and seep port lines in `compose.yaml`, run `docker compose up -d`, and reload later with `docker compose kill -s HUP labrea`. To download the package, also turn on the status page: uncomment the `-admin-listen` and admin port lines and set `LABREA_ADMIN_TOKEN`. For a `bait` site, also set `LABREA_DOMAIN_TLD` and turn on the bait plug-in in the status page's Settings view, or with an `-enable-plugins` line (the README's list of shipped plug-ins gives its name). On a host set up with `install.sh`, `LABREA_SEEP=1` adds the listener, an empty `/etc/labrea/seep-sites` and the key.
 
 ### Set up the app
 
@@ -139,6 +153,8 @@ The app's owners do these steps. The full guide is `README.md` inside the packag
 4. Deploy with `SEEP_MODE=dry-run`. The package checks the link to La Brea and logs a regular report of what it would send, but it sends nothing. Fix what the report shows; the package's guide says how to read it.
 5. Remove `SEEP_MODE` and deploy again.
 
+The package also has the `seep-routes` command, which keeps a history of the app's routes. A request on a path that an earlier release served gets the app's own 404 and is not relayed, until 3 months after the last release that served it. Run `seep-routes backfill` once, to find the routes that earlier releases removed, from the release tags and the access logs. It writes a review file, and `seep-routes backfill --apply` adds the accepted rows to the history. The package's guide has the steps.
+
 ### Check that it works
 
 - The app logs one line at start that names the site, and no line that says the health check fails.
@@ -147,7 +163,7 @@ The app's owners do these steps. The full guide is `README.md` inside the packag
 
 ### Stop a site
 
-Add `hold-only` or `off` to the site's line and reload. The app reads the new state at its next check, with no change on the app's side, and then sends nothing to La Brea. Take the word out and reload to turn the site on again. The app's owners can also set `SEEP_MODE=off`.
+On the 404 seep card, press Edit on the site's row and set its state to `hold-only` or `off`. From the shell, add the word to the site's line and reload. The app reads the new state at its next check, about a minute later, with no change on the app's side. With `hold-only`, it sends nothing to La Brea and holds suspects for a short time before its own 404. With `off`, it sends nothing and holds nothing. Set the state to `on` again, or take the word out and reload, to turn the site on again. The app's owners can also set `SEEP_MODE=off`.
 
 ### What gets logged
 
@@ -155,6 +171,6 @@ Every relayed request is a `request` event whose `seep` field names the site. A 
 
 ### Rotate or remove a site
 
-To rotate a site key, make a kit for the next generation (`shop@2`), add its line beside `shop@1`, and reload. Give the app both site files: with both in `SEEP_SITE`, separated by a comma, the package signs with the newer key and trusts both certificates. When the app runs with both, remove the `shop@1` line and reload.
+To rotate a site key, press New generation on the site's row. The card adds the next generation (`shop@2`, with a new key and kit) beside `shop@1`. From the shell, make a kit for `shop@2`, add its line beside `shop@1`, and reload. Give the app both kits: with both in `SEEP_SITE`, separated by a comma, the package signs with the newer key and trusts both certificates. While both lines are listed, La Brea presents the older certificate, so an app that has only the new kit cannot connect. When the app runs with both, remove `shop@1`: press Remove on its row, or delete its line and reload. The card makes a new generation only when the site has one line, so finish one rotation before you start the next.
 
-To remove a site, delete its lines, reload, and close its port. The feed revokes the indicators that came only from that site's visitors: it sends those objects again, marked as revoked.
+To remove a site, press Remove on each of its rows (or delete its lines and reload), then close its port. The feed revokes the indicators that came only from that site's visitors: it sends those objects again, marked as revoked.

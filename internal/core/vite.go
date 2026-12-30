@@ -393,6 +393,7 @@ func (s *Server) viteConn(c net.Conn, a *Adversary, ip, from string, m *Module) 
 		a = s.T.Root(a)
 		ua, _ := r.Get("User-Agent")
 		s.T.See("ua", ua, m.Match.Listener, a.ID, from, "", "")
+		s.hdrSignal(a, ip, from, m.Match.Listener, viteHdr(r))
 		var out vite.ShellResult
 		failed := false
 		vs.Lock()
@@ -478,7 +479,7 @@ func (s *Server) viteConn(c net.Conn, a *Adversary, ip, from string, m *Module) 
 		t0 := time.Now()
 		held := s.hold(a, m.plugin.Delay, stage, time.Duration(sleep*float64(time.Second)), 0)
 		d := time.Since(t0)
-		s.viteLog(a, ip, m.Match.Listener, r, rep, trigger, tech, out, tpl, viteTiming{d, c.RemoteAddr().String()})
+		s.viteLog(a, ip, m.Match.Listener, r, rep, trigger, tech, out, tpl, viteTiming{d, c.RemoteAddr().String(), s.cveShown(a, m, tech)})
 		sink.done(d)
 		if !held {
 			closeAll(drop)
@@ -598,6 +599,7 @@ func (s *Server) viteResults(a *Adversary, v *ViteSpec, res *vite.Response, out 
 // writes), and says how far they went: class, or discover or lateral. The cloud events go through co.
 func (s *Server) shellResults(a *Adversary, host string, files map[string]shell.Change, outs []shell.Out, class string, co cloudOut) string {
 	s.ov(a).PutFiles(host, files)
+	s.persistWrites(a, host, files)
 	for _, o := range outs {
 		for _, w := range o.PGWrites {
 			if strings.EqualFold(w.Host, s.P.world.DB.Host) {
@@ -763,11 +765,12 @@ func (s *Server) uriIntel(a *Adversary, service, target string, calls []vite.Cal
 // at most.
 const viteURILog = 16 << 10
 
-// viteTiming is what viteLog adds of the connection: the hold the request got, and the client's
-// address (its TLS fingerprint, if a front stored one).
+// viteTiming is what viteLog adds of the connection: the hold the request got, the client's
+// address (its TLS fingerprint, if a front stored one), and the CVE ids it exploited (cveShown).
 type viteTiming struct {
 	delay time.Duration
 	addr  string
+	cve   []string
 }
 
 // viteFP is the client's ua (cut at 512 bytes) and fp, as request events write them, for a request
@@ -789,14 +792,17 @@ const viteErrLog = 200
 // A request no middleware answered (Vite's 404) adds its body (unmatched). tpl is its payload
 // template (tplSignal), "" for none. It is logged after the hold, as request events are: delay_ms
 // is the hold, bytes the request body's length, ua and fp the client's (fp as request events
-// write it), and a 500 reply adds err, the start of its error's message.
+// write it), hdr_fp, hdr_order and ua_mismatch its header order (hdrfp.go), and a 500 reply adds
+// err, the start of its error's message.
 func (s *Server) viteLog(a *Adversary, ip, service string, r *vite.HTTPRequest, rep vite.Reply, trigger string, tech []string, out vite.ShellResult, tpl string, tm viteTiming) {
 	ua, fp := s.viteFP(r, tm.addr)
 	ev := map[string]any{"adversary": a.ID, "ip": ip, "method": r.Method, "uri": truncate(r.Target, viteURILog), "trigger": trigger,
 		"ua": ua, "fp": fp, "bytes": len(r.Body), "delay_ms": tm.delay.Milliseconds()}
+	viteHdr(r).fields(ev)
 	if len(tech) > 0 {
 		ev["attack"] = tech
 	}
+	cveField(ev, tm.cve)
 	if tpl != "" {
 		ev["tpl"] = tpl
 	}

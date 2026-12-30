@@ -369,8 +369,8 @@ func sshPreauthReason(st sshPeekState, noneSeen bool, tried int, grace bool, err
 }
 
 // sshFailed logs a connection that ended before it logged on: the listener event's result "failed"
-// with why and how far it got. The error text can hold the client's algorithm names, so it is a
-// field only. Empty values are left out.
+// with why and how far it got, and the address's AS. The error text can hold the client's algorithm
+// names, so it is a field only. Empty values are left out.
 func (s *Server) sshFailed(a *Adversary, ip string, st sshPeekState, noneSeen bool, tries int, grace bool, err error, start time.Time) {
 	reason, stage := sshPreauthReason(st, noneSeen, tries, grace, err)
 	ev := map[string]any{"adversary": s.T.Root(a).ID, "service": "ssh", "ip": ip, "result": "failed", "reason": reason, "stage": stage,
@@ -392,6 +392,7 @@ func (s *Server) sshFailed(a *Adversary, ip string, st sshPeekState, noneSeen bo
 	if tries > 0 {
 		ev["tries"] = tries
 	}
+	s.T.asFields(ev, ip)
 	s.Tel.Log("listener", ev)
 }
 

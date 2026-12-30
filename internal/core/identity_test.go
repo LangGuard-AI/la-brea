@@ -92,7 +92,8 @@ func TestDeploymentsDiffer(t *testing.T) {
 		// /var/log itself holds what cron.d crumbs log, and those lead to maze hosts named per adversary
 		o := shell.Run(s.hostView(a, p.world.DB.Host), "ip a; cat /etc/machine-id; ls -l /etc/hostname /var/log/postgresql", "")
 		b.WriteString("\nshell:" + o.Stdout + o.Stderr)
-		return b.String(), s
+		// page state is sealed under each session's own machine key, as a session cookie is its own
+		return stateField.ReplaceAllString(b.String(), `id="$1" value=""`), s
 	}
 	a1, s := surface("deployment-one-seed-0123456789")
 	a2, _ := surface("deployment-one-seed-0123456789")

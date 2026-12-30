@@ -56,7 +56,8 @@ table, below). `install.sh` then:
   IP>` too, whether the plan serves DNS or not, so the feed never names your own sensor; installed
   without one, add `-public-ip=<Elastic IP>` to the flags yourself;
 - writes `/etc/labrea/nftables.d/public.nft`, which drops the pool's ports the flags do not serve on
-  the tarpit address (labrea -public-ports), then loads the no-egress firewall (`nftables.conf`,
+  the tarpit address (labrea -public-ports) and gives the replies from the ports that pose as
+  Windows hosts Windows' TTL, 128 (ec2.md, Ports), then loads the no-egress firewall (`nftables.conf`,
   which includes that file) and enables it at boot. The service writes the file again and loads it
   at each start (`/opt/labrea/public-start.sh`), so it follows an edit of `labrea.conf`;
 - starts `labrea.service`: the same confinement as the container (its own user, read-only system,
@@ -128,6 +129,13 @@ floor in use: `journalctl -u labrea -o cat | grep 'with jitter'` shows, for exam
 `-floor` held every reply to 500 ms: an upgraded install with no `-floor` in `labrea.conf` gets the
 new 750 ms default (install with `LABREA_FLOOR=500ms` to keep the old value).
 
+The sensor's name: add `LABREA_SENSOR=<name>` (letters, digits, `.`, `_` and `-`, at most 64, e.g.
+`LABREA_SENSOR=eu-west-1a`) to the `install.sh` line to name this sensor. Every telemetry event
+then has `sensor`, and the feed's identity is `La Brea sensor <name>`. A first install writes
+`-sensor=<name>` to `labrea.conf`; an upgrade adds it or replaces the `-sensor` there and keeps the
+other flags. Without it, nothing is written or changed. `install.sh` refuses a bad name before it
+changes anything.
+
 To upgrade, run a newer package's `install.sh` (built with `ASN_DB` to refresh the ASN table): it
 replaces the program and keeps `/etc/labrea` and `/var/lib/labrea`, so the deployment stays the same
 company with the same host keys. It keeps the listener flags in `labrea.conf` too: a listener a
@@ -182,9 +190,26 @@ A seep site is a customer web app whose route misses the `labrea-seep` package r
 listener, tcp 9443 of the tarpit address. The port is private: it is not in the public pool, and the
 security group opens it only to each site's egress address (/32). Any other peer gets no byte.
 
-- Turn it on: run `install.sh` with `LABREA_SEEP=1` (`ec2.sh` passes it when `LABREA_SEEP_ADDRS` is
-  set). It adds `-seep-listen=<tarpit address>:9443 -seep-sites=/etc/labrea/seep-sites`, an empty
-  sites file and a new `LABREA_SEEP_KEY` in `secrets.env`.
+Do it on the status page: open it through the tunnel and go to Settings. The shell steps after each
+page step are the other way.
+
+- Turn it on. Under Flags, Seep, set `-seep-listen` to the tarpit address and port 9443, for example
+  `10.0.1.10:9443`. Leave `-seep-endpoint` empty when `labrea.conf` has `-public-ip` (`ec2.sh`
+  writes it): the kits then name the Elastic IP and port 9443. Otherwise set it to
+  `<Elastic IP>:9443`. The 404 seep card shows the address new kits name. Save, then press Restart
+  La Brea. At this start La Brea makes
+  `/var/lib/labrea/seep.key`, the root key of the site keys (keep it: every site key comes from
+  it), and `/var/lib/labrea/seep-sites`, the sites file. When `secrets.env` has `LABREA_SEEP_KEY`,
+  La Brea uses it and not `seep.key`, and the start log says so. The page refuses a port of the
+  public pool, a port another listener uses, and the status page's address.
+  Other way: run `install.sh` with `LABREA_SEEP=1` (`ec2.sh` passes it when `LABREA_SEEP_ADDRS` is
+  set). It adds `-seep-listen=<tarpit address>:9443 -seep-sites=/var/lib/labrea/seep-sites`, an
+  empty sites file and a new `LABREA_SEEP_KEY` in `secrets.env`. It adds no key when La Brea made
+  `seep.key` already: the variable wins over that file, so it would change every site key and
+  every kit would stop working. An older install has the sites file at
+  `/etc/labrea/seep-sites`, which La Brea cannot write: each `install.sh` run moves it to
+  `/var/lib/labrea/seep-sites`, keeps its content and changes `-seep-sites`. Until then, the 404
+  seep card lists the sites but cannot change them, and says why.
 - Choose the profile. `quiet` gives credential sinks only. `bait` also gives bait files: a leaked
   `.env` (and on some sites a config JSON file) with a back-office account that works only at La
   Brea. A `bait` site needs:
@@ -201,40 +226,58 @@ security group opens it only to each site's egress address (/32). Any other peer
     (HTTPS site on 443, below), and `http://` without a web TLS listener. A plain `http://`
     back office is a weak point in the bait, so La Brea logs a warning at start and at each reload
     while a `bait` site has one. The sites serve bait all the same.
-- Add a site, for example the line `acme-www@1 quiet 198.51.100.7 acme.example.com`:
-  1. Make its kit:
-     `sudo sh -c 'set -a; . /etc/labrea/secrets.env; . /etc/labrea/labrea.conf; cd /opt/labrea && runuser -u labrea -- bin/labrea $LABREA_FLAGS -seep-kit acme-www@1 -seep-endpoint <Elastic IP>:9443'`.
-     It writes `/var/lib/labrea/seep-acme-www@1.json` for the site's app (the site key, the
-     certificate, its pin and the endpoint), and the listener's certificate and key beside it.
-  2. Add the line to `/etc/labrea/seep-sites`, and a `labrea-tarpit` rule for tcp 9443 from the
-     site's egress address.
-  3. Reload: `sudo kill -HUP "$(systemctl show -p MainPID --value labrea)"`. The log shows
+- Add a site, for example `acme-www` (profile `quiet`, egress address `198.51.100.7`, domain
+  `acme.example.com`):
+  1. On the 404 seep card, fill in the form (name, profile, egress addresses, domains, Dedicated
+     for networks that only this site uses, state) and press Add site. La Brea checks the sites
+     file as a reload does, makes the kit `/var/lib/labrea/seep-acme-www@1.json` for the site's
+     app (the site key, the certificate, its pin and the endpoint) and the listener's certificate
+     and key beside it, writes the line `acme-www@1 quiet 198.51.100.7 acme.example.com` and
+     reloads, with no restart. If a check fails, the card shows why and the file does not change.
+     Other way: make the kit with
+     `sudo sh -c 'set -a; . /etc/labrea/secrets.env; . /etc/labrea/labrea.conf; cd /opt/labrea && runuser -u labrea -- bin/labrea $LABREA_FLAGS -seep-kit acme-www@1'`
+     (add `-seep-endpoint <Elastic IP>:9443` when `labrea.conf` has no `-public-ip`), add the line
+     to `/var/lib/labrea/seep-sites` (`sudo -u labrea`), and reload with
+     `sudo kill -HUP "$(systemctl show -p MainPID --value labrea)"`. The log shows
      `seep sites reloaded: ...`, or `seep sites reload: <error>; the sites in use stay`.
-  4. Give the app's owners the package, the site file and the profile. Open the status page through
-     the tunnel, go to Settings, and on the 404 seep card click Download `labrea-seep-0.1.0.tgz`.
-     Or, through the same tunnel:
-     `curl -fsS -H "Authorization: Bearer $LABREA_ADMIN_TOKEN" -o labrea-seep-0.1.0.tgz http://127.0.0.1:9090/api/seep/package`.
-     Copy the site file off the host without printing it:
+     `-seep-kit` reads `LABREA_SEEP_KEY` or `seep.key` and never makes `seep.key`.
+  2. Let the site reach the port: a `labrea-tarpit` rule for tcp 9443 from each egress address.
+     The card shows the command for each address, for example
+     `aws ec2 authorize-security-group-ingress --group-id <security group of the tarpit interface> --protocol tcp --port 9443 --cidr 198.51.100.7/32`.
+     The page cannot change AWS: run it with the AWS CLI and the `labrea-tarpit` group's ID.
+  3. Give the app's owners the package, the kit and the profile. On the 404 seep card, press
+     Download kit on the site's row and Download `labrea-seep-0.1.0.tgz`. Hand the kit over as a
+     secret; the log names each kit download and the client, never the kit.
+     Other way, through the same tunnel:
+     `curl -fsS -H "Authorization: Bearer $LABREA_ADMIN_TOKEN" -o labrea-seep-0.1.0.tgz http://127.0.0.1:9090/api/seep/package`,
+     and copy the kit off the host without printing it:
      `sudo install -m 600 -o "$USER" /var/lib/labrea/seep-acme-www@1.json ~/`, then `scp` it to your
-     machine and delete the copy on the host. Hand it over as a secret. The package's README has the app's steps: install from the file, set
-     `SEEP_SITE` to the base64 of the site file, add one line, start in dry-run, turn it on.
-  5. Check: the 404 seep card shows the site's last health check and the package version
+     machine and delete the copy on the host. The package's README has the app's steps: install
+     from the file, set `SEEP_SITE` to the base64 of the kit, add one line, start in dry-run, turn
+     it on.
+  4. Check: the 404 seep card shows the site's last health check and the package version
      (`labrea-seep/0.1.0`) once the app runs. "never" means no app has reached the listener: check
      the security group rule and the app's egress address.
-- Kill switch: add `hold-only` or `off` to the site's line and reload. The app reads the state at its
-  next health check (about one minute), with no change on its side. `hold-only`: the app forwards
-  nothing and holds suspects for a short time, then sends its own 404. `off`: the app forwards
-  nothing and sends its own 404 at once. Remove the word and reload to turn the site on again.
-- Rotate a site key: make a kit for `acme-www@2`, add its line beside `@1` and reload. Then give
-  the app both files, `@1` and `@2` (comma-separated in `SEEP_SITE`): it signs with the newer key
-  and trusts both certificates. While both lines are listed, the listener presents the oldest
-  generation's certificate, so an app that has only the `@2` file cannot connect. When the app runs
-  with both, remove the `@1` line and reload; after that the app can drop the `@1` file.
-- Remove a site: delete its lines and reload. The feed withdraws what only that site's clients
-  showed. Then delete its security group rule.
+- Kill switch: press Edit on the site's row and set its state to `hold-only` or `off` (other way: add
+  the word to the site's line and reload). The app reads the state at its next health check (about
+  one minute), with no change on its side. `hold-only`: the app forwards nothing and holds suspects
+  for a short time, then sends its own 404. `off`: the app forwards nothing and sends its own 404 at
+  once. Set the state to `on` again (or remove the word and reload) to turn the site on again.
+- Rotate a site key: press New generation on the `acme-www@1` row. The card adds `acme-www@2`, with
+  a new key and kit, beside `@1` (other way: make a kit for `acme-www@2`, add its line beside `@1`
+  and reload). Then give the app both kits, `@1` and `@2` (comma-separated in `SEEP_SITE`): it signs
+  with the newer key and trusts both certificates. While both lines are listed, the listener
+  presents the oldest generation's certificate, so an app that has only the `@2` kit cannot connect.
+  When the app runs with both, remove `@1`; after that the app can drop the `@1` kit. The card
+  makes a new generation only when the site has one line: finish a rotation before the next.
+- Remove a site: press Remove on each of its rows (other way: delete its lines and reload). The feed
+  withdraws what only that site's clients showed. Then delete its security group rule.
 
-With Docker, uncomment `-seep-listen` and `-seep-sites` in `compose.yaml` and reload with
-`docker compose kill -s HUP labrea`. For a `bait` site, also set `LABREA_DOMAIN_TLD` and add
+With Docker, set `-seep-listen` to `0.0.0.0:9443` and `-seep-endpoint` to the host's public address
+and port 9443 on the status page, uncomment the 9443 port line in `compose.yaml`, run
+`docker compose up -d`, and press Restart La Brea: the listener opens at a start, so a reload does
+not turn it on. Then add sites on the page as above. The README's 404 seep section has the shell
+steps for Docker. For a `bait` site, also set `LABREA_DOMAIN_TLD` and add
 `- -enable-plugins=seep-bait` to the `command` list.
 
 ## DNS: the company's domain and its AD zone

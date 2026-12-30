@@ -8,6 +8,8 @@ import (
 	"io/fs"
 	"log"
 	"maps"
+	"net"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -24,7 +26,9 @@ import (
 // start that does not finish with the settings saved since the last one drops them at the start
 // after, so a bad value cannot keep the service, and the page, down. Listener addresses, TLS files,
 // host paths and outbound URLs are not settings: they open ports, write files, or would send the
-// tokens of secrets.env to another host.
+// tokens of secrets.env to another host. The seep listener is the one listener that is a setting: it
+// is private, as the security group lets only each seep site's egress address reach it and the seep
+// gate gives any other peer no byte.
 
 // settingGroups are the flags the page changes, by section.
 var settingGroups = []struct {
@@ -36,13 +40,18 @@ var settingGroups = []struct {
 	{"Threat intelligence feed", []string{"feed-tlp", "feed-ignore", "operator-nets"}},
 	{"Webhook", []string{"webhook-events", "webhook-format"}}, // the model has its own panel (modelcfg.go)
 	{"Lures", []string{"lures"}},
+	{"Seep", []string{"seep-listen", "seep-endpoint"}},
 }
 
 // fixedFlags are shown on the page, and changed only on the command line.
 var fixedFlags = []string{"listen", "tls-listen", "tls-cert", "tls-key", "ssh-listen", "rdp-listen", "winrm-listen", "smb-listen",
 	"kerberos-listen", "ldap-listen", "gc-listen", "dns-listen", "dns-dc-addr", "k8s-api-listen", "kubelet-listen",
 	"plugin-listen", "plugin-tls", "admin-listen", "public-ip", "persona", "plugins", "seed-file", "ssh-key",
-	"telemetry", "telemetry-spool", "crash-dir", "asn-db"}
+	"telemetry", "telemetry-spool", "crash-dir", "asn-db", "seep-sites"}
+
+// listenFlags are the listener flags seep-listen must not share a port with.
+var listenFlags = []string{"listen", "tls-listen", "ssh-listen", "rdp-listen", "winrm-listen", "smb-listen", "kerberos-listen",
+	"ldap-listen", "gc-listen", "dns-listen", "k8s-api-listen", "kubelet-listen", "admin-listen"}
 
 var settingChoices = map[string][]string{
 	"feed-tlp":       {"white", "green", "amber", "amber+strict", "red"},
@@ -160,7 +169,7 @@ func (s *Settings) Save(m map[string]string, lures bool) error {
 	for _, n := range slices.Sorted(maps.Keys(m)) {
 		if v := m[n]; v == s.conf[n] {
 			delete(m, n)
-		} else if err := checkSetting(n, v, lures); err != nil {
+		} else if err := checkSetting(n, v, lures, s.conf); err != nil {
 			return err
 		}
 	}
@@ -173,9 +182,10 @@ func (s *Settings) Save(m map[string]string, lures bool) error {
 	return s.save()
 }
 
-// checkSetting vets one value as the page sends it. What it lets through and still stops a start
-// is dropped at the start after (LoadSettings).
-func checkSetting(n, v string, lures bool) error {
+// checkSetting vets one value as the page sends it; conf is the command line's flags, for the
+// listeners seep-listen must not clash with. What it lets through and still stops a start is
+// dropped at the start after (LoadSettings).
+func checkSetting(n, v string, lures bool, conf map[string]string) error {
 	if !isSetting(n) {
 		return fmt.Errorf("-%s is not a setting: change it on the command line (labrea.conf, compose.yaml's command:)", n)
 	}
@@ -215,9 +225,71 @@ func checkSetting(n, v string, lures bool) error {
 		if v != "" && !labels.MatchString(strings.TrimPrefix(v, ".")) {
 			err = errors.New("give lowercase DNS labels, such as co.uk")
 		}
+	case "seep-listen":
+		if v != "" {
+			err = checkSeepListen(v, conf)
+		}
+	case "seep-endpoint":
+		if v != "" {
+			var ap netip.AddrPort
+			if ap, err = seepAddrPort(v); err == nil && ap.Addr().IsUnspecified() {
+				err = errors.New("give the address the sites' apps connect to, such as the Elastic IP")
+			}
+		}
 	}
 	if err != nil {
 		return fmt.Errorf("-%s: %w", n, err)
+	}
+	return nil
+}
+
+// seepAddrPort parses a seep listener or endpoint address: IP:PORT, an IP address (no host name, no
+// zone) and a port from 1 to 65535.
+func seepAddrPort(v string) (netip.AddrPort, error) {
+	ap, err := netip.ParseAddrPort(v)
+	if err != nil || ap.Port() == 0 || ap.Addr().Zone() != "" {
+		return netip.AddrPort{}, errors.New("give IP:PORT, an IP address and a port from 1 to 65535, such as 10.0.1.10:9443")
+	}
+	return ap, nil
+}
+
+// checkSeepListen vets -seep-listen v against the listeners of conf. It refuses a port of the public
+// pool (public-start.sh would drop it, and the tarpit serves it), a port another listener uses on
+// the same address or on every address, and the status page's address (CheckAdminAddr would stop
+// the start).
+func checkSeepListen(v string, conf map[string]string) error {
+	ap, err := seepAddrPort(v)
+	if err != nil {
+		return err
+	}
+	ip, port := ap.Addr().Unmap(), int(ap.Port())
+	if pool, _ := PublicPoolPorts(true); slices.Contains(pool, port) {
+		return fmt.Errorf("port %d is in the public pool (%s): give a port outside it, such as 9443", port, PortList(pool))
+	}
+	addrs := map[string]string{} // flag -> address
+	for _, f := range listenFlags {
+		if conf[f] != "" {
+			addrs["-"+f] = conf[f]
+		}
+	}
+	svcs, _ := ParsePairs(conf["plugin-listen"]) // checked at start
+	for name, a := range svcs {
+		addrs["-plugin-listen "+name] = a
+	}
+	for _, f := range slices.Sorted(maps.Keys(addrs)) {
+		h, p, err := net.SplitHostPort(addrs[f])
+		if n, e := strconv.Atoi(p); err != nil || e != nil || n != port {
+			continue
+		}
+		a, err := netip.ParseAddr(h) // "" (every address) and a host name do not parse: they may be ip
+		if err != nil || a.IsUnspecified() || ip.IsUnspecified() || a.Unmap() == ip {
+			return fmt.Errorf("%s uses port %d (%s): give another port", f, port, addrs[f])
+		}
+	}
+	if h, _, err := net.SplitHostPort(conf["admin-listen"]); err == nil {
+		if a, err := netip.ParseAddr(h); err == nil && !a.IsLoopback() && !a.IsUnspecified() && a.Unmap() == ip {
+			return fmt.Errorf("%s is the status page's address: give the tarpit's address", ip)
+		}
 	}
 	return nil
 }
@@ -268,7 +340,11 @@ func (s *Settings) View(flags *flag.FlagSet) map[string]any {
 	}
 	var fixed []map[string]string
 	for _, n := range fixedFlags {
-		if v := s.conf[n]; v != "" {
+		v := s.conf[n]
+		if f := flags.Lookup(n); f != nil { // the value in use: main.go may fill one in (-seep-sites)
+			v = f.Value.String()
+		}
+		if v != "" {
 			fixed = append(fixed, map[string]string{"name": n, "value": v, "usage": usage(n)})
 		}
 	}

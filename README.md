@@ -250,6 +250,7 @@ beside it every 2 minutes and at shutdown, and loads them at start. The file hol
   and the canary uses that `lure_used` already logged;
 - the clusters and their signals, and the model use of each address;
 - the guessed passwords pinned for each cluster in the last 72 hours;
+- the SSH keys planted in the last 72 hours (see Credentials);
 - the name of each canary that a saved session holds a secret of. It holds no sealing key: the
   canaries are registered again at each start.
 
@@ -288,7 +289,16 @@ these (the rule name is in brackets):
   `root`) and one that names the world (a host, the domain or an account name, as the feed checks
   it: the world shows these to every attacker) only within one /24, and neither is recorded as an
   observable (`rdp`);
+- the same HTTP/1.x header order and User-Agent from one /24 within an hour: the request's `hdr_fp`
+  (see the `request` event under Telemetry) and its exact User-Agent, hashed together. HTTP
+  libraries share header orders, so a request with no User-Agent, and an HTTP/2 request, which has no
+  `hdr_fp`, record nothing (`hdr`);
+- a logon with an SSH key that another adversary planted, within 72 hours of the planting, from any
+  network (`sshkey`, see Credentials);
 - one secret: a link (`cred`).
+
+A seep request ([the 404 seep](#the-404-seep)) records no `ip`, `fp`, `ja4`, `tpl`, `payload` or
+`hdr` signal: its site's app attests the address and relays only some of the headers.
 
 The AS comes from the `-asn-db` table (see Threat intelligence feed). Without the table, or for an
 address that no row of it holds, the AS scope is the address's /16 (IPv6 /32).
@@ -330,6 +340,36 @@ vSphere Client, the APIs, the MOB and the vmdir LDAPS simple bind). A guess logs
 
 On the back office, a row whose password or user name the session changed with SQL, or a row it
 added, takes the password stored in it and no guess.
+
+A password an adversary sets in a Linux shell (`chpasswd`, `passwd`) replaces the account's pin for
+its session, also when it is a common password, within the session's limit of 64 pinned accounts.
+When the account has an SSH login on that host in the world (root, or an issued login), it also
+becomes the account's pin for the session's cluster, for 72 hours, and the SSH front door takes it
+as no guess. The shell's checks (`sudo`, `su`) take it in each session that logged on with it. A
+guessed password the account had stops working; issued passwords keep working. Adversaries in
+other clusters do not get it. Its `pin` line has `"set": true`. An account the session added
+(`useradd`) gets a session pin only.
+
+An SSH key that a session writes to an account's `~/.ssh/authorized_keys` or `authorized_keys2` on a
+Linux host (by any shell write: a redirect, `tee`, `sed -i`, `cp`, a database's `COPY ... TO
+PROGRAM`, a remote command) logs on to that account on that host, for 72 hours after the latest
+write that held it, for whoever holds its private key. The account must be one of the host's own
+with a login shell. The key must not be in the world's own copy of the file. An RSA key must have
+a modulus of 1024 to 16384 bits, as sshd requires. At most 16 keys in the first 64 KiB of the file
+are read, and lines that are not keys are skipped. The key is pinned to the session's adversary: a
+live pin keeps its first planter, and another adversary that writes the same public key does not
+take it over. When the planter merges into another adversary, that adversary holds the pin. A
+later write by the planter that takes the key out of both files, or its removal of a file or of a
+folder above it, ends the pin. At most 4096 key pins are kept, and 64 for one adversary. A logon
+with the key is checked as sshd checks it (the client must sign with the private key). It links to
+the planter from any address: the connection joins the planter's cluster (`sshkey`), also after
+the planter was forgotten, as long as the pin holds. It stays its own adversary, as a public key
+does not prove that the planter holds the private key. While the planter is live, the logon gets a
+copy of the planter's changed files on that host (its `authorized_keys` among them) where it has
+none of its own. The copy counts against the logon's file quota: `authorized_keys` first, and a
+file whose text does not fit keeps only its size and SHA-256. Other keys are refused as before.
+`tracker.jsonl` keeps these pins (`kpin` lines: the fingerprint, comment, type, account and
+planter, never key material), up to 4 MiB of them, newest first.
 
 A web login reached inside the network (`curl` from a shell, an `ssh -L` tunnel) is the same site
 as from the internet. It takes a guess in the same way, and the pin is the same.
@@ -441,12 +481,23 @@ still capped at Dmax. Each adversary gets at most 2 requests served at once. Pas
   names the admin and backup folders. A folder the site has gets IIS's replies: a 301 to the path
   with its slash, a directory listing for the backup folder, and a 403 page for the rest.
   `/favicon.ico` is the company's initial on its brand colour, made from the deployment seed.
+  The site's pages and static files answer verbs as IIS's default handlers do: GET and HEAD serve
+  them, POST runs an `.aspx` page, OPTIONS gets a 200 with `Allow` and `Public`, and any other verb
+  (PUT, DELETE, TRACE, a POST to a static file) gets IIS's 405 page with
+  `Allow: GET, HEAD, OPTIONS, TRACE`. The request event logs the verb, the status and the body.
   The `.env` gives each session its own secrets, each logged in clear as `cred_issued`: the back
   office's login and the SSH login, both at the host the client asked for (an address, or a name
   in the company's domain; else the web server's name), then the nightly export job's database
   login (`DB_*`, for `psql` through the SSH login), mail login (`MAIL_*`) and the world's made-up
   AWS key (`AWS_*`). No SMTP or AWS endpoint answers, so a use of those two is not seen.
-  `/.aws/credentials` stays a 404.
+  `/.aws/credentials` stays a 404. The pages' `__VIEWSTATE` and `__EVENTVALIDATION` are what
+  ASP.NET 4.5 writes (the site's `web.config` sets `httpRuntime targetFramework="4.8"`): encrypted
+  with AES and signed with HMACSHA256, under keys derived for the field and the page from the
+  `<machineKey>` that the session's `web.config` shows. A session that reads `web.config` can
+  decrypt, check and forge the state, as on a real server. Until a reply shows `web.config`, the
+  keys are derived from the world's seed and the adversary's ID and nothing is kept for them; that
+  reply issues them (`cred_issued`). Only the site's own pages are signed: a web shell's output and
+  an uploaded file served back are served as they are.
 - **Linux shell.** A `sh -c` parser over an Ubuntu 22.04 base and over 100 commands, answered from
   the host's records. File writes, permissions and umask are kept per session. `/proc` has a
   directory for each process `ps` shows (`cmdline`, `comm`, `cwd`, `environ`, `exe`, `root`,
@@ -460,6 +511,28 @@ still capped at Dmax. Each adversary gets at most 2 requests served at once. Pas
   its `-exec` commands when its output is full (4 MiB) or the run is out of steps or time. A `stat`
   or `printf` field width or precision above 4096 is cut to 4096. An installed coreutils
   program the shell does not emulate gives coreutils' usage error, never `Permission denied`.
+  Any other installed program that the model has not answered gives `Permission denied` (exit
+  126), for root as for other users, so it is never "not found" when `which` finds it. A use of
+  `chpasswd`, `passwd`, `useradd` or `usermod` that the shell does not emulate gets the same.
+  `chpasswd` (`-c`, `-e`, `-m`, `-s`) and `passwd` (no option, or one account) read the new
+  passwords from stdin, a pipe or the terminal, with the messages and exit statuses of Ubuntu's
+  shadow-utils and PAM. As root they write a new hash (yescrypt, or the `-c` method) into the
+  session's `/etc/shadow`. A user who is not root can change only its own password with `passwd`
+  (the current password is checked against the one it logged on with) and none with `chpasswd`.
+  `chpasswd` stops when the run is out of steps or time.
+  `useradd` (as root) adds the account to the session's `/etc/passwd`, `/etc/shadow`, `/etc/group`
+  and `/etc/gshadow` as shadow-utils 4.8.1 does, with its messages and exit statuses: `-c`, `-d`,
+  `-g`, `-G`, `-p`, `-s`, `-u`, `-o` (with `-u`), `-l`, `-m` (the home directory and
+  `/etc/skel`'s files), `-M`, `-N` and `-U`. The next UID is the highest one from 1000 up, plus
+  one. The account then works for `id`, `groups`, `su`, `chpasswd` and `passwd`. Other options
+  (`-D`, `-r`, `-k`, `-K`, `-b`, `-e`, `-f`, `-P`, `-R`, `-Z`) go to the model. A user who is not
+  root gets useradd's checks of the name and groups, then `useradd: Permission denied.` and
+  `useradd: cannot lock /etc/passwd; try again later.` (exit 1). The accounts the session's
+  `/etc/passwd` and `/etc/group` add are read from their first 4096 lines and 256 KiB: 64 accounts
+  and 64 groups at most, 256 members of a group line and 64 groups of an account.
+  `usermod -p HASH LOGIN` (`--password`) as root writes the hash into the session's `/etc/shadow`
+  with no output; an unknown account exits 6, and a user who is not root gets usermod's lock
+  failure (exit 1). Other `usermod` uses go to the model.
 - **Windows web shell.** A `cmd.exe` parser with about 40 programs and basic PowerShell. It reads an
   uploaded handler to find what it does (run a command, put, read or fetch a file). A domain engine
   answers `net use`, `winrs`, `nltest`, `ntdsutil`, mimikatz, Rubeus and Certify. As on a stock
@@ -610,6 +683,23 @@ records the ELF or PE architecture, interpreter, needed libraries and indicators
 `IP:port`). Telemetry logs `payload_drop` (programs, and archives uploaded or copied over SMB) and
 `payload_run` with the path, SHA-256 and size, never the bytes. An uploaded binary is served back as zero bytes of the same size.
 
+- **Script text.** A PowerShell (`.ps1`, `.psm1`, `.psd1`), batch (`.bat`, `.cmd`), VBScript
+  (`.vbs`), JScript (`.js`, `.jse`), Windows Script File (`.wsf`) or HTA (`.hta`) file is read when
+  written, with the layers encoded in its text (base64, PowerShell's `-EncodedCommand`, a deflated
+  stage). Of a `#!` script only those layers are read, as `payload_drop` already reads its text. The
+  URLs, host names and addresses found become IOCs as a dropped program's, with the script's
+  SHA-256 as their note. Each script read is logged as `script_drop`: `host`, `path`, `sha256` and
+  `size` of the whole text, `script` (the extension, or `#!`), `urls`, `hosts` and `ips` found,
+  `layers` (decoded layers read), `attack`, and `truncated` when the text is longer than what was
+  read. Its decoded layers are logged as `payload_decoded` (api `script`). The script's type gives
+  an ATT&CK technique (trigger `script.drop`): T1059.001 PowerShell, T1059.003 batch, T1059.005
+  VBScript, T1059.007 JScript, the languages a `.wsf` names, T1218.005 HTA. Its text gives the
+  techniques of a command line (batch, PowerShell) or of code (the others), such as a download
+  (T1105). The first 256 KiB of the text and 256 KiB of its layers are read, at most 16 indicators
+  of a kind and 16 scripts of one write or run. Not read: text that was not kept (binaries, uploads
+  and SMB writes over 64 KiB), text with a NUL byte, and an exact copy of a file the host holds
+  (the world's own scripts, an earlier drop that was read). A copy of another file the session
+  wrote (a `.txt` copied to a `.ps1`) is read. Nothing in a script is run, fetched or resolved.
 - **Implant behaviour.** An unknown program acts like an implant on a filtered network. In the
   foreground it hangs, then gives up within Dmax. In the background (`&`, `nohup`, `start /b`) it
   returns at once. It shows in `ps`, `top`, `tasklist` and `Get-Process`, `ss` shows its SYN-SENT
@@ -702,9 +792,20 @@ Under systemd, put the JSON in `LABREA_MODEL_BODY='...'` on its own line of
 `/etc/labrea/labrea.conf`: systemd splits `$LABREA_FLAGS` at whitespace and removes its quotes,
 the JSON's own among them.
 
-The start log names the model, the URL, the API and where the key goes, never the key:
+`-model-url` is the base URL. A URL that already ends with the API's path, as a provider's docs give
+the full endpoint (`.../v1/chat/completions`, or `.../v1/messages` with `messages`), is used
+without that path, so a call never goes to `.../chat/completions/chat/completions`. The start log
+names the model, the base URL, the API and where the key goes, never the key:
 `shell model fallback on: M at URL (chat API, key in Authorization: Bearer)`. The status page
 shows the model's host, name and API.
+
+On a host set up by `install.sh`, La Brea makes no DNS queries and reaches only the addresses that
+the firewall allows (`deploy/nftables.conf`). A model host name works only when `/etc/hosts` gives
+it such an address. A provider's public API works when you pin its addresses in `/etc/hosts` and
+allow them in `/etc/nftables.conf` and the security group, but its addresses can change. Use
+Bedrock through a VPC endpoint at a fixed private address
+([deploy/ec2.md, Model fallback on Bedrock](deploy/ec2.md#model-fallback-on-bedrock-optional)), or
+a gateway at a fixed address.
 
 **On the status page.** The Model fallback card (Settings view) sets the same settings while La Brea runs:
 the provider URL, the model, the API, the auth method (Bearer token, the `x-api-key` header, the
@@ -721,8 +822,11 @@ La Brea cannot read gives a warning in the start log, and the flags apply.
 
 The page never shows the key again: leave the key field empty to keep the key in use. It is kept
 only for the same scheme, host and port, so a key never goes to a server it was not entered for,
-nor over plain HTTP when it was entered for HTTPS. Test makes one call
-with the settings in the form and shows the reply or the error. It changes nothing, and it is not
+nor over plain HTTP when it was entered for HTTPS. A URL pasted as the full endpoint is saved as
+the base URL. Test makes one call
+with the settings in the form and shows the reply or the error. When La Brea cannot get the
+address of the URL's host, or cannot connect to it, the page first says why and what to change
+(the firewall, `/etc/hosts`, the security group), then shows the error. It changes nothing, and it is not
 counted in an adversary's budget. Turn off stops the fallback, also after a restart. Use the start
 flags removes `model.json`, and the flags apply again. The firewall must still let La Brea reach
 the URL's host (`deploy/nftables.conf`). Each change and test logs a `model_settings` event with
@@ -734,7 +838,8 @@ set). `POST /api/model` with JSON changes them: `{"action":"save", "url": ..., "
 "api": "chat", "key_header": "bearer", "key": ..., "body": "{\"reasoning_effort\":\"none\"}"}`
 (`body` is the JSON object as a string, as `-model-body` takes it; an empty `key` keeps the key in
 use for the same scheme, host and port, and `"no_key": true` sends none), `{"action":"test", ...}`
-with the same fields, `{"action":"off"}` and `{"action":"flags"}`.
+with the same fields (its reply has `ok`, `reply`, `tokens`, `err`, and `hint` when La Brea could not
+get the host's address or connect to it), `{"action":"off"}` and `{"action":"flags"}`.
 
 The model runs outside the sandbox. The engine reports the commands it did not cover, the core asks
 the model, checks the answer, caches it in the session and runs the request again. An answer is
@@ -792,15 +897,30 @@ package has Go fuzz targets (`go test -fuzz`).
 
 - **Events.** One JSON object per line, to `-telemetry` (default stdout). Events include
   `adversary_new`, `adversary_detected`, `stage`, `link`, `request`, `cred_tried`, `cred_issued`,
-  `lure_used`, `ssh_cmd`, `ssh_forward`, `sql`, `webshell`, `upload`, `payload_drop`, `payload_run`,
-  `maze`, `listener`, `dns_query`, `dns_limit`, `accept_error`, `ioc`, `ioc_dropped`, `attack`, `cluster_link`,
-  `cluster_shared`, `tracker_load`, `model`, `world_load`, `world_evict`, `world_enter`,
+  `cred_set`, `lure_used`, `ssh_cmd`, `ssh_forward`, `sql`, `webshell`, `upload`, `payload_drop`, `payload_run`,
+  `script_drop`, `key_planted`, `maze`, `listener`, `dns_query`, `dns_limit`, `accept_error`, `ioc`, `ioc_dropped`, `attack`, `cluster_link`,
+  `cluster_shared`, `tracker_load`, `seep_reject`, `model`, `world_load`, `world_evict`, `world_enter`,
   `world_error`, `whitelist` (an operator's change on the status page), `model_settings` (an
   operator's change or test of the model settings on the status page), and the plug-ins' `vite`,
   `drupal`, `vmdir`, `node`, `mcp`, `nemesiis` and `down` (vite and node). The bullets below give their fields. Events from
   a world inside the maze carry its `world` ID. `request` carries the client's User-Agent (`ua`, cut at 512 bytes),
   its fingerprint (`fp`), `delay_ms`, and `module`, the plug-in and module that answered
-  (`vcenter-vmdir/sdk`; none for the site's own pages and 404s). A request that no module handled (a
+  (`vcenter-vmdir/sdk`; none for the site's own pages and 404s). An HTTP/1.x request also carries
+  its header order: `hdr_order`, the header names as sent, in wire order, joined by `,` (at most 99
+  names of 64 bytes each, cut at 1 KiB), and `hdr_fp`, La Brea's own fingerprint of it,
+  `hf1_<method>_<count>_<cookie><referer>_<hash>`: the method in lower case (letters and digits
+  only, at most 8), the number of header names (two digits), `c` when a Cookie header is present
+  and `r` when a Referer header is present (`-` for none), and the first 12 hex characters of the
+  SHA-256 of the lower-case names joined by `,`. Cookie and Referer stay in the hash. `ua_mismatch`
+  is set when the User-Agent claims Chrome, Edge, Firefox or Safari (as the feed's browser test
+  reads it) but the headers cannot come from that browser: its reasons, joined by `,`:
+  `host_not_first` (HTTP/1.1 only; these browsers send Host first), `no_accept`,
+  `no_accept_encoding` and `no_accept_language` (these browsers send all three on every request).
+  The rules are kept conservative: they do not ask for `sec-ch-ua` or `Sec-Fetch-*`, which browsers
+  leave out over plain HTTP, and a request with `Upgrade` (a WebSocket), `Via`, `Forwarded` or
+  `X-Forwarded-For` (a proxy can add or reorder headers) is not checked. HTTP/2 requests, requests
+  with no header lines and servers without La Brea's request rewriter (plug-in HTTP services other
+  than the IIS site, Vite and Node, and WinRM) get none of these fields. A request that no module handled (a
   404, a POST to a page) also carries its body: `body_len` (`declared`, -1 if unknown, and `read`),
   `body_sha256` of the bytes read, `body_truncated`, and `body`, cleaned and cut at 2 KiB. At most
   8 KiB is read. A body declared larger than 256 KiB is not read. An API module that answers a POST
@@ -808,15 +928,42 @@ package has Go fuzz targets (`go test -fuzz`).
   logged body can hold credentials in clear text. The `vite` and `node` events of their 404s carry
   the same, with 64 KiB read, and so do the `mcp` events of POSTs the MCP server refuses. A body
   that is not UTF-8 also gets `body_b64`: its first 12 KiB as base64. `vite`, `node` and `mcp`
-  events are logged after the reply's hold, with `ua`, `fp` and `delay_ms`; `node` and `mcp` events
+  events are logged after the reply's hold, with `ua`, `fp`, `hdr_fp`, `hdr_order`, `ua_mismatch`
+  (as `request` events have them) and `delay_ms`; `node` and `mcp` events
   also have `dropped: true` when the hold gave up and no reply went out. The URLs and addresses in the query and the body
-  become IOCs, also those of every POST to the MCP server. The stage does not change. Credentials an attacker tries are logged
+  become IOCs, also those of every POST to the MCP server. The stage does not change. A request to
+  the IIS site that posts back `__VIEWSTATE` (in a POST's urlencoded form, a multipart form the page
+  reads, or a GET's query, as ASP.NET reads a postback) carries `viewstate`: `len`, the value's
+  length, and `mac_valid`, whether its MAC is good for that page under the session's machine key.
+  That is the key the session had when the request came: a logon in the same request that merges
+  the session into another one (a secret issued to that one) does not change it. The value is never
+  decrypted or read. A value that runs past the part of the body read (8 KiB of
+  a POST to a page) has `cut: true` and no `mac_valid`. Credentials an attacker tries are logged
   in plaintext, in `cred_tried` and the protocol events (`vcenter_logon`, `listener`), as
   `user` and `password`, cleaned of control characters and cut at 256 bytes. A logon that a guess
   passed has `guessed: true`. An NT hash an attacker passes is logged as `nt_hash`. All passwords
-  are logged in clear: guesses, the fake secrets La Brea issued (`cred_issued`, `secret`) and lure
-  kit passwords (`lure_used`, `secret`, and `cred_tried`). This helps you make IOCs. These user
+  are logged in clear: guesses, the fake secrets La Brea issued (`cred_issued`, `secret`), lure
+  kit passwords (`lure_used`, `secret`, and `cred_tried`) and the passwords an attacker sets in a
+  Linux shell (`cred_set`: `user`, `password`, `method` (`chpasswd`, `passwd`, `useradd` or
+  `usermod`) and `host`; a `chpasswd -e` line, `useradd -p` or `usermod -p` gives `hash` in place
+  of `password`; on a host of a world inside the maze it has that world's `world`). `cred_set`
+  logs the password or hash whole, not cut, at most 64 per command line. This helps you make IOCs. These user
   names, passwords and secrets never go into the threat intelligence feed (STIX/TAXII).
+- **Sensor, ports, CVEs and AS.** With `-sensor NAME`, every event has `sensor`. `request` has
+  `src_port`, the client's port (`ip` is its address), and `dst_ip` and `dst_port`, the address and
+  port of the listener the request came in on (none for a request forwarded through an SSH
+  session, and none of the three for a seep request: its app sends no client port, and the seep
+  listener is not where the client sent it). The events of a request that exploited a plug-in's product (`request`, `vite`, `node`,
+  `mcp`, `vmdir`) carry the module's CVE ids in `cve`, a list, when the trigger shows T1190 (the
+  module's `cve`, Plug-in anatomy); a page or probe of the product carries none. With `-asn-db`,
+  the events that open a session or connection carry the client address's `asn` (the AS number),
+  `as_name` and `country` (each when the table has it): `adversary_new`, each `request`, a
+  `listener` event of phase `connect` (RDP, SMB, LDAP) and the SSH listener's `ok` or `failed`
+  result (one per SSH connection). Other events do not repeat them, and the plug-in engines' events
+  (`vite`, `node`, `mcp`, `vmdir`) have none: their adversary's `adversary_new` has the AS of its
+  first address. The status page's adversaries have `asn`, `as_name` and `country` of their first
+  address too. For a seep adversary that is the address its site attests (an IPv6 one by its /64).
+  No address is looked up online.
 - **Model calls.** Each call to the [model fallback](#the-model-fallback) logs `model` with `unit`
   (the command, script or call asked about), `tokens`, `accepted` (the answer passed the checks) and
   `err` (no answer: a timeout, an HTTP error, a refusal or a reply cut at its token limit). A
@@ -834,10 +981,30 @@ package has Go fuzz targets (`go test -fuzz`).
   sweep), and `operator: true` for an operator session's use. A secret is issued when the session is shown it: a page, a command's output, a file read
   over SMB or WinRM, a Vite payload's reply. Secrets that a session only uses are issued then, with
   `via: use`.
+- **Planted keys and persistence.** `key_planted` is logged when a shell write puts an SSH key in
+  an account's `authorized_keys` (see Credentials): `adversary`, `host`, `user` (the account the
+  file is for; none when no account's home holds it), `path`, `key` (the SHA-256 fingerprint, as
+  `ssh-keygen -l` prints it), `key_type`, `key_comment` (cut at 256 bytes; none when empty) and
+  `pinned` (whether the writer holds the key's pin: false for an account with no login shell and
+  when another adversary planted the key first). It is logged at a writer's first write of a key
+  to an account, then at most once in each 72 hours from the last logged write, however often the
+  writer writes the key again (for the planter, each write moves the pin's time). A write after the
+  planter's removal of the key ends its pin is logged again, and so is the next write after a
+  restart. An RSA key sshd would refuse for its size is not logged. A write of a Linux file that
+  persistence uses records its ATT&CK technique (an `attack` event with trigger `persist.write`,
+  plugin `core` and service `shell`): T1098.004 for `.ssh/authorized_keys` and
+  `.ssh/authorized_keys2`; T1543.002 for a `.service` file under `/etc/systemd`, `/lib/systemd` or
+  `/usr/lib/systemd` (`system` or `user`), or under `~/.config/systemd/user`; T1546.004 for
+  `.bashrc`, `.bash_profile`, `.bash_login`, `.bash_logout`, `.profile`, `.zshrc`, `.zprofile`,
+  `.zshenv`, `/etc/profile`, `/etc/bash.bashrc`, `/etc/zshrc`, `/etc/zsh/zshrc` and
+  `/etc/profile.d/*`; T1053.003 for `/etc/crontab`, the files in `/etc/cron.d` and
+  `/etc/cron.hourly` (daily, weekly, monthly), and `/var/spool/cron`. A read or a removal records
+  none.
 - **Feed records.** What the threat intelligence feed records is logged too. `ioc` is logged the
   first time an observable is recorded for an adversary: `adversary`, `kind` (`ip`, `ua`, `ssh`,
   `hassh`, `file`, `url`, `domain`, `addr`, `wallet`, the cluster kinds `payload_sha256`,
-  `rdp_cookie` and `ja4`, and `targets`, described below), `value` (cut at 512 bytes), `service`, and `feed`, whether the
+  `rdp_cookie` and `ja4`, `hdr_fp`, the planted key kinds `ssh_key` and `ssh_key_comment`, and
+  `targets`, described below), `value` (cut at 512 bytes), `service`, and `feed`, whether the
   feed reports it at that time, with the stage and the logins, lures and payloads its adversaries
   have so far. An adversary's first request is often a page view: its address shows `feed: false`,
   and the feed reports it later, when the adversary goes past recon (no new `ioc` event is logged
@@ -847,8 +1014,8 @@ package has Go fuzz targets (`go test -fuzz`).
   scanner does not flood the log, and both carry `world` inside the maze. The store's bounds apply to
   `ioc` too: a value is recorded, and logged, for its first 32 adversaries only, and a client network
   (a /24, an IPv6 /48) adds at most 256 new addresses, 32 User-Agents, 64 attack request hashes,
-  and 16 each of SSH client strings, HASSH values, RDP cookies and JA4s; past these, nothing more is
-  logged for them. `ioc_dropped` counts the new values a full share
+  and 16 each of SSH client strings, HASSH values, RDP cookies, JA4s and header fingerprints; past these, nothing more is
+  logged for them. One adversary adds at most 16 planted key fingerprints and 16 key comments. `ioc_dropped` counts the new values a full share
   left out: `adversary`, `kind`, `src` (the client network, or the adversary for what a payload
   holds), `service` and `dropped`, logged at the 1st, 2nd, 4th, 8th... drop of that kind and source.
   A payload's text, or a `#!` script, with more than 3 bare IPv4 addresses (no port), more than 3 of
@@ -870,7 +1037,9 @@ package has Go fuzz targets (`go test -fuzz`).
   PuTTY build unless the client has `version_mismatch`. An RDP cookie (kind `rdp_cookie`) and the
   JA4 of its client (kind `ja4`) are recorded only for a cookie that is not common (not empty,
   `administrator` or its cut form `administr`, `admin`, `user`, `test`, `guest` or `root`) and that
-  does not name the world. The
+  does not name the world. A header fingerprint (kind `hdr_fp`) is recorded only when it is rare:
+  the request has at least 4 header names, has `ua_mismatch`, and its order is not one of the listed
+  HTTP library defaults (Go net/http, curl, Python requests and urllib, Wget, Java). The
   events of a trigger
   that shows techniques (`request`, `vite`, `node`, `mcp`, `vmdir`, `drupal`, `cloud`, `world_enter`) carry
   their IDs in `attack`; the other plug-in events (`webshell`, `k8s`, `sql`...) are side records of
@@ -958,8 +1127,13 @@ package has Go fuzz targets (`go test -fuzz`).
   keys refused) or `timeout`. `stage` is the last step the client reached: `connect`, `version`,
   `kexinit`, `newkeys` or `auth`. `hassh` is the client's HASSH: the MD5 of the key exchange, cipher,
   MAC and compression lists of its KEXINIT, client to server. `hassh_algorithms` is that string. For
-  SSH, `cred_tried` also has `client` and `hassh`, the `publickey` result has `client` and `hassh`,
-  and the `ok` result has `hassh`. These events (the `failed` result too) have
+  SSH, `cred_tried` also has `client` and `hassh`, the `publickey` result (a key offered, with its
+  fingerprint in `key`) has `client` and `hassh`, and the `ok` result has `hassh`. The `ok` result of
+  a logon with a planted key (see Credentials) also has `method: publickey`, `key` (its SHA-256
+  fingerprint), `key_type`, `key_comment` (when not empty) and `key_planted: true`; it is logged once,
+  after the client signed with the key, with the connection's own adversary ID (it joins the
+  planter's cluster, see `cluster_link`).
+  These events (the `failed` result too) have
   `version_mismatch: true` when the client claims OpenSSH 8.5 or later but offers no sntrup761 or
   mlkem768 key exchange, or offers a CBC or arcfour cipher: a tool that gives a false version. `cred_tried` has `honeypot_check: true` for a honeypot check: a
   refused try from an address that logged on in the last 60 s, with a made-up account (`hk` and 10
@@ -982,7 +1156,7 @@ package has Go fuzz targets (`go test -fuzz`).
   `operator: true`. A `request` (and a `vite` or `node` request) that made a payload template
   carries it as `tpl` (32 hex characters). `cluster_link` is logged when two clusters join:
   `adversary` (whose signal or link caused it), `cluster_id` (the cluster that stays), `merged_cluster`
-  (the one that joined it), `rule` (`ip`, `fp`, `ja4`, `tpl`, `payload`, `ssh`, `rdp` or `cred`) and `size`. `cluster_shared`
+  (the one that joined it), `rule` (`ip`, `fp`, `ja4`, `tpl`, `payload`, `ssh`, `rdp`, `hdr`, `sshkey` or `cred`) and `size`. `cluster_shared`
   is logged when a value stops joining: `adversary`, `rule`, `key` (the address for `ip`, a hash for
   the others), `links` and, for `ip`, `ja4s`. `tracker_load` is logged at start: `path`,
   `adversaries`, `clusters`, `signals`, `expired`, `skipped`, `truncated`, `bytes`, `saved` and
@@ -1055,7 +1229,8 @@ package has Go fuzz targets (`go test -fuzz`).
   A Clusters tile counts the clusters. An adversary in a cluster of more than one shows
   a Cluster chip, and an operator adversary an Operator chip; the operator's events show as one line
   under the event counts, and its adversaries and events show only when Hide operator is off. Saved
-  state says when the tracker was last saved to `tracker.jsonl` and how many adversaries it holds.
+  state says when the tracker was last saved to `tracker.jsonl`, how many adversaries it holds and
+  how many live pins the last save left out.
   Internet scanning services such as Shodan and Censys are
   labelled: by the ranges Censys, Modat, Driftnet and Palo Alto Xpanse publish (`scanners.txt`), by
   reverse DNS that is the service's and resolves back to the address (Shodan, Shadowserver,
@@ -1094,10 +1269,13 @@ package has Go fuzz targets (`go test -fuzz`).
   whitelisted addresses as before. `GET /api/status` with
   `Authorization: Bearer` gives the page's data as JSON (`shipped` lists the plug-ins in `-plugins`
   with `name`, `about` and `state`: `serving`, `refused` with `why`, or `off`; `?adv=ID` adds that adversary's `path` and
-  `creds`; with `-asn-db`, `asn` gives each listed address's `as`, `name` and `country`;
+  `creds`; with `-asn-db`, `asn` gives each listed address's `as`, `name` and `country` (a seep
+  address, `SITE/ADDR`, by the address its site attests, a shared prefix by its first address);
   `operator_counts`, `operator_nets` and `tracker_store` give the operator's event counts, the
-  operator addresses and the saved state; each adversary has `cluster_id`, `cluster_size`,
-  `cluster_rules` and `operator`),
+  operator addresses and the saved state, whose `pins_dropped` counts the live cluster and key
+  pins the last save left out; each adversary has `cluster_id`, `cluster_size`,
+  `cluster_rules` and `operator`, and with `-asn-db` the `asn`, `as_name` and `country` of its
+  first address (Telemetry)),
   `GET /api/world` the map's places, and `POST /api/whitelist` with
   `{"entry": "198.51.100.7", "on": true}` edits the whitelist. Settings has `GET /api/settings`,
   `POST /api/settings` with `{"settings": {"floor": "1s"}}` (every setting that is to differ from
@@ -1107,7 +1285,18 @@ package has Go fuzz targets (`go test -fuzz`).
   key while La Brea runs (The model fallback, On the status page), also as `GET` and
   `POST /api/model`. Its **404 seep** card lists the seep sites with their last health check, also
   as `GET /api/seep`, and downloads the app package, `GET /api/seep/package`
-  ([the 404 seep](#the-404-seep-1)). Every POST takes JSON only. It is plain HTTP: keep it on loopback
+  ([the 404 seep](#the-404-seep-1)). With seep off (`on` false), the card says to set
+  `-seep-listen` in the Settings view's Seep group and restart. With seep on, the card edits the
+  sites: `GET /api/seep/sites` gives the sites file's lines (`sites`: `site`, `name`, `gen`,
+  `profile`, `addrs`, `domains`, `dedicated`, `mode`, `kit`, and `allow`, the security group
+  commands), the file (`file`), whether La Brea can write it (`writable`, and `why` when not), the
+  endpoint new kits name (`endpoint`) and the port (`port`). `POST /api/seep/sites` with
+  `{"action": "add", "name": "shop", "profile": "quiet", "addrs": "198.51.100.7", "domains":
+  "shop.example.com", "dedicated": false, "mode": "on"}` adds a site; `change` takes `site` (its
+  `NAME@GEN`) in place of `name`, and `remove` and `generation` take `site` alone. The answer is
+  the `GET` answer with `done`, the `NAME@GEN` the change is about. `GET /api/seep/kit?site=NAME@GEN`
+  downloads a site's kit; the log names the site and the client, never the kit. Every POST takes
+  JSON only. It is plain HTTP: keep it on loopback
   or a management address. La Brea refuses an admin IP that a tarpit listener is bound to. It only
   warns when the listeners or the admin page listen on every address.
 
@@ -1116,7 +1305,8 @@ package has Go fuzz targets (`go test -fuzz`).
 The status page's Settings view changes these flags without editing `labrea.conf` or
 `compose.yaml`: `-floor`,
 `-worlds-max`, `-enable-plugins`, `-ssh-host`, `-phone`, `-domain-tld`, `-dns-zone`, `-feed-tlp`,
-`-feed-ignore`, `-operator-nets`, `-webhook-events`, `-webhook-format` and `-lures`; its Model
+`-feed-ignore`, `-operator-nets`, `-webhook-events`, `-webhook-format`, `-lures`, and in the
+Seep group `-seep-listen` and `-seep-endpoint` ([the 404 seep](#the-404-seep)); its Model
 fallback card sets the model, at once (see [the model fallback](#the-model-fallback)). A change is saved in `settings.json` beside
 `-seed-file` (without `-seed-file` nothing is saved) and takes effect at the next start, over the
 command line's value; the start log lists each one. The page's Restart button ends La Brea, which
@@ -1126,10 +1316,16 @@ holds. If a start with a change does not finish, the start after drops the chang
 settings before it and says so on the page. The offline modes (`-lure`, `-identity`,
 `-public-plan` and the others) use the settings in effect, never those waiting for a restart.
 
-Listener addresses, TLS files, paths (`-persona`, `-plugins`, `-telemetry` and the others) and the
-outbound URLs (`-export-url`, `-webhook-url`, `-model-url`, `-feed-push-url`) change only on the
-command line: they open ports, write files, or would send the tokens of `secrets.env` to another
-host. The view lists their values. Delete `settings.json` to go back to the command line's flags.
+Listener addresses, TLS files, paths (`-persona`, `-plugins`, `-telemetry`, `-seep-sites` and the
+others) and the outbound URLs (`-export-url`, `-webhook-url`, `-model-url`, `-feed-push-url`)
+change only on the command line: they open ports, write files, or would send the tokens of
+`secrets.env` to another host. The view lists their values. The seep listener is the one listener
+that is a setting: it is private, as the security group lets only each seep site's egress address
+reach it, and the seep gate gives any other peer no byte. The page refuses a `-seep-listen` that is
+not `IP:PORT`, whose port is in the public pool or used by another listener on the same address or
+on every address, or that is on the status page's address. If its address cannot be opened, the
+start fails before it finishes, so the start after drops it. Delete `settings.json` to go back to
+the command line's flags.
 
 Under Docker, `settings.json` is on the `state` volume (`/var/lib/labrea`, beside `deploy_seed`), so
 it outlasts a restart, `docker compose up -d` with a changed `compose.yaml`, and `down` then `up`;
@@ -1143,7 +1339,9 @@ flags La Brea runs with now (see [the lure kit](#the-lure-kit)). It needs `LABRE
 start.
 
 The view's 404 seep card downloads the app package of the 404 seep and lists each seep site with its
-profile, its state and its app's last health check (see [the 404 seep](#the-404-seep)).
+profile, its state, its addresses and its app's last health check. With seep on, it adds, changes
+and removes sites, makes a new generation of one, downloads each site's kit and shows the security
+group commands each site needs, with no restart (see [the 404 seep](#the-404-seep)).
 
 ### Threat intelligence feed (STIX 2.1 / TAXII 2.1)
 
@@ -1209,14 +1407,22 @@ listener, used a lure or dropped a payload):
   `[artifact:hashes.'SHA-256' = '...']` at confidence 60 (`malicious-activity`).
 - **Client fingerprints** that link clusters (see Adversaries, stages and linked sessions): a
   tool's HASSH (`hassh`, confidence 50), an RDP cookie that is not common (`rdp_cookie`, cut at 256
-  bytes) and the JA4 of the RDP client that sent it (`ja4`), confidence 40 each, all
-  `anomalous-activity`. STIX 2.1 has no SSH, JA4 or RDP object, so each is a custom property of
+  bytes) and the JA4 of the RDP client that sent it (`ja4`), confidence 40 each, and an HTTP header
+  fingerprint (`hdr_fp`, confidence 30), all `anomalous-activity`. STIX 2.1 has no SSH, JA4, RDP or
+  header-order object, so each is a custom property of
   `software` (STIX 2.1 section 11.1), as the SSH client string is `software:name`:
   `[software:x_labrea_hassh = '...']`, `[software:x_labrea_ja4 = '...']`,
-  `[software:x_labrea_rdp_cookie = '...']`. Only rare values are recorded (see the `ioc` events
-  under Telemetry), and the feed checks again: a listed library default HASSH, a common cookie, and a
-  cookie that names the world (a host, the domain, or an account name, whole or cut to 9 characters
-  as mstsc cuts it) are not reported.
+  `[software:x_labrea_rdp_cookie = '...']`, `[software:x_labrea_hdr_fp = '...']`. Only rare values
+  are recorded (see the `ioc` events under Telemetry), and the feed checks again: a listed library
+  default HASSH, a common cookie, a cookie that names the world (a host, the domain, or an account
+  name, whole or cut to 9 characters as mstsc cuts it) and a header fingerprint not in the `hf1`
+  form are not reported.
+- **Planted SSH keys**: the SHA-256 fingerprint of a key an attacker wrote to an account's
+  `authorized_keys` (`ssh_key`, confidence 80), and its comment when not empty (`ssh_key_comment`,
+  confidence 40, not when it names the world or holds an issued secret), both
+  `malicious-activity`, as custom properties of `software` in the same way:
+  `[software:x_labrea_ssh_key = 'SHA256:...']`, `[software:x_labrea_ssh_key_comment = '...']`. No
+  key material goes into the feed.
 
 Each is an indicator with a sighting (first seen, last seen, count, this sensor). Indicators expire:
 addresses 30 days after they were last seen, hashes and client strings a year. Each cluster of
@@ -1228,13 +1434,20 @@ reported adversary showed (the plug-ins map their triggers to techniques, see Pl
 an `attack-pattern` with its ATT&CK ID, link and tactics (`kill_chain_phases`), and each of the
 adversary's indicators `indicates` it (a `relationship`); both are in its grouping. An adversary
 with no indicator reported shows none of its techniques: there is nothing to link them to. An
-attack-pattern, once sent, stays; a relationship is revoked with its indicator. The feed holds at
+attack-pattern, once sent, stays; a relationship is revoked with its indicator. Each CVE a reported
+adversary exploited (the `cve` of the module whose T1190 trigger answered it, up to 16 an
+adversary) is a `vulnerability`: its `name` is the CVE id, with the external reference
+`source_name` `cve` and `external_id` the id. Each of the adversary's indicators is `related-to`
+it (STIX 2.1 defines no relationship from an indicator to a vulnerability), and both are in its
+grouping. A vulnerability stays once sent, as an attack-pattern does. The feed holds at
 most 30,000 relationships: past that, the adversaries first seen last get none, though their
-groupings still list the attack-patterns. Object IDs are stable for the
+groupings still list the attack-patterns and vulnerabilities. Object IDs are stable for the
 deployment, so a re-export updates objects instead of duplicating them. Address and AS objects use
 STIX's own deterministic IDs. What leaves the feed (an address you then ignore, an adversary merged
-into another, an old entry dropped from the store) is sent again with `revoked: true`. Changing
-`-feed-tlp`, `-asn-db` or the sensor tag sends every object again as a new version.
+into another, an old entry dropped from the store) is sent again with `revoked: true`. The
+producer is an `identity` named `La Brea sensor`, or `La Brea sensor NAME` with `-sensor NAME`; its
+ID does not change with the name. Changing `-feed-tlp`, `-asn-db` or `-sensor` sends every object
+again as a new version.
 
 One client network (a /24, or an IPv6 /48) can add only so many entries of each kind, so a client
 flooding the tarpit with made-up user agents or programs does not push out the rest.
@@ -1262,8 +1475,9 @@ are kept before `-feed-ignore`'s single addresses, of which the first 64 in all 
 - **AS and hosting provider.** `-asn-db FILE` reads iptoasn.com's table (`ip2asn-combined.tsv.gz`
   for IPv4 and IPv6, or `ip2asn-v4.tsv.gz`), plain or gzipped, from https://iptoasn.com. It is read
   from disk at start, and the start log shows `ASN table FILE: <n> ranges`. La Brea makes no whois,
-  RDAP or DNS lookups. The table also gives the AS scope of the `tpl` and `rdp` cluster rules. It is
-  optional: without it, the feed has no AS data and those rules link within one /16. The tarpit has
+  RDAP or DNS lookups. The table also gives the AS scope of the `tpl` and `rdp` cluster rules, and
+  the `asn`, `as_name` and `country` of events (Telemetry). It is optional: without it, the feed
+  and the events have no AS data and those rules link within one /16. The tarpit has
   no egress, so you download the table on your machine and ship it in the package (Deploy, AWS EC2,
   The ASN table). Download it again about once a month and upgrade.
 - **TLP.** `-feed-tlp` sets the marking on every object. The default is `white`: anyone may share
@@ -1497,8 +1711,9 @@ What `compose.yaml` sets up:
   Vite dev server 5173 (`-plugin-listen`) and the status page 9090 are off. To turn one on, uncomment
   its flag in `command:` and its port lines in `ports:`. The status page is published on
   `LABREA_ADMIN_IP` (default host loopback). DNS also needs `-dns-dc-addr=<public IP>`. The seep
-  listener 9443 (`-seep-listen`) is off too. It is private: publish it only behind a firewall that
-  admits the seep sites' egress addresses alone ([deploy/aws.md](deploy/aws.md), Seep sites).
+  listener 9443 (`-seep-listen`) is off too: set it on the status page (Settings, Seep) or uncomment
+  its line, and uncomment its port line. It is private: publish it only behind a firewall that
+  admits the seep sites' egress addresses alone ([the 404 seep](#the-404-seep-1)).
   The site's HTTPS on 443 (`-tls-listen`) is off too.
   Only ports a company commonly leaves open to the internet are published: the DC's SMB, Kerberos,
   LDAP and WinRM, and the Kubernetes API and kubelet, get no listener. One address that shows them
@@ -1516,7 +1731,8 @@ What `compose.yaml` sets up:
 - **The `state` volume** at `/var/lib/labrea` holds the deployment seed (`deploy_seed`), the SSH host
   key seed (`ssh_host_seed`), the DNS registry (`dns-hosts`), the threat intelligence feed's store
   (`iocs.json`), the tracked adversaries (`tracker.jsonl`), the model settings saved on the status
-  page with their key (`model.json`), the telemetry spool (`spool/`) and crash inputs (`crashes/`). Keep it: it is what makes this deployment the same company after a
+  page with their key (`model.json`), the settings saved there (`settings.json`), the seep root key,
+  sites file and kits (`seep.key`, `seep-sites`, `seep-*`), the telemetry spool (`spool/`) and crash inputs (`crashes/`). Keep it: it is what makes this deployment the same company after a
   restart. In Docker, requests from the Docker host come from the bridge gateway, which the default
   `-operator-nets=own` does not hold: add it to `-operator-nets` to tag them as the operator's.
 - **Confinement.** Read-only root filesystem, all capabilities dropped, `no-new-privileges`, 512
@@ -1555,7 +1771,11 @@ and installs La Brea; runbook in [deploy/ec2.md](deploy/ec2.md). In short:
   API on 3000 or 8080 and the Vite dev server on 5173 or 3000 (`labrea -public-plan`). The first
   install writes the plan's listener flags into `labrea.conf`. The host drops the pool's other ports
   on the tarpit address (`/etc/labrea/nftables.d/public.nft`), with no answer and no reset, as the
-  security group does with every port it does not open. `install.sh` writes that file, and the
+  security group does with every port it does not open. The same file gives the replies from the
+  served ports whose listener poses as a Windows host (the site, RDP, the DC's DNS) Windows' TTL and
+  IPv6 hop limit, 128; the ports that pose as Linux hosts (SSH, vCenter, the rules API, Vite) keep
+  the host's 64 (`labrea -public-ports` lists both from the persona). TTL alone does not pass p0f or
+  `nmap -O` ([IMPROVEMENTS.md](IMPROVEMENTS.md)). `install.sh` writes that file, and the
   service writes it again from `labrea.conf` and loads it at each start (`ExecStartPre`,
   `public-start.sh`), so an edit of the listener flags and a restart keep it in step. `-identity` and the status page's Listeners
   table show what is served; the start log has a `public services:` line. Everything that names a
@@ -1598,7 +1818,9 @@ and installs La Brea; runbook in [deploy/ec2.md](deploy/ec2.md). In short:
   `LABREA_FLOOR` (a Go duration, e.g. `1s`) becomes `-floor`: a first install writes it, an upgrade
   adds it or replaces the `-floor` in `labrea.conf` and keeps the other flags. Unset, the first
   install writes no `-floor` (the default, 750 ms) and an upgrade changes nothing.
-  `LABREA_SITE_TLS=1` serves the site over HTTPS on tcp 443 (below).
+  `LABREA_SENSOR` (letters, digits, `.`, `_` and `-`, at most 64, e.g. `eu-west-1a`) becomes
+  `-sensor` the same way: the `sensor` field of every event and the feed's identity name. Unset, it
+  writes or changes nothing. `LABREA_SITE_TLS=1` serves the site over HTTPS on tcp 443 (below).
 - **Changing the floor later.** Edit `-floor` in `LABREA_FLAGS` in `/etc/labrea/labrea.conf`, then
   `sudo systemctl restart labrea`. The start log shows the floor in use:
   `journalctl -u labrea -o cat | grep 'with jitter'` gives, for example,
@@ -1662,7 +1884,8 @@ and installs La Brea; runbook in [deploy/ec2.md](deploy/ec2.md). In short:
   IPv6 neighbour discovery, AWS's time service and instance metadata for root. Add one rule per fixed
   address for a collector, a webhook or a model gateway. It includes `/etc/labrea/nftables.d/*.nft`:
   `install.sh` puts the drop of the public pool's unused ports there (an input chain on the tarpit
-  address only; it opens nothing).
+  address only; it opens nothing), and an output chain that only sets TTL 128 on the replies from the
+  Windows-posed ports and accepts everything, so the egress rules stay as they are.
 - **Telemetry** goes to the journal: `journalctl -u labrea -o cat -f`. A failed TLS handshake is a
   `tls_failed` event, not an `http: TLS handshake error` line.
 - **Upgrading to the TLS front.** No flag, port or `labrea.conf` change. Each RDP host's certificate
@@ -1846,15 +2069,19 @@ package ([clients/node/seep/README.md](clients/node/seep/README.md)): Node.js 22
 Deno (Bun is not tested in this release), on Express 4/5, Connect 3, Koa 2/3 or Hono 4/5.
 
 First get from the app's owners the egress addresses of every instance of the app and the app's
-public domain names. Then:
+public domain names. Then, on the status page (Settings view):
 
-1. Choose a `LABREA_SEEP_KEY` of 32 characters or more and keep it: every site key is derived from
-   it. `install.sh` makes one with `LABREA_SEEP=1`.
-2. Run La Brea with `-seep-listen` on a private address (port 9443 in `compose.yaml` and
-   `install.sh`), `-seep-sites FILE` and `-seed-file`. The sites file must exist; it may be empty.
-   Let only the sites' egress addresses reach that port. Any other peer gets no byte and logs
-   `seep_reject` with reason `peer`.
-3. Choose the site's profile:
+1. Turn seep on. Under Flags, Seep, set `-seep-listen` to a private address and a port outside the
+   public pool: on EC2, the tarpit address and port 9443, for example `10.0.1.10:9443`. Leave
+   `-seep-endpoint` empty: the kits then name `-public-ip` (on EC2, the Elastic IP) with that port,
+   or `-seep-listen` itself when La Brea runs with no `-public-ip`. Save, then press Restart La
+   Brea. At this start La Brea makes two files beside the seed file: `seep.key`, the root key of
+   the site keys (mode 0600; the start log names the file, never the key), and `seep-sites`, the
+   sites file. Keep `seep.key`: every site key comes from it. When `LABREA_SEEP_KEY` is set (32
+   characters or more), La Brea uses it and not `seep.key`, and the start log says so. When
+   `-seep-sites` names a file, La Brea uses that file. Let only the sites' egress addresses reach
+   the port. Any other peer gets no byte and logs `seep_reject` with reason `peer`.
+2. Choose the site's profile:
    - `quiet`: credential sinks only. Nothing else is needed.
    - `bait`: credential sinks and bait files. It needs `-domain-tld` (a domain you registered for
      the company, see [DNS for a real domain](#dns-for-a-real-domain); on an installed host, add it
@@ -1867,39 +2094,61 @@ public domain names. Then:
      start and at each reload; the sites serve bait all the same. La Brea
      refuses to start, and a SIGHUP keeps the sites in use, when a bait site has
      no `-domain-tld`. Without the plug-in, a bait site serves as `quiet` and the log says so.
-4. Make each site's kit with the same key and seed file. `-seep-endpoint` is the address the app
-   connects to (on EC2, the Elastic IP):
+3. Add the site in the 404 seep card: its name (lowercase letters, digits and `-`), its profile,
+   its egress addresses, its domains, Dedicated (when the addresses are networks that only this
+   site uses) and its state (`on`, or `hold-only` or `off`, the kill switch below). The domains
+   are the site's public names. The feed never reports a site's addresses or domains. La Brea
+   checks the new sites file as a reload does, makes the site's kit, writes the file and reloads
+   it, with no restart. If a check fails, the card shows why and the file does not change. The
+   kit, beside the seed file, is `seep-shop@1.json`, the site file for the app (the site key, the
+   listener's certificate and pin, and the endpoint), and the listener's certificate and key for
+   that site.
+4. Let the site reach the seep port. The card shows one command per egress address under the
+   table, for example:
 
    ```
-   LABREA_SEEP_KEY=... labrea -seed-file deploy_seed -seep-kit shop@1 -seep-endpoint 203.0.113.10:9443
+   aws ec2 authorize-security-group-ingress --group-id <security group of the tarpit interface> --protocol tcp --port 9443 --cidr 198.51.100.7/32
    ```
 
-   Beside the seed file this writes `seep-shop@1.json`, the site file for the app (the site key,
-   the listener's certificate and pin, and the endpoint), and the listener's certificate and key for
-   that site. The certificate is made once; a second run with the same endpoint address reuses
-   it (for a new address, make a new generation).
-5. Add the site to the sites file, one line per site:
-   `NAME@GEN PROFILE ADDR[,ADDR] DOMAIN[,DOMAIN] [dedicated] [hold-only|off]`, for example
-   `shop@1 quiet 198.51.100.7 shop.example.com`. The domains are the site's public names. The feed
-   never reports a site's addresses or domains. `hold-only` and `off` are the kill switch (below).
-6. Send La Brea SIGHUP. The log shows `seep sites reloaded: ...`, or `seep sites reload: <error>;
-   the sites in use stay`.
-7. Give the app's owners three things: the package, the site file and the profile. Download the
-   package on the status page: Settings, the 404 seep card, Download `labrea-seep-0.1.0.tgz` (or
+   The page cannot change AWS: run each command with the AWS CLI, with your security group ID. With
+   Docker, also publish the port in `compose.yaml`.
+5. Give the app's owners three things: the package, the kit and the profile. In the card, press
+   Download kit on the site's row, and Download `labrea-seep-0.1.0.tgz` (or
    `curl -fsS -H "Authorization: Bearer $LABREA_ADMIN_TOKEN" -o labrea-seep-0.1.0.tgz
-   http://<admin address>:9090/api/seep/package`). The file is the same on every deployment of a
-   release. Hand the site file over as a secret. The package's README, inside the file, has the
-   app's steps: install it from the file, set `SEEP_SITE` to the base64 of the site file, add one
-   line to the app, start in dry-run, then turn it on. The package also has the `seep-routes`
-   command for the app's route history: `check` (a CI step), `update`, `emit`, `list`, and
-   `backfill`. A person runs `backfill` once: it finds the routes that earlier releases removed
-   (from the release tags and the access logs) and writes them to a review file, and
-   `backfill --apply` adds the accepted ones to the history. Requests on
+   http://<admin address>:9090/api/seep/package`). The package is the same on every deployment of
+   a release. Hand the kit over as a secret; the log names each kit download and the client, never
+   the kit. The package's README, inside the file, has the app's steps: install it from the file,
+   set `SEEP_SITE` to the base64 of the kit, add one line to the app, start in dry-run, then turn
+   it on. The package also has the `seep-routes` command for the app's route history: `check` (a
+   CI step), `update`, `emit`, `list`, and `backfill`. A person runs `backfill` once: it finds the
+   routes that earlier releases removed (from the release tags and the access logs) and writes them
+   to a review file, and `backfill --apply` adds the accepted ones to the history. Requests on
    removed paths get the app's own 404 and are not relayed, until 3 months after the last release
    that served them.
-8. Watch the 404 seep card. Each site row shows its profile, its state, the app's last health check
-   and the package version it reported (`labrea-seep/0.1.0`). "never" means that no app has reached
-   La Brea with this site yet: check the egress address and the firewall rule.
+6. Watch the 404 seep card. Each site row shows its profile, its state, its addresses, the app's
+   last health check and the package version it reported (`labrea-seep/0.1.0`). "never" means that
+   no app has reached La Brea with this site yet: check the egress address and the security group.
+
+The card edits the sites file only when La Brea can write it. On an installed host the file is
+`/var/lib/labrea/seep-sites`. If La Brea cannot write the file, the card lists the sites, says why
+it cannot change them, and still downloads the kits: run `install.sh` again, which moves an older
+install's `/etc/labrea/seep-sites` there, or move the file yourself, set `-seep-sites` to the new
+path in `labrea.conf`, and restart.
+
+**Without the status page.** Each step has a shell form. Turn seep on with `-seep-listen` and
+`-seed-file` in `labrea.conf` or `compose.yaml`'s `command:` (`install.sh` with `LABREA_SEEP=1`
+does it). Make each kit with the same key and seed file, as the labrea user:
+
+```
+labrea -seed-file deploy_seed -seep-kit shop@1 -seep-endpoint 203.0.113.10:9443
+```
+
+It reads `LABREA_SEEP_KEY` or `seep.key` (the variable wins); it never makes `seep.key`. The
+certificate is made once; a second run with the same endpoint address reuses it (for a new
+address, make a new generation). Then add the site's line to the sites file,
+`NAME@GEN PROFILE ADDR[,ADDR] DOMAIN[,DOMAIN] [dedicated] [hold-only|off]`, for example
+`shop@1 quiet 198.51.100.7 shop.example.com`, and send La Brea SIGHUP. The log shows
+`seep sites reloaded: ...`, or `seep sites reload: <error>; the sites in use stay`.
 
 A relayed request is a `request` event with `listener` `seep`, `seep` (the site name), `rid`, and
 the visitor's address in `ip`. A credential sink also logs `cred_tried` (realm `seep`, the password
@@ -1911,8 +2160,8 @@ from a public address with `curl` (a browser counts as a real user, so its reque
 app). An address in `-operator-nets` makes an operator adversary, which the status page hides by
 default.
 
-**The kill switch.** Add `hold-only` or `off` to a site's line, in any order with `dedicated`, and
-send SIGHUP:
+**The kill switch.** In the 404 seep card, press Edit on the site and set its state to `hold-only`
+or `off`. Or add the word to a site's line, in any order with `dedicated`, and send SIGHUP:
 
 ```
 shop@1 quiet 198.51.100.7 shop.example.com off
@@ -1921,40 +2170,43 @@ shop@1 quiet 198.51.100.7 shop.example.com off
 The site's health reply then gives that state, and the app reads it within about a minute, with no
 change on its side: with `hold-only` it forwards nothing and holds suspects for a short time before
 the app's 404; with `off` it forwards nothing and holds nothing. La Brea still answers what reaches
-it. Take the word out and reload to turn the site on again.
+it. Take the word out and reload (or set the state to `on`) to turn the site on again.
 
 In the two deployments above:
 
-- **Docker.** Set `LABREA_SEEP_KEY` (compose reads it from the shell or `.env`) and run
-  `docker compose up -d`. Then make the kit on the state volume, copy it out, and copy the sites file
-  in:
-
-  ```
-  docker compose exec labrea /app/labrea -seed-file /var/lib/labrea/deploy_seed -seep-kit shop@1 -seep-endpoint 203.0.113.10:9443
-  docker compose cp labrea:/var/lib/labrea/seep-shop@1.json ./seep-shop@1.json
-  docker compose cp ./seep-sites labrea:/var/lib/labrea/seep-sites
-  ```
-
-  Uncomment the `-seep-listen`, `-seep-sites` and 9443 port lines in `compose.yaml` and run
-  `docker compose up -d`. Publish 9443 only behind a firewall that admits the sites' addresses.
+- **Docker.** The status page needs `-admin-listen=:9090`, its `9090` port line in `compose.yaml`
+  and `LABREA_ADMIN_TOKEN`. On the page, set `-seep-listen` to `0.0.0.0:9443` and `-seep-endpoint`
+  to the host's public address and port 9443 (for example `203.0.113.10:9443`): with no
+  `-public-ip`, the kits cannot name `0.0.0.0`. Uncomment the 9443 port line in `compose.yaml`,
+  run `docker compose up -d`, then press Restart La Brea. `seep.key`, the sites file and the kits
+  are on the state volume. Publish 9443 only behind a firewall that admits the sites' addresses.
   For a `bait` site, also set `LABREA_DOMAIN_TLD` and add `- -enable-plugins=seep-bait` to the
-  `command` list. After a later change to the sites file, copy it in again and run
-  `docker compose kill -s HUP labrea`. The download needs the status page: uncomment
-  `-admin-listen=:9090` and its `9090` port line in `compose.yaml` and set `LABREA_ADMIN_TOKEN`.
-  To download without a browser:
+  `command` list. Without the page, uncomment the `-seep-listen`, `-seep-endpoint` and 9443 port
+  lines instead, make kits with
+  `docker compose exec labrea /app/labrea -seed-file /var/lib/labrea/deploy_seed -seep-kit shop@1 -seep-endpoint 203.0.113.10:9443`,
+  copy them out with `docker compose cp labrea:/var/lib/labrea/seep-shop@1.json ./seep-shop@1.json`,
+  copy the sites file in with `docker compose cp ./seep-sites labrea:/var/lib/labrea/seep-sites`,
+  and run `docker compose kill -s HUP labrea`. To download the package without a browser:
   `curl -fsS -H "Authorization: Bearer $LABREA_ADMIN_TOKEN" -o labrea-seep-0.1.0.tgz http://127.0.0.1:9090/api/seep/package`.
-- **Installed host.** `install.sh` with `LABREA_SEEP=1` adds `-seep-listen` on port 9443 of the
-  tarpit address, an empty `/etc/labrea/seep-sites` and the key in `secrets.env`. `ec2.sh` does this
-  when `LABREA_SEEP_ADDRS` lists the sites' egress addresses, and adds one security group rule for
-  each. [deploy/aws.md](deploy/aws.md), Seep sites, has the kit and reload commands.
+- **Installed host.** Turn seep on in the status page (step 1), or run `install.sh` with
+  `LABREA_SEEP=1`, which adds `-seep-listen` on port 9443 of the tarpit address,
+  `-seep-sites=/var/lib/labrea/seep-sites` (an empty file, owned by the labrea user) and the key in
+  `secrets.env`. It adds no key when La Brea made `seep.key` already: the variable wins over that
+  file, so it would change every site key. `ec2.sh` does this when `LABREA_SEEP_ADDRS` lists the
+  sites' egress addresses, and adds one security group rule for each.
+  [deploy/aws.md](deploy/aws.md), Seep sites, has the steps.
 
-To rotate a site key, make a kit for the next generation (`shop@2`), add its line beside `shop@1`
-and reload. Give the app both site files: with both in `SEEP_SITE` (comma-separated), the package
+To rotate a site key, press New generation on the site's row: the card adds the next generation
+(`shop@2`, a new key and kit) beside `shop@1`. Or make a kit for `shop@2`, add its line beside
+`shop@1` and reload. Give the app both kits: with both in `SEEP_SITE` (comma-separated), the package
 signs with the newer key and trusts both certificates. While both lines are listed, La Brea presents
-the older certificate, so an app that has only the new file cannot connect. When the app runs with
-both, remove the `shop@1` line and reload.
+the older certificate, so an app that has only the new kit cannot connect. When the app runs with
+both, remove `shop@1`. The card makes a new generation only when the site has one line: finish a
+rotation before you start the next. The card never gives a generation twice, even to a site added
+again after its removal.
 
-To remove a site, delete its lines and reload, then close its firewall rule. The feed revokes the
+To remove a site, press Remove on each of its rows (or delete its lines and reload), then close its
+security group rule. The feed revokes the
 indicators that came only from that site's visitors: it sends those objects again, marked as
 revoked. If La Brea starts without `-seep-listen`, the feed revokes the indicators from every
 earlier site.
@@ -1996,7 +2248,7 @@ All flags, from `labrea -h`:
 | | `-public-ssh` | The plan may serve SSH (`install.sh`'s `LABREA_SSH=1`); also for `-public-ports` and `-identity` |
 | | `-public-dns ADDR` | The DC's public address: the plan may serve DNS only with a public one |
 | | `-public-site-tls` | The site serves HTTPS on tcp 443 of the tarpit address (`-tls-listen`; `install.sh`'s `LABREA_SITE_TLS=1`), so the plan keeps 443 for the site and gives the `vcenter-vmdir` plug-in no public port; for `-public-plan`, `-public-ports` and `-identity`. `-public-ports` fails when no `-tls-listen` serves that port. At start and with `-identity`, `-tls-listen` on port 443 has the same effect on the plan |
-| | `-public-ports` | Print the ports the listener flags serve on `-public-addr` and the pool ports they leave unused (`tcp=`, `udp=`, `drop-tcp=`, `drop-udp=`), and exit |
+| | `-public-ports` | Print the ports the listener flags serve on `-public-addr`, the pool ports they leave unused, and the served ports whose listener poses as a Windows host of the world (`tcp=`, `udp=`, `drop-tcp=`, `drop-udp=`, `windows-tcp=`, `windows-udp=`), and exit. Loads the persona: needs the `-seed-file`, `-persona`, `-plugins` and `-enable-plugins` the deployment runs with |
 | | `-dns-listen ADDR` | Serve the domain's DNS, TCP and UDP |
 | | `-dns-dc-addr ADDR` | The public address the DC's name resolves to |
 | AD listeners | `-smb-listen ADDR` | SMB2 logons and shares |
@@ -2013,13 +2265,14 @@ All flags, from `labrea -h`:
 | Plug-in services | `-plugin-listen NAME=ADDR[,...]` | Serve plug-in services on addresses of their own |
 | | `-plugin-tls NAME=CERT:KEY[,...]` | Serve those services over TLS with your certificate |
 | Telemetry | `-telemetry FILE` | Events file, `-` for stdout (default) |
+| | `-sensor NAME` | This sensor's name: `sensor` on every event, and the feed's identity name (`La Brea sensor NAME`). Printable characters, at most 64 bytes, no space at either end; empty (default) adds neither |
 | | `-export-url URL` | Send every event to a collector as batched NDJSON |
 | | `-webhook-url URL` | POST selected events |
 | | `-webhook-events LIST` | Events for the webhook (default `adversary_detected`) |
 | | `-webhook-format FORMAT` | `json` (default), `text`, `pagerduty` or `teams` |
 | | `-telemetry-spool DIR` | Keep refused batches and resend them every 30 s |
 | | `-admin-listen ADDR` | The operator's status page, and the TAXII feed with `LABREA_FEED_TOKEN` |
-| Threat intelligence feed | `-asn-db FILE` | iptoasn.com's IP-to-ASN table, plain or `.gz`, read at start: AS and hosting provider in the feed, the AS scope of the `tpl` and `rdp` cluster rules (without it, a /16), and the status page's Networks view. `-identity` reads it too, and exits on a table it cannot read |
+| Threat intelligence feed | `-asn-db FILE` | iptoasn.com's IP-to-ASN table, plain or `.gz`, read at start: AS and hosting provider in the feed and in events (`asn`, `as_name`, `country`), the AS scope of the `tpl` and `rdp` cluster rules (without it, a /16), and the status page's Networks view. `-identity` reads it too, and exits on a table it cannot read |
 | | `-feed-ignore LIST` | Never report these: addresses, CIDRs (your own scanners) and domain suffixes |
 | | `-operator-nets LIST` | Operator addresses: `own` (default: this host's addresses, loopback, listen addresses, `-public-ip`, `-dns-dc-addr`), IPs and CIDRs, comma separated; `none` turns it off. Their events get `operator: true` and stay out of the feed, the counts and the webhook |
 | | `-feed-tlp TLP` | `white` (default; `clear` is the same), `green`, `amber`, `amber+strict` or `red` |
@@ -2034,10 +2287,10 @@ All flags, from `labrea -h`:
 | | `-lure-host NAME` | For `-lure`: the DNS name pointed at this deployment |
 | | `-lure-out DIR` | For `-lure`: the kit's folder (default `./lure-NAME`) |
 | | `-lures LIST` | Accept the credentials of these kits |
-| Seep sites | `-seep-listen ADDR` | Serve seep sites, customer web apps that relay their route misses here ([docs/node-lure-design.md](docs/node-lure-design.md)), on this private address, e.g. `10.0.1.10:9443`. Needs `-seep-sites`, `LABREA_SEEP_KEY` and `-seed-file`. SIGHUP reloads the sites |
-| | `-seep-sites FILE` | The sites, one per line: `NAME@GEN PROFILE ADDR[,ADDR] DOMAIN[,DOMAIN] [dedicated] [hold-only\|off]`. PROFILE is `quiet` (credential sinks) or `bait` (sinks and bait files; needs `-domain-tld` and the bait plug-in turned on). `hold-only` or `off` is the state the site's app gets from its health check |
-| | `-seep-kit NAME@GEN` | Write a site's kit beside `-seed-file` (its key, the listener's certificate and pin, the endpoint), and exit |
-| | `-seep-endpoint IP:PORT` | For `-seep-kit`: the address the site's app connects to |
+| Seep sites | `-seep-listen IP:PORT` | Serve seep sites, customer web apps that relay their route misses here ([docs/node-lure-design.md](docs/node-lure-design.md)), on this private address, e.g. `10.0.1.10:9443`. Needs `-seed-file`. The root key of the site keys is `LABREA_SEEP_KEY`, else `seep.key` beside `-seed-file`, which La Brea makes at the first start that needs it; the variable wins. A status page setting. The status page edits the sites; SIGHUP reloads them |
+| | `-seep-sites FILE` | The sites, one per line: `NAME@GEN PROFILE ADDR[,ADDR] DOMAIN[,DOMAIN] [dedicated] [hold-only\|off]`. PROFILE is `quiet` (credential sinks) or `bait` (sinks and bait files; needs `-domain-tld` and the bait plug-in turned on). `hold-only` or `off` is the state the site's app gets from its health check. Empty: `seep-sites` beside `-seed-file`, made when missing |
+| | `-seep-kit NAME@GEN` | Write a site's kit beside `-seed-file` (its key, the listener's certificate and pin, the endpoint), and exit. Reads `LABREA_SEEP_KEY` or `seep.key`, never makes `seep.key` |
+| | `-seep-endpoint IP:PORT` | The address the sites' apps connect to, which their kits name. Empty: `-public-ip` with `-seep-listen`'s port, else `-seep-listen`. A status page setting |
 | Offline | `-replay FILE` | Run a fixture against the persona in memory, and exit |
 | | `-build-world FILE` | Sanitize a captured world YAML into `-world-out`, and exit |
 | | `-world-map FILE` | Renaming table for `-build-world` |
@@ -2056,7 +2309,7 @@ Environment variables. Secrets are read only from the environment, never from fl
 | `LABREA_FEED_PUSH_TOKEN` | labrea | Bearer token for `-feed-push-url` |
 | `LABREA_FEED_PUSH_USER`, `LABREA_FEED_PUSH_PASSWORD` | labrea | HTTP Basic credentials for `-feed-push-url`, in place of the token |
 | `LABREA_LURE_KEY` | labrea | Signs lure kits, 16 characters or more |
-| `LABREA_SEEP_KEY` | labrea | Derives the seep site keys (`-seep-listen`, `-seep-kit`), 32 characters or more |
+| `LABREA_SEEP_KEY` | labrea | Derives the seep site keys (`-seep-listen`, `-seep-kit`), 32 characters or more. Unset, La Brea uses `seep.key` beside `-seed-file`; set, it wins over that file |
 | `LABREA_DOMAIN_TLD` | labrea, install.sh | Used when `-domain-tld` is unset |
 | `LABREA_DNS_ZONE` | labrea, install.sh | Used when `-dns-zone` is unset |
 | `LABREA_MODEL_BODY` | labrea | Used when `-model-body` is unset |
@@ -2066,7 +2319,8 @@ Environment variables. Secrets are read only from the environment, never from fl
 | `LABREA_DNS_ADDR` | install.sh | The public address DNS gives the DC; with a public one the plan may serve DNS |
 | `LABREA_PUBLIC_REPLAN` | install.sh | `1` on an upgrade: write the seed's listener flags again, keep every other flag |
 | `LABREA_FLOOR` | install.sh, ec2.sh | Writes `-floor` to `labrea.conf` (first install and upgrade); unset changes nothing |
-| `LABREA_SEEP` | install.sh | `1`: adds the seep listener on TCP 9443 of the tarpit address, an empty sites file and `LABREA_SEEP_KEY` |
+| `LABREA_SENSOR` | install.sh, ec2.sh | Writes `-sensor` to `labrea.conf` (first install and upgrade): letters, digits, `.`, `_` and `-`, at most 64; unset changes nothing |
+| `LABREA_SEEP` | install.sh | `1`: adds the seep listener on TCP 9443 of the tarpit address, an empty sites file (`/var/lib/labrea/seep-sites`) and `LABREA_SEEP_KEY` (not when La Brea made `seep.key`) |
 | `LABREA_SEEP_ADDRS` | ec2.sh | The seep sites' egress IPv4 addresses: one TCP 9443 security group rule each, and `LABREA_SEEP=1` |
 | `LABREA_SITE_TLS` | install.sh | `1`: serve the site over HTTPS on TCP 443 of the tarpit address with `/etc/labrea/tls/site.crt` and `site.key` (`deploy/cert.sh push`): adds `-tls-listen`, `-tls-cert` and `-tls-key`, and the plan keeps 443 for the site. For an installed host only. It stops before any change when the files are missing, the `labrea` user cannot read the key, or labrea's check of the new flags fails |
 | `LABREA_CERT_EMAIL` | cert.sh | The certificate authority account's contact address (`issue`, `renew`) |
@@ -2092,7 +2346,10 @@ only. The persona enables it by listing its name in `plugins:`. The top-level ke
 - `modules`: each has a `match` (`listener`, `methods`, `path` or `path_regex`), a `respond` (a core
   responder `kind` such as `static`, `dump`, `env`, `login`, `page`, `redirect`, `sql`, `upload`, `webshell`,
   `k8s`, `winrm`, `vite`, `drupal`, `vmdir`, `vcenter` or `node`, with its settings), a `trigger`, and optionally
-  `cost` or `cost_per_mb`.
+  `cost` or `cost_per_mb`, and `cve`: the product's CVE ids (`CVE-2026-143945`; more than one
+  separated by commas or spaces). A request that a trigger with T1190 in `attack` answers carries
+  them in its event's `cve`, and the feed gets a vulnerability for each (Threat intelligence feed).
+  A module whose `cve` holds something else is refused.
 - `stage_map`: trigger and outcome to stage, e.g. `backup.download: 3`.
 - `attack`: trigger to the MITRE ATT&CK techniques it shows, e.g. `vite.exploit: [T1190]`. A
   trigger left out shows none. A request fires only its highest trigger, so list there the
@@ -2319,11 +2576,49 @@ A `web-service` plug-in emulates one product and its CVE. They are built like th
    and site paths), `plugins`, `vars` and the `server` section.
 3. Rewrite `world.yaml`: hosts, database, AD, cluster, tenant, DNS and the maze. Keep the
    `${issued:...}` placeholders for every secret. `-build-world` turns a captured environment into a
-   world with its secrets replaced by placeholders.
+   world with its secrets replaced by placeholders (see [secrets in a captured world](#secrets-in-a-captured-world)).
 4. Adjust `choices.yaml`, `layouts/` and `pages/`. The first alternative of each choice is the
    persona as written.
 5. Run it with `-persona personas/<name>/persona.yaml`, check `-identity`, and make sure every
    plug-in still passes its tests at start.
+
+### Secrets in a captured world
+
+`-build-world` looks for secrets in every key, value and comment, also inside base64 text. It
+removes private keys and password hashes. Passwords in connection strings and prose, values of
+secret-named keys, AWS key pairs, JWTs and service-account tokens become `${issued:...}`
+placeholders. It prints each secret it replaced as rule, path and the first 12 hex of the secret's
+SHA-256, never the secret.
+
+After these rules, bare provider tokens are found by their fixed prefix, alphabet and
+length. A token must be a whole run of `[A-Za-z0-9_-]` (and its own `.` or `/` separators), so a
+longer word that starts like one stays. Each token becomes the placeholder of a kind that mints the
+same format for each session (`HASH` is the first 12 hex of the token's SHA-256):
+
+| Token | Rule | Placeholder |
+|---|---|---|
+| `ghp_`, `gho_`, `ghu_`, `ghs_`, `ghr_` + 36 base62 | `github_token` | `${issued:github:ghp.HASH}`: 30 random base62 characters and their CRC32 in 6 base62 digits |
+| `github_pat_` + 82 | `github_fine_grained_token` | `${issued:github:pat.HASH}`: 22 and 59 random base62 characters joined by `_` (the check part is not real) |
+| `glpat-` + 20 | `gitlab_token` | `${issued:gitlab:HASH}` |
+| `xoxb-` + 2 ids + 24, `xoxp-` + 3 ids + 32 hex | `slack_token` | `${issued:slack:xoxb.HASH}` |
+| `https://hooks.slack.com/services/T…/B…/` + 24 | `slack_webhook` | `${issued:slack:webhook.HASH}` |
+| `sk_live_`, `rk_live_`, `sk_test_`, `rk_test_` + 24 or 99 | `stripe_key` | `${issued:stripe:sk_live.HASH}`: the 24-character form |
+| `AIza` + 35 | `google_api_key` | `${issued:google:api.HASH}` |
+| `GOCSPX-` + 28 | `google_oauth_secret` | `${issued:google:oauth.HASH}` |
+| `hf_` + 34 letters | `huggingface_token` | `${issued:huggingface:HASH}` |
+| `dop_v1_`, `doo_v1_`, `dor_v1_` + 64 hex | `digitalocean_token` | `${issued:digitalocean:dop.HASH}` |
+| `SG.` + 22 + `.` + 43 | `sendgrid_key` | `${issued:sendgrid:HASH}` |
+| `sk-proj-` + 74 + `T3BlbkFJ` + 74, `sk-` + 20 + `T3BlbkFJ` + 20 | `openai_key` | `${issued:openai:HASH}`: the `sk-proj-` form |
+| `sk-ant-api03-` + 93 + `AA` | `anthropic_key` | `${issued:anthropic:HASH}` |
+| `sk-or-v1-` + 64 hex | `openrouter_key` | `${issued:openrouter:HASH}` |
+| `xai-` + 80 | `xai_key` | `${issued:xai:HASH}` |
+| `npm_` + 36 base62 | `npm_token` | `${issued:npm:HASH}`: 30 random base62 characters and their CRC32 in 6 base62 digits |
+| `pypi-AgEIcHlwaS5vcmc` + 50 or more | `pypi_token` | `${issued:pypi:HASH}`: the fixed start and 160 random base64url characters (not a valid macaroon) |
+
+The user part's first word picks the token type (`ghs`, `pat`, `xoxp`, `webhook`, `rk_live`, `oauth`,
+`dor`). A hand-written placeholder without one, such as `${issued:github:ci}`, gets the first type
+of its row. A token under a secret's name (`GITHUB_TOKEN=...`, `api_token:`) keeps the keyword
+rule's `${issued:secret:...}`.
 
 ## Shipped plug-ins
 
@@ -2389,7 +2684,7 @@ the "not static" error. The reader follows what payload stages use: `?:`, `==` a
 gunzip decode a compressed stage as text with Go's decoders (at most 1 MiB), and the text is logged
 as a decoded layer, also when the reader does not follow the stage (loops). A `vite` event logs the
 whole target (16 KiB at most). It is logged after the hold, with `delay_ms`, `ua` (cut at 512
-bytes), `fp` (as `request` events write it), `bytes` (the request body's length) and, on a 500
+bytes), `fp`, `hdr_fp`, `hdr_order` and `ua_mismatch` (as `request` events write them), `bytes` (the request body's length) and, on a 500
 reply, `err`: the first 200 characters of the error's message. For a request that went as far as an exploit, the target is read
 percent-decoded: its URLs and addresses become IOCs, and a layer it carries encoded (base64 or hex,
 also deflated) that no call of the request read is logged (`payload_decoded`, api `uri`). A deflated

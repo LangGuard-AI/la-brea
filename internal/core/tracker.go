@@ -2,10 +2,13 @@ package core
 
 import (
 	"bytes"
+	"crypto/hmac"
 	"crypto/rand"
+	"crypto/sha256"
 	"crypto/subtle"
 	"encoding/base64"
 	"encoding/binary"
+	"encoding/hex"
 	"fmt"
 	"maps"
 	"math/big"
@@ -143,7 +146,10 @@ type trackerState struct {
 	canaries map[string]canary
 
 	// shell lane: guessed passwords pinned per cluster (pins.go)
-	cpins map[string]clusterPin // scope\x00realm\x00user -> the first guess accepted in that scope
+	cpins   map[string]clusterPin // scope\x00realm\x00user -> the first guess accepted in that scope
+	setAt   map[string]time.Time  // realm\x00user -> the latest cluster pin set for it in a shell (credset.go)
+	kpins   map[string]keyPin     // fingerprint\x00user@host -> the planted key's pin (pins.go, keypin.go)
+	kplants map[string]time.Time  // fingerprint\x00user@host\x00planter root ID -> its latest write of the key (PlantKey)
 }
 
 func NewTracker(b Budget, tel *Telemetry) *Tracker {
@@ -228,7 +234,9 @@ func (t *Tracker) Resolve(tokens []string, fpIP string) (a *Adversary, isNew boo
 		a = t.newAdversaryLocked(randToken(16), fpIP, ip, t.now(), op)
 		isNew = true
 		t.perIP[ip] = append(t.perIP[ip], a)
-		t.tel.Log("adversary_new", map[string]any{"adversary": a.ID, "fp_ip": fpIP})
+		ev := map[string]any{"adversary": a.ID, "fp_ip": fpIP}
+		t.asFields(ev, asAddr(fpIP, ip))
+		t.tel.Log("adversary_new", ev)
 	}
 	// Tokens are bound only when the tarpit issues them (BindToken), never from attacker input.
 	if _, ok := t.keys["f:"+fpIP]; !ok {
@@ -390,7 +398,9 @@ func (t *Tracker) issue(a *Adversary, k string, how map[string]any) string {
 	if ok {
 		delete(a.pending, k)
 	} else {
-		s = t.mint(k)
+		if s = t.derived(a, k); s == "" {
+			s = t.mint(k)
+		}
 		t.setCred(k, s, a)
 	}
 	a.issued[k] = s
@@ -432,11 +442,74 @@ func (t *Tracker) Pending(a *Adversary, realm, user, secret string) string {
 		a.pending = map[string]string{}
 	}
 	if secret == "" {
-		secret = t.mint(k)
+		if secret = t.derived(a, k); secret == "" {
+			secret = t.mint(k)
+		}
 	}
 	a.pending[k] = secret
 	t.setCred(k, secret, a)
 	return secret
+}
+
+// PeekDerived is Peek for a secret that a page derives its work from but does not show (an
+// ASP.NET machine key): the issued or pending secret, else the one derived would give, for which
+// nothing is minted or kept until a reply shows it. A secret derived cannot make is Peek's.
+func (t *Tracker) PeekDerived(a *Adversary, realm, user string) string {
+	t.mu.Lock()
+	s := t.peekDerived(root(a), realm+t.suffix+"\x00"+user)
+	t.mu.Unlock()
+	if s == "" {
+		return t.Peek(a, realm, user)
+	}
+	return s
+}
+
+// PeekDerivedOwn is PeekDerived for a itself, not its root: a merge leaves a's own secrets as they
+// were, so it is the secret a's pages derived their work from while a was a root. "" for a secret
+// only Peek makes. Nothing is minted or kept.
+func (t *Tracker) PeekDerivedOwn(a *Adversary, realm, user string) string {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return t.peekDerived(a, realm+t.suffix+"\x00"+user)
+}
+
+// peekDerived is a's issued or pending secret for k (realm\x00user), else derived's. Caller holds
+// t.mu.
+func (t *Tracker) peekDerived(a *Adversary, k string) string {
+	if s, ok := a.issued[k]; ok {
+		return s
+	}
+	if s, ok := a.pending[k]; ok {
+		return s
+	}
+	return t.derived(a, k)
+}
+
+// derived is adversary a's machine key secret for k (realm\x00user) before any reply shows it, ""
+// for another realm or a canary: the hex of an HMAC of k and a's ID under a key from the world's
+// seed, as many digits as the key's form has (secretFor). A page derives its state from it with
+// nothing kept, and the web.config a reply shows later holds the same key. Caller holds t.mu.
+func (t *Tracker) derived(a *Adversary, k string) string {
+	realm, user, _ := strings.Cut(k, "\x00")
+	if realm, _ = realmWorld(realm); realm != "machinekey" {
+		return ""
+	}
+	if _, ok := t.canaries[k]; ok {
+		return ""
+	}
+	n := 128
+	if user == "decryption" {
+		n = 64
+	}
+	key := t.salt.Key("machinekey")
+	var b []byte
+	for i := byte(0); 2*len(b) < n; i++ {
+		m := hmac.New(sha256.New, key[:])
+		m.Write([]byte(k + "\x00" + a.ID + "\x00"))
+		m.Write([]byte{i})
+		b = m.Sum(b)
+	}
+	return strings.ToUpper(hex.EncodeToString(b))[:n]
 }
 
 // Hold makes a pending secret refuse logons while it stays pending: one weak enough to guess (a
@@ -905,6 +978,7 @@ func (t *Tracker) merge(a, b *Adversary) {
 	a.keys = append(a.keys, b.keys...)
 	b.keys = nil
 	t.trimKeysLocked(a)
+	t.mergeKeyPinsLocked(a.ID, b.ID)
 	b.merged = a
 	if x, y := clusterRoot(a.cl), clusterRoot(b.cl); x != nil && y != nil && x != y && !a.operator {
 		t.joinClusters(x, y, "cred", a)
@@ -1114,6 +1188,12 @@ type AdversaryView struct {
 	Whitelisted bool      `json:"whitelisted,omitempty"`
 	Scanner     string    `json:"scanner,omitempty"` // the scanning service whose published ranges hold an address
 
+	// The AS of its address at first contact (IPs[0]; a seep adversary's attested address, asAddr),
+	// from the -asn-db table: none without one.
+	ASN     uint32 `json:"asn,omitempty"`
+	ASName  string `json:"as_name,omitempty"`
+	Country string `json:"country,omitempty"`
+
 	// track lane
 	ClusterID    string   `json:"cluster_id"`
 	ClusterSize  int      `json:"cluster_size"`            // members ever (advCluster.N)
@@ -1154,6 +1234,8 @@ func (t *Tracker) Snapshot() []AdversaryView {
 		if c := clusterRoot(a.cl); c != nil {
 			v[len(v)-1].ClusterID, v[len(v)-1].ClusterSize, v[len(v)-1].ClusterRules = c.ID, c.N, clusterRules(c)
 		}
+		x := &v[len(v)-1]
+		x.ASN, x.ASName, x.Country, _ = t.asOf(asAddr(a.first, a.ip))
 	}
 	slices.SortFunc(v, func(x, y AdversaryView) int { return y.LastSeen.Compare(x.LastSeen) })
 	return v
@@ -1421,6 +1503,9 @@ func secretFor(cl *k8s.Cluster, seed salt.S, realm, user string) string {
 		return "AIzaSy" + randFrom(b64url, 33)
 	case "xai":
 		return "xai-" + randFrom(alnum, 80)
+	}
+	if s, ok := providerSecret(realm, user); ok {
+		return s
 	}
 	return randPassword(seed, realm, user)
 }

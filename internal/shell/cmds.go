@@ -176,6 +176,7 @@ func init() {
 		"who": cmdWho, "users": cmdWho, "mount": cmdMount, "findmnt": cmdFindmnt,
 		"ld-linux-x86-64.so.2": cmdLdso, "pgrep": cmdPgrep, "node": cmdNode, "nodejs": cmdNode,
 		"stat": cmdStat, "readlink": cmdReadlink, "realpath": cmdRealpath,
+		"chpasswd": cmdChpasswd, "passwd": cmdPasswd, "useradd": cmdUseradd, "usermod": cmdUsermod,
 	}
 }
 

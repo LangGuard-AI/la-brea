@@ -146,15 +146,22 @@ func (s *Server) sshConn(c net.Conn, host string, keys []ssh.Signer) {
 			}
 			return nil, errors.New("denied")
 		},
-		// Keys are offered and refused: the world's keys are not real ones.
+		// Keys are offered and refused (the world's keys are not real ones), but for a key a session
+		// planted in the account's authorized_keys (keypin.go). x/crypto asks here before it checks
+		// the signature, and keeps the answer, so the logon is recorded and linked after the
+		// handshake, never here.
 		PublicKeyCallback: func(m ssh.ConnMetadata, k ssh.PublicKey) (*ssh.Permissions, error) {
 			grace.pause()
 			defer grace.resume()
 			attempt(m)
-			ev := map[string]any{"adversary": s.T.Root(a).ID, "service": "ssh", "ip": ip, "user": m.User(), "key": ssh.FingerprintSHA256(k), "result": "publickey",
+			fp := ssh.FingerprintSHA256(k)
+			ev := map[string]any{"adversary": s.T.Root(a).ID, "service": "ssh", "ip": ip, "user": m.User(), "key": fp, "result": "publickey",
 				"client": clean(string(m.ClientVersion()), sshIdentMax)}
 			sshClientFields(ev, rec.State())
 			s.Tel.Log("listener", ev)
+			if sshdTakes(k) && s.T.KeyPinned(fp, m.User(), hostKey) { // a key too large to check is never accepted
+				return &ssh.Permissions{Extensions: map[string]string{sshKeyExt: fp}}, nil
+			}
 			return nil, errors.New("denied")
 		},
 		AuthLogCallback: func(m ssh.ConnMetadata, method string, err error) { // on NewServerConn's goroutine
@@ -179,10 +186,24 @@ func (s *Server) sshConn(c net.Conn, host string, keys []ssh.Signer) {
 		return
 	}
 	defer conn.Close()
-	a = s.T.Root(a)
 	user := conn.User()
+	var key map[string]any // a planted key's logon: its signature is checked now
+	if conn.Permissions != nil && conn.Permissions.Extensions[sshKeyExt] != "" {
+		fp := conn.Permissions.Extensions[sshKeyExt]
+		key = map[string]any{"method": "publickey", "key": fp, "key_planted": true}
+		if typ, comment, planter, ok := s.T.KeyLogon(a, fp, user, hostKey); ok {
+			key["key_type"] = typ
+			if comment != "" {
+				key["key_comment"] = comment
+			}
+			s.keyFiles(s.T.Root(a), planter, host)
+		}
+	}
+	a = s.T.Root(a)
 	logon := map[string]any{"adversary": a.ID, "service": "ssh", "ip": ip, "user": user, "host": hostKey, "client": string(conn.ClientVersion()), "result": "ok"}
+	maps.Copy(logon, key)
 	sshClientFields(logon, rec.State())
+	s.T.asFields(logon, ip)
 	s.Tel.Log("listener", logon)
 	if s.P.world.MazeLinux(host) != nil { // a jump to a generated host: it is reached
 		s.linuxResults(a, "", nil, []string{hostKey}) // the listener event placed it
@@ -378,6 +399,14 @@ func (s *Server) shellLoop(ch ssh.Channel, in *bufio.Reader, a *Adversary, host,
 				continue
 			}
 			if code, ok := s.sshPsql(ch, in, a, host, user, sess, cmd, pty); ok {
+				last, sess.Last = code, code
+				prompt()
+				continue
+			}
+			if code, ok := s.sshPasswd(ch, in, a, host, user, sess, cmd, pty); ok {
+				if code == sshGone { // as sshRun's failure below
+					return 255
+				}
 				last, sess.Last = code, code
 				prompt()
 				continue
@@ -794,6 +823,11 @@ func (s *Server) sshHop(ch ssh.Channel, in *bufio.Reader, a *Adversary, from, fr
 // sshRun runs one line on host as user through the sandboxed shell: fetches from the tarpit's
 // own site and model answers run it again, its effects are kept, and the reply waits for the core's delay.
 func (s *Server) sshRun(a *Adversary, host, user string, sess *shell.Session, line string) (shell.ExecResult, bool) {
+	return s.sshRunIn(a, host, user, sess, line, "")
+}
+
+// sshRunIn is sshRun with stdin as the line's input.
+func (s *Server) sshRunIn(a *Adversary, host, user string, sess *shell.Session, line, stdin string) (shell.ExecResult, bool) {
 	a = s.T.Root(a)
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel()
@@ -811,7 +845,7 @@ func (s *Server) sshRun(a *Adversary, host, user string, sess *shell.Session, li
 			return res, false
 		}
 		// with no session the line is ssh's command, not one typed at the prompt
-		if err := s.Pool.Call("sh", shell.ExecRequest{Host: view(), Line: line, Sess: sess, Command: sess == nil}, &res); err != nil {
+		if err := s.Pool.Call("sh", shell.ExecRequest{Host: view(), Line: line, Sess: sess, Command: sess == nil, Stdin: stdin}, &res); err != nil {
 			s.Tel.Log("engine_error", map[string]any{"adversary": a.ID, "engine": "sh", "err": err.Error()})
 			return res, false
 		}

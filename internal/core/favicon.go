@@ -173,5 +173,8 @@ func (s *Server) favicon(r *http.Request, path string) *Response {
 	if path != "/favicon.ico" || s.P.icon == nil {
 		return nil
 	}
-	return &Response{Status: 200, Header: s.staticHeader("image/x-icon", s.P.siteTime()), Body: s.P.icon, own: true, unmatched: notGet(r)}
+	if resp := s.verbReply(r, false); resp != nil {
+		return resp
+	}
+	return &Response{Status: 200, Header: s.staticHeader("image/x-icon", s.P.siteTime()), Body: s.P.icon, own: true}
 }

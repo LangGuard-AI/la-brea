@@ -137,6 +137,7 @@ func (s *Server) nodeConn(c net.Conn, a *Adversary, ip, from string, m *Module) 
 		c.SetReadDeadline(time.Time{})
 		ua, _ := r.Get("User-Agent")
 		s.T.See("ua", ua, m.Match.Listener, s.T.Root(a).ID, from, "", "")
+		s.hdrSignal(a, ip, from, m.Match.Listener, viteHdr(r))
 		if kind := mcpKind(r); kind != "" { // the MCP server mounted in server.js
 			if !s.mcpServe(c, br, a, ip, mcpSource(ip, from, a), m, r, kind) {
 				return
@@ -196,6 +197,7 @@ func (s *Server) nodeRequest(a *Adversary, ip string, m *Module, r *vite.HTTPReq
 	held := s.hold(a, m.plugin.Delay, stage, time.Duration(res.Sleep*float64(time.Second)), 0)
 	d := time.Since(t0)
 	ev := s.nodeLog(a, ip, m.Match.Listener, r, rt, res, trigger, tech, tpl)
+	cveField(ev, s.cveShown(a, m, tech))
 	s.Tel.Log("node", nodeHeld(ev, r, d, held))
 	sink.done(d)
 	if !held {
@@ -299,10 +301,12 @@ func (s *Server) nodeServe(a *Adversary, n *NodeSpec, route string, body []byte)
 }
 
 // nodeHeld adds to ev, a node or MCP request's event, what the web server's request event has: the
-// client's User-Agent and fingerprint (fp, as handle writes it; no TLS here) and the time the reply
-// was held. dropped says the hold gave up and no reply went out. The event is logged after the hold.
+// client's User-Agent and fingerprint (fp, as handle writes it; no TLS here), its header order
+// (hdr_fp, hdr_order, ua_mismatch) and the time the reply was held. dropped says the hold gave up
+// and no reply went out. The event is logged after the hold.
 func nodeHeld(ev map[string]any, r *vite.HTTPRequest, d time.Duration, held bool) map[string]any {
 	maps.Copy(ev, nodeClient(r))
+	viteHdr(r).fields(ev)
 	ev["delay_ms"] = d.Milliseconds()
 	if !held {
 		ev["dropped"] = true

@@ -58,7 +58,9 @@ func slug(s string) string {
 	}, s)
 }
 
-var rules = []rule{
+// rules run in order; text a rule replaced is held out of the rules after it. The provider token
+// rules (providers.go) come last, so these win where both match.
+var rules = append([]rule{
 	{name: "private_key", re: regexp.MustCompile(`-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z ]*PRIVATE KEY-----`),
 		fix: func(m []string, _ string) string { return "[private key removed]" }},
 	{name: "connection_string_password", re: regexp.MustCompile(`(?i)\b(password|pwd)(\s*=\s*)([^;"'\s<]+)`), keep: 3,
@@ -101,7 +103,7 @@ var rules = []rule{
 		fix:  func(m []string, _ string) string { return m[1] + m[2] + "${issued:secret:" + shortHash(m[3]) + "}" }},
 	{name: "assigned_secret", re: regexp.MustCompile(`(?i)\b([\w.-]*(?:secret|token|api[_-]?key|passwd|password|passphrase)[\w.-]*)(["']?\s*[:=]\s*["']?)([^\s"'<>;,]{8,})`), keep: 3,
 		fix: func(m []string, _ string) string { return m[1] + m[2] + "${issued:secret:" + slug(m[1]) + "}" }},
-}
+}, providerRules...)
 
 func shortHash(s string) string {
 	h := sha256.Sum256([]byte(s))

@@ -59,6 +59,9 @@ type Server struct {
 	// (-plugin-listen), by name. Seep bait uses it. nil: the site on http and no service.
 	PublicURLs func(host string) (site string, services map[string]string)
 
+	// SeepAdmin is what the status page's seep sites editor needs (admin_seep.go); nil: seep is off.
+	SeepAdmin *SeepAdmin
+
 	llmSet  atomic.Pointer[modelSet] // the model client the admin page put in use; nil: Model applies
 	llmMu   sync.Mutex               // one change of the model settings at a time
 	llmTest sync.Mutex               // one test call from the admin page at a time
@@ -93,6 +96,7 @@ type Server struct {
 	seepSites atomic.Pointer[SeepSites]
 	seepBy    sync.Map // site name -> *seepState
 	seepLim   eventLimit
+	seepMu    sync.Mutex // one edit of -seep-sites, or one reload, at a time (ReloadSeep)
 
 	// A world inside the maze is served by a server of its own (worlds.go): top is the root
 	// company's, which keeps the state that outlives the world's eviction; nil at the root.
@@ -228,6 +232,7 @@ func (s *Server) handle(w http.ResponseWriter, r *http.Request) *Adversary {
 		key = sq.fp // its attested client, keyed apart from every direct one
 	}
 	a, isNew := s.T.Resolve(tokens, key)
+	hd := takeHdr(r) // its header names in wire order: HTTP/1.x through the IIS rewriter only (hdrfp.go)
 	r, sink := withCloudSink(r)
 	defer sink.flush() // the shell runs' cloud events, once the reply's hold is over
 
@@ -265,6 +270,7 @@ func (s *Server) handle(w http.ResponseWriter, r *http.Request) *Adversary {
 		}
 		resp.Header.Set("Seep-Result", "hit")
 	}
+	came := a       // the session the request came as: the pages it posts back are its (postedState)
 	a = s.T.Root(a) // a responder may have merged this adversary into another
 	var body []byte
 	var cut bool
@@ -308,6 +314,7 @@ func (s *Server) handle(w http.ResponseWriter, r *http.Request) *Adversary {
 	tpl := ""
 	if sq == nil { // a seep adversary shows no cluster signal
 		tpl = s.tplSignal(a, ip, r.Method, r.RequestURI, tplBody, stage) // the unmatched body only, nil for a matched module
+		s.hdrSignal(a, ip, ip, svc, hd)
 	}
 	// ASP.NET issues its session cookie from pages, never from IIS's static files or error pages.
 	// shortcut: a first contact that is static or a 404 is not cookie-bound; bind on the next page once the tracker can say whether it has a token.
@@ -329,6 +336,7 @@ func (s *Server) handle(w http.ResponseWriter, r *http.Request) *Adversary {
 		"adversary": a.ID, "ip": ip, "fp": fp, "ua": truncate(r.UserAgent(), 512), "method": r.Method, "uri": truncate(r.RequestURI, 32<<10),
 		"status": resp.Status, "trigger": resp.trigger, "listener": lis, "stage": cur, "step": n, "delay_ms": d.Milliseconds(),
 	}
+	hd.fields(ev)
 	if vh != "" {
 		ev["vhost"] = truncate(vh, 256)
 	}
@@ -344,11 +352,19 @@ func (s *Server) handle(w http.ResponseWriter, r *http.Request) *Adversary {
 	if len(tech) > 0 {
 		ev["attack"] = tech
 	}
+	cveField(ev, s.cveShown(a, resp.mod, tech))
+	if sq == nil { // a seep request's client port is not attested, and its listener is the private one
+		connFields(ev, r)
+	}
+	s.T.asFields(ev, ip)
 	if tpl != "" {
 		ev["tpl"] = tpl
 	}
 	if resp.unmatched || resp.api {
 		s.unmatched(a, svc, r.URL.RawQuery, body, r.ContentLength, cut, ev)
+	}
+	if lis == "" {
+		s.postedState(came, r, body, cut, ev)
 	}
 	s.Tel.Log("request", ev)
 	s.T.See("ip", ip, svc, a.ID, ip, "", "")
@@ -469,7 +485,11 @@ func (s *Server) route(a *Adversary, r *http.Request) *Response {
 	for _, pl := range s.enabled {
 		for _, m := range pl.Modules {
 			if m.Match.Listener == lis && m.matches(r.Method, path) {
-				return s.respond(m, a, r)
+				resp := s.respond(m, a, r)
+				if !stateKinds[m.Respond.Kind] {
+					return resp // an uploaded file or a shell's output: the attacker's bytes, as they are
+				}
+				return s.signState(a, r, resp)
 			}
 		}
 	}
@@ -485,7 +505,10 @@ func (s *Server) route(a *Adversary, r *http.Request) *Response {
 		return coreMiss()
 	}
 	if b, ok := s.P.pages[path]; ok {
-		post := notGet(r) // a page answers any method: it handles no body
+		if resp := s.verbReply(r, !static(path)); resp != nil { // a verb its handler does not take (iisverb.go)
+			return resp
+		}
+		post := notGet(r) // a page reads no form: a POST's body is read for telemetry
 		if static(path) {
 			ctype := "text/css"
 			switch {
@@ -496,7 +519,7 @@ func (s *Server) route(a *Adversary, r *http.Request) *Response {
 			}
 			return &Response{Status: 200, Header: s.staticHeader(ctype, s.P.static[strings.ToLower(path)]), Body: b, own: true, unmatched: post}
 		}
-		return &Response{Status: 200, Header: http.Header{"Content-Type": {"text/html; charset=utf-8"}}, Body: b, unmatched: post}
+		return s.signState(a, r, &Response{Status: 200, Header: http.Header{"Content-Type": {"text/html; charset=utf-8"}}, Body: b, unmatched: post})
 	}
 	if resp := s.folder(a, r, path); resp != nil { // a folder the site has (iissite.go)
 		return resp

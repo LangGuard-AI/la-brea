@@ -66,7 +66,7 @@ func Run(h *Host, cmd, stdin string) Out {
 
 func newSh(h *Host) *sh {
 	s := &sh{h: h, cwd: h.Cwd, name: "sh", env: map[string]string{}, out: &Out{}, start: time.Now()}
-	h.readB, h.credit, h.missing = 0, 0, nil
+	h.readB, h.credit, h.credSets, h.missing = 0, 0, 0, nil
 	for k, v := range h.Env {
 		s.env[k] = v
 	}
@@ -448,7 +448,7 @@ func (s *sh) uncovered(unit, stdin string) (string, string, int) {
 	}
 	s.last = 127
 	name := strings.Fields(unit + " x")[0]
-	if base := path.Base(name); builtins[base] != nil || commands[base] != nil {
+	if base := path.Base(name); (builtins[base] != nil || commands[base] != nil) && !accountTools[base] {
 		// Emulated, but not this use of it (an awk program, an expansion): a syntax error.
 		s.last = 2
 		switch base {

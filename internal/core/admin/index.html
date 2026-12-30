@@ -300,10 +300,10 @@
       <div>
         <section id="model-sec" class="card" aria-labelledby="model-h">
           <h3 id="model-h">Model fallback</h3>
-          <p class="note">A language model answers the shell commands and uploaded tools the emulator does not cover. Settings saved here apply at once, with no restart, and take the place of the model flags (-model-url and the others) until you pick Use the start flags. With -seed-file, La Brea keeps them in model.json beside the seed file, the key included, readable by La Brea's user only, so they stay after a restart. The key is never shown again: leave its field empty to keep it for the same host. Test makes one call with the settings in the form and changes nothing. The host firewall must let La Brea reach the URL's host.</p>
+          <p class="note">A language model answers the shell commands and uploaded tools the emulator does not cover. Settings saved here apply at once, with no restart, and take the place of the model flags (-model-url and the others) until you pick Use the start flags. With -seed-file, La Brea keeps them in model.json beside the seed file, the key included, readable by La Brea's user only, so they stay after a restart. The key is never shown again: leave its field empty to keep it for the same host. Test makes one call with the settings in the form and changes nothing. On a host set up by install.sh, La Brea makes no DNS queries and reaches only the addresses that the firewall allows. A provider's public API works when you pin its addresses in /etc/hosts and allow them in /etc/nftables.conf and the security group, but its addresses can change. Use Bedrock through a VPC endpoint, or a gateway at a fixed address (deploy/ec2.md, Model fallback on Bedrock).</p>
           <p id="m-now"></p>
           <form id="m-form" class="keys">
-            <label for="m-url">Provider URL</label><input id="m-url" required autocomplete="off" spellcheck="false" placeholder="e.g. https://bedrock-mantle.us-east-1.api.aws/v1">
+            <label for="m-url">Provider URL</label><input id="m-url" required autocomplete="off" spellcheck="false" placeholder="Base URL without /chat/completions, e.g. https://bedrock-mantle.us-east-1.api.aws/v1">
             <label for="m-model">Model</label><input id="m-model" required autocomplete="off" spellcheck="false" placeholder="e.g. nvidia.nemotron-nano-3-30b">
             <label for="m-api">API</label>
             <select id="m-api">
@@ -343,26 +343,54 @@
         </section>
         <section class="card" aria-labelledby="seep-h">
           <h3 id="seep-h">404 seep</h3>
-          <p class="note">labrea-seep is a package for your own web app on Node.js, Bun or Deno, with Express, Connect, Koa or Hono. It sends the app's route misses to this deployment over the private seep listener, which gives scanners bait files and credential sinks. Copy the file into the app's folder and install it from there: no registry is used. Make each site's file with labrea -seep-kit, put it in the app's SEEP_SITE variable, and add the site to -seep-sites.</p>
+          <p class="note">labrea-seep is a package for your own web app on Node.js, Bun or Deno, with Express, Connect, Koa or Hono. It sends the app's route misses to this deployment over the private seep listener, which gives scanners bait files and credential sinks. Copy the file into the app's folder and install it from there: no registry is used. Add each site below, download its kit, and give the kit to the app's owners as a secret: it goes in the app's SEEP_SITE variable.</p>
           <p class="actions"><a id="seep-dl" class="btn" href="/api/seep/package" download>Download <span id="seep-file">the package</span></a></p>
           <p class="note">Install it in the app's folder:</p>
           <pre id="seep-cmd" class="cmd"></pre>
           <p id="seep-err" class="status critical wrap" role="alert" hidden></p>
-          <p id="seep-off" class="status warning wrap" hidden><span aria-hidden="true">!</span> No seep sites: start La Brea with -seep-listen and -seep-sites.</p>
+          <p id="seep-off" class="status warning wrap" hidden><span aria-hidden="true">!</span> Seep is off. To turn it on, set -seep-listen under Flags, Seep, to the tarpit address and port 9443, for example 10.0.1.10:9443. Save, then restart La Brea. With Docker, set -seep-listen to 0.0.0.0:9443 and -seep-endpoint to the host's public address and port 9443, and also publish the port in compose.yaml.</p>
+          <p id="seep-ep-bad" class="status warning wrap" hidden><span aria-hidden="true">!</span> La Brea cannot make kits for new sites. Set -seep-endpoint under Flags, Seep, to the address and port that the sites' apps connect to (on EC2, the Elastic IP and port 9443). Save, then restart La Brea.</p>
+          <p id="seep-empty" class="status warning wrap" hidden><span aria-hidden="true">!</span> No site yet. Add one below.</p>
+          <p id="seep-ro" class="status warning wrap" hidden></p>
           <div id="seep-table" class="scroll" hidden><table data-sort="seep">
             <thead><tr>
               <th data-col="site"><button type="button" class="sort">Site<span class="arrow" aria-hidden="true"></span></button></th>
               <th data-col="profile"><button type="button" class="sort">Profile<span class="arrow" aria-hidden="true"></span></button></th>
               <th data-col="state"><button type="button" class="sort">State<span class="arrow" aria-hidden="true"></span></button></th>
+              <th data-col="addrs"><button type="button" class="sort">Addresses<span class="arrow" aria-hidden="true"></span></button></th>
               <th data-col="health"><button type="button" class="sort">Last health check<span class="arrow" aria-hidden="true"></span></button></th>
               <th data-col="package"><button type="button" class="sort">Package<span class="arrow" aria-hidden="true"></span></button></th>
+              <th><span class="sr">Actions</span></th>
             </tr></thead>
             <tbody id="seep-rows"></tbody>
           </table></div>
+          <div id="seep-allow" hidden>
+            <p class="note">The security group of the tarpit interface must let each site's egress address reach TCP port <code id="seep-port">9443</code>. This page cannot change AWS: run these commands with the AWS CLI. With Docker, also publish the port in compose.yaml.</p>
+            <pre id="seep-allow-cmd" class="cmd"></pre>
+          </div>
+          <form id="seep-form" class="keys" hidden>
+            <label for="seep-name">Site name</label><input id="seep-name" required pattern="[a-z0-9\-]{1,40}" autocomplete="off" spellcheck="false" placeholder="shop">
+            <label for="seep-profile">Profile</label>
+            <select id="seep-profile">
+              <option value="quiet">quiet: credential sinks only</option>
+              <option value="bait">bait: credential sinks and bait files</option>
+            </select>
+            <label for="seep-addrs">Egress addresses</label><input id="seep-addrs" required autocomplete="off" spellcheck="false" placeholder="198.51.100.7, 2001:db8::7">
+            <label for="seep-domains">Domains</label><input id="seep-domains" required autocomplete="off" spellcheck="false" placeholder="shop.example.com">
+            <span></span><label class="check"><input id="seep-dedicated" type="checkbox"> Dedicated: the addresses can be networks (CIDR) that only this site uses</label>
+            <label for="seep-mode">State</label>
+            <select id="seep-mode">
+              <option value="on">on</option>
+              <option value="hold-only">hold-only: the app holds suspects and sends nothing</option>
+              <option value="off">off: the app sends nothing</option>
+            </select>
+            <span></span><p class="actions"><button id="seep-save">Add site</button> <button type="button" id="seep-cancel" hidden>Cancel</button> <span id="seep-msg" class="status wrap" role="status"></span></p>
+          </form>
+          <p id="seep-ep" class="note" hidden>New kits connect to <code id="seep-ep-addr"></code> (-seep-endpoint).</p>
         </section>
         <section class="card" aria-labelledby="fixed-h">
           <h3 id="fixed-h">Set on the command line</h3>
-          <p class="note">Listeners, TLS files, paths and outbound URLs change only where La Brea is started: /etc/labrea/labrea.conf, then systemctl restart labrea; or compose.yaml's command:, then docker compose up -d. Outbound URLs are not shown: the System view shows their hosts.</p>
+          <p class="note">Listeners other than the seep listener, TLS files, paths and outbound URLs change only where La Brea is started: /etc/labrea/labrea.conf, then systemctl restart labrea; or compose.yaml's command:, then docker compose up -d. Outbound URLs are not shown: the System view shows their hosts.</p>
           <dl id="set-fixed" class="kv"></dl>
         </section>
       </div>

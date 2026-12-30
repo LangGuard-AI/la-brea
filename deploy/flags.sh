@@ -21,6 +21,17 @@ flag_has() {
 	grep -Eq -e "^LABREA_FLAGS=.*[\" ]--?$2(=|[[:space:]]|\$)" "$1"
 }
 
+# seep_sites_move FILE OLD NEW: when LABREA_FLAGS in FILE has -seep-sites OLD, moves the sites file
+# OLD to NEW, its content kept, and gives LABREA_FLAGS -seep-sites=NEW. install.sh moves an older
+# install's /etc/labrea/seep-sites, which the service cannot write (/etc is read-only to it), beside
+# the seed, where the status page edits it. Run again, it changes nothing.
+seep_sites_move() {
+	grep -Eq -e "^LABREA_FLAGS=.*[\" ]--?seep-sites(=|[[:space:]]+)$2([\" ]|\$)" "$1" || return 0
+	[ ! -f "$2" ] || mv -f "$2" "$3"
+	flag_set "$1" seep-sites "$3"
+	echo "$1: -seep-sites=$3 (moved from $2, which La Brea cannot write)"
+}
+
 # flag_get FILE NAME: the value of -NAME in LABREA_FLAGS in FILE, in any form flag_set replaces (the
 # last one when there are more); empty when it has none.
 flag_get() {

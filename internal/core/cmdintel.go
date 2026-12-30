@@ -24,6 +24,7 @@ var cmdTech = map[string]string{
 	"crontab": "T1053.003",
 	"ip":      "T1016", "ifconfig": "T1016", "route": "T1016", "arp": "T1016",
 	"netstat": "T1049", "ss": "T1049",
+	"chpasswd": "T1098", "passwd": "T1098", "usermod": "T1098",
 	"getent":     "T1087.001",
 	"systeminfo": "T1082", "ipconfig": "T1016", "tasklist": "T1057", // Windows
 }
@@ -40,6 +41,32 @@ var cmdTextTech = []struct {
 	{"T1552.001", regexp.MustCompile(`(^|[^\w.])\.env\b|\.aws/credentials|\.git-credentials|\.netrc\b|\.npmrc\b|\.pypirc\b|\.docker/config\.json|\.kube/config|credentials\.json|\bauth\.json|\bid_(rsa|ecdsa|ed25519)\b|wp-config\.php|/run/secrets|\.tokens\.json|gh/hosts\.yml|\.claude\.json|(?i)\b(grep|findstr|select-string)\b[^\n|;]*(key|token|secret|passw|cred|sk-|AKIA)|\bweb\.config\b|\bapplicationhost\.config\b|\bunattend(ed)?\.xml\b|\bsysprep\.(inf|xml)\b`)},
 	{"T1082", regexp.MustCompile(`/etc/os-release|/proc/version|/proc/cpuinfo|/etc/issue\b`)},
 	{"T1087.001", regexp.MustCompile(`/etc/passwd\b`)},
+}
+
+// authKeysFile is an account's authorized_keys, which sshd reads (AuthorizedKeysFile's default).
+var authKeysFile = regexp.MustCompile(`/\.ssh/authorized_keys2?$`)
+
+// persistTech are the persistence techniques a write of a Linux file shows, by its path
+// (persistWrites): an SSH key, a systemd service, a shell's startup file, a cron table.
+var persistTech = []struct {
+	id string
+	re *regexp.Regexp
+}{
+	{"T1098.004", authKeysFile},
+	{"T1543.002", regexp.MustCompile(`^/(etc|lib|usr/lib)/systemd/(system|user)/.+\.service$|/\.config/systemd/user/.+\.service$`)},
+	{"T1546.004", regexp.MustCompile(`/\.(bashrc|bash_profile|bash_login|bash_logout|profile|zshrc|zprofile|zshenv)$|^/etc/(profile|bash\.bashrc|zsh/zshrc|zshrc)$|^/etc/profile\.d/[^/]+$`)},
+	{"T1053.003", regexp.MustCompile(`^/etc/cron(tab$|\.(d|hourly|daily|weekly|monthly)/[^/]+$)|^/var/spool/cron/.+`)},
+}
+
+// persistTechniques are the techniques of persistTech a write of file p shows.
+func persistTechniques(p string) []string {
+	var ids []string
+	for _, r := range persistTech {
+		if r.re.MatchString(p) {
+			ids = append(ids, r.id)
+		}
+	}
+	return ids
 }
 
 // jsNet is code that loads a network module (require, process.getBuiltinModule or a dynamic

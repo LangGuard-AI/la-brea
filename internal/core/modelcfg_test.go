@@ -2,10 +2,12 @@ package core
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"io"
 	"io/fs"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -26,8 +28,8 @@ type fakeProvider struct {
 }
 
 type fakeCall struct {
-	auth, apiKey string
-	body         map[string]any
+	auth, apiKey, path string
+	body               map[string]any
 }
 
 func newFakeProvider(t *testing.T) *fakeProvider {
@@ -36,7 +38,7 @@ func newFakeProvider(t *testing.T) *fakeProvider {
 		var body map[string]any
 		json.NewDecoder(r.Body).Decode(&body)
 		f.mu.Lock()
-		f.calls = append(f.calls, fakeCall{r.Header.Get("Authorization"), r.Header.Get("x-api-key"), body})
+		f.calls = append(f.calls, fakeCall{r.Header.Get("Authorization"), r.Header.Get("x-api-key"), r.URL.Path, body})
 		f.mu.Unlock()
 		w.Write([]byte(`{"choices":[{"message":{"role":"assistant","content":"{\"ok\":true}"},"finish_reason":"stop"}],"usage":{"total_tokens":12}}`))
 	}))
@@ -279,6 +281,86 @@ func TestAdminModelInMemory(t *testing.T) {
 	}
 	if msg, err := s.LoadModelSettings(); msg != "" || err != nil {
 		t.Fatalf("load: %q %v", msg, err)
+	}
+}
+
+// modelPost is a POST /api/model to a server with no admin page around it, as a signed-in operator.
+func modelPost(t *testing.T, s *Server, body string) *httptest.ResponseRecorder {
+	t.Helper()
+	mux := http.NewServeMux()
+	s.modelAPI(mux, func(*http.Request) bool { return true })
+	req := httptest.NewRequest("POST", "/api/model", strings.NewReader(body))
+	req.Header.Set("Content-Type", "application/json")
+	rec := httptest.NewRecorder()
+	mux.ServeHTTP(rec, req)
+	return rec
+}
+
+// A URL pasted as the full endpoint (.../chat/completions, .../messages) becomes the base URL: the
+// page, model.json and the start log show the base URL, and a call goes to one /chat/completions.
+func TestAdminModelFullEndpoint(t *testing.T) {
+	s := &Server{T: NewTracker(DefaultBudget, nil), Tel: NewTelemetry(io.Discard), ModelFile: filepath.Join(t.TempDir(), "model.json")}
+	prov := newFakeProvider(t)
+	base := prov.URL + "/v1"
+	if r := modelPost(t, s, `{"action":"test","url":"`+base+`/chat/completions","model":"m","no_key":true}`); r.Code != 200 ||
+		!strings.Contains(r.Body.String(), `"ok":true`) || prov.last(t).path != "/v1/chat/completions" {
+		t.Fatalf("test: %d %s", r.Code, r.Body)
+	}
+	var v modelView
+	r := modelPost(t, s, `{"action":"save","url":" `+base+`/chat/completions/ ","model":"m","no_key":true}`)
+	if json.Unmarshal(r.Body.Bytes(), &v) != nil || r.Code != 200 || v.URL != base || !strings.Contains(v.Started, " at "+base+" (") {
+		t.Fatalf("save: %d %s", r.Code, r.Body)
+	}
+	if b, err := os.ReadFile(s.ModelFile); err != nil || !bytes.Contains(b, []byte(`"url":"`+base+`"`)) {
+		t.Fatalf("model.json: %s %v", b, err)
+	}
+	s2 := &Server{ModelFile: s.ModelFile}
+	if msg, err := s2.LoadModelSettings(); err != nil || !strings.Contains(msg, " at "+base+" (") {
+		t.Fatalf("start log: %q %v", msg, err)
+	}
+	r = modelPost(t, s, `{"action":"save","url":"`+prov.URL+`/anthropic/v1/messages?x=1","model":"m","api":"messages","no_key":true}`)
+	if json.Unmarshal(r.Body.Bytes(), &v) != nil || r.Code != 200 || v.URL != prov.URL+"/anthropic/v1?x=1" {
+		t.Fatalf("save, messages: %d %s", r.Code, r.Body)
+	}
+}
+
+// A test call that cannot get the model host's address, or cannot connect to it, says why first;
+// the error stays as it came. No call here leaves the test host.
+func TestModelHint(t *testing.T) {
+	// a lookup failure, as on a host whose firewall stops DNS: a resolver that cannot reach its server
+	hc := &http.Client{Transport: &http.Transport{Proxy: nil, DialContext: (&net.Dialer{Resolver: &net.Resolver{PreferGo: true,
+		Dial: func(context.Context, string, string) (net.Conn, error) { return nil, errors.New("no DNS on this host") }}}).DialContext}}
+	_, err := hc.Get("https://models.example.invalid/v1/chat/completions")
+	if h := modelHint(err, "https://models.example.invalid/v1"); err == nil || !strings.Contains(h, "cannot get the address of models.example.invalid") ||
+		!strings.Contains(h, "no DNS queries") || !strings.Contains(h, "/etc/hosts") || !strings.Contains(h, "deploy/ec2.md, Model fallback on Bedrock") {
+		t.Fatalf("lookup: %q for %v", h, err)
+	}
+
+	// a connect failure: a loopback port that nothing listens on, through the page's Test
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	addr := l.Addr().String()
+	l.Close()
+	var res struct {
+		OK   bool   `json:"ok"`
+		Err  string `json:"err"`
+		Hint string `json:"hint"`
+	}
+	s := &Server{T: NewTracker(DefaultBudget, nil), Tel: NewTelemetry(io.Discard)}
+	r := modelPost(t, s, `{"action":"test","url":"http://`+addr+`/v1","model":"m","no_key":true}`)
+	if json.Unmarshal(r.Body.Bytes(), &res) != nil || r.Code != 200 || res.OK || !strings.Contains(res.Err, "dial tcp "+addr) ||
+		!strings.HasPrefix(res.Hint, "La Brea cannot connect to "+addr+".") || !strings.Contains(res.Hint, "/etc/nftables.conf") ||
+		!strings.Contains(res.Hint, "security group egress rule") {
+		t.Fatalf("connect: %d %s", r.Code, r.Body)
+	}
+
+	// any other error has no hint
+	for _, e := range []error{errors.New("model: HTTP 401: bad key"), errors.New("outbound: 192.0.2.1:443 is not 192.0.2.2:443"), context.DeadlineExceeded} {
+		if h := modelHint(e, "https://models.example.net/v1"); h != "" {
+			t.Errorf("%v: %q", e, h)
+		}
 	}
 }
 

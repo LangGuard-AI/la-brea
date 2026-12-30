@@ -12,7 +12,8 @@
 # Optional: NAME (default labrea; tags every resource and tells deployments apart),
 #   INSTANCE_TYPE (default t4g.small), AZ (default the first zone that offers INSTANCE_TYPE),
 #   LABREA_SSH=1, LABREA_DOMAIN_TLD, LABREA_DNS_ZONE, LABREA_FLOOR (the reply floor, a Go duration
-#   such as 1s; default 750ms) (passed to install.sh), ASN_DB (an IP-to-ASN table you downloaded,
+#   such as 1s; default 750ms), LABREA_SENSOR (the sensor's name in events and the feed: letters,
+#   digits, ., _ and -) (passed to install.sh), ASN_DB (an IP-to-ASN table you downloaded,
 #   ip2asn-combined.tsv.gz: package.sh puts it in the package and install.sh gives labrea -asn-db),
 #   LABREA_SEEP_ADDRS (the seep sites' egress IPv4 addresses, comma separated: one security group rule
 #   each on tcp 9443, the private seep listener, and LABREA_SEEP=1 for install.sh; aws.md, Seep sites).
@@ -77,6 +78,11 @@ up() {
 		case $LABREA_FLOOR in *[!0-9.a-z]*) die "LABREA_FLOOR=$LABREA_FLOOR: a Go duration such as 750ms or 1s" ;; esac
 		err=$(go run ./cmd/labrea -floor="$LABREA_FLOOR" -h 2>&1 >/dev/null) ||
 			die "LABREA_FLOOR: $(printf '%s\n' "$err" | head -n 1)"
+	fi
+	if [ -n "${LABREA_SENSOR:-}" ]; then # as install.sh checks it: the user data and labrea.conf split on spaces
+		case $LABREA_SENSOR in *[!A-Za-z0-9._-]*) die "LABREA_SENSOR=$LABREA_SENSOR: letters, digits, ., _ and - only" ;; esac
+		err=$(go run ./cmd/labrea -sensor="$LABREA_SENSOR" -h 2>&1 >/dev/null) ||
+			die "LABREA_SENSOR: $(printf '%s\n' "$err" | head -n 1)"
 	fi
 	if [ -n "${ASN_DB:-}" ]; then
 		. deploy/asn.sh
@@ -181,6 +187,7 @@ up() {
 	[ -n "${LABREA_DOMAIN_TLD:-}" ] && env="$env LABREA_DOMAIN_TLD=$LABREA_DOMAIN_TLD"
 	[ -n "${LABREA_DNS_ZONE:-}" ] && env="$env LABREA_DNS_ZONE=$LABREA_DNS_ZONE"
 	[ -n "${LABREA_FLOOR:-}" ] && env="$env LABREA_FLOOR=$LABREA_FLOOR"
+	[ -n "${LABREA_SENSOR:-}" ] && env="$env LABREA_SENSOR=$LABREA_SENSOR"
 	[ -n "${LABREA_SEEP_ADDRS:-}" ] && env="$env LABREA_SEEP=1"
 	cat >"$ud" <<EOF
 #!/bin/sh

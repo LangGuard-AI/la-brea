@@ -77,8 +77,64 @@ func TestKeyHeader(t *testing.T) {
 	if reply, _, _ := c.Complete(context.Background(), "s", "u", 10); reply != "k1|" {
 		t.Fatal(reply)
 	}
-	if e := endpoint("https://x.openai.azure.com/openai/deployments/d/?api-version=2024-10-21"); e != "https://x.openai.azure.com/openai/deployments/d/chat/completions?api-version=2024-10-21" {
+	if e := endpoint("https://x.openai.azure.com/openai/deployments/d/?api-version=2024-10-21", Chat); e != "https://x.openai.azure.com/openai/deployments/d/chat/completions?api-version=2024-10-21" {
 		t.Fatal(e)
+	}
+}
+
+// A base URL that already ends with the API's path, as a provider's docs give the full endpoint,
+// does not get it again: the call goes to one /chat/completions (or /messages), the query kept,
+// and the client, from the flags (Setup) or the page (Settings), shows the base URL.
+func TestFullEndpoint(t *testing.T) {
+	const h = "https://models.example.net"
+	for _, tc := range []struct{ in, api, base, end string }{
+		{h + "/v1/chat/completions", Chat, h + "/v1", h + "/v1/chat/completions"},
+		{h + "/v1/chat/completions/", Chat, h + "/v1", h + "/v1/chat/completions"},
+		{h + "/v1", Chat, h + "/v1", h + "/v1/chat/completions"},
+		{h + "/v1/", Chat, h + "/v1", h + "/v1/chat/completions"},
+		{h + "/openai/deployments/d/chat/completions?api-version=2024-10-21", Chat, h + "/openai/deployments/d?api-version=2024-10-21",
+			h + "/openai/deployments/d/chat/completions?api-version=2024-10-21"},
+		{h + "/openai/deployments/d/chat/completions/?api-version=2024-10-21", Chat, h + "/openai/deployments/d?api-version=2024-10-21",
+			h + "/openai/deployments/d/chat/completions?api-version=2024-10-21"},
+		{h + "/anthropic/v1/messages", Messages, h + "/anthropic/v1", h + "/anthropic/v1/messages"},
+		{h + "/anthropic/v1/messages/?x=1", Messages, h + "/anthropic/v1?x=1", h + "/anthropic/v1/messages?x=1"},
+		{h + "/anthropic/v1", Messages, h + "/anthropic/v1", h + "/anthropic/v1/messages"},
+		// only the API's own path is removed
+		{h + "/v1/messages", Chat, h + "/v1/messages", h + "/v1/messages/chat/completions"},
+		{h + "/v1/chat/completions", Messages, h + "/v1/chat/completions", h + "/v1/chat/completions/messages"},
+		// a host named chat with the path /completions keeps its host
+		{"https://chat/completions", Chat, "https://chat/completions", "https://chat/completions/chat/completions"},
+	} {
+		if b, e := Base(tc.in, tc.api), endpoint(tc.in, tc.api); b != tc.base || e != tc.end {
+			t.Errorf("%s (%s): base %s, endpoint %s", tc.in, tc.api, b, e)
+		}
+	}
+
+	srv, got := messagesServer(t, 200, `{"choices":[{"message":{"content":"hi"}}],"usage":{"total_tokens":7}}`)
+	c, err := Settings{URL: srv.URL + "/v1/chat/completions/", Model: "m"}.Client()
+	if err != nil || c.URL != srv.URL+"/v1" || c.Settings().URL != srv.URL+"/v1" {
+		t.Fatal(c, err)
+	}
+	if _, _, err := c.Complete(context.Background(), "s", "u", 10); err != nil {
+		t.Fatal(err)
+	}
+	if r := <-got; r.path != "POST /v1/chat/completions" {
+		t.Fatal(r.path)
+	}
+	// a client made by New alone, with no Base, still calls one path
+	if c, err = New(srv.URL+"/v1/chat/completions?k=1", "m", ""); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := c.Complete(context.Background(), "s", "u", 10); err != nil {
+		t.Fatal(err)
+	}
+	if r := <-got; r.path != "POST /v1/chat/completions" || r.query != "k=1" {
+		t.Fatal(r.path, r.query)
+	}
+	// the flags: the start log shows the base URL
+	c, err = Setup(Config{URL: srv.URL + "/anthropic/v1/messages?x=1", Model: "m", API: Messages}, func(string) string { return "" })
+	if err != nil || c.URL != srv.URL+"/anthropic/v1?x=1" || c.Started() != "m at "+srv.URL+"/anthropic/v1?x=1 (messages API, no key)" {
+		t.Fatal(c, err)
 	}
 }
 

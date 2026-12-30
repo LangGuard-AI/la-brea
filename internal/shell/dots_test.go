@@ -53,7 +53,7 @@ func TestVarBackups(t *testing.T) {
 // A PostgreSQL server shows idle backends for the peers its pg_hba lets in, started since boot.
 func TestPoolBackends(t *testing.T) {
 	h := testHost(t)
-	h.Files["/etc/postgresql/16/main/pg_hba.conf"] = "local all postgres peer\nhost bwpay postgres 10.20.2.0/24 scram-sha-256\n"
+	h.Files["/etc/postgresql/16/main/pg_hba.conf"] = "local all postgres peer\nhost bwpay postgres 10.20.2.0/24 password\n"
 	h.Procs = append(h.Procs, Proc{845, 812, "postgres", "postgres: 16/main: checkpointer "})
 	out := Run(h, "ps aux", "").Stdout
 	if !strings.Contains(out, "postgres: 16/main: postgres bwpay 10.20.2.11(") || !strings.Contains(out, ") idle") {

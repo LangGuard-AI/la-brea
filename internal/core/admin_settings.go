@@ -66,21 +66,24 @@ func (s *Server) shippedState(shipped []map[string]string) []map[string]string {
 	return out
 }
 
-// settingsAPI serves the Settings view: the settings (settings.go), a lure kit to download, and a
-// restart to apply them. The POSTs take JSON only, as /api/whitelist does: a cross-site form cannot
-// send it.
-func (s *Server) settingsAPI(mux *http.ServeMux, authed func(*http.Request) bool, started time.Time) {
-	read := func(w http.ResponseWriter, r *http.Request, v any) bool {
-		if !authed(r) {
-			http.Error(w, "unauthorized", http.StatusUnauthorized)
-			return false
-		}
-		if !strings.HasPrefix(r.Header.Get("Content-Type"), "application/json") || json.NewDecoder(http.MaxBytesReader(w, r.Body, 64<<10)).Decode(v) != nil {
-			http.Error(w, "send JSON", http.StatusBadRequest)
-			return false
-		}
-		return true
+// adminJSON reads an admin POST into v: it needs the admin token or cookie, and JSON, as
+// /api/whitelist does, so a cross-site form cannot send it. When it returns false it has answered.
+func adminJSON(w http.ResponseWriter, r *http.Request, authed func(*http.Request) bool, v any) bool {
+	if !authed(r) {
+		http.Error(w, "unauthorized", http.StatusUnauthorized)
+		return false
 	}
+	if !strings.HasPrefix(r.Header.Get("Content-Type"), "application/json") || json.NewDecoder(http.MaxBytesReader(w, r.Body, 64<<10)).Decode(v) != nil {
+		http.Error(w, "send JSON", http.StatusBadRequest)
+		return false
+	}
+	return true
+}
+
+// settingsAPI serves the Settings view: the settings (settings.go), a lure kit to download, and a
+// restart to apply them. The POSTs take JSON only (adminJSON).
+func (s *Server) settingsAPI(mux *http.ServeMux, authed func(*http.Request) bool, started time.Time) {
+	read := func(w http.ResponseWriter, r *http.Request, v any) bool { return adminJSON(w, r, authed, v) }
 	view := func(w http.ResponseWriter) {
 		v := map[string]any{"restart": s.Restart != nil, "lure": s.Lure != nil, "started": started.UTC()}
 		if s.Settings != nil && s.Flags != nil {

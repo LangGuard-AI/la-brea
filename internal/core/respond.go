@@ -205,6 +205,7 @@ func (s *Server) sql(m *Module, a *Adversary, r *http.Request, out outFn) *Respo
 	if !present && r.Method == http.MethodPost { // the page reads Request[param]: its search box posts back in the page's form
 		body, _ := io.ReadAll(http.MaxBytesReader(nil, r.Body, 64<<10))
 		input, present = queryParam(string(body), rs.Param)
+		r.PostForm, _ = url.ParseQuery(string(body)) // the form, for the request event (postedState)
 	}
 	if !present {
 		return render("view", map[string]any{})

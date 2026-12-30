@@ -24,8 +24,9 @@ import (
 
 // pgConn speaks the PostgreSQL wire protocol, version 3, for a generated database host reached
 // through an SSH tunnel (ssh -L 5432:cust-db-prd042:5432, then psql or a driver). The login is
-// the host's own role with its per-session password (cleartext auth, so the password tried is
-// logged in clear in cred_tried); each simple query runs in the sandboxed SQL engine on that host.
+// the host's own role with its per-session password (cleartext auth, the world's pg_hba.conf
+// method password, so the password tried is logged in clear in cred_tried); each simple query runs
+// in the sandboxed SQL engine on that host.
 // pgTarget is a database the wire server poses as: its login role and the secret key it was
 // issued under, and how a query runs on it.
 type pgTarget struct {

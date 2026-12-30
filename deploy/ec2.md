@@ -40,8 +40,9 @@ On your machine, in a checkout of this repository:
 | `LABREA_DOMAIN_TLD` | no | Top-level domain (TLD) of a domain you registered for the company (`-domain-tld`). |
 | `LABREA_DNS_ZONE` | no | The Active Directory (AD) zone label under the company's domain (`-dns-zone`). Default `corp`. |
 | `LABREA_FLOOR` | no | The floor (`-floor`): no reply, error, reset or close on a tarpit listener comes sooner. A Go duration, more than 0 s and at most 10 s, e.g. `1s`. Default `750ms` (750 ms to 937.5 ms with jitter). The script checks it before it creates anything. |
+| `LABREA_SENSOR` | no | This sensor's name (`-sensor`), e.g. `eu-west-1a`: the `sensor` field of every telemetry event and the feed's identity name. Letters, digits, `.`, `_` and `-`, at most 64. The script checks it before it creates anything. |
 | `ASN_DB` | no | The IP-to-ASN table you downloaded, `ip2asn-combined.tsv.gz` (The ASN table, below). The package holds it, and `install.sh` installs it and adds `-asn-db`. The script checks that it is a whole gzip file before it creates anything. |
-| `LABREA_SEEP_ADDRS` | no | The seep sites' egress IPv4 addresses, comma separated (aws.md, Seep sites). One `<NAME>-tarpit` rule each for TCP 9443, the private seep listener, and `LABREA_SEEP=1` for `install.sh`. |
+| `LABREA_SEEP_ADDRS` | no | The seep sites' egress IPv4 addresses, comma separated (aws.md, Seep sites). One `<NAME>-tarpit` rule each for TCP 9443, the private seep listener, and `LABREA_SEEP=1` for `install.sh`. Unset, turn seep on later on the status page (Settings, Seep) and add the security group rules it shows. |
 
 To change the floor on a running instance, edit `-floor` in `LABREA_FLAGS` in
 `/etc/labrea/labrea.conf` (add `-floor=1s` if it is not there), then run
@@ -147,8 +148,20 @@ and the firewall file includes it. It never touches the management address or ou
 company each service keeps its own port: the rules API listens on 3000 on its host, and a public
 8080 is a NAT forward to it; a Vite dev server on public 3000 names 3000 as its HMR port.
 
+The instance's own TCP/IP stack is Linux's, with TTL 64. The site (also its HTTPS on 443, with
+`LABREA_SITE_TLS=1`) and RDP pose as the Windows web server and DNS as the Windows DC, so the same file also has an output chain (type filter, hook
+output, priority mangle) that sets `ip ttl` (on IPv6 `ip6 hoplimit`) to 128, Windows' value, on the
+replies from those ports on the tarpit address, tcp and udp. SSH, vCenter, the rules API and Vite
+pose as Linux hosts and keep 64. The ports come from `labrea -public-ports` (`windows-tcp=`,
+`windows-udp=`), which reads each listener's host in the persona, so flags you pin by hand get the
+same treatment. The chain changes only the TTL and accepts every packet: the egress rules stay as
+they are. TTL alone does not pass p0f or `nmap -O`: the window size, MSS, TCP option order and
+timestamps still show Linux (IMPROVEMENTS.md).
+
 TCP 9443 is not in the pool. It is the private seep listener (aws.md, Seep sites): `<NAME>-tarpit`
-opens it only to the seep sites' egress addresses (`LABREA_SEEP_ADDRS`).
+opens it only to the seep sites' egress addresses (`LABREA_SEEP_ADDRS`). For a site added later on
+the status page, the 404 seep card shows the `aws ec2 authorize-security-group-ingress` command for
+each address; the page cannot change the security group itself.
 
 To see the plan of an instance:
 
