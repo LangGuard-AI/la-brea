@@ -257,7 +257,7 @@ func cmdPgrep(c *call) int {
 		return 2
 	}
 	procs := append(c.h.running(c.s.now()), c.h.sessProcs()...)
-	if cn := c.s.conn; c.h.live == nil && cn != nil && cn.line != "" {
+	if cn := c.s.conn; c.h.live == nil && cn != nil && cn.line != "" && !c.s.execNow() { // pgrep leaves itself out, also run in place of bash
 		procs = append(procs, c.s.shellProc())
 	}
 	slices.SortFunc(procs, func(a, b Proc) int { return a.PID - b.PID })
