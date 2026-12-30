@@ -21,6 +21,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"labrea/internal/salt"
@@ -56,27 +57,57 @@ func KeyHolds(d, secret string) bool {
 }
 
 var hostKeys struct {
-	once sync.Once
-	seed [32]byte
+	once  sync.Once
+	seed  [32]byte
+	fixed atomic.Bool // seed is chosen: set, or taken by the first key
+	rnd   struct {    // the seed with no deployment seed, made once
+		once sync.Once
+		seed [32]byte
+	}
 }
 
 // SetHostKeySeed makes every host key come from seed; call it before any key is made.
-func SetHostKeySeed(seed [32]byte) { hostKeys.once.Do(func() { hostKeys.seed = seed }) }
+func SetHostKeySeed(seed [32]byte) {
+	hostKeys.once.Do(func() {
+		hostKeys.seed = seed
+		hostKeys.fixed.Store(true)
+	})
+}
 
-// HostKeySeed is the seed every host key comes from, for another process that must make the same
-// keys (a sandbox worker): pass it to SetHostKeySeed there before any key is made.
+// HostKeySeed is the seed host keys come from, for a sandbox worker that must make the same keys:
+// the chosen one, else the one the first key would take now. Asking chooses nothing, so a
+// SetHostKeySeed after it still counts (main starts the sandbox before it reads -ssh-key).
 func HostKeySeed() [32]byte {
-	hostKeyName("", "")
-	return hostKeys.seed
+	if hostKeys.fixed.Load() {
+		return hostKeys.seed
+	}
+	return defaultHostKeySeed()
+}
+
+// UseHostKeySeed makes host keys come from seed from now on, even after a key is made: a sandbox
+// worker takes its parent's HostKeySeed with each request, as the parent can choose it after the
+// worker started.
+func UseHostKeySeed(seed [32]byte) {
+	hostKeys.once.Do(func() {})
+	hostKeys.seed = seed
+	hostKeys.fixed.Store(true)
+}
+
+// defaultHostKeySeed is the seed when none is set: the deployment's, else one for this process.
+func defaultHostKeySeed() [32]byte {
+	if salt.Active() {
+		return salt.Key("ssh host key")
+	}
+	hostKeys.rnd.once.Do(func() { rand.Read(hostKeys.rnd.seed[:]) })
+	return hostKeys.rnd.seed
 }
 
 // hostKeyName is host's name in the host key seeds: world is the host's (Host.World), so a host of
 // another company by the same name has keys of its own.
 func hostKeyName(world, host string) string {
 	hostKeys.once.Do(func() {
-		if hostKeys.seed = salt.Key("ssh host key"); !salt.Active() {
-			rand.Read(hostKeys.seed[:])
-		}
+		hostKeys.seed = defaultHostKeySeed()
+		hostKeys.fixed.Store(true)
 	})
 	name := strings.ToLower(host)
 	if world != "" {

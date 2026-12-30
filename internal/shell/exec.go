@@ -77,9 +77,6 @@ type ExecRequest struct {
 	PIDs []PIDUse `json:"pids,omitempty"`
 	// HostKeys are sshd's host keys (authorized_keys lines), for ssh-keygen -l on them.
 	HostKeys []string `json:"host_keys,omitempty"`
-	// KeySeed is the seed sshd's host keys come from (HostKeySeed), so a sandbox worker's
-	// /etc/ssh key files are the keys sshd presents.
-	KeySeed []byte `json:"key_seed,omitempty"`
 }
 
 // ExecResult is the line's output, the files it wrote, and the shell's state after it.
@@ -105,9 +102,6 @@ type conn struct {
 
 // Exec runs a line as bash does at an ssh login's prompt, or for ssh's command (a fresh session).
 func Exec(r ExecRequest) ExecResult {
-	if len(r.KeySeed) == 32 {
-		SetHostKeySeed([32]byte(r.KeySeed))
-	}
 	h := r.Host
 	at := time.Now()
 	if r.At > 0 {
