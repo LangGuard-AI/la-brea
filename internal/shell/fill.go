@@ -279,7 +279,11 @@ func (h *Host) Fill() error {
 			h.Meta[k] = v
 		}
 	}
+	vm := !h.container()
 	for t, n := range baseTools {
+		if !vm && (t == "hostnamectl" || t == "timedatectl") { // systemd's clients: a container's image has no systemd
+			continue
+		}
 		h.tool("/usr/bin/"+t, n)
 	}
 	for t, n := range sbinTools {
@@ -323,7 +327,6 @@ func (h *Host) Fill() error {
 	for l, target := range kmodLinks {
 		h.Links[l] = target
 	}
-	vm := !h.container()
 	if vm { // a container's secrets mount keeps /var/run its own
 		h.Links["/var/run"], h.Links["/var/lock"] = "/run", "/run/lock"
 		h.vmRun()
@@ -525,6 +528,23 @@ func (h *Host) cpu() (name string, model, stepping int, mhz string, cacheKB int)
 	return "Intel(R) Xeon(R) Gold 6248R CPU @ 3.00GHz", 85, 7, "2999.999", 36608
 }
 
+// cpuTopology is how the host's vCPUs sit on its cores: an Azure Dsv5 or Esv5 is hyper-threaded, so
+// its two vCPUs are one core's two threads; an on-prem VM has two cores of one thread each.
+func (h *Host) cpuTopology() (threads, cores int) {
+	if h.azure() {
+		return 2, h.ncpu() / 2
+	}
+	return 1, h.ncpu()
+}
+
+// coreCaches are one core's L1d, L1i and L2 caches in KiB: Ice Lake's on Azure, Cascade Lake's on-prem.
+func (h *Host) coreCaches() (l1d, l1i, l2 int) {
+	if _, model, _, _, _ := h.cpu(); model == 106 {
+		return 48, 32, 1280
+	}
+	return 32, 32, 1024
+}
+
 // cpuFlags are the flags and bugs /proc/cpuinfo lists for the host's CPU as Hyper-V passes it through:
 // no vmx (no nested virtualization, as lscpu shows no VT-x) and no la57 (48-bit virtual addresses).
 func (h *Host) cpuFlags() (flags, bugs string) {
@@ -541,10 +561,11 @@ func (h *Host) cpuFlags() (flags, bugs string) {
 		"spectre_v1 spectre_v2 spec_store_bypass swapgs taa itlb_multihit mmio_stale_data retbleed eibrs_pbrsb gds bhi"
 }
 
-// cpuinfo is CPU n's block of /proc/cpuinfo: every field x86's show_cpuinfo prints, in its order. Two
-// cores of one socket, one thread each, as lscpu says; Hyper-V hides the microcode revision.
+// cpuinfo is CPU n's block of /proc/cpuinfo: every field x86's show_cpuinfo prints, in its order. Its
+// core and siblings are lscpu's (cpuTopology); Hyper-V hides the microcode revision.
 func (h *Host) cpuinfo(n int) string {
 	name, model, step, mhz, cache := h.cpu()
+	threads, cores := h.cpuTopology()
 	flags, bugs := h.cpuFlags()
 	level := 22
 	if model == 106 {
@@ -554,7 +575,7 @@ func (h *Host) cpuinfo(n int) string {
 		"microcode\t: 0xffffffff\ncpu MHz\t\t: %s\ncache size\t: %d KB\nphysical id\t: 0\nsiblings\t: %d\ncore id\t\t: %d\ncpu cores\t: %d\n"+
 		"apicid\t\t: %d\ninitial apicid\t: %d\nfpu\t\t: yes\nfpu_exception\t: yes\ncpuid level\t: %d\nwp\t\t: yes\nflags\t\t: %s\nbugs\t\t: %s\n"+
 		"bogomips\t: %.2f\nclflush size\t: 64\ncache_alignment\t: 64\naddress sizes\t: 46 bits physical, 48 bits virtual\npower management:\n\n",
-		n, model, name, step, mhz, cache, h.ncpu(), n, h.ncpu(), n, n, level, flags, bugs, h.bogomips())
+		n, model, name, step, mhz, cache, h.ncpu(), n/threads, cores, n, n, level, flags, bugs, h.bogomips())
 }
 
 // procCPUInfo is /proc/cpuinfo: a block for each CPU.
@@ -619,7 +640,8 @@ func (h *Host) etcLinks(vm bool) {
 }
 
 // sshHostKeys are the host key files ssh-keygen -A wrote at first boot. Their bytes are made when
-// read, from the keys sshd presents; the RSA pair's sizes are worked out here so ls makes no key.
+// read, from the keys sshd presents. The RSA .pub's size is worked out here, so ls of it makes no key;
+// the private file's size is the length of its bytes, which takes the key (made once, then kept).
 func (h *Host) sshHostKeys() {
 	for _, t := range []string{"rsa", "ecdsa", "ed25519"} {
 		p := "/etc/ssh/ssh_host_" + t + "_key"
@@ -628,11 +650,8 @@ func (h *Host) sshHostKeys() {
 		h.setMeta(p, "0600 root root")
 		h.setMeta(p+".pub", "0644 root root")
 	}
-	priv, pub := hostRSAFileSizes(h.Hostname)
-	for p, n := range map[string]int64{"/etc/ssh/ssh_host_rsa_key": priv, "/etc/ssh/ssh_host_rsa_key.pub": pub} {
-		if !h.Authored[p] {
-			h.Sizes[p] = n
-		}
+	if p := "/etc/ssh/ssh_host_rsa_key.pub"; !h.Authored[p] {
+		h.Sizes[p] = hostRSAPubSize(h.Hostname)
 	}
 }
 
@@ -728,7 +747,8 @@ func kernelConfig(rel string) string {
 		"CONFIG_SECURITY_SELINUX=y\nCONFIG_SECURITY_SMACK=y\nCONFIG_SECURITY_TOMOYO=y\nCONFIG_SECURITY_APPARMOR=y\n" +
 		"CONFIG_SECURITY_YAMA=y\nCONFIG_SECURITY_LANDLOCK=y\nCONFIG_SECURITY_LOCKDOWN_LSM=y\nCONFIG_SECURITY_LOCKDOWN_LSM_EARLY=y\n" +
 		"CONFIG_LOCK_DOWN_KERNEL_FORCE_NONE=y\nCONFIG_INTEGRITY=y\nCONFIG_IMA=y\nCONFIG_EVM=y\nCONFIG_DEFAULT_SECURITY_APPARMOR=y\n" +
-		"CONFIG_LSM=\"landlock,lockdown,yama,integrity,apparmor\"\n# CONFIG_KASAN is not set\n# CONFIG_DEBUG_INFO_BTF is not set\n"
+		"CONFIG_LSM=\"landlock,lockdown,yama,integrity,apparmor\"\n# CONFIG_KASAN is not set\nCONFIG_DEBUG_INFO_BTF=y\nCONFIG_PAHOLE_HAS_SPLIT_BTF=y\n" +
+		"CONFIG_DEBUG_INFO_BTF_MODULES=y\n"
 }
 
 // systemMapHead is the head of a /boot/System.map-*: the per-CPU section's symbols that come first.

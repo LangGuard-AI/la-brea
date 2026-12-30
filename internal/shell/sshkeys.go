@@ -361,18 +361,13 @@ func hostKeyFile(world, host, p string) (string, bool) {
 	return openSSHKey(blob, append(priv, sshStr([]byte(comment))...), binary.BigEndian.Uint32(sum[:4])) + "\n", true
 }
 
-// hostRSAFileSizes are the sizes of host's ssh_host_rsa_key and .pub, worked out without making the
-// key (a search of up to a second), so ls can show them. A 3072-bit key's d and iqmp usually have
-// their top bit clear; when one has it set the private file can be 8 bytes of padding longer.
-func hostRSAFileSizes(host string) (priv, pub int64) {
-	c := int64(len("root@" + host))
+// hostRSAPubSize is the size of host's ssh_host_rsa_key.pub, worked out without making the key (a
+// search of up to a second), so ls can show it: n always has all 3072 bits, so the line's length is
+// fixed. The private file has no such size, as d's and iqmp's lengths vary from key to key: its size
+// is the length of the file hostKeyFile makes from the kept key.
+func hostRSAPubSize(host string) int64 {
 	blob := int64(11 + 7 + 389) // "ssh-rsa", e, n
-	pub = 8 + (blob+2)/3*4 + 1 + c + 1
-	// the two check words, then type, n, e, d, iqmp, p, q and the comment, padded to 8
-	sect := (8 + 11 + 389 + 7 + 388 + 196 + 197 + 197 + 4 + c + 7) / 8 * 8
-	bin := 15 + 8 + 8 + 4 + 4 + 4 + blob + 4 + sect
-	b64 := (bin + 2) / 3 * 4
-	return 36 + b64 + (b64+69)/70 + 34, pub
+	return 8 + (blob+2)/3*4 + 1 + int64(len("root@"+host)) + 1
 }
 
 // sshModuli is /etc/ssh/moduli as the openssh-server package ships it: the same safe primes on every
