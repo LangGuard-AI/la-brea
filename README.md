@@ -1949,7 +1949,7 @@ and installs La Brea; runbook in [deploy/ec2.md](deploy/ec2.md). In short:
     replaced by its length and sha256.
   - Status page: a Model fallback section (also `GET` and `POST /api/model`) sets the model while
     La Brea runs. It saves to `model.json` beside `-seed-file` (mode 0600, the key in clear), which
-    takes the place of the model flags until Use the start flags. New event `model_settings`. New
+    takes the place of the model flags until Forget these settings. New event `model_settings`. New
     start log lines `..., as saved on the admin page (PATH)`, `shell model fallback off: turned off on
     the admin page (PATH)` and `model flags not in use: ...`.
 
