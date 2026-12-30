@@ -192,7 +192,7 @@ func TestLineLimit(t *testing.T) {
 	}
 	defer p.Close()
 	p.CrashDir = t.TempDir()
-	fits := strings.Repeat("\x01", (MaxLine-64)/6) // each byte escapes to 6 in JSON
+	fits := strings.Repeat("\x01", (MaxLine-128)/6) // each byte escapes to 6 in JSON; 128 for the envelope and its seeds
 	if line, err := Line("len", fits); err != nil || len(line) > MaxLine || len(line) < MaxLine-1<<10 {
 		t.Fatalf("line %d bytes, %v", len(line), err)
 	}
