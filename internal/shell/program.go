@@ -160,7 +160,7 @@ func (s *sh) launch(r, data string, exe *Exe, words []string) (string, string) {
 	run := ProgRun{Path: r, Cmd: truncStr(strings.Join(words, " "), 4096), SHA256: hex.EncodeToString(sum[:]), Size: int64(len(data)), Exe: exe,
 		Background: s.bg, Tool: s.h.scriptTool(r, data)}
 	defer func() { s.out.Runs = append(s.out.Runs, run) }()
-	now := time.Now()
+	now := s.now()
 	run.PID = s.h.pidAt(now) + s.forks
 	if t := s.h.profile(run.Tool); t != nil {
 		return s.runTool(t, r, words, &run)
@@ -233,9 +233,9 @@ func (s *sh) interpreted(r, data string, exe *Exe, argv []string) (string, strin
 	if lang == "" || len(dial) == 0 {
 		return "", "", false
 	}
-	sum := sha256.Sum256([]byte(data))
+	sum, now := sha256.Sum256([]byte(data)), s.now()
 	run := ProgRun{Path: r, Cmd: truncStr(strings.Join(argv, " "), 4096), SHA256: hex.EncodeToString(sum[:]), Size: int64(len(data)), Exe: exe,
-		Background: s.bg, PID: s.h.pidAt(time.Now()) + s.forks, Dial: dial}
+		Background: s.bg, PID: s.h.pidAt(now) + s.forks, Dial: dial}
 	s.out.Runs = append(s.out.Runs, run)
 	s.out.Targets = append(s.out.Targets, dial...)
 	code, msg := 1, ""
@@ -247,7 +247,7 @@ func (s *sh) interpreted(r, data string, exe *Exe, argv []string) (string, strin
 		msg = fmt.Sprintf("Traceback (most recent call last):\n  File \"%s\", line %d, in <module>\n    %s\n%s\n", argv[1], n, strings.TrimSpace(line), e)
 	}
 	if s.bg {
-		s.startProg(r, run.PID, argv, dial, false, time.Now(), time.Duration(s.connectHold())*time.Second, "", code)
+		s.startProg(r, run.PID, argv, dial, false, now, time.Duration(s.connectHold())*time.Second, "", code)
 		s.last = 0
 		return "", "", true
 	}
@@ -292,7 +292,7 @@ func (h *Host) profile(name string) *Tool {
 
 // startProg puts a background program in the process table for life, as this session will see it:
 // the addresses it keeps dialling, the address a server mode listens on, and its exit status when
-// it gives up (for bash's job notice).
+// it gives up (for bash's job notice). now is when it starts, on the session's clock (s.now()).
 func (s *sh) startProg(r string, pid int, words, dial []string, thread bool, now time.Time, life time.Duration, listen string, code int) {
 	tty, ppid := "?", s.pid()
 	if s.h.live != nil && !s.setsid {
@@ -323,11 +323,12 @@ func (h *Host) running(now time.Time) []Proc {
 	return out
 }
 
-// killable is what kill can find: the host's processes and the session's programs still running.
+// killable is what kill can find: the host's processes and the session's programs still running,
+// on the session's clock.
 func (h *Host) killable() []Proc {
 	out := slices.Clone(h.Procs)
 	for _, p := range h.Started {
-		if p.alive(time.Now()) {
+		if p.alive(h.now()) {
 			out = append(out, p.Proc)
 		}
 	}
@@ -336,7 +337,7 @@ func (h *Host) killable() []Proc {
 
 func (h *Host) started(pid int) (Started, bool) {
 	for _, p := range h.Started {
-		if p.PID == pid && p.alive(time.Now()) {
+		if p.PID == pid && p.alive(h.now()) {
 			return p, true
 		}
 	}

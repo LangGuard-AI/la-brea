@@ -26,10 +26,34 @@ func (h *Host) pidAt(t time.Time) int {
 			top = max(top, p.PID)
 		}
 	}
-	rate := 0.015 + float64(h.mixed("pid-rate")%45)/1000 // 1,300 to 5,100 a day
-	n := top + 1 + int(max(0, t.Sub(h.bootTime()).Seconds())*rate) + 2*h.cronRuns(t) + 2*h.triesBefore(t) + h.pidsTaken(t)
+	n := top + 1 + int(max(0, t.Sub(h.bootTime()).Seconds())*h.pidRate()) + 2*h.cronRuns(t) + 2*h.triesBefore(t) + h.pidsTaken(t)
 	if h.live != nil && t.Unix() > h.live.Since {
 		n += 62 + h.loginGap() + h.live.Forks
+	}
+	return n
+}
+
+// pidRate is the pids a second the machine's own forks take (timers, logins): 1,300 to 5,100 a day.
+func (h *Host) pidRate() float64 { return 0.015 + float64(h.mixed("pid-rate")%45)/1000 }
+
+// PIDsBetween is how many pids the host's clock gives out after t, up to u, besides what the ssh
+// connections take: the pids a line that slept from t to u used. As pidAt(u)-pidAt(t), but it counts
+// only the cron runs in between, not all since the boot, so it is cheap.
+func (h *Host) PIDsBetween(t, u time.Time) int {
+	t, u = t.UTC(), u.UTC() // cron's minutes are UTC, as cronRuns counts them
+	boot, rate := h.bootTime(), h.pidRate()
+	n := int(max(0, u.Sub(boot).Seconds())*rate) - int(max(0, t.Sub(boot).Seconds())*rate) + 2*(h.triesBefore(u)-h.triesBefore(t))
+	from, end := t.Add(-time.Second).Truncate(time.Minute).Add(time.Minute), u.Add(-time.Second).Truncate(time.Minute).Add(time.Minute) // as cronRuns
+	if b := boot.Add(59 * time.Second).Truncate(time.Minute); from.Before(b) {
+		from = b
+	}
+	jobs := h.cronJobs()
+	for m := from; m.Before(end); m = m.Add(time.Minute) {
+		for _, j := range jobs {
+			if j.at(m) {
+				n += 2 // cron's child and the job's shell
+			}
+		}
 	}
 	return n
 }
@@ -95,11 +119,24 @@ func (h *Host) clock(sleep *float64) {
 	h.cron = &m
 }
 
-// now is the run's clock: the real time, plus what its sleeps would have taken so far, so date and
-// uptime after sleep 2 are two seconds on.
+// MaxHold is the most seconds a reply waits for its line's sleeps: the core's Dmax, as no reply waits
+// longer. The run's clock goes no further on, so it is never ahead of the time the reply comes.
+const MaxHold = 23.0
+
+// SleepHold is how far a run's sleeps (Out.Sleep, in seconds) move its clock, and so the least time
+// its reply must wait: at most MaxHold, nothing for NaN.
+func SleepHold(sleep float64) time.Duration {
+	if !(sleep > 0) {
+		return 0
+	}
+	return time.Duration(min(sleep, MaxHold) * float64(time.Second))
+}
+
+// now is the run's clock: the real time, plus what its sleeps would have taken so far (SleepHold),
+// so date and uptime after sleep 2 are two seconds on.
 func (h *Host) now() time.Time {
 	if h.cron != nil && h.cron.sleep != nil {
-		return time.Now().Add(time.Duration(*h.cron.sleep * float64(time.Second)))
+		return time.Now().Add(SleepHold(*h.cron.sleep))
 	}
 	return time.Now()
 }
