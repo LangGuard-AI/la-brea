@@ -481,8 +481,11 @@ func winModelOf(h *winshell.Host) hostModel {
 		parse:  func(u, reply string) (shell.Answer, bool) { return winshell.ParseAnswer(h, u, reply) },
 		tokens: winshell.ReplyTokens,
 	}
-	if h != nil && len(h.Users) > 0 {
-		m.account = h.Users[0].Name
+	if h != nil { // the host's own name and the folder the prompt names key the shared answers
+		m.host, m.cwd = h.Hostname, h.Cwd
+		if len(h.Users) > 0 {
+			m.account = h.Users[0].Name
+		}
 	}
 	return m
 }

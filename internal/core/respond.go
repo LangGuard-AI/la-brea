@@ -272,6 +272,11 @@ func (s *Server) sql(m *Module, a *Adversary, r *http.Request, out outFn) *Respo
 // and asked marks are the account's (m.account): the prompt names the account and its rights, so
 // another account's run asks again. The client hanging up does not end a call: its answer is kept
 // for the session's next request. A deadline the caller set (an SSH command's) still ends it.
+//
+// Accepted answers are shared (answercache.go): a unit another session got an answer for on the
+// same host, as the same account in the same folder, gets that answer with no call, no budget and
+// none of fallbackCalls, and a unit another session is asking waits for that call. A Linux
+// session's answers are kept under the host's own name (m.host), where its shell reads them.
 func (s *Server) fallback(ctx context.Context, a *Adversary, host string, units []string, m hostModel) bool {
 	llm := s.llm() // one client for the whole request, whatever the admin page changes meanwhile
 	if llm == nil {
@@ -281,12 +286,31 @@ func (s *Server) fallback(ctx context.Context, a *Adversary, host string, units 
 	if calls == nil {
 		calls = new(atomic.Int32)
 	}
-	akey := answerKey(host, m.account)
+	okey := host // where the session's shell reads the host's answers and files
+	if m.account == "" && m.host != "" {
+		okey = m.host
+	}
+	akey := answerKey(okey, m.account)
 	ov, key := s.ov(a), askedKey(akey)
-	added := false
+	shared, view := s.SharedAnswers(), s.shareView(a, host, m)
+	added, spent := false, false
+	var sk string        // the shared key of the unit asked now
+	var fl *answerFlight // the flight its call leads: other sessions asking the unit wait for it
+	land := func() { shared.land(sk, fl); fl = nil }
+	defer land() // a check that panics still ends the flight, so no one waits for it
 	for _, unit := range units {
-		if calls.Load() >= fallbackCalls {
-			break
+		rec, share := view.rec, view.unitOK(s.T, a, unit)
+		rec.Unit = unit
+		sk = ""
+		if share {
+			sk = rec.key()
+			if r, ok := shared.get(sk); ok {
+				added = s.useShared(a, ov, okey, akey, unit, r) || added
+				continue
+			}
+		}
+		if spent || calls.Load() >= fallbackCalls {
+			continue
 		}
 		// The unit is marked asked before the call, in one step, so a request running at the same time
 		// (the attacker sends several at once) does not ask it too. The marks kept are at most the
@@ -299,16 +323,26 @@ func (s *Server) fallback(ctx context.Context, a *Adversary, host string, units 
 			ov.DropAnswer(key, unit)
 			continue
 		}
+		if share {
+			r, f, late := shared.await(sk, callDeadline(ctx))
+			if r != nil {
+				added = s.useShared(a, ov, okey, akey, unit, r) || added
+				continue
+			}
+			if late { // the caller's deadline came first: a later request gets the answer
+				ov.DropAnswer(key, unit)
+				continue
+			}
+			fl = f
+		}
 		if !s.T.ModelCall(a) {
 			ov.DropAnswer(key, unit)
-			break // a budget is spent: no later unit gets a call either
+			land()
+			spent = true // a budget is spent: no later unit gets a call either, but a shared answer still comes
+			continue
 		}
 		calls.Add(1)
-		dl := time.Now().Add(20 * time.Second)
-		if d, ok := ctx.Deadline(); ok && d.Before(dl) {
-			dl = d
-		}
-		cctx, cancel := context.WithDeadline(context.WithoutCancel(ctx), dl)
+		cctx, cancel := context.WithDeadline(context.WithoutCancel(ctx), callDeadline(ctx))
 		reply, tokens, err := llm.Complete(cctx, system, user, m.replyTokens(unit))
 		cancel()
 		s.T.ModelTokens(a, tokens)
@@ -325,12 +359,23 @@ func (s *Server) fallback(ctx context.Context, a *Adversary, host string, units 
 				ov.DropAnswer(key, unit)
 			}
 		} else if ans, good = m.parse(unit, reply); good {
+			if share && view.answerOK(s.T, a, unit, ans) {
+				r := rec
+				r.Stdout, r.Exit, r.Writes, r.Files = ans.Stdout, ans.Exit, ans.Writes, ans.Files
+				if len(r.Writes) > 0 { // a Windows answer's files are its Writes
+					r.Files = nil
+				}
+				if kept := shared.add(&r); kept != &r { // another session's answer came first: print the same
+					ans = kept.answer()
+				}
+			}
 			if len(ans.Files) > 0 {
 				// A Windows answer keeps its files (Writes), and the run that uses it writes them, so a
 				// file appears when its unit runs and is back after a del. A Linux answer's empty files
 				// land now.
 				if len(ans.Writes) == 0 {
-					ov.PutFiles(host, ans.Files)
+					ov.PutFiles(okey, ans.Files)
+					view.addFiles(ov, okey) // the request's later units are checked against them too
 				}
 				ev["created"] = len(ans.Files)
 				var files []string // the files it wrote, not the folders whose time changed
@@ -348,6 +393,7 @@ func (s *Server) fallback(ctx context.Context, a *Adversary, host string, units 
 			ov.PutAnswer(akey, unit, ans)
 			added = true
 		}
+		land()
 		ev["accepted"] = good
 		s.Tel.Log("model", ev)
 	}
@@ -396,7 +442,8 @@ func logUnits(units []string) []string {
 }
 
 // answerKey is where a session's overlay keeps the model answers for host run as account: the host
-// itself when account is "" (Linux), else a key no host has.
+// itself when account is "" (Linux, whose shell reads them there for every user), else a key no
+// host has.
 func answerKey(host, account string) string {
 	if account == "" {
 		return host
@@ -491,6 +538,10 @@ type hostModel struct {
 	tokens func(unit string) int // the reply's output tokens at most; nil for 600
 	// account is the Windows account the units run as; its answers are its own. "" on Linux.
 	account string
+	// What the prompt names, which keys the shared answers (answercache.go): the host's own name
+	// ("" for the caller's), the Linux user ("" on Windows, where account is the user) and the
+	// working directory.
+	host, user, cwd string
 }
 
 // replyTokens is the most output tokens the reply for unit may take.
@@ -502,11 +553,21 @@ func (m hostModel) replyTokens(unit string) int {
 }
 
 func (s *Server) linuxModel(a *Adversary, host string) hostModel {
-	h := s.hostView(a, host)
-	return hostModel{
+	return linuxModelOf(s.hostView(a, host))
+}
+
+// linuxModelOf is the model for h as the run sees it. The user and working directory its prompt
+// names key the shared answers, so an answer made for root is not shown to postgres, nor one made
+// in /tmp to a shell in /root.
+func linuxModelOf(h *shell.Host) hostModel {
+	m := hostModel{
 		prompt: func(u string) (string, string, bool) { return shell.Prompt(h, u) },
 		parse:  func(u, reply string) (shell.Answer, bool) { return shell.ParseAnswer(h, u, reply) },
 	}
+	if h != nil {
+		m.host, m.user, m.cwd = h.Hostname, h.User, h.Cwd
+	}
+	return m
 }
 
 // hostView is a world host with this adversary's changes and cached answers on it. Files and

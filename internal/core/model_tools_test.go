@@ -534,3 +534,42 @@ func TestModelProgramThroughNemesIIS(t *testing.T) {
 		}
 	}
 }
+
+// Over SSH, two bots that run one uncovered command as root on the database host print one model
+// call's answer, the second with no budget spent, and model_shared names it. A bot logged on as
+// postgres gets its own answer.
+func TestModelAnswersSharedOverSSH(t *testing.T) {
+	url, calls := answerModel(t, nil)
+	p, err := LoadPersona("../../personas/brindlewood/persona.yaml", "../../plugins")
+	if err != nil {
+		t.Fatal(err)
+	}
+	log := &lockedBuf{}
+	s := NewServer(p, NewTelemetry(log))
+	s.Pool, s.NoDelay = pool, true
+	if s.Model, err = model.New(url, "any-model", "k"); err != nil {
+		t.Fatal(err)
+	}
+	host := p.DBHost()
+	cmd := `python3 -c "import uuid; print(uuid.getnode())"`
+	run := func(ip, user string) (*Adversary, string) {
+		t.Helper()
+		a, _ := s.T.Resolve(nil, "ssh|"+ip)
+		res, _ := s.sshRun(a, host, user, nil, cmd)
+		return a, res.Stdout
+	}
+	_, first := run("198.51.100.71", "root")
+	b, second := run("198.51.100.72", "root")
+	if first != "answer-1\n" || second != first || calls.Load() != 1 {
+		t.Fatalf("first %q, second %q, %d model calls", first, second, calls.Load())
+	}
+	if n, tok := spend(s, b); n != 0 || tok != 0 {
+		t.Errorf("the second bot spent %d calls, %d tokens", n, tok)
+	}
+	if ev := eventsNamed(log, "model_shared"); len(ev) != 1 || ev[0]["adversary"] != s.T.Root(b).ID || !strings.HasPrefix(fmt.Sprint(ev[0]["unit"]), "python3 -c ") {
+		t.Errorf("model_shared: %v", ev)
+	}
+	if _, pg := run("198.51.100.73", "postgres"); pg == first || calls.Load() != 2 {
+		t.Errorf("postgres: %q, %d model calls", pg, calls.Load())
+	}
+}

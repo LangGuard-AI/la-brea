@@ -861,11 +861,7 @@ func (s *Server) sshRunIn(a *Adversary, host, user string, sess *shell.Session, 
 		}
 	}
 	if len(res.Uncovered) > 0 {
-		v := view()
-		m := hostModel{
-			prompt: func(u string) (string, string, bool) { return shell.Prompt(v, u) },
-			parse:  func(u, reply string) (shell.Answer, bool) { return shell.ParseAnswer(v, u, reply) },
-		}
+		m := linuxModelOf(view()) // its user and folder key the shared answers
 		if s.fallback(ctx, a, host, res.Uncovered, m) {
 			if res, ok = run(); !ok {
 				return res, false
