@@ -124,6 +124,9 @@ func (h *Host) madeTime(p string) (time.Time, bool) {
 	case "/etc/passwd", "/etc/group", "/etc/shadow", "/etc/gshadow":
 		return h.accountsTime(), true
 	}
+	if t, ok := h.imageTime(p); ok {
+		return t, true
+	}
 	if strings.HasPrefix(p, "/run/") { // tmpfs: made at boot, by the service that owns it
 		return h.bootTime().Add(time.Duration(3+h.hash("run:"+p)%90) * time.Second), true
 	}
@@ -144,6 +147,66 @@ func (h *Host) madeTime(p string) (time.Time, bool) {
 		return t, ok
 	}
 	return time.Time{}, false
+}
+
+// imageTime is when first boot or a kernel package made one of the image's system files: the machine
+// id, the host name and the ssh host keys at first boot (systemd, cloud-init, ssh-keygen -A); a
+// kernel's files when Ubuntu built it, its initrd when update-initramfs ran after it went in.
+func (h *Host) imageTime(p string) (time.Time, bool) {
+	if h.Authored[p] {
+		return time.Time{}, false
+	}
+	switch {
+	case p == "/etc/machine-id":
+		return h.firstBoot(), true
+	case p == "/etc/hostname":
+		return h.firstBoot().Add(4 * time.Second), true
+	case strings.HasPrefix(p, "/etc/ssh/ssh_host_"):
+		return h.firstBoot().Add(17 * time.Second), true
+	case !strings.HasPrefix(p, "/boot/"):
+		return time.Time{}, false
+	}
+	cur, old := h.Release(), h.prevRelease()
+	name := strings.TrimPrefix(p, "/boot/")
+	switch name {
+	case "vmlinuz", "initrd.img": // the links, made when the kernel's initrd was
+		name = "initrd.img-" + cur
+	case "vmlinuz.old", "initrd.img.old":
+		name = "initrd.img-" + old
+	}
+	kind, rel, _ := strings.Cut(name, "-")
+	if rel == "" || rel != cur && rel != old {
+		return time.Time{}, false
+	}
+	built := h.kernelBuilt(rel != cur)
+	switch kind {
+	case "vmlinuz", "config", "System.map": // as the package has them
+		return built, true
+	case "initrd.img": // unattended-upgrades installed the kernel a few days after the build, before the boot
+		t := built.Add(time.Duration(2*86400+h.hash("initrd:"+rel)%(6*86400)) * time.Second)
+		if lim := h.bootTime().Add(-time.Hour); t.After(lim) {
+			t = lim.Add(-time.Duration(h.hash("initrd-lim:"+rel)%3000) * time.Second)
+		}
+		return t, true
+	}
+	return time.Time{}, false
+}
+
+// firstBoot is when the machine first booted from the image: a while before its admins' accounts were
+// made, else some weeks after the image's kernel was built; on the minute's seventh second, so the
+// files it made show one time.
+func (h *Host) firstBoot() time.Time {
+	t, ok := h.provisioned()
+	if ok {
+		t = t.Add(-time.Duration(60+h.mixed("firstboot")%840) * time.Second)
+	} else {
+		_, built, _ := h.kernelSteps()
+		t = built.Add(time.Duration(5*86400+h.mixed("firstboot")%(55*86400)) * time.Second)
+	}
+	if lim := h.bootTime().Add(-time.Minute); t.After(lim) {
+		t = lim
+	}
+	return t.Truncate(time.Minute).Add(7 * time.Second)
 }
 
 // editedAt is when an admin last wrote p, one of the world's files: in one of their sessions, the
@@ -557,13 +620,13 @@ func (h *Host) bootStamp() string {
 func cmdPs(c *call) int {
 	args := strings.Join(c.args[1:], " ")
 	self := c.s.pid()
-	now := time.Now()
+	now := c.s.now()
 	procs := c.h.running(now)
 	shell, name, tty, ps := Proc{self, 1, c.h.User, "sh -c " + "-"}, "sh", "?", self+1
 	live := c.h.sessProcs() // an ssh login: sshd, the user manager and -bash on pts/0
 	if live != nil {
 		procs, shell, name, tty = append(procs, live[:len(live)-1]...), live[len(live)-1], "bash", "pts/0"
-		ps = max(ps, c.h.pidAt(time.Now())+c.s.forks-1) // after what this line has started before it
+		ps = max(ps, c.h.pidAt(now)+c.s.forks-1) // after what this line has started before it
 	}
 	for _, p := range c.h.Started {
 		if p.alive(now) {
@@ -610,7 +673,7 @@ func cmdPs(c *call) int {
 					p.PPID = 1 // its shell has gone: init adopted it
 				}
 			case p.PID == ps:
-				stat, start, pt, cpu, tm = "R", time.Now().UTC().Format("15:04"), tty, 0, "0:00"
+				stat, start, pt, cpu, tm = "R", now.UTC().Format("15:04"), tty, 0, "0:00"
 				if tty != "?" {
 					stat = "R+"
 				}
@@ -701,7 +764,7 @@ func cmdSs(c *call) int {
 	}
 	// The session's own programs: a server mode's listener, and an implant's connects that the
 	// egress firewall drops (SYN-SENT until they time out; a refused one is gone at once).
-	now := time.Now()
+	now := c.s.now()
 	own := func(p Started, fd int) string { // each socket its own descriptor, from 3
 		if !set['p'] {
 			return ""

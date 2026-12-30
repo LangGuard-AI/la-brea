@@ -25,7 +25,7 @@ var reLogrus = regexp.MustCompile(`\$\{lr(?:\+(\d+))?:(\w+):([^}\n]*)\}`)
 // runTool answers a profiled Linux program from its plug-in data and, for what depends on the
 // world, the engine it names.
 func (s *sh) runTool(t *Tool, r string, words []string, run *ProgRun) (string, string) {
-	now := time.Now()
+	now := s.now()
 	args := words[1:]
 	argv := strings.Join(args, " ")
 	run.Tool = t.Name
@@ -256,7 +256,10 @@ func cmdPgrep(c *call) int {
 		fmt.Fprintf(&c.err, "pgrep: invalid regular expression: %s\n", rest[0])
 		return 2
 	}
-	procs := append(c.h.running(time.Now()), c.h.sessProcs()...)
+	procs := append(c.h.running(c.s.now()), c.h.sessProcs()...)
+	if cn := c.s.conn; c.h.live == nil && cn != nil && cn.line != "" && !c.s.execNow() { // pgrep leaves itself out, also run in place of bash
+		procs = append(procs, c.s.shellProc())
+	}
 	slices.SortFunc(procs, func(a, b Proc) int { return a.PID - b.PID })
 	if set['n'] || set['o'] { // the newest or oldest match only: by pid, as the session's own start in pid order
 		var hit []Proc

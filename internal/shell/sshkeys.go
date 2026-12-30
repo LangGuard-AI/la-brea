@@ -14,11 +14,15 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/binary"
+	"fmt"
 	"math/big"
+	"path"
 	"regexp"
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
+	"time"
 
 	"labrea/internal/salt"
 )
@@ -53,20 +57,57 @@ func KeyHolds(d, secret string) bool {
 }
 
 var hostKeys struct {
-	once sync.Once
-	seed [32]byte
+	once  sync.Once
+	seed  [32]byte
+	fixed atomic.Bool // seed is chosen: set, or taken by the first key
+	rnd   struct {    // the seed with no deployment seed, made once
+		once sync.Once
+		seed [32]byte
+	}
 }
 
 // SetHostKeySeed makes every host key come from seed; call it before any key is made.
-func SetHostKeySeed(seed [32]byte) { hostKeys.once.Do(func() { hostKeys.seed = seed }) }
+func SetHostKeySeed(seed [32]byte) {
+	hostKeys.once.Do(func() {
+		hostKeys.seed = seed
+		hostKeys.fixed.Store(true)
+	})
+}
+
+// HostKeySeed is the seed host keys come from, for a sandbox worker that must make the same keys:
+// the chosen one, else the one the first key would take now. Asking chooses nothing, so a
+// SetHostKeySeed after it still counts (main starts the sandbox before it reads -ssh-key).
+func HostKeySeed() [32]byte {
+	if hostKeys.fixed.Load() {
+		return hostKeys.seed
+	}
+	return defaultHostKeySeed()
+}
+
+// UseHostKeySeed makes host keys come from seed from now on, even after a key is made: a sandbox
+// worker takes its parent's HostKeySeed with each request, as the parent can choose it after the
+// worker started.
+func UseHostKeySeed(seed [32]byte) {
+	hostKeys.once.Do(func() {})
+	hostKeys.seed = seed
+	hostKeys.fixed.Store(true)
+}
+
+// defaultHostKeySeed is the seed when none is set: the deployment's, else one for this process.
+func defaultHostKeySeed() [32]byte {
+	if salt.Active() {
+		return salt.Key("ssh host key")
+	}
+	hostKeys.rnd.once.Do(func() { rand.Read(hostKeys.rnd.seed[:]) })
+	return hostKeys.rnd.seed
+}
 
 // hostKeyName is host's name in the host key seeds: world is the host's (Host.World), so a host of
 // another company by the same name has keys of its own.
 func hostKeyName(world, host string) string {
 	hostKeys.once.Do(func() {
-		if hostKeys.seed = salt.Key("ssh host key"); !salt.Active() {
-			rand.Read(hostKeys.seed[:])
-		}
+		hostKeys.seed = defaultHostKeySeed()
+		hostKeys.fixed.Store(true)
 	})
 	name := strings.ToLower(host)
 	if world != "" {
@@ -85,7 +126,7 @@ func HostKey(world, host string) ed25519.PrivateKey {
 }
 
 // HostKeyRSA is host's RSA host key (3072 bits, as Ubuntu 22.04's ssh-keygen makes it), from the
-// same seed as HostKey. Kept once made, as the search takes 0.3 to 1 s of CPU.
+// same seed as HostKey. Kept once made, as the search takes 0.1 to 0.5 s of CPU.
 func HostKeyRSA(world, host string) *rsa.PrivateKey {
 	name := hostKeyName(world, host)
 	seed := sha256.Sum256(append(hostKeys.seed[:], name...))
@@ -252,30 +293,165 @@ func RenderKeys(d string) string {
 			return string(pub[4:4+binary.BigEndian.Uint32(pub)]) + " " + base64.StdEncoding.EncodeToString(pub) + " " + g[3]
 		}
 		seed := KeySeed(g[4])
-		check := binary.BigEndian.Uint32(seed[28:])
-		p := binary.BigEndian.AppendUint32(binary.BigEndian.AppendUint32(nil, check), check)
-		p = append(p, priv...)
-		for i := byte(1); len(p)%8 != 0; i++ {
-			p = append(p, i)
-		}
-		b := []byte("openssh-key-v1\x00")
-		b = append(b, sshStr([]byte("none"))...)
-		b = append(b, sshStr([]byte("none"))...)
-		b = append(b, sshStr(nil)...)
-		b = binary.BigEndian.AppendUint32(b, 1)
-		b = append(b, sshStr(pub)...)
-		b = append(b, sshStr(p)...)
-		s := base64.StdEncoding.EncodeToString(b)
-		var out strings.Builder
-		out.WriteString("-----BEGIN OPENSSH PRIVATE KEY-----\n")
-		for len(s) > 70 {
-			out.WriteString(s[:70] + "\n")
-			s = s[70:]
-		}
-		out.WriteString(s + "\n-----END OPENSSH PRIVATE KEY-----")
-		return out.String()
+		return openSSHKey(pub, priv, binary.BigEndian.Uint32(seed[28:]), 0)
 	})
 }
+
+// openSSHKey is an unencrypted OpenSSH private key file (without its last newline): pub is the
+// public blob, priv the private part (type, keys and comment), check the check word. The private
+// block (check words, priv and padding) is padded to a multiple of 8 bytes and to at least block
+// bytes; OpenSSH and x/crypto check only that the padding counts 1, 2, 3 and so on.
+func openSSHKey(pub, priv []byte, check uint32, block int) string {
+	p := binary.BigEndian.AppendUint32(binary.BigEndian.AppendUint32(nil, check), check)
+	p = append(p, priv...)
+	for i := byte(1); len(p)%8 != 0 || len(p) < block; i++ {
+		p = append(p, i)
+	}
+	b := []byte("openssh-key-v1\x00")
+	b = append(b, sshStr([]byte("none"))...)
+	b = append(b, sshStr([]byte("none"))...)
+	b = append(b, sshStr(nil)...)
+	b = binary.BigEndian.AppendUint32(b, 1)
+	b = append(b, sshStr(pub)...)
+	b = append(b, sshStr(p)...)
+	s := base64.StdEncoding.EncodeToString(b)
+	var out strings.Builder
+	out.WriteString("-----BEGIN OPENSSH PRIVATE KEY-----\n")
+	for len(s) > 70 {
+		out.WriteString(s[:70] + "\n")
+		s = s[70:]
+	}
+	out.WriteString(s + "\n-----END OPENSSH PRIVATE KEY-----")
+	return out.String()
+}
+
+// hostKeyFile is one of host's /etc/ssh/ssh_host_*_key files, as ssh-keygen -A wrote them at first
+// boot: the keys sshd presents (HostKey, HostKeyECDSA, HostKeyRSA), commented root@host.
+func hostKeyFile(world, host, p string) (string, bool) {
+	name, pub := strings.CutSuffix(path.Base(p), ".pub")
+	var blob, priv []byte
+	block := 0
+	switch name {
+	case "ssh_host_ed25519_key":
+		k := HostKey(world, host)
+		pk := k.Public().(ed25519.PublicKey)
+		blob = edBlob(pk)
+		priv = append(append(sshStr([]byte("ssh-ed25519")), sshStr(pk)...), sshStr(k)...)
+	case "ssh_host_ecdsa_key":
+		k := HostKeyECDSA(world, host)
+		q, err := k.PublicKey.ECDH()
+		if err != nil {
+			return "", false
+		}
+		blob = append(append(sshStr([]byte("ecdsa-sha2-nistp256")), sshStr([]byte("nistp256"))...), sshStr(q.Bytes())...)
+		priv = append(slices.Clone(blob), sshMpint(k.D)...)
+	case "ssh_host_rsa_key":
+		k := HostKeyRSA(world, host)
+		e := big.NewInt(int64(k.E))
+		blob = append(append(sshStr([]byte("ssh-rsa")), sshMpint(e)...), sshMpint(k.N)...)
+		kp, kq, one := k.Primes[0], k.Primes[1], big.NewInt(1)
+		p1, q1 := new(big.Int).Sub(kp, one), new(big.Int).Sub(kq, one)
+		// d as OpenSSL 3's key generation (SP 800-56B) writes it: the inverse of e mod lcm(p-1, q-1),
+		// so below n/2. The key is the same: d is the same mod p-1 and mod q-1.
+		d := new(big.Int).ModInverse(e, new(big.Int).Div(new(big.Int).Mul(p1, q1), new(big.Int).GCD(nil, nil, p1, q1)))
+		priv = sshStr([]byte("ssh-rsa"))
+		for _, n := range []*big.Int{k.N, e, d, new(big.Int).ModInverse(kq, kp), kp, kq} {
+			priv = append(priv, sshMpint(n)...)
+		}
+		block = rsaHostBlock(host)
+	default:
+		return "", false
+	}
+	comment := "root@" + host
+	if pub {
+		return string(blob[4:4+binary.BigEndian.Uint32(blob)]) + " " + base64.StdEncoding.EncodeToString(blob) + " " + comment + "\n", true
+	}
+	sum := sha256.Sum256(blob)
+	return openSSHKey(blob, append(priv, sshStr([]byte(comment))...), binary.BigEndian.Uint32(sum[:4]), block) + "\n", true
+}
+
+// The encoded lengths of a 3072-bit RSA host key's parts. n, p and q always have their top bits
+// set (seededRSA), so each takes a leading zero; d (below n/2) and iqmp (below p) at their longest.
+const (
+	rsaHostPub  = 11 + 7 + 389                         // the public blob: "ssh-rsa", e, n
+	rsaHostPriv = 11 + 389 + 7 + 388 + 197 + 197 + 197 // "ssh-rsa", n, e, d, iqmp, p, q
+)
+
+// rsaHostBlock is the private block of host's RSA key file at its longest: check words, the key's
+// parts and the comment. Every key's file is padded to it, so its size is known without the key.
+func rsaHostBlock(host string) int { return 8 + rsaHostPriv + 4 + len("root@"+host) }
+
+// hostRSAPubSize is the size of host's ssh_host_rsa_key.pub, worked out without making the key (a
+// search of up to a second), so ls can show it: n always has all 3072 bits, so the line's length is
+// fixed.
+func hostRSAPubSize(host string) int64 {
+	return 8 + (rsaHostPub+2)/3*4 + 1 + int64(len("root@"+host)) + 1
+}
+
+// hostRSAPrivSize is the size of host's ssh_host_rsa_key, worked out without making the key: the
+// file of any key, with its private block padded to rsaHostBlock.
+func hostRSAPrivSize(host string) int64 {
+	c := len("root@" + host)
+	return int64(len(openSSHKey(make([]byte, rsaHostPub), make([]byte, rsaHostPriv+4+c), 0, rsaHostBlock(host)))) + 1
+}
+
+// hostKeySize is the size of an RSA host key file as ssh-keygen -A wrote it, without making the key;
+// ok is false for any other file, and for one the world wrote or the session changed.
+func (h *Host) hostKeySize(p string) (int64, bool) {
+	if c, kept := h.Files[p]; !kept || c != "" || h.Authored[p] || h.Mtimes[p] != 0 {
+		return 0, false
+	}
+	switch p {
+	case "/etc/ssh/ssh_host_rsa_key":
+		return hostRSAPrivSize(h.Hostname), true
+	case "/etc/ssh/ssh_host_rsa_key.pub":
+		return hostRSAPubSize(h.Hostname), true
+	}
+	return 0, false
+}
+
+// sshModuli is /etc/ssh/moduli as the openssh-server package ships it: the same safe primes on every
+// host, made once per process from a fixed stream, so they look the part but are not checked.
+var sshModuli = sync.OnceValue(func() string {
+	var b strings.Builder
+	b.WriteString("#    $OpenBSD: moduli,v 1.32 2022/02/21 21:18:00 dtucker Exp $\n# Time Type Tests Tries Size Generator Modulus\n")
+	ctr := uint32(0)
+	next := func() []byte {
+		x := sha256.Sum256(binary.BigEndian.AppendUint32([]byte("labrea moduli\x00"), ctr))
+		ctr++
+		return x[:]
+	}
+	t := time.Date(2022, 2, 11, 1, 46, 21, 0, time.UTC)
+	const hex = "0123456789ABCDEF"
+	for _, g := range []struct {
+		bits, n int
+		step    time.Duration
+	}{{2047, 81, 40 * time.Second}, {3071, 79, 3 * time.Minute}, {4095, 76, 9 * time.Minute},
+		{6143, 70, 45 * time.Minute}, {7679, 63, 2 * time.Hour}, {8191, 68, 3 * time.Hour}} {
+		for range g.n {
+			r := next()
+			t = t.Add(g.step/2 + time.Duration(binary.BigEndian.Uint32(r)%uint32(g.step/time.Second))*time.Second)
+			size := (g.bits + 1) / 4
+			var digits []byte
+			for len(digits) < size {
+				for _, c := range next() {
+					digits = append(digits, hex[c>>4], hex[c&15])
+				}
+			}
+			digits = digits[:size]
+			digits[0] = hex[8+r[4]%8] // the top bit set: a full-size prime
+			gen := 2                  // a safe prime 7 mod 8 takes generator 2, one 3 mod 8 generator 5
+			if r[5]%3 == 0 {
+				gen = 5
+				digits[len(digits)-1] = "3B"[r[6]%2]
+			} else {
+				digits[len(digits)-1] = "7F"[r[6]%2]
+			}
+			fmt.Fprintf(&b, "%s 2 6 100 %d %d %s\n", t.Format("20060102150405"), g.bits, gen, digits)
+		}
+	}
+	return b.String()
+})
 
 func sshStr(b []byte) []byte { return append(binary.BigEndian.AppendUint32(nil, uint32(len(b))), b...) }
 
@@ -353,11 +529,7 @@ func seededRSA(label string, seed [32]byte) *rsa.PrivateKey {
 		}
 		b[0] |= 0xc0 // the product has all 3072 bits
 		b[len(b)-1] |= 1
-		p := new(big.Int).SetBytes(b[:192])
-		for two := big.NewInt(2); !p.ProbablyPrime(20) || new(big.Int).GCD(nil, nil, new(big.Int).Sub(p, big.NewInt(1)), big.NewInt(65537)).Cmp(big.NewInt(1)) != 0; {
-			p.Add(p, two)
-		}
-		return p
+		return nextPrime(new(big.Int).SetBytes(b[:192]), 4096)
 	}
 	p, q := prime(), prime()
 	if p.Cmp(q) < 0 {
@@ -370,3 +542,54 @@ func seededRSA(label string, seed [32]byte) *rsa.PrivateKey {
 	k.Precompute()
 	return k
 }
+
+// nextPrime is the first of x, x+2, x+4 and so on (x odd) that ProbablyPrime(20) takes, with p-1
+// not a multiple of 65537. A sieve passes over span candidates at a time and skips those an odd
+// prime below 2^16 divides, which ProbablyPrime turns down anyway: the same prime as testing each
+// candidate, for less than half the Miller-Rabin tests.
+func nextPrime(x *big.Int, span int) *big.Int {
+	ps := sievePrimes()
+	off := make([]int, len(ps)) // for each small prime: the first candidate of this pass it divides
+	m := new(big.Int)
+	for i, p := range ps {
+		r := int(m.Mod(x, big.NewInt(int64(p))).Int64())
+		off[i] = (p - r) % p * ((p + 1) / 2) % p // x + 2j = 0 mod p: j = -r/2 mod p
+	}
+	e, one := big.NewInt(65537), big.NewInt(1)
+	skip := make([]bool, span)
+	for base := 0; ; base += span {
+		clear(skip)
+		for i, p := range ps {
+			j := off[i]
+			for ; j < span; j += p {
+				skip[j] = true
+			}
+			off[i] = j - span
+		}
+		for j, s := range skip {
+			if s {
+				continue
+			}
+			c := new(big.Int).Add(x, big.NewInt(int64(2*(base+j))))
+			if c.ProbablyPrime(20) && new(big.Int).GCD(nil, nil, new(big.Int).Sub(c, one), e).Cmp(one) == 0 {
+				return c
+			}
+		}
+	}
+}
+
+// sievePrimes are the odd primes below 2^16.
+var sievePrimes = sync.OnceValue(func() []int {
+	const n = 1 << 16
+	comp := make([]bool, n)
+	var ps []int
+	for i := 3; i < n; i += 2 {
+		if !comp[i] {
+			ps = append(ps, i)
+			for j := i * i; j < n; j += 2 * i {
+				comp[j] = true
+			}
+		}
+	}
+	return ps
+})

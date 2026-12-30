@@ -29,8 +29,7 @@ var unitNames = map[string][2]string{
 	"networkd-dispatcher": {"networkd-dispatcher", "Dispatcher daemon for systemd-networkd"}, "polkitd": {"polkit", "Authorization Manager"},
 	"unattended-upgrade-shutdown": {"unattended-upgrades", "Unattended Upgrades Shutdown"}, "snapd": {"snapd", "Snap Daemon"},
 	"udisksd": {"udisks2", "Disk Manager"}, "waagent": {"walinuxagent", "Azure Linux Agent"},
-	"hv_kvp_daemon": {"hv-kvp-daemon", "Hyper-V KVP Protocol Daemon"}, "vmtoolsd": {"open-vm-tools", "Service for virtual machines hosted on VMware"},
-	"VGAuthService": {"vgauth", "Authentication service for virtual machines hosted on VMware"},
+	"hv_kvp_daemon": {"hv-kvp-daemon", "Hyper-V KVP Protocol Daemon"},
 	"prometheus":    {"prometheus", "Monitoring system and time series database"}, "prometheus-node-exporter": {"prometheus-node-exporter", "Prometheus exporter for machine metrics"},
 	"prometheus-blackbox-exporter": {"prometheus-blackbox-exporter", "Blackbox exporter for Prometheus"}, "grafana": {"grafana-server", "Grafana instance"}, "zabbix_agentd": {"zabbix-agent", "Zabbix Agent"}, "snmpd": {"snmpd", "Simple Network Management Protocol (SNMP) Daemon."},
 }

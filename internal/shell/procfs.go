@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"fmt"
 	"maps"
+	"math/rand/v2"
 	"path"
 	"slices"
 	"strconv"
@@ -11,24 +12,32 @@ import (
 	"time"
 )
 
-// The live part of /proc: a directory for each process ps shows, /proc/self, and the kernel files
-// that checkers read (uptime, osrelease, hostname, boot_id). The host keeps no records for them:
-// each is made when it is read, from the process table and the boot clock. Every procfs entry has
-// size 0, as the kernel reports it. Fill's static files (/proc/version, meminfo, cpuinfo...) stay
-// in Files.
+// The live part of /proc: a directory for each process ps shows (its one thread under task),
+// /proc/self and /proc/thread-self, and the kernel files that checkers read (uptime, meminfo, stat,
+// cmdline, /proc/sys/kernel's). The host keeps no records for them: each is made when it is read,
+// from the process table, the memory figures and the boot clock. Every procfs entry has size 0, as
+// the kernel reports it. Fill's static files (/proc/version, cpuinfo...) stay in Files.
 
-// procEntries are the files and links in each /proc/<pid> directory.
-// shortcut: no fd, maps, limits, task and the rest; add them when a checker reads them.
-var procEntries = []string{"cmdline", "comm", "cwd", "environ", "exe", "mounts", "root", "stat", "status"}
+// procEntries are the files and links in each /proc/<pid> directory. task holds the process's one
+// thread (status says Threads: 1), whose directory shows the same entries but task.
+// shortcut: no fd, maps, limits and the rest; add them when a checker reads them.
+var procEntries = []string{"cmdline", "comm", "cwd", "environ", "exe", "mounts", "root", "stat", "status", "task"}
+
+// procTop are the names /proc lists beside the pids and Fill's files.
+// shortcut: not the rest of a real /proc's (net, interrupts, modules...); add them when a checker reads them.
+var procTop = []string{"self", "thread-self", "uptime", "meminfo", "stat", "cmdline", "filesystems", "swaps", "sys"}
 
 // procKernel are the kernel files procfs makes, beside the ones Fill keeps in Files.
-var procKernel = map[string]bool{"/proc/uptime": true, "/proc/sys/kernel/osrelease": true, "/proc/sys/kernel/hostname": true,
-	"/proc/sys/kernel/random/boot_id": true}
+var procKernel = map[string]bool{"/proc/uptime": true, "/proc/meminfo": true, "/proc/stat": true, "/proc/cmdline": true,
+	"/proc/filesystems": true, "/proc/swaps": true, "/proc/sys/kernel/osrelease": true, "/proc/sys/kernel/hostname": true,
+	"/proc/sys/kernel/ostype": true, "/proc/sys/kernel/version": true, "/proc/sys/kernel/domainname": true,
+	"/proc/sys/kernel/pid_max": true, "/proc/sys/kernel/random/boot_id": true, "/proc/sys/kernel/random/uuid": true}
 
 // procDirs are the directories above procKernel's files, with their entries.
 // shortcut: only the entries procKernel needs; a real /proc/sys has hundreds.
-var procDirs = map[string][]string{"/proc/sys": {"kernel"}, "/proc/sys/kernel": {"hostname", "osrelease", "random"},
-	"/proc/sys/kernel/random": {"boot_id"}}
+var procDirs = map[string][]string{"/proc/sys": {"kernel"},
+	"/proc/sys/kernel":        {"domainname", "hostname", "osrelease", "ostype", "pid_max", "random", "version"},
+	"/proc/sys/kernel/random": {"boot_id", "uuid"}}
 
 // procViewTTL is how long a run keeps its process table for procfs. A walk of /proc looks up each
 // entry, and procTable reads the world's files; a run takes at most maxWall.
@@ -50,13 +59,14 @@ type procReader struct {
 	self, shell Proc
 	env         map[string]string // nil: environOf finds one
 	cwd         string
+	shellEnv    map[string]string // the shell's own environment, as it started (ssh's bash -c); nil: env
 }
 
 // isProcPath reports whether p is /proc or under it.
 func isProcPath(p string) bool { return p == "/proc" || strings.HasPrefix(p, "/proc/") }
 
 func (h *Host) procView() *procView {
-	now := time.Now()
+	now := h.now()
 	if v := h.pv; v != nil && v.n == len(h.Procs) && v.ns == len(h.Started) && now.Sub(v.at) < procViewTTL {
 		return v
 	}
@@ -142,12 +152,27 @@ func procSplit(p string) (pid int, entry, rest string, ok bool) {
 	return n, entry, rest, true
 }
 
+// procThread maps a path in a process's thread directory, /proc/<pid>/task/<pid>[/<entry>], to the
+// same in /proc/<pid>: the one thread shows the process's entries, but no task of its own.
+func procThread(p string) (string, bool) {
+	pid, entry, rest, ok := procSplit(p)
+	if !ok || entry != "task" || rest == "" {
+		return p, false
+	}
+	tid, sub, _ := strings.Cut(rest, "/")
+	if tid != strconv.Itoa(pid) || sub == "task" || strings.HasPrefix(sub, "task/") {
+		return p, false
+	}
+	return strings.TrimSuffix("/proc/"+tid+"/"+sub, "/"), true
+}
+
 func kthread(p Proc) bool { return strings.HasPrefix(p.Cmd, "[") || p.PID == 2 }
 
 // procKind is what p is under /proc; ok is false for a path procfs leaves to the host's records.
 func (h *Host) procKind(p string) (kind, bool) {
+	p, _ = procThread(p)
 	switch {
-	case p == "/proc/self":
+	case p == "/proc/self" || p == "/proc/thread-self":
 		return link, true
 	case procKernel[p]:
 		return file, true
@@ -162,7 +187,7 @@ func (h *Host) procKind(p string) (kind, bool) {
 	switch {
 	case !found:
 		return none, true
-	case entry == "":
+	case entry == "" || entry == "task" && rest == "":
 		return dir, true
 	case rest != "" || !slices.Contains(procEntries, entry):
 		return none, true
@@ -177,8 +202,13 @@ func (h *Host) procKind(p string) (kind, bool) {
 
 // procLink is the target of a link under /proc.
 func (h *Host) procLink(p string) (string, bool) {
-	if p == "/proc/self" {
+	p, _ = procThread(p)
+	switch p {
+	case "/proc/self":
 		return strconv.Itoa(h.reader().self.PID), true
+	case "/proc/thread-self":
+		pid := h.reader().self.PID
+		return fmt.Sprintf("%d/task/%d", pid, pid), true
 	}
 	pid, entry, rest, ok := procSplit(p)
 	if !ok || rest != "" || entry != "cwd" && entry != "exe" && entry != "root" {
@@ -302,6 +332,9 @@ func (h *Host) environOf(p Proc) []string {
 		if e, ok := h.Environ[p.PID]; ok {
 			return sortedEnv(e)
 		}
+		if p.PID == r.shell.PID && r.shellEnv != nil { // export does not change it
+			return sortedEnv(r.shellEnv)
+		}
 		if (p.PID == r.self.PID || p.PID == r.shell.PID) && r.env != nil {
 			return sortedEnv(r.env)
 		}
@@ -310,7 +343,7 @@ func (h *Host) environOf(p Proc) []string {
 		}
 		switch {
 		case p.PID == 1:
-			return []string{"HOME=/", "init=/sbin/init", "NETWORK_SKIP_ENSLAVED=", "TERM=linux", "BOOT_IMAGE=/boot/vmlinuz-" + h.Release(),
+			return []string{"HOME=/", "init=/sbin/init", "NETWORK_SKIP_ENSLAVED=", "TERM=linux", "BOOT_IMAGE=" + h.bootImage(),
 				"drop_caps=", "PATH=/sbin:/usr/sbin:/bin:/usr/bin", "PWD=/", "rootmnt=/root"}
 		case kthread(p):
 			return nil
@@ -357,12 +390,14 @@ func sortedEnv(e map[string]string) []string {
 	return out
 }
 
-// loginEnv is a login shell's environment for user.
+// loginEnv is a login shell's environment for user. The host's PG* variables are the PostgreSQL
+// service's (serviceEnviron), not a login's.
 func (h *Host) loginEnv(user string) map[string]string {
 	e := maps.Clone(h.Env)
 	if e == nil {
 		e = map[string]string{}
 	}
+	maps.DeleteFunc(e, func(k, _ string) bool { return strings.HasPrefix(k, "PG") })
 	if u := h.user(user); u != nil {
 		e["HOME"], e["USER"], e["LOGNAME"], e["SHELL"], e["PWD"] = u.Home, u.Name, u.Name, u.Shell, u.Home
 	}
@@ -382,17 +417,38 @@ func (h *Host) serviceEnv(p Proc) []string {
 
 // procContent makes a procfs file's bytes.
 func (h *Host) procContent(p string) (string, bool) {
-	now := time.Now()
+	now := h.now()
+	p, _ = procThread(p)
 	switch p {
 	case "/proc/uptime":
 		up := max(now.Sub(h.bootTime()).Seconds(), 1)
-		return fmt.Sprintf("%.2f %.2f\n", up, up*2*(0.97+float64(h.mixed("idle")%20)/1000)), true
+		return fmt.Sprintf("%.2f %.2f\n", up, up*float64(h.ncpu())*h.idleShare()), true
+	case "/proc/meminfo":
+		return h.meminfoAt(now), true
+	case "/proc/stat":
+		return h.kernelStat(now), true
+	case "/proc/cmdline":
+		return h.kernelCmdline(), true
+	case "/proc/filesystems":
+		return procFilesystems, true
+	case "/proc/swaps":
+		return h.procSwaps(now), true
 	case "/proc/sys/kernel/osrelease":
 		return h.Release() + "\n", true
 	case "/proc/sys/kernel/hostname":
 		return h.Hostname + "\n", true
+	case "/proc/sys/kernel/ostype":
+		return "Linux\n", true
+	case "/proc/sys/kernel/version": // uname -v
+		return h.kernelBuild() + "\n", true
+	case "/proc/sys/kernel/domainname": // no NIS domain
+		return "(none)\n", true
+	case "/proc/sys/kernel/pid_max": // systemd's 50-pid-max.conf
+		return "4194304\n", true
 	case "/proc/sys/kernel/random/boot_id":
 		return h.bootID() + "\n", true
+	case "/proc/sys/kernel/random/uuid":
+		return randomUUID() + "\n", true
 	}
 	pid, entry, rest, ok := procSplit(p)
 	if !ok || rest != "" {
@@ -404,6 +460,9 @@ func (h *Host) procContent(p string) (string, bool) {
 	}
 	switch entry {
 	case "cmdline":
+		if c, ok := strings.CutPrefix(pr.Cmd, "bash -c "); ok && pr.PID == h.reader().shell.PID {
+			return "bash\x00-c\x00" + c + "\x00", true // sshd runs bash -c with the command as one argument
+		}
 		return procCmdline(pr.Cmd), true
 	case "comm":
 		return procComm(pr.Cmd) + "\n", true
@@ -430,10 +489,125 @@ func (h *Host) bootID() string {
 	return fmt.Sprintf("%08x-%04x-4%03x-%04x-%012x", uint32(a>>32), uint16(a>>16), uint16(a)&0xfff, uint16(b>>48)&0x3fff|0x8000, b&0xffffffffffff)
 }
 
+// randomUUID is a new version 4 UUID, as each read of /proc/sys/kernel/random/uuid gives.
+func randomUUID() string {
+	a, b := rand.Uint64(), rand.Uint64()
+	return fmt.Sprintf("%08x-%04x-4%03x-%04x-%012x", uint32(a>>32), uint16(a>>16), uint16(a)&0xfff, uint16(b>>48)&0x3fff|0x8000, b&0xffffffffffff)
+}
+
+// ncpu is how many CPUs the host has: two vCPUs, as nproc, lscpu and /proc/cpuinfo say.
+func (h *Host) ncpu() int { return 2 }
+
+// idleShare is the part of the CPUs' time since boot that they spent idle, as /proc/uptime and
+// /proc/stat both count it.
+func (h *Host) idleShare() float64 { return 0.97 + float64(h.mixed("idle")%20)/1000 }
+
+// kernelStat is /proc/stat at now: each CPU's time since boot in USER_HZ ticks (idle as /proc/uptime
+// has it), the interrupt, context switch and fork counts, and btime, the boot time uptime gives.
+func (h *Host) kernelStat(now time.Time) string {
+	boot := h.bootTime()
+	up := max(now.Sub(boot).Seconds(), 1)
+	n := h.ncpu()
+	rate := func(k string, lo, span uint64) float64 { return float64(lo + h.mixed("stat-"+k)%span) }
+	var all [10]int64
+	var cpus strings.Builder
+	for i := range n {
+		skew := 0.0
+		if i < n-n%2 { // CPUs in pairs lean opposite ways, so the idle total stays uptime's
+			skew = (rate(fmt.Sprint("skew", i/2), 0, 9) - 4) / 1000
+			if i%2 == 1 {
+				skew = -skew
+			}
+		}
+		total := up * 100
+		idle := int64(total * (h.idleShare() + skew))
+		busy := float64(int64(total) - idle)
+		// user nice system idle iowait irq softirq steal guest guest_nice; Hyper-V reports no steal
+		t := [10]int64{0, int64(busy * 0.004), int64(busy * 0.27), idle, int64(busy * 0.05), 0, int64(busy * 0.03)}
+		t[0] = int64(busy) - t[1] - t[2] - t[4] - t[6]
+		fmt.Fprintf(&cpus, "cpu%d", i)
+		for j, v := range t {
+			fmt.Fprintf(&cpus, " %d", v)
+			all[j] += v
+		}
+		cpus.WriteString("\n")
+	}
+	var b strings.Builder
+	b.WriteString("cpu ")
+	for _, v := range all {
+		fmt.Fprintf(&b, " %d", v)
+	}
+	b.WriteString("\n" + cpus.String())
+	// x86 sizes the interrupt table for the IOAPIC's 24 lines and MSI room per CPU; under Hyper-V most
+	// interrupts come on the hypervisor's vectors, which only the total counts
+	irqs := make([]int64, min(424+8*n, 256*n))
+	irqs[1], irqs[12] = 9, 15 // the keyboard and mouse, probed at boot
+	if h.azure() {
+		irqs[4] = int64(rate("ttyS0", 200, 600)) // the serial console Azure's boot diagnostics read
+	}
+	sum := int64(up * float64(n) * rate("intr", 40, 140))
+	for _, v := range irqs {
+		sum += v
+	}
+	fmt.Fprintf(&b, "intr %d", sum)
+	for _, v := range irqs {
+		fmt.Fprintf(&b, " %d", v)
+	}
+	// HI TIMER NET_TX NET_RX BLOCK IRQ_POLL TASKLET SCHED HRTIMER RCU
+	soft := []int64{int64(rate("hi", 0, 4)), int64(up * float64(n) * rate("timer", 30, 60)), int64(up * rate("nettx", 1, 3) / 10),
+		int64(up * rate("netrx", 3, 9)), int64(up * rate("block", 1, 3)), 0, int64(up * rate("tasklet", 1, 2) / 20),
+		int64(up * float64(n) * rate("sched", 20, 40)), int64(up * rate("hrtimer", 1, 3) / 100), int64(up * float64(n) * rate("rcu", 15, 30))}
+	var softSum int64
+	for _, v := range soft {
+		softSum += v
+	}
+	fmt.Fprintf(&b, "\nctxt %d\nbtime %d\nprocesses %d\nprocs_running 1\nprocs_blocked 0\nsoftirq %d", int64(up*rate("ctxt", 250, 600)), boot.Unix(), h.pidAt(now), softSum)
+	for _, v := range soft {
+		fmt.Fprintf(&b, " %d", v)
+	}
+	b.WriteString("\n")
+	return b.String()
+}
+
+// bootImage is the kernel grub booted, as the command line names it: on Azure /boot is on the root
+// file system; a server install has /boot on a partition of its own.
+func (h *Host) bootImage() string {
+	if h.azure() {
+		return "/boot/vmlinuz-" + h.Release()
+	}
+	return "/vmlinuz-" + h.Release()
+}
+
+// kernelCmdline is /proc/cmdline: an Azure jammy image's (the root partition by its GPT id, the
+// serial console Azure's boot diagnostics read), or a server install's, its root on LVM.
+func (h *Host) kernelCmdline() string {
+	if h.azure() {
+		return "BOOT_IMAGE=" + h.bootImage() + " root=PARTUUID=" + h.uuid("partuuid") + " ro console=tty1 console=ttyS0 earlyprintk=ttyS0 panic=-1\n"
+	}
+	return "BOOT_IMAGE=" + h.bootImage() + " root=/dev/mapper/ubuntu--vg-ubuntu--lv ro\n"
+}
+
+// procSwaps is /proc/swaps: a server install's /swap.img, none on an Azure image; nothing swapped,
+// as free says.
+func (h *Host) procSwaps(now time.Time) string {
+	s := "Filename\t\t\t\tType\t\tSize\t\tUsed\t\tPriority\n"
+	if m := h.memAt(now); m.swap > 0 {
+		s += fmt.Sprintf("%-40sfile\t\t%d\t\t0\t\t-2\n", "/swap.img", m.swap)
+	}
+	return s
+}
+
+// procFilesystems is /proc/filesystems on a jammy kernel: what is built in, and the modules the boot
+// loaded.
+const procFilesystems = "nodev\tsysfs\nnodev\ttmpfs\nnodev\tbdev\nnodev\tproc\nnodev\tcgroup\nnodev\tcgroup2\nnodev\tcpuset\nnodev\tdevtmpfs\n" +
+	"nodev\tconfigfs\nnodev\tdebugfs\nnodev\ttracefs\nnodev\tsecurityfs\nnodev\tsockfs\nnodev\tbpf\nnodev\tpipefs\nnodev\tramfs\n" +
+	"nodev\thugetlbfs\nnodev\tdevpts\n\text3\n\text2\n\text4\n\tsquashfs\n\tvfat\nnodev\tecryptfs\n\tfuseblk\nnodev\tfuse\nnodev\tfusectl\n" +
+	"nodev\tefivarfs\nnodev\tmqueue\nnodev\tpstore\nnodev\tautofs\nnodev\tbinfmt_misc\n"
+
 // procStart is when a process started: the reader just now, others by the pid clock.
 func (h *Host) procStart(p Proc) time.Time {
-	if p.PID == h.reader().self.PID {
-		return time.Now()
+	if r := h.reader(); p.PID == r.self.PID && p.PID != r.shell.PID {
+		return h.now()
 	}
 	if st, ok := h.started(p.PID); ok {
 		return time.Unix(st.Start, 0)
@@ -542,12 +716,13 @@ func (h *Host) procMtime(p string) time.Time {
 // procMeta is the mode and owner of a path under /proc.
 func (h *Host) procMeta(p string, k kind) (mode uint32, owner, group string) {
 	mode, owner, group = 0o444, "root", "root"
+	p, _ = procThread(p)
 	switch {
 	case k == dir:
 		mode = 0o555
 	case k == link:
 		mode = 0o777
-	case p == "/proc/sys/kernel/hostname":
+	case p == "/proc/sys/kernel/hostname" || p == "/proc/sys/kernel/domainname" || p == "/proc/sys/kernel/pid_max":
 		mode = 0o644
 	}
 	pid, entry, _, ok := procSplit(p)
@@ -574,7 +749,7 @@ func (h *Host) procMeta(p string, k kind) (mode uint32, owner, group string) {
 // procChildren are the names procfs adds to directory d.
 func (h *Host) procChildren(d string) []string {
 	if d == "/proc" {
-		names := []string{"self", "uptime", "sys"}
+		names := slices.Clone(procTop)
 		seen := map[int]bool{}
 		add := func(pid int) {
 			if pid > 0 && !seen[pid] {
@@ -593,18 +768,21 @@ func (h *Host) procChildren(d string) []string {
 	if kids, ok := procDirs[d]; ok {
 		return kids
 	}
-	pid, entry, _, ok := procSplit(d)
-	if !ok || entry != "" {
+	d, thread := procThread(d)
+	pid, entry, rest, ok := procSplit(d)
+	if !ok {
 		return nil
 	}
 	pr, found := h.procOf(pid)
-	if !found {
+	switch {
+	case !found:
+		return nil
+	case entry == "task" && rest == "":
+		return []string{strconv.Itoa(pid)}
+	case entry != "":
 		return nil
 	}
-	if kthread(pr) {
-		return slices.DeleteFunc(slices.Clone(procEntries), func(e string) bool { return e == "exe" })
-	}
-	return procEntries
+	return slices.DeleteFunc(slices.Clone(procEntries), func(e string) bool { return e == "exe" && kthread(pr) || e == "task" && thread })
 }
 
 // missMax and missPathMax bound the missing list one run reports: a loop over made-up names

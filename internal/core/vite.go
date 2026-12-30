@@ -477,7 +477,7 @@ func (s *Server) viteConn(c net.Conn, a *Adversary, ip, from string, m *Module) 
 			sleep += o.Sleep
 		}
 		t0 := time.Now()
-		held := s.hold(a, m.plugin.Delay, stage, time.Duration(sleep*float64(time.Second)), 0)
+		held := s.hold(a, m.plugin.Delay, stage, shell.SleepHold(sleep), 0)
 		d := time.Since(t0)
 		s.viteLog(a, ip, m.Match.Listener, r, rep, trigger, tech, out, tpl, viteTiming{d, c.RemoteAddr().String(), s.cveShown(a, m, tech)})
 		sink.done(d)
@@ -859,7 +859,7 @@ func (s *Server) viteLog(a *Adversary, ip, service string, r *vite.HTTPRequest, 
 		ev["targets"] = targets
 	}
 	if len(uncovered) > 0 {
-		ev["uncovered"] = uncovered
+		ev["uncovered"] = logUnits(uncovered)
 	}
 	if res := rep.Res; res != nil && res.Status == 404 && res.Site == "" && res.Class == "probe" {
 		s.unmatchedRaw(a, service, r, ev)

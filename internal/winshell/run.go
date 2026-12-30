@@ -153,9 +153,9 @@ func (r *run) getenv(name string) (string, bool) {
 	case "RANDOM":
 		return strconv.Itoa(rand.Intn(32768)), true
 	case "DATE":
-		return time.Now().Format("Mon 01/02/2006"), true
+		return r.h.now().Format("Mon 01/02/2006"), true
 	case "TIME":
-		return time.Now().Format("15:04:05.00"), true
+		return r.h.now().Format("15:04:05.00"), true
 	}
 	for k, v := range r.h.Env {
 		if strings.EqualFold(k, name) {

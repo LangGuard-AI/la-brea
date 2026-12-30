@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"slices"
 	"strings"
-	"time"
 
 	"labrea/internal/shell"
 )
@@ -259,7 +258,7 @@ func (r *run) forge(c *call, args []string, silver, mimi bool) int {
 	if ptt {
 		r.inject(val)
 	}
-	now := time.Now()
+	now := r.h.now()
 	life := now.AddDate(10, 0, 0)
 	if mimi {
 		c.printf("User      : %s\nDomain    : %s (%s)\nSID       : %s\nUser Id   : 500\nGroups Id : *513 512 520 518 519\n", name, domain, strings.ToUpper(strings.Split(domain, ".")[0]), sid)

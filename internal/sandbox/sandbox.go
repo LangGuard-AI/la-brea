@@ -106,9 +106,10 @@ func giveLine(n int64) {
 }
 
 type envelope struct {
-	Engine string `json:"engine"`
-	Req    any    `json:"req"`
-	Seed   []byte `json:"seed,omitempty"` // the deployment's, so engines derive what the core does
+	Engine  string `json:"engine"`
+	Req     any    `json:"req"`
+	Seed    []byte `json:"seed,omitempty"`     // the deployment's, so engines derive what the core does
+	KeySeed []byte `json:"key_seed,omitempty"` // shell.HostKeySeed, so an engine's host keys are sshd's
 }
 
 // Late is a request made only when it is sent (core's lateRequest): Call takes its value once it
@@ -132,7 +133,8 @@ func prepare(engine string, req any) (envelope, int, error) {
 			req = json.RawMessage(b)
 		}
 	}
-	e := envelope{engine, req, salt.Seed()}
+	k := shell.HostKeySeed()
+	e := envelope{engine, req, salt.Seed(), k[:]}
 	n := jsonSize(e, MaxLine) + 1
 	if n > MaxLine {
 		return e, n, ErrTooLarge
@@ -176,9 +178,10 @@ func marshal(v any) ([]byte, error) {
 }
 
 type request struct {
-	Engine string          `json:"engine"`
-	Req    json.RawMessage `json:"req"`
-	Seed   []byte          `json:"seed,omitempty"` // the deployment's, so engines derive what the core does
+	Engine  string          `json:"engine"`
+	Req     json.RawMessage `json:"req"`
+	Seed    []byte          `json:"seed,omitempty"`     // the deployment's, so engines derive what the core does
+	KeySeed []byte          `json:"key_seed,omitempty"` // the parent's host key seed, as it is now
 }
 
 type reply struct {
@@ -242,6 +245,11 @@ func handle(line []byte) (rep reply) {
 		return reply{Err: err.Error()}
 	}
 	salt.Set(req.Seed)
+	// Before any engine runs, and on every request: a host key any engine makes is the one sshd
+	// presents, also when the parent chose its seed after this worker started.
+	if len(req.KeySeed) == 32 {
+		shell.UseHostKeySeed([32]byte(req.KeySeed))
+	}
 	var res any
 	switch req.Engine {
 	case "sql":

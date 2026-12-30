@@ -707,6 +707,21 @@ var podPool = []struct{ ns, app, container, image string }{
 // podAlphabet is what Kubernetes makes pod-template hashes and pod suffixes of.
 const podAlphabet = "bcdfghjklmnpqrstvwxz2456789"
 
+// podHash is a pod-template hash as Kubernetes makes it: SafeEncodeString of a 32-bit hash in
+// decimal, each digit one of 456789bcdf. A value under 8 digits is drawn again: k8s reads a pod's
+// Deployment from its name only with an 8 to 10 character hash.
+func podHash(r *mrand.Rand) string {
+	v := r.Uint32()
+	for v < 10_000_000 {
+		v = r.Uint32()
+	}
+	b := []byte(strconv.FormatUint(uint64(v), 10))
+	for i, c := range b {
+		b[i] = podAlphabet[int(c)%len(podAlphabet)]
+	}
+	return string(b)
+}
+
 // podExtras adds 0 to maxPodExtras pods from podPool to the cluster, in namespaces it has, on a
 // node and in a pod subnet its pods there already use. They have no shell: their images have none.
 func (w *World) podExtras(s salt.S) {
@@ -765,7 +780,7 @@ func (w *World) podExtras(s salt.S) {
 		if ip == "" {
 			continue
 		}
-		hash := rnd(9 + r.IntN(2))
+		hash := podHash(r)
 		p := k8s.Pod{Name: e.app + "-" + hash + "-" + rnd(5), Namespace: e.ns, Node: mate.Node, IP: ip, ServiceAccount: "default", Created: mate.Created,
 			Labels: map[string]string{"app": e.app, "pod-template-hash": hash}, Containers: []k8s.Container{{Name: e.container, Image: img}}}
 		c.Pods = append(c.Pods, p)

@@ -12,17 +12,48 @@ import (
 
 // pidAt is the host's pid clock: the next pid at t. Every boot-time process is below it, and it rises
 // at the rate this machine forks (timers, logins), by two for each cron job run (cron's child and the
-// job's shell), and past the live login's processes once it has logged in, so the pids in its logs and
-// the shell's own pid agree with each other and with how long the host has been up.
+// job's shell), by what the ssh connections took (PIDUse), and past the live login's processes once it
+// has logged in, so the pids in its logs and the shell's own pid agree with each other and with how
+// long the host has been up.
 func (h *Host) pidAt(t time.Time) int {
 	top := 1000
-	for _, p := range h.Procs {
-		top = max(top, p.PID)
+	var conn map[int]bool
+	if h.cron != nil {
+		conn = h.cron.conn
 	}
-	rate := 0.015 + float64(h.mixed("pid-rate")%45)/1000 // 1,300 to 5,100 a day
-	n := top + 1 + int(max(0, t.Sub(h.bootTime()).Seconds())*rate) + 2*h.cronRuns(t) + 2*h.triesBefore(t)
+	for _, p := range h.Procs {
+		if !conn[p.PID] { // an ssh command's sshd processes come from the clock, they do not set it
+			top = max(top, p.PID)
+		}
+	}
+	n := top + 1 + int(max(0, t.Sub(h.bootTime()).Seconds())*h.pidRate()) + 2*h.cronRuns(t) + 2*h.triesBefore(t) + h.pidsTaken(t)
 	if h.live != nil && t.Unix() > h.live.Since {
 		n += 62 + h.loginGap() + h.live.Forks
+	}
+	return n
+}
+
+// pidRate is the pids a second the machine's own forks take (timers, logins): 1,300 to 5,100 a day.
+func (h *Host) pidRate() float64 { return 0.015 + float64(h.mixed("pid-rate")%45)/1000 }
+
+// PIDsBetween is how many pids the host's clock gives out after t, up to u, besides what the ssh
+// connections take: the pids a line that slept from t to u used. As pidAt(u)-pidAt(t), but it counts
+// only the cron runs in between, not all since the boot, so it is cheap.
+func (h *Host) PIDsBetween(t, u time.Time) int {
+	t, u = t.UTC(), u.UTC() // cron's minutes are UTC, as cronRuns counts them
+	boot, rate := h.bootTime(), h.pidRate()
+	n := int(max(0, u.Sub(boot).Seconds())*rate) - int(max(0, t.Sub(boot).Seconds())*rate) + 2*(h.triesBefore(u)-h.triesBefore(t))
+	from, end := t.Add(-time.Second).Truncate(time.Minute).Add(time.Minute), u.Add(-time.Second).Truncate(time.Minute).Add(time.Minute) // as cronRuns
+	if b := boot.Add(59 * time.Second).Truncate(time.Minute); from.Before(b) {
+		from = b
+	}
+	jobs := h.cronJobs()
+	for m := from; m.Before(end); m = m.Add(time.Minute) {
+		for _, j := range jobs {
+			if j.at(m) {
+				n += 2 // cron's child and the job's shell
+			}
+		}
 	}
 	return n
 }
@@ -30,7 +61,10 @@ func (h *Host) pidAt(t time.Time) int {
 // cronRuns counts the cron job runs since boot that have forked by t (a job runs at second 1 of its minute).
 func (h *Host) cronRuns(t time.Time) int {
 	if h.cron == nil {
-		h.cron = &cronMemo{jobs: h.cronJobs(), days: map[int64]int{}}
+		h.cron = &cronMemo{}
+	}
+	if h.cron.days == nil {
+		h.cron.jobs, h.cron.days = h.cronJobs(), map[int64]int{}
 	}
 	count := func(from, to time.Time) (n int) { // minutes in [from, to)
 		for m := from; m.Before(to); m = m.Add(time.Minute) {
@@ -67,6 +101,95 @@ func (h *Host) cronRuns(t time.Time) int {
 type cronMemo struct {
 	jobs []cronJob
 	days map[int64]int // runs on each whole day since boot
+	// Per run: the pids ssh connections took (Exec), the pids of an ssh command's sshd processes, and
+	// the seconds the run's sleeps would have taken (Out.Sleep), which move its clock.
+	uses  []PIDUse
+	conn  map[int]bool
+	sleep *float64
+}
+
+// clock makes sleep (the run's Out.Sleep) move the host's clock for the run. The memo is the run's
+// own from here: a clone of the host shares the one before.
+func (h *Host) clock(sleep *float64) {
+	m := cronMemo{}
+	if h.cron != nil {
+		m = *h.cron
+	}
+	m.sleep = sleep
+	h.cron = &m
+}
+
+// MaxHold is the most seconds a reply waits for its line's sleeps: the core's Dmax, as no reply waits
+// longer. The run's clock goes no further on, so it is never ahead of the time the reply comes.
+const MaxHold = 23.0
+
+// SleepHold is how far a run's sleeps (Out.Sleep, in seconds) move its clock, and so the least time
+// its reply must wait: at most MaxHold, nothing for NaN.
+func SleepHold(sleep float64) time.Duration {
+	if !(sleep > 0) {
+		return 0
+	}
+	return time.Duration(min(sleep, MaxHold) * float64(time.Second))
+}
+
+// now is the run's clock: the real time, plus what its sleeps would have taken so far (SleepHold),
+// so date and uptime after sleep 2 are two seconds on.
+func (h *Host) now() time.Time {
+	if h.cron != nil && h.cron.sleep != nil {
+		return time.Now().Add(SleepHold(*h.cron.sleep))
+	}
+	return time.Now()
+}
+
+// usePIDs makes uses the pids the host's ssh connections took, for this run. The memo is the run's
+// own from here: a clone of the host shares the one before.
+func (h *Host) usePIDs(uses []PIDUse) {
+	m := cronMemo{}
+	if h.cron != nil {
+		m = *h.cron
+	}
+	m.uses, m.conn = slices.Clone(uses), nil
+	h.cron = &m
+}
+
+// addPIDs counts u on the pid clock.
+func (h *Host) addPIDs(u PIDUse) {
+	if h.cron == nil {
+		h.cron = &cronMemo{}
+	}
+	h.cron.uses = append(h.cron.uses, u)
+}
+
+// pidsTaken is how many pids the ssh connections took before t, since the boot.
+func (h *Host) pidsTaken(t time.Time) int {
+	if h.cron == nil || len(h.cron.uses) == 0 {
+		return 0
+	}
+	n, ms, boot := 0, t.UnixMilli(), h.bootTime().UnixMilli()
+	for _, u := range h.cron.uses {
+		if u.At < ms && u.At >= boot {
+			n += u.N
+		}
+	}
+	return n
+}
+
+// sessionAt is the session number logind gives an ssh login at t: after the admins' logins its logs
+// have and the logins of every ssh connection before it.
+func (h *Host) sessionAt(t time.Time) int {
+	n := 0
+	for d := h.bootTime().Truncate(24 * time.Hour); !d.After(t); d = d.Add(24 * time.Hour) {
+		h.logins(d, t, func(_ time.Time, _, _ string, _, _, k int, _ bool) { n = max(n, k) })
+	}
+	if h.cron != nil {
+		ms, boot := t.UnixMilli(), h.bootTime().UnixMilli()
+		for _, u := range h.cron.uses {
+			if u.At < ms && u.At >= boot {
+				n += u.Logins
+			}
+		}
+	}
+	return n + 1
 }
 
 // logFiles are the logs made when read, from what the host runs; see sysLog.
