@@ -386,12 +386,14 @@ func sortedEnv(e map[string]string) []string {
 	return out
 }
 
-// loginEnv is a login shell's environment for user.
+// loginEnv is a login shell's environment for user. The host's PG* variables are the PostgreSQL
+// service's (serviceEnviron), not a login's.
 func (h *Host) loginEnv(user string) map[string]string {
 	e := maps.Clone(h.Env)
 	if e == nil {
 		e = map[string]string{}
 	}
+	maps.DeleteFunc(e, func(k, _ string) bool { return strings.HasPrefix(k, "PG") })
 	if u := h.user(user); u != nil {
 		e["HOME"], e["USER"], e["LOGNAME"], e["SHELL"], e["PWD"] = u.Home, u.Name, u.Name, u.Shell, u.Home
 	}
@@ -411,7 +413,7 @@ func (h *Host) serviceEnv(p Proc) []string {
 
 // procContent makes a procfs file's bytes.
 func (h *Host) procContent(p string) (string, bool) {
-	now := time.Now()
+	now := h.now()
 	p, _ = procThread(p)
 	switch p {
 	case "/proc/uptime":

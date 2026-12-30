@@ -37,11 +37,19 @@ func TestBshSSHExecSession(t *testing.T) {
 	}
 
 	cl := dial()
-	out := run(cl, "echo $SSH_CONNECTION\necho $SSH_CLIENT; echo $- $SHLVL\nnosuch")
-	if !regexp.MustCompile(`^11\.50\.0\.7 40000 \d+\.\d+\.\d+\.\d+ 22\n11\.50\.0\.7 40000 22\nhBc 1\nbash: line 3: nosuch: command not found\n$`).MatchString(out) {
-		t.Errorf("session: %q", out)
+	se, err := cl.NewSession()
+	if err != nil {
+		t.Fatal(err)
 	}
-	out = run(cl, "hostname -I; echo $SSH_CONNECTION")
+	var so, sx strings.Builder
+	se.Stdout, se.Stderr = &so, &sx
+	se.Run("echo $SSH_CONNECTION\necho $SSH_CLIENT; echo $- $SHLVL\nnosuch")
+	se.Close()
+	if !regexp.MustCompile(`^11\.50\.0\.7 40000 \d+\.\d+\.\d+\.\d+ 22\n11\.50\.0\.7 40000 22\nhBc 1\n$`).MatchString(so.String()) ||
+		sx.String() != "bash: line 3: nosuch: command not found\n" {
+		t.Errorf("session: %q %q", so.String(), sx.String())
+	}
+	out := run(cl, "hostname -I; echo $SSH_CONNECTION")
 	if f := strings.Fields(out); len(f) < 5 || f[0] != f[3] {
 		t.Errorf("SSH_CONNECTION's host address is not the host's: %q", out)
 	}

@@ -723,6 +723,13 @@ func (w *World) podExtras(s salt.S) {
 		}
 		return string(b)
 	}
+	podHash := func() string { // SafeEncodeString of the pod template's 32-bit hash in decimal
+		b := []byte(strconv.FormatUint(uint64(r.Uint32()), 10))
+		for i, c := range b {
+			b[i] = podAlphabet[int(c)%len(podAlphabet)]
+		}
+		return string(b)
+	}
 	var added []string
 	for _, i := range order {
 		if len(added) == n {
@@ -765,7 +772,7 @@ func (w *World) podExtras(s salt.S) {
 		if ip == "" {
 			continue
 		}
-		hash := rnd(9 + r.IntN(2))
+		hash := podHash()
 		p := k8s.Pod{Name: e.app + "-" + hash + "-" + rnd(5), Namespace: e.ns, Node: mate.Node, IP: ip, ServiceAccount: "default", Created: mate.Created,
 			Labels: map[string]string{"app": e.app, "pod-template-hash": hash}, Containers: []k8s.Container{{Name: e.container, Image: img}}}
 		c.Pods = append(c.Pods, p)

@@ -505,7 +505,7 @@ func (h *Host) content(p string) string {
 		if logFiles[p] && c == "" && h.Mtimes[p] == 0 { // as rsyslog has it now, unless the session wrote it
 			c, _ = h.sysLog(p, time.Now())
 		} else if p == "/proc/loadavg" {
-			c = h.procLoadavg(time.Now())
+			c = h.procLoadavg(h.now())
 		} else if p == "/proc/mounts" || p == "/proc/self/mounts" {
 			c = h.procMounts()
 		}

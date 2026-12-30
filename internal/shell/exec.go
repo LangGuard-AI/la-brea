@@ -77,6 +77,9 @@ type ExecRequest struct {
 	PIDs []PIDUse `json:"pids,omitempty"`
 	// HostKeys are sshd's host keys (authorized_keys lines), for ssh-keygen -l on them.
 	HostKeys []string `json:"host_keys,omitempty"`
+	// KeySeed is the seed sshd's host keys come from (HostKeySeed), so a sandbox worker's
+	// /etc/ssh key files are the keys sshd presents.
+	KeySeed []byte `json:"key_seed,omitempty"`
 }
 
 // ExecResult is the line's output, the files it wrote, and the shell's state after it.
@@ -102,6 +105,9 @@ type conn struct {
 
 // Exec runs a line as bash does at an ssh login's prompt, or for ssh's command (a fresh session).
 func Exec(r ExecRequest) ExecResult {
+	if len(r.KeySeed) == 32 {
+		SetHostKeySeed([32]byte(r.KeySeed))
+	}
 	h := r.Host
 	at := time.Now()
 	if r.At > 0 {
@@ -366,26 +372,5 @@ func (h *Host) serviceEnviron() {
 		}
 		env[p.PID] = e
 		h.Environ = env
-	}
-}
-
-// addSessionTools installs what a login reaches for that systemd and openssh bring (hostnamectl,
-// timedatectl, ssh-keygen), and the hostname package's other names, where systemd is.
-func (h *Host) addSessionTools() {
-	if _, ok := h.Sizes["/usr/bin/systemctl"]; !ok {
-		return
-	}
-	for p, n := range map[string]int64{"/usr/bin/hostnamectl": 22912, "/usr/bin/timedatectl": 47008, "/usr/bin/ssh-keygen": 481656} {
-		if _, ok := h.Sizes[p]; !ok {
-			h.Sizes[p] = n
-		}
-	}
-	if h.Links == nil {
-		h.Links = map[string]string{}
-	}
-	for _, n := range []string{"dnsdomainname", "domainname"} {
-		if _, ok := h.Links["/usr/bin/"+n]; !ok {
-			h.Links["/usr/bin/"+n] = "hostname"
-		}
 	}
 }

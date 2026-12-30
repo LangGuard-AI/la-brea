@@ -889,8 +889,9 @@ func (s *Server) sshRunWith(a *Adversary, host, user string, sess *shell.Session
 		}
 		// with no session the line is ssh's command, not one typed at the prompt
 		v := view()
+		seed := shell.HostKeySeed()
 		req := shell.ExecRequest{Host: v, Line: line, Sess: sess, Command: sess == nil, Stdin: stdin, At: at, PIDs: pids,
-			Local: net.JoinHostPort(v.Addr, "22"), HostKeys: hostKeys}
+			Local: net.JoinHostPort(v.Addr, "22"), HostKeys: hostKeys, KeySeed: seed[:]}
 		if lk != nil {
 			req.Peer, req.Since = lk.peer, lk.since.UnixMilli()
 		}

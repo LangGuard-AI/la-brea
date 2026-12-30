@@ -47,7 +47,7 @@ func TestSSH(t *testing.T) {
 	se, _ := cl.NewSession()
 	out, err := se.CombinedOutput("id; pwd; nosuchcmd")
 	if !strings.Contains(string(out), "uid=1000(bwpadmin)") || !strings.Contains(string(out), "/home/bwpadmin\n") ||
-		!strings.Contains(string(out), "-bash: nosuchcmd: command not found") {
+		!strings.Contains(string(out), "bash: line 1: nosuchcmd: command not found") {
 		t.Fatalf("%v %q", err, out)
 	}
 	if e, ok := err.(*ssh.ExitError); !ok || e.ExitStatus() != 127 {
@@ -112,7 +112,7 @@ func TestSSHCommandGrep(t *testing.T) {
 		{"grep", "Usage: grep [OPTION]... PATTERNS [FILE]...\nTry 'grep --help' for more information.\n", 2},
 		{"type grep", "grep is /usr/bin/grep\n", 0},
 		{"alias", "", 0},
-		{"ll /tmp", "-bash: ll: command not found\n", 127},
+		{"ll /tmp", "bash: line 1: ll: command not found\n", 127},
 	} {
 		se, _ := cl.NewSession()
 		out, err := se.CombinedOutput(c.cmd)

@@ -225,19 +225,20 @@ func TestPasswdTalk(t *testing.T) {
 }
 
 // TestRootRunsInstalledPrograms: an installed program the shell does not emulate goes to the
-// model. Without an answer it is refused with Permission denied, for root too: `which` finds it,
-// so it is never "not found", by name or by path. An account tool's use the shell does not cover
+// model. Without an answer root's run prints nothing and exits 0, as root may run what is
+// installed; a user who is not root is refused with Permission denied. `which` finds it, so it is
+// never "not found", by name or by path. An account tool's use the shell does not cover
 // (usermod -aG) gets the same, not an emulated command's syntax error.
 func TestRootRunsInstalledPrograms(t *testing.T) {
 	for cmd, want := range map[string]struct {
 		err  string
 		exit int
 	}{
-		"usermod -aG sudo postgres": {"sh: 1: usermod: Permission denied\n", 126},
-		"python3 -c 'print(1)'":     {"sh: 1: python3: Permission denied\n", 126},
-		"/usr/bin/python3 -c 1":     {"sh: 1: /usr/bin/python3: Permission denied\n", 126},
-		"usermod --help":            {"sh: 1: usermod: Permission denied\n", 126},
-		"passwd -S root":            {"sh: 1: passwd: Permission denied\n", 126},
+		"usermod -aG sudo postgres": {"", 0},
+		"python3 -c 'print(1)'":     {"", 0},
+		"/usr/bin/python3 -c 1":     {"", 0},
+		"usermod --help":            {"", 0},
+		"passwd -S root":            {"", 0},
 	} {
 		out := Run(rootHost(t), cmd, "")
 		if out.Exit != want.exit || out.Stderr != want.err || out.Stdout != "" || len(out.Uncovered) != 1 {
@@ -295,7 +296,7 @@ func TestUsermodPassword(t *testing.T) {
 			t.Errorf("%s: %+v", c.cmd, out)
 		}
 	}
-	if out := Run(rootHost(t), "usermod -L -p '$6$x$y' postgres", ""); out.Exit != 126 || len(out.Uncovered) != 1 || len(out.Cloud) != 0 {
+	if out := Run(rootHost(t), "usermod -L -p '$6$x$y' postgres", ""); out.Exit != 0 || len(out.Uncovered) != 1 || len(out.Cloud) != 0 {
 		t.Errorf("another change: %+v", out)
 	}
 }

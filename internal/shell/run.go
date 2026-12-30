@@ -79,7 +79,6 @@ func newSh(h *Host) *sh {
 		h.Meta = map[string]string{}
 	}
 	h.clock(&s.out.Sleep)
-	h.addSessionTools()
 	return s
 }
 
