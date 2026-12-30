@@ -34,13 +34,20 @@ func TestMaze(t *testing.T) {
 	if !pth {
 		t.Log("no logged-on admin on this route")
 	}
-	// the same name is the same host from any route, and another adversary is led elsewhere
+	// the same name is the same host from any route, and other adversaries are led elsewhere: the web
+	// host leads to one or two of 16 hosts, so one other gets the same ones about 1 time in 35
 	if w.MazeHost(cur).Addr != w.MazeHost(strings.ToLower(cur)).Addr {
 		t.Error("host address differs by spelling")
 	}
-	b, _ := s.T.Resolve(nil, "fp|198.51.100.9")
-	if slices.Equal(w.MazeNext(s.T.Root(b).ID, "BWP-WEB01"), w.MazeNext(root, "BWP-WEB01")) {
-		t.Error("two adversaries got the same maze")
+	same := 0
+	for i := range 8 {
+		b, _ := s.T.Resolve(nil, fmt.Sprintf("fp|198.51.100.%d", 9+i))
+		if slices.Equal(w.MazeNext(s.T.Root(b).ID, "BWP-WEB01"), w.MazeNext(root, "BWP-WEB01")) {
+			same++
+		}
+	}
+	if same == 8 {
+		t.Error("eight other adversaries got the same maze")
 	}
 }
 
