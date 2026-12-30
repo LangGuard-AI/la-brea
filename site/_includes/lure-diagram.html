@@ -1,0 +1,52 @@
+<figure class="wide">
+<div class="diagram" tabindex="0" role="group" aria-label="Lure kit diagram">
+<svg viewBox="0 0 930 550" role="img" aria-labelledby="lure-title lure-desc" xmlns="http://www.w3.org/2000/svg">
+<title id="lure-title">How a lure kit works</title>
+<desc id="lure-desc">You make a kit with labrea -lure and serve its leak file from your own web site, on paths that only scanners ask for. A scanner asks for those paths, gets the leak file and takes its logins. Your DNS record points the lure host at La Brea's public address. The scanner logs in at La Brea with the leaked logins: the back office, SSH or a plug-in API key. They work only there. La Brea logs a lure_used event, tracks the scanner as its own adversary, shows the lure on the status page, and then gives it the same slow replies as any other bot. The robots.txt line keeps search engines off the paths, and visitors never ask for them, so only scanners find the leak.</desc>
+<defs>
+<marker id="lure-ah" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path class="d-head" d="M0 0L10 5L0 10z"/></marker>
+</defs>
+<rect class="d-box" x="56" y="24" width="312" height="78" rx="10"/>
+<text class="d-t" x="212" y="48" text-anchor="middle">You make a kit</text>
+<text class="d-s" x="212" y="68" text-anchor="middle">labrea -lure &lt;name&gt; -lure-host &lt;host&gt;</text>
+<text class="d-s" x="212" y="86" text-anchor="middle">leak file, robots.txt line, server snippets</text>
+<rect class="d-key" x="56" y="150" width="312" height="80" rx="10"/>
+<text class="d-t" x="212" y="175" text-anchor="middle">Your web site</text>
+<text class="d-s" x="212" y="195" text-anchor="middle">serves the leak file on paths</text>
+<text class="d-s" x="212" y="213" text-anchor="middle">that only scanners ask for</text>
+<rect class="d-box" x="562" y="150" width="312" height="80" rx="10"/>
+<text class="d-t" x="718" y="175" text-anchor="middle">Scanner</text>
+<text class="d-s" x="718" y="195" text-anchor="middle">finds the leak and</text>
+<text class="d-s" x="718" y="213" text-anchor="middle">takes its logins</text>
+<rect class="d-box" x="56" y="300" width="312" height="80" rx="10" stroke-dasharray="6 5"/>
+<text class="d-t" x="212" y="325" text-anchor="middle">Your DNS record</text>
+<text class="d-s" x="212" y="345" text-anchor="middle">points the lure host</text>
+<text class="d-s" x="212" y="363" text-anchor="middle">at La Brea's public address</text>
+<rect class="d-key" x="562" y="300" width="312" height="80" rx="10"/>
+<text class="d-t" x="718" y="325" text-anchor="middle">La Brea</text>
+<text class="d-s" x="718" y="345" text-anchor="middle">the logins work only here:</text>
+<text class="d-s" x="718" y="363" text-anchor="middle">back office, SSH, plug-in API key</text>
+<rect class="d-box" x="562" y="430" width="312" height="96" rx="10"/>
+<text class="d-t" x="718" y="455" text-anchor="middle">lure_used event</text>
+<text class="d-s" x="718" y="475" text-anchor="middle">the scanner becomes its own adversary</text>
+<text class="d-s" x="718" y="493" text-anchor="middle">the status page shows the lure</text>
+<text class="d-s" x="718" y="511" text-anchor="middle">then slow replies, as for any bot</text>
+<rect class="d-box" x="56" y="430" width="312" height="96" rx="10" stroke-dasharray="6 5"/>
+<text class="d-t" x="212" y="455" text-anchor="middle">Search engines and visitors</text>
+<text class="d-s" x="212" y="475" text-anchor="middle">robots.txt keeps search engines off;</text>
+<text class="d-s" x="212" y="493" text-anchor="middle">visitors never ask for the paths,</text>
+<text class="d-s" x="212" y="511" text-anchor="middle">so only scanners find the leak</text>
+<path class="d-line" d="M212 102V148" marker-end="url(#lure-ah)"/>
+<text class="d-s" x="222" y="130">you serve the kit</text>
+<path class="d-line" d="M562 176H370" marker-end="url(#lure-ah)"/>
+<text class="d-s" x="465" y="166" text-anchor="middle">asks for hidden paths</text>
+<path class="d-line" d="M368 206H560" marker-end="url(#lure-ah)"/>
+<text class="d-s" x="465" y="226" text-anchor="middle">the leak file</text>
+<path class="d-line" d="M718 230V298" marker-end="url(#lure-ah)"/>
+<text class="d-s" x="708" y="268" text-anchor="end">logs in with the leaked logins</text>
+<path class="d-dash" d="M368 340H560" marker-end="url(#lure-ah)"/>
+<text class="d-s" x="465" y="330" text-anchor="middle">the lure host</text>
+<path class="d-line" d="M718 380V428" marker-end="url(#lure-ah)"/>
+</svg>
+</div>
+<figcaption>How a lure kit catches a scanner. The leak sits on your site; its logins work only at La Brea.</figcaption></figure>
