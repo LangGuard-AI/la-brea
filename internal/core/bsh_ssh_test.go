@@ -1,6 +1,9 @@
 package core
 
 import (
+	"bytes"
+	"io"
+	"maps"
 	"regexp"
 	"strings"
 	"testing"
@@ -8,6 +11,7 @@ import (
 
 	"golang.org/x/crypto/ssh"
 
+	"labrea/internal/model"
 	"labrea/internal/shell"
 )
 
@@ -71,6 +75,97 @@ func TestBshSSHExecSession(t *testing.T) {
 	// A multi-line command: bash reads its own /proc entry for a redirection.
 	if out := run(cl, "echo start\nread -r l < /proc/$$/status; echo \"$l\""); out != "start\nName:\tbash\n" {
 		t.Errorf("multi-line /proc/$$: %q", out)
+	}
+}
+
+// TestBshPIDUseAtEnd: ssh's command records its pids when it ends, not when it came: a model answer
+// that takes a while moves the record's time with it.
+func TestBshPIDUseAtEnd(t *testing.T) {
+	const delay = 400 * time.Millisecond
+	url, calls := answerModel(t, func(string, int32) string { time.Sleep(delay); return "x\n" })
+	p, err := LoadPersona("../../personas/brindlewood/persona.yaml", "../../plugins")
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := NewServer(p, NewTelemetry(&lockedBuf{}))
+	s.Pool, s.NoDelay = pool, true
+	if s.Model, err = model.New(url, "any-model", "k"); err != nil {
+		t.Fatal(err)
+	}
+	host := p.DBHost()
+	a, _ := s.T.Resolve(nil, "ssh|198.51.100.74")
+	t0 := time.Now().UnixMilli()
+	res, _ := s.sshRun(a, host, "root", nil, `python3 -c "import uuid; print(uuid.getnode())"`)
+	if calls.Load() != 1 || res.PIDs == 0 {
+		t.Fatalf("%d model calls, %d pids: %q %q", calls.Load(), res.PIDs, res.Stdout, res.Stderr)
+	}
+	var rec []shell.PIDUse
+	for _, u := range pidUses(pidKey(s.P.world.ID, host)) {
+		if u.At >= t0 && u.Logins == 0 && u.N == res.PIDs {
+			rec = append(rec, u)
+		}
+	}
+	if len(rec) != 1 || rec[0].At < t0+delay.Milliseconds() {
+		t.Errorf("records %v, want one at %d or later", rec, t0+delay.Milliseconds())
+	}
+}
+
+// TestBshShellLoopHold: a terminal login holds the time its lines ask the pid clock about (Since,
+// in whole seconds) while it is open, besides its connection's login; both go when it ends.
+func TestBshShellLoopHold(t *testing.T) {
+	l := newSSHLab(t)
+	addr := l.listen("11.50.0.8")
+	web, _ := l.s.T.Resolve(nil, "fp|192.0.2.92")
+	pw := l.s.T.Issue(web, "ssh", "bwpadmin@bwp-db01")
+	key := pidKey(l.s.P.world.ID, "bwp-db01")
+	from := time.Now().Unix() * 1000
+	held := func() (n int, sec bool) { // the holds from the test's start on, and whether one is in whole seconds
+		pidLedger.Lock()
+		m := maps.Clone(pidLedger.live[key])
+		pidLedger.Unlock()
+		for at, c := range m {
+			if at >= from {
+				n, sec = n+c, sec || at%1000 == 0
+			}
+		}
+		return n, sec
+	}
+	cl, err := ssh.Dial("tcp", addr, &ssh.ClientConfig{User: "bwpadmin", Auth: []ssh.AuthMethod{ssh.Password(pw)},
+		HostKeyCallback: ssh.InsecureIgnoreHostKey(), Timeout: 5 * time.Second})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cl.Close()
+	se, err := cl.NewSession()
+	if err != nil {
+		t.Fatal(err)
+	}
+	se.RequestPty("xterm", 40, 80, ssh.TerminalModes{})
+	in, _ := se.StdinPipe()
+	out, _ := se.StdoutPipe()
+	se.Shell()
+	const prompt = "bwpadmin@bwp-db01:~$ "
+	var got []byte
+	for buf := make([]byte, 4096); !bytes.Contains(got, []byte(prompt)); {
+		n, err := out.Read(buf)
+		if err != nil {
+			t.Fatalf("no prompt: %v %q", err, got)
+		}
+		got = append(got, buf[:n]...)
+	}
+	if n, sec := held(); n < 2 || !sec {
+		t.Errorf("open: %d holds, one in whole seconds %v", n, sec)
+	}
+	io.WriteString(in, "exit\r")
+	go io.Copy(io.Discard, out)
+	se.Wait()
+	cl.Close()
+	for end := time.Now().Add(5 * time.Second); ; time.Sleep(20 * time.Millisecond) {
+		if n, _ := held(); n == 0 {
+			break
+		} else if time.Now().After(end) {
+			t.Fatalf("%d holds kept after the login ended", n)
+		}
 	}
 }
 
