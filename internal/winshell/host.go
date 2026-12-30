@@ -654,7 +654,7 @@ func (h *Host) hash(s string) uint64 {
 // mtime of a path: the session's write time, or a stable time between install and boot.
 func (h *Host) mtime(p string) time.Time {
 	if inf, ok := h.Info[p]; ok && inf.Mtime != 0 {
-		return time.Unix(inf.Mtime, 0)
+		return time.Unix(inf.Mtime, 0).UTC()
 	}
 	if t, err := time.Parse("2006-01-02 15:04", h.Times[p]); err == nil {
 		return t
@@ -681,6 +681,10 @@ func (h *Host) boot() time.Time {
 	start := time.Unix(0, 0).Add(time.Duration(h.hash("boot") % uint64(cycle)))
 	return start.Add(time.Since(start) / cycle * cycle).Truncate(time.Second).UTC()
 }
+
+// now is the host's clock. Its zone is UTC, as systeminfo says and boot() uses, whatever the server's:
+// the current time, file times and the boot time agree.
+func (h *Host) now() time.Time { return time.Now().UTC() }
 
 func (h *Host) size(p string) int64 {
 	if inf, ok := h.Info[p]; ok && inf.Size > 0 {

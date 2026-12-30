@@ -119,7 +119,9 @@ func TestModelWindowsRemote(t *testing.T) {
 }
 
 // The boot time, processor counts and memory are the facts' in the forms systeminfo, set, net
-// statistics, WMI and Get-ComputerInfo print; earlier boots in the event log are kept.
+// statistics, WMI and Get-ComputerInfo print; earlier boots in the event log are kept. The memory in
+// bytes is exactly what the host's wmic prints (17178820608, 16,383 MB); MB and KB forms are held to
+// the MB.
 func TestModelWindowsBootCPUMemory(t *testing.T) {
 	h := testHost(t)
 	boot := h.boot()
@@ -167,10 +169,14 @@ func TestModelWindowsBootCPUMemory(t *testing.T) {
 		{cs, "NumberOfProcessors        : 2", false},
 		{"powershell: systeminfo", strings.Replace(si, "1 Processor(s) Installed.", "2 Processor(s) Installed.", 1), false},
 		// Memory.
-		{gci, "CsNumberOfLogicalProcessors : 4\nCsNumberOfProcessors        : 1\nCsTotalPhysicalMemory       : 17179332608\nOsTotalVisibleMemorySize    : 16776692", true},
+		{gci, "CsNumberOfLogicalProcessors : 4\nCsNumberOfProcessors        : 1\nCsTotalPhysicalMemory       : 17178820608\nOsTotalVisibleMemorySize    : 16776692", true},
+		{gci, "CsTotalPhysicalMemory       : 17179332608", false},
 		{gci, "CsTotalPhysicalMemory       : 999999999999", false},
 		{gci, "OsTotalVisibleMemorySize    : 8388608", false},
-		{wmicMem, "TotalPhysicalMemory=17179869184", true},
+		{gci, "CsPhyicallyInstalledMemory  : 16777216", true},
+		{gci, "CsPhyicallyInstalledMemory  : 33554432", false},
+		{wmicMem, "TotalPhysicalMemory=17178820608", true},
+		{wmicMem, "TotalPhysicalMemory=17179869184", false},
 		{wmicMem, "TotalPhysicalMemory=999999999999", false},
 		{"powershell: systeminfo", strings.Replace(si, "16,383 MB", "65,535 MB", 1), false},
 		// Another computer's, by its address.

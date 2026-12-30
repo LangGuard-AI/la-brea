@@ -248,12 +248,12 @@ func (r *run) systeminfo(c *call) int {
 	pad("System Locale", "en-us;English (United States)")
 	pad("Input Locale", "en-us;English (United States)")
 	pad("Time Zone", "(UTC) Coordinated Universal Time")
-	avail := 8200 + int(h.hash("mem")%2400)
-	pad("Total Physical Memory", "16,383 MB")
-	pad("Available Physical Memory", commas(int64(avail))+" MB")
+	avail := h.availMB()
+	pad("Total Physical Memory", commas(physMemMB)+" MB")
+	pad("Available Physical Memory", commas(avail)+" MB")
 	pad("Virtual Memory: Max Size", "18,815 MB")
-	pad("Virtual Memory: Available", commas(int64(avail+2432))+" MB")
-	pad("Virtual Memory: In Use", commas(int64(18815-avail-2432))+" MB")
+	pad("Virtual Memory: Available", commas(avail+2432)+" MB")
+	pad("Virtual Memory: In Use", commas(18815-avail-2432)+" MB")
 	pad("Page File Location(s)", `C:\pagefile.sys`)
 	pad("Domain", h.DNSDomain)
 	pad("Logon Server", "N/A")
@@ -268,6 +268,13 @@ func (r *run) systeminfo(c *call) int {
 	pad("Hyper-V Requirements", "A hypervisor has been detected. Features required for Hyper-V will not be displayed.")
 	return 0
 }
+
+// physMemMB is the host's memory as systeminfo's Total Physical Memory gives it. WMI gives the same:
+// TotalPhysicalMemory in bytes (physMemMB<<20), TotalVisibleMemorySize in KB.
+const physMemMB = 16383
+
+// availMB is systeminfo's Available Physical Memory; WMI's FreePhysicalMemory is the same in KB.
+func (h *Host) availMB() int64 { return 8200 + int64(h.hash("mem")%2400) }
 
 func (h *Host) linkLocal() string {
 	v := h.hash("ll")
