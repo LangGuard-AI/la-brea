@@ -3,6 +3,7 @@ package core
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"fmt"
 	"io"
 	"maps"
@@ -273,10 +274,12 @@ func (s *Server) sql(m *Module, a *Adversary, r *http.Request, out outFn) *Respo
 // another account's run asks again. The client hanging up does not end a call: its answer is kept
 // for the session's next request. A deadline the caller set (an SSH command's) still ends it.
 //
-// Accepted answers are shared (answercache.go): a unit another session got an answer for on the
-// same host, as the same account in the same folder, gets that answer with no call, no budget and
-// none of fallbackCalls, and a unit another session is asking waits for that call. A Linux
-// session's answers are kept under the host's own name (m.host), where its shell reads them.
+// Accepted answers are shared (answercache.go): a unit another session got an answer for, with the
+// same records in its prompt, gets that answer with no call, no budget and none of fallbackCalls
+// when the session's own checks accept it, and a unit another session is asking waits for that call.
+// One deadline (requestDeadline) ends every wait and call of the request: past it, only answers
+// already kept come. A Linux session's answers are kept under the host's own name (m.host), where
+// its shell reads them.
 func (s *Server) fallback(ctx context.Context, a *Adversary, host string, units []string, m hostModel) bool {
 	llm := s.llm() // one client for the whole request, whatever the admin page changes meanwhile
 	if llm == nil {
@@ -293,23 +296,28 @@ func (s *Server) fallback(ctx context.Context, a *Adversary, host string, units 
 	akey := answerKey(okey, m.account)
 	ov, key := s.ov(a), askedKey(akey)
 	shared, view := s.SharedAnswers(), s.shareView(a, host, m)
+	dl := requestDeadline(ctx) // set once: a request with many units still waits fallbackCalls calls' time at most
 	added, spent := false, false
 	var sk string        // the shared key of the unit asked now
 	var fl *answerFlight // the flight its call leads: other sessions asking the unit wait for it
 	land := func() { shared.land(sk, fl); fl = nil }
 	defer land() // a check that panics still ends the flight, so no one waits for it
 	for _, unit := range units {
-		rec, share := view.rec, view.unitOK(s.T, a, unit)
-		rec.Unit = unit
+		// The prompt is made once: its text keys the shared answer, and the same text goes to the model.
+		system, user, ok := m.prompt(unit)
+		if !ok {
+			continue
+		}
+		share := view.unitOK(s.T, a, unit)
 		sk = ""
 		if share {
-			sk = rec.key()
-			if r, ok := shared.get(sk); ok {
+			sk = shared.keyOf(unit, system, m.stableText(user))
+			if r, ok := shared.get(sk); ok && shared.fit(m, unit, r) {
 				added = s.useShared(a, ov, okey, akey, unit, r) || added
 				continue
 			}
 		}
-		if spent || calls.Load() >= fallbackCalls {
+		if spent || calls.Load() >= fallbackCalls || !time.Now().Before(dl) {
 			continue
 		}
 		// The unit is marked asked before the call, in one step, so a request running at the same time
@@ -318,22 +326,17 @@ func (s *Server) fallback(ctx context.Context, a *Adversary, host string, units 
 		if !ov.MarkAnswer(key, unit) {
 			continue
 		}
-		system, user, ok := m.prompt(unit)
-		if !ok {
-			ov.DropAnswer(key, unit)
-			continue
-		}
 		if share {
-			r, f, late := shared.await(sk, callDeadline(ctx))
-			if r != nil {
+			r, f, late := shared.await(sk, dl)
+			if r != nil && shared.fit(m, unit, r) {
 				added = s.useShared(a, ov, okey, akey, unit, r) || added
 				continue
 			}
-			if late { // the caller's deadline came first: a later request gets the answer
+			if late { // the request's deadline came first: a later request gets the answer
 				ov.DropAnswer(key, unit)
 				continue
 			}
-			fl = f
+			fl = f // nil when the answer that came was refused: the call leads no flight
 		}
 		if !s.T.ModelCall(a) {
 			ov.DropAnswer(key, unit)
@@ -342,7 +345,7 @@ func (s *Server) fallback(ctx context.Context, a *Adversary, host string, units 
 			continue
 		}
 		calls.Add(1)
-		cctx, cancel := context.WithDeadline(context.WithoutCancel(ctx), callDeadline(ctx))
+		cctx, cancel := context.WithDeadline(context.WithoutCancel(ctx), callDeadline(dl))
 		reply, tokens, err := llm.Complete(cctx, system, user, m.replyTokens(unit))
 		cancel()
 		s.T.ModelTokens(a, tokens)
@@ -360,12 +363,11 @@ func (s *Server) fallback(ctx context.Context, a *Adversary, host string, units 
 			}
 		} else if ans, good = m.parse(unit, reply); good {
 			if share && view.answerOK(s.T, a, unit, ans) {
-				r := rec
-				r.Stdout, r.Exit, r.Writes, r.Files = ans.Stdout, ans.Exit, ans.Writes, ans.Files
+				r := &answerRec{FP: shared.fp, Key: sk, Stdout: ans.Stdout, Exit: ans.Exit, Writes: ans.Writes, Files: ans.Files}
 				if len(r.Writes) > 0 { // a Windows answer's files are its Writes
 					r.Files = nil
 				}
-				if kept := shared.add(&r); kept != &r { // another session's answer came first: print the same
+				if kept := shared.put(m, unit, r); kept != r { // another session's answer came first: print the same
 					ans = kept.answer()
 				}
 			}
@@ -465,6 +467,10 @@ type fetchKey struct{}
 // fallbackCalls.
 type callsKey struct{}
 
+// deadlineKey holds the deadline (time.Time) the pages of one fetch share, so their waits for the
+// model end together (requestDeadline).
+type deadlineKey struct{}
+
 // fetch serves requests a shell made to the tarpit's own site, as the same adversary, and caches
 // each page as that host's answer so the shell prints it when the command runs again.
 // A request made while serving a fetch is not served, so a page cannot fetch itself forever.
@@ -474,6 +480,7 @@ func (s *Server) fetch(ctx context.Context, a *Adversary, host, addr string, uni
 	}
 	ctx = context.WithValue(context.WithValue(ctx, fetchKey{}, true), listenerKey{}, "") // the web site, not the listener the shell came in on
 	ctx = context.WithValue(ctx, callsKey{}, new(atomic.Int32))
+	ctx = context.WithValue(ctx, deadlineKey{}, requestDeadline(ctx))
 	added := false
 	for _, unit := range units[:min(len(units), 3)] {
 		f := strings.SplitN(strings.TrimPrefix(unit, "fetch "), " ", 3)
@@ -538,10 +545,15 @@ type hostModel struct {
 	tokens func(unit string) int // the reply's output tokens at most; nil for 600
 	// account is the Windows account the units run as; its answers are its own. "" on Linux.
 	account string
-	// What the prompt names, which keys the shared answers (answercache.go): the host's own name
-	// ("" for the caller's), the Linux user ("" on Windows, where account is the user) and the
-	// working directory.
-	host, user, cwd string
+	// The host's own name ("" for the caller's) and the working directory the prompt names: the
+	// second guard of the shared answers checks paths against them (shareView).
+	host, cwd string
+	// stable is the prompt's user message as the shared answers key it, without the text that
+	// changes from call to call; nil keys all of it.
+	stable func(user string) string
+	// peer is the client's address in the connection the prompt lists (Windows), or "": an answer
+	// that holds it stays in its session.
+	peer string
 }
 
 // replyTokens is the most output tokens the reply for unit may take.
@@ -552,22 +564,75 @@ func (m hostModel) replyTokens(unit string) int {
 	return m.tokens(unit)
 }
 
+// stableText is user as the shared answers key it (stable).
+func (m hostModel) stableText(user string) string {
+	if m.stable == nil {
+		return user
+	}
+	return m.stable(user)
+}
+
+// accepts reports whether the host's own checks keep r, a shared answer for unit: parse takes it as
+// the reply a model would give, so the receiver's identity, uptime, path and file checks run on it.
+func (m hostModel) accepts(unit string, r *answerRec) bool {
+	type file struct {
+		Path    string `json:"path"`
+		Content string `json:"content"`
+	}
+	reply := struct {
+		Stdout  string   `json:"stdout"`
+		Exit    int      `json:"exit"`
+		Created []string `json:"created,omitempty"`
+		Files   []file   `json:"files,omitempty"`
+	}{Stdout: r.Stdout, Exit: r.Exit}
+	for _, p := range slices.Sorted(maps.Keys(r.Files)) {
+		if c := r.Files[p]; !c.Dir && !c.Gone {
+			reply.Created = append(reply.Created, p)
+		}
+	}
+	for _, p := range slices.Sorted(maps.Keys(r.Writes)) {
+		reply.Files = append(reply.Files, file{p, r.Writes[p]})
+	}
+	b, _ := json.Marshal(reply) // plain data: it cannot fail
+	_, ok := m.parse(unit, string(b))
+	return ok
+}
+
 func (s *Server) linuxModel(a *Adversary, host string) hostModel {
 	return linuxModelOf(s.hostView(a, host))
 }
 
-// linuxModelOf is the model for h as the run sees it. The user and working directory its prompt
-// names key the shared answers, so an answer made for root is not shown to postgres, nor one made
-// in /tmp to a shell in /root.
+// linuxModelOf is the model for h as the run sees it. Its prompt names the user and the working
+// directory, so a shared answer made for root is not shown to postgres, nor one made in /tmp to a
+// shell in /root.
 func linuxModelOf(h *shell.Host) hostModel {
 	m := hostModel{
 		prompt: func(u string) (string, string, bool) { return shell.Prompt(h, u) },
 		parse:  func(u, reply string) (shell.Answer, bool) { return shell.ParseAnswer(h, u, reply) },
+		stable: linuxStable,
 	}
 	if h != nil {
-		m.host, m.user, m.cwd = h.Hostname, h.User, h.Cwd
+		m.host, m.cwd = h.Hostname, h.Cwd
 	}
 	return m
+}
+
+// uptimePrefix starts the line of a Linux prompt that gives the clock, the uptime and the load.
+const uptimePrefix = "Now, as uptime prints it:"
+
+// linuxStable is a Linux prompt without its clock line, which changes every second. The boot time
+// and boot_id stay: an answer whose uptime is too old by now fails its receiver's checks. The last
+// such line is the prompt's own, as all that follows it is JSON-quoted.
+func linuxStable(user string) string {
+	i := strings.LastIndex("\n"+user, "\n"+uptimePrefix)
+	if i < 0 {
+		return user
+	}
+	end := strings.IndexByte(user[i:], '\n')
+	if end < 0 {
+		return user[:i]
+	}
+	return user[:i] + user[i+end+1:]
 }
 
 // hostView is a world host with this adversary's changes and cached answers on it. Files and
