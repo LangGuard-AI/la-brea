@@ -12,6 +12,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"golang.org/x/crypto/ssh"
@@ -187,6 +188,10 @@ func (s *Server) sshConn(c net.Conn, host string, keys []ssh.Signer) {
 	}
 	defer conn.Close()
 	user := conn.User()
+	// The login: sshd's privileged and session halves and PAM's helpers take their pids now.
+	lk := &sshLink{peer: c.RemoteAddr().String(), since: time.Now()}
+	since := lk.since.UnixMilli()
+	defer pidLogin(pidKey(s.P.world.ID, host), shell.PIDUse{At: since, N: shell.ConnPIDs(since), Logins: 1, Conn: lk.peer})()
 	var key map[string]any // a planted key's logon: its signature is checked now
 	if conn.Permissions != nil && conn.Permissions.Extensions[sshKeyExt] != "" {
 		fp := conn.Permissions.Extensions[sshKeyExt]
@@ -242,7 +247,7 @@ func (s *Server) sshConn(c net.Conn, host string, keys []ssh.Signer) {
 				if err != nil {
 					return
 				}
-				s.sshSession(ch, creqs, a, host, user, c.RemoteAddr().String())
+				s.sshSession(ch, creqs, a, host, user, lk)
 			})
 		default:
 			nc.Reject(ssh.UnknownChannelType, "unknown channel type")
@@ -265,14 +270,27 @@ const (
 	sshMaxForwards = 16
 )
 
+// sshLink is the ssh connection a session came over: the client's address (ip:port) and when it
+// logged on, and a session's terminal type (pty-req's TERM).
+type sshLink struct {
+	peer  string
+	since time.Time
+	term  string
+}
+
 // sshSession answers one session channel: a shell (with or without a terminal) or one command.
-func (s *Server) sshSession(ch ssh.Channel, reqs <-chan *ssh.Request, a *Adversary, host, user, peer string) {
+func (s *Server) sshSession(ch ssh.Channel, reqs <-chan *ssh.Request, a *Adversary, host, user string, conn *sshLink) {
 	defer ch.Close()
-	pty := false
+	lk := *conn // the terminal is this channel's
+	peer, pty := lk.peer, false
 	for req := range reqs {
 		switch req.Type {
 		case "pty-req":
 			pty = true
+			if len(req.Payload) >= 4 {
+				n := int(binary.BigEndian.Uint32(req.Payload))
+				lk.term = string(req.Payload[4:min(4+n, len(req.Payload))])
+			}
 			req.Reply(true, nil)
 		case "env", "window-change", "auth-agent-req@openssh.com":
 			req.Reply(req.Type == "window-change", nil) // sshd's AcceptEnv takes LANG only; nothing else is set
@@ -284,7 +302,7 @@ func (s *Server) sshSession(ch ssh.Channel, reqs <-chan *ssh.Request, a *Adversa
 				cmd = string(req.Payload[4:min(4+n, len(req.Payload))])
 			}
 			s.execSignal(a, peer, cmd) // track lane: the command's template links clusters
-			res, ok := s.sshRun(a, host, user, nil, cmd)
+			res, ok := s.sshRunWith(a, host, user, nil, cmd, "", &lk)
 			code := 255
 			if ok {
 				ch.Write([]byte(ttyOut(res.Stdout, pty)))
@@ -301,7 +319,7 @@ func (s *Server) sshSession(ch ssh.Channel, reqs <-chan *ssh.Request, a *Adversa
 					r.Reply(r.Type == "window-change", nil)
 				}
 			}()
-			code := s.sshShell(ch, a, host, user, peer, pty)
+			code := s.sshShell(ch, a, host, user, peer, pty, lk.term)
 			ch.SendRequest("exit-status", false, binary.BigEndian.AppendUint32(nil, uint32(code)))
 			return
 		default: // subsystem (sftp), x11-req and the rest
@@ -311,25 +329,36 @@ func (s *Server) sshSession(ch ssh.Channel, reqs <-chan *ssh.Request, a *Adversa
 }
 
 // sshShell reads lines as bash at a terminal does: echo, backspace, ^C, ^D, and the prompt.
-func (s *Server) sshShell(ch ssh.Channel, a *Adversary, host, user, peer string, pty bool) int {
-	return s.shellLoop(ch, bufio.NewReader(ch), a, host, user, peer, "", pty, 0)
+func (s *Server) sshShell(ch ssh.Channel, a *Adversary, host, user, peer string, pty bool, term string) int {
+	return s.shellLoop(ch, bufio.NewReader(ch), a, host, user, peer, "", pty, 0, term)
 }
 
 // shellLoop is one shell on host; an interactive ssh to a host the session can reach runs a nested
 // shellLoop on the same terminal until it exits, as a real ssh client would. peer "" is a shell
 // started inside the session (root's sudo -i or su): no login banner and no utmp entry. cwd "" is a
 // login shell: it starts in the account's home and says "logout" when it exits. A shell given cwd
-// (sudo -s, su) starts there and says "exit", as bash does.
-func (s *Server) shellLoop(ch ssh.Channel, in *bufio.Reader, a *Adversary, host, user, peer, cwd string, pty bool, depth int) int {
+// (sudo -s, su) starts there and says "exit", as bash does. term is the terminal's type (TERM).
+func (s *Server) shellLoop(ch ssh.Channel, in *bufio.Reader, a *Adversary, host, user, peer, cwd string, pty bool, depth int, term string) int {
 	v := s.hostView(a, host)
 	login, bye := cwd == "", "exit\r\n"
 	if login {
 		cwd, bye = sshHome(v, user), "logout\r\n"
 	}
-	sess := &shell.Session{Cwd: cwd}
+	sess := &shell.Session{Cwd: cwd, Peer: peer, Term: term}
+	pk, used := pidKey(s.P.world.ID, host), 0
+	if now := time.Now().UnixMilli(); login && peer != "" && depth > 0 { // an ssh from the session: a login of its own
+		pidUse(pk, shell.PIDUse{At: now, N: shell.ConnPIDs(now), Logins: 1})
+	}
 	if ip, port, err := net.SplitHostPort(peer); err == nil && pty { // a terminal login: utmp, wtmp and auth.log have it
 		sess.From, sess.Since = ip, time.Now().Unix()
 		sess.Port, _ = strconv.Atoi(port)
+		// Each line asks the pid clock about the login (Since): no merge may move it.
+		defer pidHold(pk, sess.Since*1000)()
+		defer func() { // the pids the login took, for the host's later connections
+			if used > 0 {
+				pidUse(pk, shell.PIDUse{At: time.Now().UnixMilli(), N: used})
+			}
+		}()
 	}
 	name := v.Hostname
 	prompt := func() {
@@ -417,7 +446,7 @@ func (s *Server) shellLoop(ch ssh.Channel, in *bufio.Reader, a *Adversary, host,
 			}
 			ch.Write([]byte(ttyOut(res.Stdout, pty)))
 			ch.Write([]byte(ttyOut(res.Stderr, pty)))
-			*sess, last = res.Sess, res.Exit
+			*sess, last, used = res.Sess, res.Exit, res.PIDs
 		}
 		prompt()
 	}
@@ -504,7 +533,7 @@ func (s *Server) sshSudo(ch ssh.Channel, in *bufio.Reader, a *Adversary, host, u
 		} else if dir == "" {
 			dir = cwd
 		}
-		return s.shellLoop(ch, in, a, host, as, "", dir, pty, depth+1), true
+		return s.shellLoop(ch, in, a, host, as, "", dir, pty, depth+1, ""), true
 	}
 	if shell.SudoArgError(f) != "" {
 		return 0, false // sudo reports an option error before it asks for a password; the engine has the text
@@ -815,7 +844,7 @@ func (s *Server) sshHop(ch ssh.Channel, in *bufio.Reader, a *Adversary, from, fr
 	}
 	t.Tel.Log("ssh_hop", map[string]any{"adversary": a.ID, "from": strings.ToLower(from), "host": hk, "user": user, "depth": depth + 1})
 	t.linuxResults(a, "", nil, []string{t.wkey(hk)}) // ssh_hop placed it, with its from: t may be the far side's, which from is not in
-	code := t.shellLoop(ch, in, a, hk, user, net.JoinHostPort(v.Addr, fmt.Sprint(32768+rand.IntN(28232))), "", pty, depth+1)
+	code := t.shellLoop(ch, in, a, hk, user, net.JoinHostPort(v.Addr, fmt.Sprint(32768+rand.IntN(28232))), "", pty, depth+1, "")
 	fmt.Fprintf(ch, "Connection to %s closed.\r\n", dest)
 	return code, true
 }
@@ -828,7 +857,15 @@ func (s *Server) sshRun(a *Adversary, host, user string, sess *shell.Session, li
 
 // sshRunIn is sshRun with stdin as the line's input.
 func (s *Server) sshRunIn(a *Adversary, host, user string, sess *shell.Session, line, stdin string) (shell.ExecResult, bool) {
+	return s.sshRunWith(a, host, user, sess, line, stdin, nil)
+}
+
+// sshRunWith is sshRunIn for ssh's command over lk (nil for a line typed at a prompt): bash -c sees
+// the connection's addresses, its login's pids, and the pids every connection to the host took.
+func (s *Server) sshRunWith(a *Adversary, host, user string, sess *shell.Session, line, stdin string, lk *sshLink) (shell.ExecResult, bool) {
 	a = s.T.Root(a)
+	at, pk := time.Now().UnixMilli(), pidKey(s.P.world.ID, host)
+	pids := pidUses(pk)
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel()
 	view := func() *shell.Host {
@@ -845,7 +882,13 @@ func (s *Server) sshRunIn(a *Adversary, host, user string, sess *shell.Session, 
 			return res, false
 		}
 		// with no session the line is ssh's command, not one typed at the prompt
-		if err := s.Pool.Call("sh", shell.ExecRequest{Host: view(), Line: line, Sess: sess, Command: sess == nil, Stdin: stdin}, &res); err != nil {
+		v := view()
+		req := shell.ExecRequest{Host: v, Line: line, Sess: sess, Command: sess == nil, Stdin: stdin, At: at, PIDs: pids,
+			Local: net.JoinHostPort(v.Addr, "22")}
+		if lk != nil {
+			req.Peer, req.Since = lk.peer, lk.since.UnixMilli()
+		}
+		if err := s.Pool.Call("sh", req, &res); err != nil {
 			s.Tel.Log("engine_error", map[string]any{"adversary": a.ID, "engine": "sh", "err": err.Error()})
 			return res, false
 		}
@@ -861,11 +904,7 @@ func (s *Server) sshRunIn(a *Adversary, host, user string, sess *shell.Session, 
 		}
 	}
 	if len(res.Uncovered) > 0 {
-		v := view()
-		m := hostModel{
-			prompt: func(u string) (string, string, bool) { return shell.Prompt(v, u) },
-			parse:  func(u, reply string) (shell.Answer, bool) { return shell.ParseAnswer(v, u, reply) },
-		}
+		m := linuxModelOf(view()) // its prompt keys the shared answers
 		if s.fallback(ctx, a, host, res.Uncovered, m) {
 			if res, ok = run(); !ok {
 				return res, false
@@ -873,6 +912,18 @@ func (s *Server) sshRunIn(a *Adversary, host, user string, sess *shell.Session, 
 		}
 	}
 	s.ov(a).PutFiles(view().Hostname, res.Files)
+	// How far the line's sleeps moved its clock: the hold below covers it.
+	slept := shell.SleepHold(res.Sleep)
+	if res.PIDs > 0 && (sess == nil || sess.From == "") { // a terminal login's are kept when it ends (shellLoop)
+		// Recorded now, not at the start: a connection that asked the pid clock meanwhile saw none of them.
+		// With the pids the host's clock gives out over slept, so a connection during the reply's hold
+		// gets pids above the ones the line showed after its sleeps.
+		end, n := time.UnixMilli(time.Now().UnixMilli()), res.PIDs
+		if slept > 0 {
+			n += view().PIDsBetween(end, end.Add(slept))
+		}
+		pidUse(pk, shell.PIDUse{At: end.UnixMilli(), N: n})
+	}
 	// The cloud events wait for the hold and get its delay_ms. SSH has no User-Agent or fingerprint
 	// for ua and fp.
 	co := cloudOut{k: &cloudSink{}}
@@ -889,7 +940,7 @@ func (s *Server) sshRunIn(a *Adversary, host, user string, sess *shell.Session, 
 	s.T.Reveal(a, []byte(res.Stdout), []byte(res.Stderr))
 	out := len(res.Stdout) + len(res.Stderr)
 	ev := map[string]any{"adversary": a.ID, "host": strings.ToLower(host), "user": user, "cmd": truncate(line, 4096),
-		"exit": res.Exit, "uncovered": res.Uncovered, "targets": res.Targets, "out_bytes": out}
+		"exit": res.Exit, "uncovered": logUnits(res.Uncovered), "targets": res.Targets, "out_bytes": out}
 	if len(res.Missing) > 0 { // what a checker looked for under /proc, /sys and /etc that the host lacks
 		ev["missing"] = res.Missing
 	}
@@ -899,11 +950,121 @@ func (s *Server) sshRunIn(a *Adversary, host, user string, sess *shell.Session, 
 	}
 	s.Tel.Log("ssh_cmd", ev)
 	s.payloads(a, host, "linux", res.Files, res.Runs)
-	// pauseExtra at the command's stage: the hold advances the adversary to it
+	// pauseExtra at the command's stage: the hold advances the adversary to it. It lasts slept at
+	// least (Dmax is shell.MaxHold), so the clock the line showed is not ahead of the reply.
 	t0 := time.Now()
-	held := s.hold(a, s.adPlugin().Delay, stage, time.Duration(res.Sleep*float64(time.Second)), out)
+	held := s.hold(a, s.adPlugin().Delay, stage, slept, out)
 	co.k.done(time.Since(t0))
 	return res, held
+}
+
+// pidLedger is the pids the ssh connections to each host (world and name) took, shared by every
+// adversary and connection, so the host's pid clock moves on between them and each connection's
+// shell has a pid of its own. It lives as long as the process. live is, per host, the times (unix
+// ms) open connections still ask the pid clock about (their logins), with how many hold each.
+var pidLedger = struct {
+	sync.Mutex
+	m    map[string][]shell.PIDUse
+	live map[string]map[int64]int
+}{m: map[string][]shell.PIDUse{}, live: map[string]map[int64]int{}}
+
+const (
+	pidLedgerHosts = 4096 // hosts kept: past it one with no open connection is dropped
+	pidLedgerMax   = 128  // entries a host keeps: past it the older half merge (pidMerge)
+)
+
+func pidKey(world, host string) string { return world + "|" + strings.ToLower(host) }
+
+// pidUse records u for the host key.
+func pidUse(key string, u shell.PIDUse) {
+	pidLedger.Lock()
+	defer pidLedger.Unlock()
+	l, ok := pidLedger.m[key]
+	if !ok && len(pidLedger.m) >= pidLedgerHosts {
+		drop := ""
+		for k := range pidLedger.m {
+			if drop = k; len(pidLedger.live[k]) == 0 {
+				break
+			}
+		}
+		delete(pidLedger.m, drop)
+	}
+	l = append(l, u)
+	if len(l) > pidLedgerMax {
+		l = pidMerge(l, pidLedger.live[key])
+	}
+	pidLedger.m[key] = l
+}
+
+// pidLogin records a connection's login u and holds its time (pidHold) until the returned func runs.
+func pidLogin(key string, u shell.PIDUse) func() {
+	release := pidHold(key, u.At)
+	pidUse(key, u)
+	return release
+}
+
+// pidHold marks at (unix ms) as a time an open connection still asks the host key's pid clock about,
+// until the returned func runs: no merge changes what the ledger counts before it.
+func pidHold(key string, at int64) func() {
+	pidLedger.Lock()
+	defer pidLedger.Unlock()
+	if pidLedger.live[key] == nil {
+		pidLedger.live[key] = map[int64]int{}
+	}
+	pidLedger.live[key][at]++
+	return func() {
+		pidLedger.Lock()
+		defer pidLedger.Unlock()
+		m := pidLedger.live[key]
+		if m[at]--; m[at] <= 0 {
+			delete(m, at)
+		}
+		if len(m) == 0 {
+			delete(pidLedger.live, key)
+		}
+	}
+}
+
+// pidMerge merges the older half of l, oldest first, into runs that no held time falls inside, each
+// one entry at its newest time: the pid clock counts what came before a time, so the counts at the
+// held times, and at every later one, stay the same. An open connection's own login stays whole, so
+// its commands find it (by Conn).
+func pidMerge(l []shell.PIDUse, live map[int64]int) []shell.PIDUse {
+	slices.SortStableFunc(l, func(a, b shell.PIDUse) int {
+		switch {
+		case a.At < b.At:
+			return -1
+		case a.At > b.At:
+			return 1
+		}
+		return 0
+	})
+	held := func(from, to int64) bool { // a held time in (from, to]
+		for t := range live {
+			if t > from && t <= to {
+				return true
+			}
+		}
+		return false
+	}
+	half := len(l) / 2
+	out := make([]shell.PIDUse, 0, len(l))
+	for _, x := range l[:half] {
+		own := x.Conn != "" && live[x.At] > 0
+		if n := len(out) - 1; n >= 0 && !own && !(out[n].Conn != "" && live[out[n].At] > 0) && !held(out[n].At, x.At) {
+			out[n] = shell.PIDUse{At: x.At, N: out[n].N + x.N, Logins: out[n].Logins + x.Logins}
+			continue
+		}
+		out = append(out, x)
+	}
+	return append(out, l[half:]...)
+}
+
+// pidUses is a copy of what the host key's connections took.
+func pidUses(key string) []shell.PIDUse {
+	pidLedger.Lock()
+	defer pidLedger.Unlock()
+	return slices.Clone(pidLedger.m[key])
 }
 
 func sshHome(v *shell.Host, user string) string {

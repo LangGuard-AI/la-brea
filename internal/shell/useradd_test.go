@@ -95,11 +95,25 @@ func TestUseradd(t *testing.T) {
 			t.Errorf("%s: %+v", cmd, out)
 		}
 	}
-	// The uses it does not cover go to the model; with no answer they get an installed program's
-	// refusal, not the syntax error of an emulated command.
-	for _, cmd := range []string{"useradd", "useradd --help", "useradd -r svc", "useradd -D", "useradd -m -M x1", "useradd -o x1"} {
-		if out := Run(rootHost(t), cmd, ""); len(out.Uncovered) != 1 || out.Exit != 126 || out.Stderr != "sh: 1: useradd: Permission denied\n" {
+	// The uses it does not cover go to the model; with no answer root's run prints nothing and
+	// exits 0, not the syntax error of an emulated command.
+	for _, cmd := range []string{"useradd -r svc", "useradd -m -M x1", "useradd -o x1"} {
+		if out := Run(rootHost(t), cmd, ""); len(out.Uncovered) != 1 || out.Exit != 0 || out.Stderr != "" || out.Stdout != "" {
 			t.Errorf("%s: %+v", cmd, out)
+		}
+	}
+	// The usage text and -D need no model: shadow 4.8.1's, under Ubuntu's /etc/default/useradd.
+	usage := shadowTools["useradd"].usage
+	for _, c := range []struct {
+		cmd, out, err string
+		exit          int
+	}{
+		{"useradd", "", usage, 2},
+		{"useradd --help", usage, "", 0},
+		{"useradd -D", "GROUP=100\nHOME=/home\nINACTIVE=-1\nEXPIRE=\nSHELL=/bin/sh\nSKEL=/etc/skel\nCREATE_MAIL_SPOOL=no\n", "", 0},
+	} {
+		if out := Run(rootHost(t), c.cmd, ""); len(out.Uncovered) != 0 || out.Exit != c.exit || out.Stderr != c.err || out.Stdout != c.out {
+			t.Errorf("%s: %+v", c.cmd, out)
 		}
 	}
 	h = rootHost(t)

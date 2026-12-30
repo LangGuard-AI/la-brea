@@ -5,6 +5,7 @@ import (
 	"labrea/internal/azure"
 	"labrea/internal/k8s"
 	"maps"
+	"math/rand/v2"
 	"path"
 	"regexp"
 	"slices"
@@ -65,7 +66,7 @@ func Run(h *Host, cmd, stdin string) Out {
 }
 
 func newSh(h *Host) *sh {
-	s := &sh{h: h, cwd: h.Cwd, name: "sh", env: map[string]string{}, out: &Out{}, start: time.Now()}
+	s := &sh{h: h, cwd: h.Cwd, name: "sh", env: map[string]string{}, out: &Out{}, start: time.Now(), ownPID: new(int)}
 	h.readB, h.credit, h.credSets, h.missing = 0, 0, 0, nil
 	for k, v := range h.Env {
 		s.env[k] = v
@@ -77,6 +78,7 @@ func newSh(h *Host) *sh {
 	if h.Meta == nil {
 		h.Meta = map[string]string{}
 	}
+	h.clock(&s.out.Sleep)
 	return s
 }
 
@@ -108,6 +110,7 @@ type sh struct {
 	ret       bool    // return ran: leave the innermost function
 	sshpass   string  // the password sshpass hands the ssh it runs
 	sessPID   int     // an interactive session's shell pid, kept from its first line
+	ownPID    *int    // else the shell's pid, from its start, taken when first asked: its subshells share it
 	bg        bool    // the pipeline running was started with &: a program returns at once
 	setsid    bool    // setsid runs the program: a new session, no terminal
 	bgPID     int     // the program the running pipeline started in the background
@@ -116,6 +119,25 @@ type sh struct {
 	nullOut   bool    // stdout is /dev/null
 	piped     bool    // the running command's stdout goes into a pipe
 	notices   []string
+	lines     bool              // bash -c: an error names the line of the string it is on (lineno)
+	lineno    int               // the line of the string the running command starts on
+	ln        int               // the line of the string the next script starts on (a body, a function), else 0
+	lnBase    int               // the line of the string the running script starts on; 0: it keeps lineno
+	funcLn    map[string]int    // the line of the string each function's body starts on
+	env0      map[string]string // ssh's command: the environment sshd gave bash, for /proc/$$/environ
+	cflag     bool              // run as bash -c: $- has c
+	conn      *conn             // the ssh connection the shell runs for (Exec), else nil
+	born      time.Time         // when the shell started, for $SECONDS
+	hist      []string          // the login's typed lines, for history
+	histClear bool              // history -c dropped the lines read from ~/.bash_history
+
+	// bash -c's exec of its last command (see oneshot): 1 + the depth whose next program bash runs in
+	// place of itself, the string of a bash -c that runs as the process at $$, the program bash ran
+	// and the forks before it (a program started since is its child).
+	execLast  int
+	cstr      string
+	execd     []string
+	execForks int
 }
 
 // errUncovered marks input the emulator does not cover; the whole unit goes to the model.
@@ -127,6 +149,8 @@ type errArith string
 // script runs a whole command string. A construct the emulator does not parse makes the whole
 // string one uncovered unit, so the model sees it entire.
 func (s *sh) script(src, stdin string) (stdout, stderr string, code int) {
+	base := s.ln // a body's or a function's: the line of the string it starts on
+	s.ln = 0
 	if len(src) > maxInput || s.depth > maxDepth {
 		return "", "", 2
 	}
@@ -139,9 +163,17 @@ func (s *sh) script(src, stdin string) (stdout, stderr string, code int) {
 	}
 	var o, e strings.Builder
 	skip, skipLine := false, false
+	last := -1 // the item bash runs in place of itself if its command is a program
+	if s.oneshot(src) {
+		last = execsLast(src, items)
+	}
 	s.scripts++
-	defer func() { s.scripts-- }()
-	for _, it := range items {
+	if s.lines && s.scripts == 1 {
+		base = 1
+	}
+	defer func(b int) { s.scripts--; s.lnBase = b }(s.lnBase)
+	s.lnBase = base
+	for i, it := range items {
 		if skipLine {
 			skipLine = !it.nl
 			continue
@@ -149,10 +181,17 @@ func (s *sh) script(src, stdin string) (stdout, stderr string, code int) {
 		if s.exited || s.brk || s.cont {
 			break
 		}
+		if s.lines && base > 0 {
+			s.lineno = base + it.line - 1
+		}
 		if !skip {
 			s.bg, s.bgPID = it.op == "&", 0
 			sleep0, tgt0, n0 := s.out.Sleep, len(s.out.Targets), len(s.h.Started)
+			if i == last {
+				s.execLast = s.depth + 1
+			}
 			po, pe := s.pipeline(it.pipe, stdin)
+			s.execLast = 0
 			if s.bg {
 				pe = s.bgJob(it.pipe, sleep0, tgt0, n0, pe)
 			}
@@ -191,7 +230,7 @@ func (s *sh) script(src, stdin string) (stdout, stderr string, code int) {
 func (s *sh) bgJob(pipe []simple, sleep0 float64, tgt0, n0 int, pe string) string {
 	held := s.out.Sleep - sleep0
 	s.out.Sleep = sleep0
-	now := time.Now()
+	now := s.now()
 	pid, code := s.bgPID, s.last
 	if pid == 0 {
 		pid = s.h.pidAt(now) + s.forks
@@ -265,7 +304,7 @@ func (s *sh) liveJobs() []Started {
 		return nil
 	}
 	for _, p := range s.h.Started {
-		if p.Job > 0 && p.Login == s.h.live.Since && p.alive(time.Now()) {
+		if p.Job > 0 && p.Login == s.h.live.Since && p.alive(s.now()) {
 			out = append(out, p)
 		}
 	}
@@ -276,7 +315,7 @@ func (s *sh) liveJobs() []Started {
 // jobNotices are bash's reports of jobs that finished since the last prompt: the ones that gave
 // up on their own and the ones this line ended (kill marks them in notices).
 func (s *sh) jobNotices() string {
-	now := time.Now()
+	now := s.now()
 	var ended []Started
 	for _, p := range s.h.Started {
 		if p.Job > 0 && p.Login == s.h.live.Since && !p.alive(now) {
@@ -421,12 +460,14 @@ func (s *sh) prefixLine(n int) string {
 	return "sh: " + strconv.Itoa(n) + ": "
 }
 
+// prefix starts the shell's error messages: an interactive login's -bash:, bash -c's line of the
+// string (bash: line N:), dash's sh: 1:.
 func (s *sh) prefix() string {
 	if s.login {
 		return "-bash: "
 	}
 	if s.name == "bash" {
-		return "bash: line 1: "
+		return "bash: line " + strconv.Itoa(max(1, s.lineno)) + ": "
 	}
 	return "sh: 1: "
 }
@@ -436,6 +477,10 @@ func (s *sh) prefix() string {
 // a command it cannot run. Piped input is part of the unit (after StdinSep, first 1000 bytes), so
 // `cat a | python3 x.py` and `cat b | python3 x.py` get their own answers and the model sees the input.
 func (s *sh) uncovered(unit, stdin string) (string, string, int) {
+	line := unit
+	if s.name == "bash" { // bash's answers and dash's (sh -c) are kept apart
+		unit += bashMark
+	}
 	if stdin != "" {
 		unit += StdinSep + truncStr(stdin, 1000)
 	}
@@ -446,34 +491,136 @@ func (s *sh) uncovered(unit, stdin string) (string, string, int) {
 	if !slices.Contains(s.out.Uncovered, unit) {
 		s.out.Uncovered = append(s.out.Uncovered, unit)
 	}
-	s.last = 127
-	name := strings.Fields(unit + " x")[0]
-	if base := path.Base(name); (builtins[base] != nil || commands[base] != nil) && !accountTools[base] {
-		// Emulated, but not this use of it (an awk program, an expansion): a syntax error.
-		s.last = 2
-		switch base {
-		case "awk", "gawk":
-			return "", "awk: line 1: syntax error at or near end of line\n", 2
-		case "sed":
-			s.last = 1
-			return "", "sed: -e expression #1, char 0: no previous regular expression\n", 1
+	f := strings.Fields(line + " x")
+	name, args := f[0], f[1:len(f)-1]
+	base := path.Base(name)
+	_, installed := s.lookPath(name)
+	emulated := (builtins[base] != nil || commands[base] != nil) && !accountTools[base]
+	o, e, code := "", "", 0
+	switch {
+	case !installed && builtins[base] == nil && commandWord(name): // not on the host
+		e, code = s.prefix()+name+": not found\n", 127
+		if s.name == "bash" {
+			e = s.prefix() + name + ": command not found\n"
 		}
-		return "", s.prefix() + "Syntax error: Bad substitution\n", 2
+	case emulated && (base == "awk" || base == "gawk"): // a program the emulator does not run
+		e, code = "awk: line 1: syntax error at or near end of line\n", 2
+	case emulated && base == "sed":
+		e, code = "sed: -e expression #1, char 0: no previous regular expression\n", 1
+	case strings.Contains(line, "${") && s.name != "bash": // a bash expansion dash has not
+		e, code = s.prefix()+"Syntax error: Bad substitution\n", 2
+	case badOption(base, args) != 0:
+		x := badOption(base, args)
+		e, code = fmt.Sprintf("%s: invalid option -- '%c'\n%s", name, x, coreutilsTry(name)), 2
+		if coreutils[base] { // coreutils' usage status, but ls's and sort's 2 and env's 125
+			code = 1
+			if c, ok := map[string]int{"ls": 2, "dir": 2, "vdir": 2, "sort": 2, "env": 125}[base]; ok {
+				code = c
+			}
+		}
+	case len(args) == 0 && needsOperand[base] != "":
+		e, code = name+": "+needsOperand[base]+"\n"+coreutilsTry(name), 1
+	case fileTools[base] && missingFile(s, args) != "":
+		e, code = name+": "+missingFile(s, args)+": No such file or directory\n", 1
+	case installed && !emulated && !coreutils[base] && s.h.User != "root":
+		// a program the user may not run: root may run whatever is installed
+		e, code = s.prefix()+name+": Permission denied\n", 126
 	}
-	if p, ok := s.lookPath(name); ok && coreutils[path.Base(name)] && strings.HasPrefix(s.h.resolve(p, true), "/usr/bin/") {
-		// coreutils is installed for every user (0755): a program of it is never refused
-		s.last = 1
-		line, _, _ := strings.Cut(unit, StdinSep)
-		return "", coreutilsUsage(path.Base(name), strings.Fields(line)[1:]), 1
+	s.last = code
+	return o, e, code
+}
+
+// uncoveredWords is uncovered for one command's words. The shadow tools' usage texts, useradd -D
+// and passwd -S need no model (shadowFixed).
+func (s *sh) uncoveredWords(words []string, stdin string) (string, string, int) {
+	if o, e, code, ok := shadowFixed(s, words); ok {
+		s.last = code
+		return o, e, code
 	}
-	if _, ok := s.lookPath(name); ok { // installed: `which` finds it, so it may not be "not found"
-		s.last = 126
-		return "", s.prefix() + name + ": Permission denied\n", 126
+	return s.uncovered(strings.Join(words, " "), stdin)
+}
+
+// commandWord reports whether w can name a program: not a reserved word, an assignment, an
+// expansion or a construct the parser left whole.
+func commandWord(w string) bool {
+	return !keywords[w] && !strings.ContainsAny(w, "=()[]{}<>|&;$`'\"\\*?!")
+}
+
+// badOption is the first short option of args that tool does not have (GNU getopt's invalid option),
+// or 0: only for the tools in gnuOpts, whose letters are known. A letter followed by ':' takes a value,
+// by '::' an optional one in the same word.
+func badOption(tool string, args []string) byte {
+	opts, known := gnuOpts[tool]
+	if !known {
+		return 0
 	}
-	if s.name == "bash" {
-		return "", s.prefix() + name + ": command not found\n", 127
+	for i := 0; i < len(args); i++ {
+		a := args[i]
+		if a == "--" {
+			return 0
+		}
+		if len(a) < 2 || a[0] != '-' || a[1] == '-' || isDigits(a[1:]) {
+			continue
+		}
+		for j := 1; j < len(a); j++ {
+			if a[j] >= '0' && a[j] <= '9' && (tool == "head" || tool == "tail") {
+				break // head -5, tail -20
+			}
+			k := strings.IndexByte(opts, a[j])
+			if k < 0 || a[j] == ':' {
+				return a[j]
+			}
+			if k+1 < len(opts) && opts[k+1] == ':' {
+				if j == len(a)-1 && !(k+2 < len(opts) && opts[k+2] == ':') {
+					i++ // the value is the next word
+				}
+				break
+			}
+		}
 	}
-	return "", s.prefix() + name + ": not found\n", 127
+	return 0
+}
+
+// gnuOpts are the short options (getopt's string) of GNU tools whose letters are known, so an
+// unknown one gets the tool's own complaint without asking the model.
+var gnuOpts = map[string]string{
+	"who": "abdHlmpqrsTtuw", "uname": "asnrvmpio", "id": "agGnruzZ", "cat": "AbeEnstTuv", "wc": "clLmw",
+	"ls": "aAbBcCdDfFgGhHiI:klLmnNopqQrRsSt:T:uUvw:xXZ1", "head": "c:n:qvz", "tail": "c:fFn:qs:vz",
+	"date": "d:f:I::Rr:s:u", "sleep": "", "whoami": "", "tty": "s", "groups": "", "nproc": "",
+	"df": "aB:hHiklPt:Tvx:", "stat": "c:Lft", "readlink": "efmnqsvz", "realpath": "eLmPqsz", "basename": "as:z",
+	"dirname": "z", "mkdir": "m:pvZ", "rmdir": "pv", "rm": "dfiIrRv", "cp": "abdfHilLnPprRsS:t:TuvxZ", "mv": "bfint:TuvS:Z",
+	"touch": "acd:fhmr:t:", "chmod": "cfvR", "chown": "cfhvRHLP", "chgrp": "cfhvRHLP", "ln": "bdFfiLnPrsS:t:Tv",
+	"sort": "bcCdfghik:mMnRo:rsS:t:T:uVz", "uniq": "cdDf:is:uw:z", "cut": "b:c:d:f:nsz", "tr": "cCdst",
+	"tee": "aip", "env": "0iu:vC:S:", "printenv": "0", "seq": "f:s:w", "base64": "diw:", "md5sum": "bctwz",
+	"sha1sum": "bctwz", "sha256sum": "bctwz", "sha512sum": "bctwz", "users": "", "logname": "", "hostid": "",
+}
+
+// needsOperand are coreutils programs that do nothing without an operand, and their complaint.
+var needsOperand = map[string]string{"basename": "missing operand", "chmod": "missing operand", "chown": "missing operand",
+	"chgrp": "missing operand", "mkdir": "missing operand", "rmdir": "missing operand", "rm": "missing operand",
+	"stat": "missing operand", "readlink": "missing operand", "realpath": "missing operand", "dirname": "missing operand",
+	"link": "missing operand", "unlink": "missing operand", "mknod": "missing operand", "mkfifo": "missing operand",
+	"cp": "missing file operand", "mv": "missing file operand", "ln": "missing file operand", "touch": "missing file operand",
+	"install": "missing file operand", "shred": "missing file operand"}
+
+// fileTools are coreutils programs that read the files they are given.
+var fileTools = map[string]bool{"b2sum": true, "base32": true, "basenc": true, "cksum": true, "comm": true, "csplit": true,
+	"expand": true, "fmt": true, "fold": true, "join": true, "nl": true, "od": true, "paste": true, "pr": true, "ptx": true,
+	"shuf": true, "split": true, "sum": true, "tac": true, "tsort": true, "unexpand": true, "sha1sum": true, "sha224sum": true,
+	"sha384sum": true, "sha512sum": true, "md5sum": true, "sha256sum": true, "base64": true, "cat": true, "head": true,
+	"tail": true, "wc": true, "sort": true, "uniq": true}
+
+// missingFile is the first operand of args that names no file, or "".
+func missingFile(s *sh, args []string) string {
+	for _, a := range args {
+		if a == "-" || strings.HasPrefix(a, "-") {
+			continue
+		}
+		if _, k := s.h.stat(s.h.abs(s.cwd, a)); k == none {
+			return a
+		}
+	}
+	return ""
 }
 
 // StdinSep separates a command from its piped input in an uncovered unit.
@@ -910,12 +1057,44 @@ type compound struct {
 	conds  []string // if, while, until: conditions; case: each arm's raw patterns joined by NUL
 	bodies []string // for: one body; if: one per condition, plus else
 	src    string   // the whole statement, the unit for the model if its words are not covered
+	// The line of the parsed source each condition's and body's text starts on, for bash -c's errors.
+	condLn, bodyLn []int
+}
+
+// condLine is the line of the parsed source condition i starts on, 0 if not known.
+func (c *compound) condLine(i int) int {
+	if i < len(c.condLn) {
+		return c.condLn[i]
+	}
+	return 0
+}
+
+// bodyLine is the line of the parsed source body i starts on, 0 if not known.
+func (c *compound) bodyLine(i int) int {
+	if i < len(c.bodyLn) {
+		return c.bodyLn[i]
+	}
+	return 0
+}
+
+// lineCounter gives the line of src at a byte offset, counting on from the last offset asked.
+func lineCounter(src string) func(p int) int {
+	at, n := 0, 1
+	return func(p int) int {
+		if p < at {
+			at, n = 0, 1
+		}
+		n += strings.Count(src[at:p], "\n")
+		at = p
+		return n
+	}
 }
 
 type item struct {
 	pipe []simple
 	op   string // what follows: ; & && ||
 	nl   bool   // the last item on its line
+	line int    // the line of the source it starts on, for bash -c's errors
 }
 
 var keywords = map[string]bool{"if": true, "then": true, "else": true, "elif": true, "fi": true, "for": true, "while": true,
@@ -926,6 +1105,15 @@ func parse(src string, toks []token, bash bool) ([]item, error) {
 	var items []item
 	var pipe []simple
 	var cur simple
+	lineAt := lineCounter(src)
+	start, ln, lnAt := -1, 1, 0 // where the item starts, and the line counted up to lnAt
+	lineOf := func() int {
+		if start > lnAt {
+			ln += strings.Count(src[lnAt:start], "\n")
+			lnAt = start
+		}
+		return ln
+	}
 	endCmd := func() error {
 		if cur.empty() {
 			return fmt.Errorf("\"%s\" unexpected", "|")
@@ -936,6 +1124,9 @@ func parse(src string, toks []token, bash bool) ([]item, error) {
 	}
 	for i := 0; i < len(toks); i++ {
 		t := toks[i]
+		if start < 0 && t.op != "\n" {
+			start = t.pos
+		}
 		switch t.op {
 		case "":
 			if cur.comp != nil {
@@ -954,11 +1145,11 @@ func parse(src string, toks []token, bash bool) ([]item, error) {
 				if k+1 < len(toks) && toks[k].op == "(" && toks[k+1].op == ")" {
 					k += 2
 				}
-				body, j, err := funcBody(src, toks, k)
+				body, at, j, err := funcBody(src, toks, k)
 				if err != nil {
 					return nil, err
 				}
-				cur.comp = &compound{kind: "func", name: toks[i+1].word, bodies: []string{body}, src: src[t.pos:toks[j].end]}
+				cur.comp = &compound{kind: "func", name: toks[i+1].word, bodies: []string{body}, src: src[t.pos:toks[j].end], bodyLn: []int{lineAt(at)}}
 				i = j
 				continue
 			}
@@ -968,11 +1159,11 @@ func parse(src string, toks []token, bash bool) ([]item, error) {
 			cur.words = append(cur.words, t.word)
 		case "(":
 			if len(cur.words) == 1 && cur.comp == nil && len(cur.redirs) == 0 && validName(cur.words[0]) && i+2 < len(toks) && toks[i+1].op == ")" {
-				body, j, err := funcBody(src, toks, i+2)
+				body, at, j, err := funcBody(src, toks, i+2)
 				if err != nil {
 					return nil, err
 				}
-				cur.comp = &compound{kind: "func", name: cur.words[0], bodies: []string{body}, src: src[toks[i-1].pos:toks[j].end]}
+				cur.comp = &compound{kind: "func", name: cur.words[0], bodies: []string{body}, src: src[toks[i-1].pos:toks[j].end], bodyLn: []int{lineAt(at)}}
 				cur.words, i = nil, j
 				continue
 			}
@@ -996,7 +1187,7 @@ func parse(src string, toks []token, bash bool) ([]item, error) {
 			if end < 0 {
 				return nil, fmt.Errorf("end of file unexpected (expecting \")\")")
 			}
-			cur.comp = &compound{kind: "sub", bodies: []string{src[t.end:toks[end].pos]}, src: src[t.pos:toks[end].end]}
+			cur.comp = &compound{kind: "sub", bodies: []string{src[t.end:toks[end].pos]}, src: src[t.pos:toks[end].end], bodyLn: []int{lineAt(t.end)}}
 			i = end
 		case ")", ";;", "<&", "<>":
 			return nil, errUnc{}
@@ -1018,8 +1209,8 @@ func parse(src string, toks []token, bash bool) ([]item, error) {
 			if err := endCmd(); err != nil {
 				return nil, err
 			}
-			items = append(items, item{pipe, op, t.op == "\n"})
-			pipe = nil
+			items = append(items, item{pipe: pipe, op: op, nl: t.op == "\n", line: lineOf()})
+			pipe, start = nil, -1
 		default: // redirection
 			if i+1 >= len(toks) || toks[i+1].op != "" {
 				return nil, fmt.Errorf("redirection unexpected")
@@ -1041,7 +1232,7 @@ func parse(src string, toks []token, bash bool) ([]item, error) {
 		return nil, fmt.Errorf("end of file unexpected")
 	}
 	if len(pipe) > 0 {
-		items = append(items, item{pipe, ";", true})
+		items = append(items, item{pipe: pipe, op: ";", nl: true, line: lineOf()})
 	}
 	return items, nil
 }
@@ -1068,13 +1259,14 @@ func cmdPos(toks []token, k int) bool {
 }
 
 // funcBody reads a function's body from token k on: a { } group's inside, or a whole if, loop,
-// case or ( subshell ), which then runs as the body. It returns the body and its last token.
-func funcBody(src string, toks []token, k int) (string, int, error) {
+// case or ( subshell ), which then runs as the body. It returns the body, the offset in src it
+// starts at, and its last token.
+func funcBody(src string, toks []token, k int) (string, int, int, error) {
 	for k < len(toks) && toks[k].op == "\n" {
 		k++
 	}
 	if k >= len(toks) {
-		return "", 0, fmt.Errorf("end of file unexpected")
+		return "", 0, 0, fmt.Errorf("end of file unexpected")
 	}
 	if toks[k].op == "(" {
 		d := 0
@@ -1084,26 +1276,26 @@ func funcBody(src string, toks []token, k int) (string, int, error) {
 				d++
 			case ")":
 				if d--; d == 0 {
-					return src[toks[k].pos:toks[j].end], j, nil
+					return src[toks[k].pos:toks[j].end], toks[k].pos, j, nil
 				}
 			}
 		}
-		return "", 0, fmt.Errorf("end of file unexpected (expecting \")\")")
+		return "", 0, 0, fmt.Errorf("end of file unexpected (expecting \")\")")
 	}
 	switch w := toks[k].word; {
 	case toks[k].op != "":
-		return "", 0, errUnc{}
+		return "", 0, 0, errUnc{}
 	case w == "{" || w == "if" || w == "while" || w == "until" || w == "for" || w == "select" || w == "case":
 		g, j, err := parseCompound(src, toks, k)
 		if err != nil {
-			return "", 0, err
+			return "", 0, 0, err
 		}
 		if w == "{" {
-			return g.bodies[0], j, nil
+			return g.bodies[0], toks[k].end, j, nil
 		}
-		return g.src, j, nil
+		return g.src, toks[k].pos, j, nil
 	}
-	return "", 0, errUnc{}
+	return "", 0, 0, errUnc{}
 }
 
 // parseCompound reads the for loop or if statement starting at toks[i]; it returns the index of
@@ -1136,6 +1328,8 @@ func parseCompound(src string, toks []token, i int) (*compound, int, error) {
 		return nil, 0, fmt.Errorf("end of file unexpected (expecting \"%s\")", map[string]string{"for": "done", "select": "done", "if": "fi", "while": "done", "until": "done", "case": "esac", "{": "}"}[kw])
 	}
 	body := func(a, b int) string { return src[toks[a].end:toks[b].pos] }
+	lines := lineCounter(src)
+	lineAt := func(a int) int { return lines(toks[a].end) } // where body(a, b) starts
 	c := &compound{kind: kw, src: src[toks[i].pos:toks[end].end]}
 	if kw == "{" { // a group: runs in this shell, unlike ( subshell )
 		if len(marks) != 1 || toks[end].word != "}" {
@@ -1144,6 +1338,7 @@ func parseCompound(src string, toks []token, i int) (*compound, int, error) {
 		if c.bodies = []string{body(i, end)}; strings.Trim(c.bodies[0], " \t\n;") == "" {
 			return nil, 0, fmt.Errorf("\"}\" unexpected")
 		}
+		c.bodyLn = []int{lineAt(i)}
 		return c, end, nil
 	}
 	if kw == "for" || kw == "select" {
@@ -1163,7 +1358,7 @@ func parseCompound(src string, toks []token, i int) (*compound, int, error) {
 				return nil, 0, fmt.Errorf("\"%s\" unexpected", toks[k].word+toks[k].op)
 			}
 		}
-		c.bodies = []string{body(marks[0], end)}
+		c.bodies, c.bodyLn = []string{body(marks[0], end)}, []int{lineAt(marks[0])}
 		return c, end, nil
 	}
 	if kw == "while" || kw == "until" {
@@ -1171,6 +1366,7 @@ func parseCompound(src string, toks []token, i int) (*compound, int, error) {
 			return nil, 0, fmt.Errorf("\"%s\" unexpected", toks[marks[0]].word)
 		}
 		c.conds, c.bodies = []string{body(i, marks[0])}, []string{body(marks[0], end)}
+		c.condLn, c.bodyLn = []int{lineAt(i)}, []int{lineAt(marks[0])}
 		if strings.Trim(c.conds[0], " \t\n;") == "" {
 			return nil, 0, fmt.Errorf("\"do\" unexpected")
 		}
@@ -1218,6 +1414,7 @@ func parseCompound(src string, toks []token, i int) (*compound, int, error) {
 			}
 			c.conds = append(c.conds, strings.Join(pats, "\x00"))
 			c.bodies = append(c.bodies, src[toks[start].end:toks[min(k, end)].pos])
+			c.bodyLn = append(c.bodyLn, lineAt(start))
 		}
 		return c, end, nil
 	}
@@ -1227,13 +1424,13 @@ func parseCompound(src string, toks []token, i int) (*compound, int, error) {
 		w := toks[m].word
 		switch {
 		case w == "then" && want == "then":
-			c.conds = append(c.conds, body(prev, m))
+			c.conds, c.condLn = append(c.conds, body(prev, m)), append(c.condLn, lineAt(prev))
 			want = "body"
 		case (w == "elif" || w == "else" || w == "fi") && want == "body":
-			c.bodies = append(c.bodies, body(prev, m))
+			c.bodies, c.bodyLn = append(c.bodies, body(prev, m)), append(c.bodyLn, lineAt(prev))
 			want = map[string]string{"elif": "then", "else": "else", "fi": "end"}[w]
 		case w == "fi" && want == "else":
-			c.bodies = append(c.bodies, body(prev, m))
+			c.bodies, c.bodyLn = append(c.bodies, body(prev, m)), append(c.bodyLn, lineAt(prev))
 			want = "end"
 		default:
 			return nil, 0, fmt.Errorf("\"%s\" unexpected", w)
@@ -1249,9 +1446,10 @@ func parseCompound(src string, toks []token, i int) (*compound, int, error) {
 // compound runs a for, while, until, if, case, ( subshell ) or { group }; its output goes through the command's redirections.
 func (s *sh) compound(c *compound, stdin string) (string, string) {
 	s.depth++
-	defer func() { s.depth-- }()
+	defer func(ln int) { s.depth--; s.lineno = ln }(s.lineno)
 	var o, e strings.Builder
-	run := func(src string) {
+	run := func(src string, line int) {
+		s.bodyAt(line)
 		po, pe, _ := s.script(src, stdin)
 		o.WriteString(po)
 		e.WriteString(pe)
@@ -1259,18 +1457,25 @@ func (s *sh) compound(c *compound, stdin string) (string, string) {
 	}
 	switch c.kind {
 	case "{":
-		run(c.bodies[0])
+		run(c.bodies[0], c.bodyLine(0))
 		return o.String(), e.String()
 	case "func":
 		if s.funcs == nil {
 			s.funcs = map[string]string{}
 		}
 		s.funcs[c.name], s.last = c.bodies[0], 0
+		if s.funcLn == nil {
+			s.funcLn = map[string]int{}
+		}
+		s.funcLn[c.name] = 0
+		if s.lnBase > 0 && c.bodyLine(0) > 0 {
+			s.funcLn[c.name] = s.lnBase + c.bodyLine(0) - 1
+		}
 		return "", ""
 	case "sub": // a subshell: its directory, variables, functions and exit stay inside
-		env, cwd, funcs := maps.Clone(s.env), s.cwd, maps.Clone(s.funcs)
-		run(c.bodies[0])
-		s.env, s.cwd, s.funcs, s.exited = env, cwd, funcs, false
+		env, cwd, funcs, funcLn := maps.Clone(s.env), s.cwd, maps.Clone(s.funcs), maps.Clone(s.funcLn)
+		run(c.bodies[0], c.bodyLine(0))
+		s.env, s.cwd, s.funcs, s.funcLn, s.exited = env, cwd, funcs, funcLn, false
 		return o.String(), e.String()
 	case "while", "until":
 		s.loops++
@@ -1283,7 +1488,7 @@ func (s *sh) compound(c *compound, stdin string) (string, string) {
 			// The condition reads the loop's input: read takes a line, anything else all of it.
 			// shortcut: the body reads nothing of it (while read l; do cat; done gets no lines in cat); share it if bots rely on that.
 			stdin, s.took = in, len(in)
-			run(c.conds[0])
+			run(c.conds[0], c.condLine(0))
 			in = in[min(s.took, len(in)):]
 			if s.exited || s.brk || s.cont {
 				s.loopEnd()
@@ -1292,7 +1497,7 @@ func (s *sh) compound(c *compound, stdin string) (string, string) {
 			if (s.last == 0) != (c.kind == "while") {
 				break
 			}
-			run(c.bodies[0])
+			run(c.bodies[0], c.bodyLine(0))
 			last = s.last
 			if s.loopEnd() {
 				break
@@ -1309,7 +1514,7 @@ func (s *sh) compound(c *compound, stdin string) (string, string) {
 		for i, pats := range c.conds {
 			for _, p := range strings.Split(pats, "\x00") {
 				if caseMatch(s, p, word) {
-					run(c.bodies[i])
+					run(c.bodies[i], c.bodyLine(i))
 					return o.String(), e.String()
 				}
 			}
@@ -1338,7 +1543,7 @@ func (s *sh) compound(c *compound, stdin string) (string, string) {
 				break
 			}
 			s.env[c.name] = v
-			run(c.bodies[0])
+			run(c.bodies[0], c.bodyLine(0))
 			if s.loopEnd() {
 				break
 			}
@@ -1346,20 +1551,28 @@ func (s *sh) compound(c *compound, stdin string) (string, string) {
 		return o.String(), e.String()
 	}
 	for i, cond := range c.conds {
-		run(cond)
+		run(cond, c.condLine(i))
 		if s.exited {
 			return o.String(), e.String()
 		}
 		if s.last == 0 {
-			run(c.bodies[i])
+			run(c.bodies[i], c.bodyLine(i))
 			return o.String(), e.String()
 		}
 	}
 	s.last = 0
 	if len(c.bodies) > len(c.conds) {
-		run(c.bodies[len(c.conds)])
+		run(c.bodies[len(c.conds)], c.bodyLine(len(c.conds)))
 	}
 	return o.String(), e.String()
+}
+
+// bodyAt makes the next script a body that starts on line (of the running script's source), so
+// bash -c's errors and $LINENO in it name the line of the string they are on.
+func (s *sh) bodyAt(line int) {
+	if s.lnBase > 0 && line > 0 {
+		s.ln = s.lnBase + line - 1
+	}
 }
 
 // ---- expansion ----
@@ -1911,7 +2124,7 @@ func (s *sh) param(n string) string {
 		}
 		return ""
 	case "-":
-		return ""
+		return s.flagsVar()
 	}
 	if isDigits(n) {
 		k, _ := strconv.Atoi(n)
@@ -1920,24 +2133,224 @@ func (s *sh) param(n string) string {
 		}
 		return ""
 	}
-	return s.env[n]
-}
-
-// pid is the shell's process id: above every listed process, stable within a session's host.
-func (s *sh) pid() int {
-	if s.sessPID != 0 {
-		return s.sessPID
+	if v, ok := s.env[n]; ok {
+		return v
 	}
-	return s.h.pidAt(time.Now())
+	return s.shellVar(n)
 }
 
-// reader is the command args as /proc shows it while it runs: the pid ps would get in its place
-// (cmdPs), under the shell.
-func (s *sh) reader(args []string) procReader {
-	now, self := time.Now(), s.pid()
-	shell, pid := Proc{self, 1, s.h.User, "sh -c -"}, self+1
+// flagsVar is $-: an interactive login's (himBHs), bash reading commands from ssh with no terminal
+// (hBs), bash -c's (hBc), a bash script's (hB); dash's -c sets none it shows.
+func (s *sh) flagsVar() string {
+	switch {
+	case s.name != "bash":
+		return ""
+	case s.login && s.h.live != nil:
+		return "himBHs"
+	case s.login:
+		return "hBs"
+	case s.cflag:
+		return "hBc"
+	}
+	return "hB"
+}
+
+// shellVar is a variable the shell sets for itself and does not export, so env does not list it.
+func (s *sh) shellVar(n string) string {
+	switch n {
+	case "IFS":
+		return " \t\n"
+	case "OPTIND":
+		return "1"
+	case "PPID":
+		return strconv.Itoa(s.shellProc().PPID)
+	case "PS2":
+		return "> "
+	case "PS4":
+		return "+ "
+	}
+	if s.name != "bash" {
+		return ""
+	}
+	interactive := s.login && s.h.live != nil
+	uid := 0
+	if u := s.h.user(s.h.User); u != nil {
+		uid = u.UID
+	}
+	born := s.born
+	if born.IsZero() {
+		born = s.start
+	}
+	switch n {
+	case "HOSTNAME":
+		return s.h.Hostname
+	case "UID", "EUID":
+		return strconv.Itoa(uid)
+	case "BASHPID":
+		return strconv.Itoa(s.pid())
+	case "SHLVL":
+		return "1"
+	case "BASH_VERSION":
+		return "5.1.16(1)-release"
+	case "BASH_VERSINFO":
+		return "5"
+	case "BASH":
+		if p, ok := s.lookPath("bash"); ok { // bash looks its name up on PATH: /usr/bin comes first on Ubuntu's
+			return p
+		}
+		return "/usr/bin/bash"
+	case "HOSTTYPE":
+		return "x86_64"
+	case "OSTYPE":
+		return "linux-gnu"
+	case "MACHTYPE":
+		return "x86_64-pc-linux-gnu"
+	case "RANDOM":
+		return strconv.Itoa(rand.IntN(32768))
+	case "SECONDS":
+		return strconv.Itoa(int(s.now().Sub(born).Seconds()))
+	case "LINENO":
+		return strconv.Itoa(max(1, s.lineno))
+	case "EPOCHSECONDS":
+		return strconv.FormatInt(s.now().Unix(), 10)
+	case "EPOCHREALTIME":
+		t := s.now()
+		return fmt.Sprintf("%d.%06d", t.Unix(), t.Nanosecond()/1000)
+	case "BASH_SUBSHELL":
+		return "0"
+	case "SHELLOPTS":
+		if interactive {
+			return "braceexpand:emacs:hashall:histexpand:history:interactive-comments:monitor"
+		}
+		return "braceexpand:hashall:interactive-comments"
+	}
+	if interactive { // set by ~/.bashrc and by bash for an interactive shell
+		switch n {
+		case "HISTFILE":
+			return s.env["HOME"] + "/.bash_history"
+		case "HISTSIZE":
+			return "1000"
+		case "HISTFILESIZE":
+			return "2000"
+		case "HISTCONTROL":
+			return "ignoreboth"
+		}
+	}
+	return ""
+}
+
+// shellProc is the shell as ps and /proc show it: a terminal login's -bash, ssh's command's
+// bash -c under the session's sshd (or the program it ran in place of itself), else the sh -c a
+// web shell runs.
+func (s *sh) shellProc() Proc {
 	if live := s.h.sessProcs(); live != nil {
-		shell = live[len(live)-1]
+		return live[len(live)-1]
+	}
+	if c := s.conn; c != nil && c.line != "" {
+		cmd := "bash -c " + c.line
+		if s.execd != nil {
+			cmd = strings.Join(s.execd, " ")
+		}
+		return Proc{s.pid(), max(1, c.notty), s.h.User, cmd}
+	}
+	return Proc{s.pid(), 1, s.h.User, "sh -c -"}
+}
+
+// clocked reports whether what the line starts takes its pids from the host's pid clock, after the
+// shell's own: a terminal login's line, or ssh's command.
+func (s *sh) clocked() bool {
+	return s.h.live != nil || s.conn != nil && s.conn.line != ""
+}
+
+// bash 5.1 (jammy's) does not fork for the last command of a bash -c string (ONESHOT in
+// evalstring.c: should_suppress_fork, and optimize_fork for a list): it execs the program, which
+// takes the shell's pid and parent, so ps, pgrep, top and /proc/$$ show the program, not bash -c.
+
+// oneshot reports whether src is the whole string of a bash -c that runs as the process at $$: ssh's
+// command, or a bash -c that it ran in place of itself (cstr).
+func (s *sh) oneshot(src string) bool {
+	own := s.cstr != "" && src == s.cstr
+	s.cstr = ""
+	top := s.depth == 0 && s.conn != nil && s.conn.line != "" && src == s.conn.line && s.h.live == nil
+	return s.name == "bash" && s.scripts == 0 && (top || own)
+}
+
+// execsLast is the index of the item bash runs in place of itself when its command is a program,
+// else -1: the last command, a simple one with no redirection, not timed, not in a pipeline and not
+// in the background, alone in the string's last list or after its last ; (or after only && and ||),
+// with nothing left to read after its line and no trap set.
+func execsLast(src string, items []item) int {
+	n := len(items)
+	if n == 0 {
+		return -1
+	}
+	if c := items[n-1].pipe; items[n-1].op == "&" || len(c) != 1 || c[0].comp != nil || len(c[0].redirs) > 0 || len(c[0].words) == 0 || c[0].words[0] == "time" {
+		return -1
+	}
+	for i := n - 2; i >= 0 && !items[i].nl; i-- {
+		if op := items[i].op; op == ";" || op == "&" {
+			if !listEnds(src, items, i) && (op == "&" || i != n-2) {
+				return -1
+			}
+			break
+		}
+	}
+	toks, err := lex(src)
+	if err != nil {
+		return -1
+	}
+	j := -1
+	for k, t := range toks {
+		if t.op == "" && t.word == "trap" && cmdPos(toks, k) {
+			return -1 // shortcut: a trap command anywhere stops it, run or not
+		}
+		if t.op != "\n" {
+			j = k
+		}
+	}
+	here := false // a heredoc on the last line: its body follows the line
+	for k := j; k >= 0 && toks[k].op != "\n"; k-- {
+		here = here || toks[k].body != nil
+	}
+	switch after := toks[j+1:]; {
+	case len(after) > 1, len(after) == 1 && !here && after[0].end < len(src):
+		return -1 // more lines (blank, a comment) after the last command's: bash had not read to the end
+	}
+	return n - 1
+}
+
+// listEnds reports whether a newline after items[k]'s ; or & ends that list, so that the items after
+// it are bash's next command: the string up to their line reads as items[:k+1], none left open.
+func listEnds(src string, items []item, k int) bool {
+	ln := items[k+1].line
+	if ln <= items[k].line {
+		return false
+	}
+	at := 0
+	for range ln - 1 {
+		i := strings.IndexByte(src[at:], '\n')
+		if i < 0 {
+			return false
+		}
+		at += i + 1
+	}
+	pre, err := lexParse(src[:at], true)
+	return err == nil && len(pre) == k+1 && pre[k].op != "&&" && pre[k].op != "||"
+}
+
+// execNow reports whether the command running is the program bash ran in place of itself, not one
+// that program started.
+func (s *sh) execNow() bool { return s.execd != nil && s.forks == s.execForks }
+
+// cmdPID is the pid of the command running now, as ps, top and /proc show it: the shell's own for the
+// program bash ran in place of itself, else the next after the shell and what the line started.
+func (s *sh) cmdPID() int {
+	now, self := s.now(), s.pid()
+	if s.execNow() {
+		return self
+	}
+	pid := self + 1
+	if s.clocked() {
 		pid = max(pid, s.h.pidAt(now)+s.forks-1)
 	}
 	for _, p := range s.h.Started {
@@ -1945,7 +2358,40 @@ func (s *sh) reader(args []string) procReader {
 			pid = max(pid, p.PID+1)
 		}
 	}
-	return procReader{self: Proc{pid, shell.PID, s.h.User, strings.Join(args, " ")}, shell: shell, env: s.env, cwd: s.cwd}
+	return pid
+}
+
+// now is the session's clock: the real time, plus what the line's sleeps would have taken so far.
+func (s *sh) now() time.Time { return s.h.now() }
+
+// pid is the shell's process id: above every listed process, stable within a session's host, and
+// fixed for the run (the pid clock at its start), so a sleep does not move it.
+func (s *sh) pid() int {
+	switch {
+	case s.sessPID != 0:
+		return s.sessPID
+	case s.ownPID == nil: // not a run's shell (newSh)
+		return s.h.pidAt(s.now())
+	case *s.ownPID == 0:
+		*s.ownPID = s.h.pidAt(s.start)
+	}
+	return *s.ownPID
+}
+
+// reader is the command args as /proc shows it while it runs: the pid ps would get in its place
+// (cmdPID), under the shell. The program bash ran in place of itself is the shell's process.
+func (s *sh) reader(args []string) procReader {
+	shell := s.shellProc()
+	if s.execNow() {
+		return procReader{self: shell, shell: shell, env: s.env, cwd: s.cwd}
+	}
+	return procReader{self: Proc{s.cmdPID(), shell.PID, s.h.User, strings.Join(args, " ")}, shell: shell, env: s.env, cwd: s.cwd, shellEnv: s.env0}
+}
+
+// shellReader is bash itself reading /proc, for a redirection or a glob: /proc/self is the shell.
+func (s *sh) shellReader() procReader {
+	p := s.shellProc()
+	return procReader{self: p, shell: p, env: s.env, cwd: s.cwd, shellEnv: s.env0}
 }
 
 // subst runs a command substitution: its output, trailing newlines removed.
@@ -1956,7 +2402,7 @@ func (s *sh) subst(cmd string) string {
 		sub.env[k] = v
 	}
 	sub.depth++
-	sub.exited, sub.scripts = false, 0
+	sub.exited, sub.scripts, sub.lines = false, 0, false // its errors name the outer line
 	o, _, code := sub.script(cmd, "")
 	s.steps, s.forks = sub.steps, sub.forks+1
 	s.last = code
@@ -2233,7 +2679,7 @@ func (s *sh) devTCP(p string) (string, bool) {
 			if open, known := s.h.portOpen(addrs[0], n); open {
 				return "", true
 			} else if known {
-				return "bash: connect: Connection refused\nbash: line 1: " + p + ": Connection refused\n", false
+				return s.connectErr(p, "Connection refused"), false
 			}
 		}
 	}
@@ -2245,7 +2691,17 @@ func (s *sh) devTCP(p string) (string, bool) {
 	case "dns":
 		msg = "Name or service not known"
 	}
-	return "bash: connect: " + msg + "\nbash: line 1: " + p + ": " + msg + "\n", false
+	return s.connectErr(p, msg), false
+}
+
+// connectErr is bash's message for a /dev/tcp redirection that could not connect: the shell's name,
+// then the redirection with the line it is on.
+func (s *sh) connectErr(p, msg string) string {
+	head := "bash: "
+	if s.login {
+		head = "-bash: "
+	}
+	return head + "connect: " + msg + "\n" + s.prefix() + p + ": " + msg + "\n"
 }
 
 // command expands and runs one command's words.
@@ -2308,16 +2764,21 @@ func (s *sh) exec(words []string, stdin string) (string, string) {
 		s.args, s.loops = words, 0
 		s.inFunc++
 		s.depth++ // bounds recursion (bomb() { bomb | bomb & }; bomb) by maxDepth
+		ln := s.lineno
+		s.ln = s.funcLn[name] // its errors name the lines where it was defined
 		o, e, code := s.script(body, stdin)
 		s.depth--
 		s.inFunc--
-		s.args, s.loops, s.last = args, loops, code
+		s.args, s.loops, s.last, s.lineno = args, loops, code, ln
 		if s.ret {
 			s.ret, s.exited = false, false
 		}
 		return o, e
 	}
 	if fn, ok := builtins[name]; ok {
+		if name != "exec" && name != "command" { // bash 5.1 drops command as a prefix, so its program may be exec'd
+			s.execLast = 0 // it runs in the shell: what it starts is a child
+		}
 		return s.call(fn, words, stdin)
 	}
 	p, found := s.lookPath(name)
@@ -2336,7 +2797,11 @@ func (s *sh) exec(words []string, stdin string) (string, string) {
 		s.last = 126
 		return "", s.prefix() + name + ": Permission denied\n"
 	}
-	s.forks++
+	if s.execLast == s.depth+1 { // bash -c's last command: bash execs it, so it keeps the shell's pid
+		s.execLast, s.execd, s.execForks = 0, slices.Clone(words), s.forks
+	} else {
+		s.forks++
+	}
 	if _, binary := s.h.Sizes[r]; !binary {
 		if o, e, ok := s.program(r, words, stdin); ok {
 			return o, e
@@ -2357,15 +2822,15 @@ func (s *sh) exec(words []string, stdin string) (string, string) {
 			return s.call(fn, append([]string{base}, words[1:]...), stdin)
 		}
 	}
-	o, e, _ := s.uncovered(strings.Join(words, " "), stdin)
+	o, e, _ := s.uncoveredWords(words, stdin)
 	return o, e
 }
 
 func (s *sh) runScript(src string, words []string, stdin string) (string, string) {
 	sub := *s
 	sub.depth++
-	sub.args, sub.funcs, sub.inFunc = words, nil, 0 // a script starts with no functions
-	sub.exited, sub.last, sub.scripts = false, 0, 0
+	sub.args, sub.funcs, sub.funcLn, sub.inFunc = words, nil, nil, 0 // a script starts with no functions
+	sub.exited, sub.last, sub.scripts, sub.cflag = false, 0, 0, false
 	sub.env = make(map[string]string, len(s.env))
 	for k, v := range s.env {
 		sub.env[k] = v
@@ -2408,7 +2873,7 @@ func (s *sh) call(fn cmdFn, args []string, stdin string) (string, string) {
 	code := fn(c)
 	restore()
 	if code == uncov {
-		o, e, _ := s.uncovered(strings.Join(args, " "), stdin)
+		o, e, _ := s.uncoveredWords(args, stdin)
 		return o, e
 	}
 	s.last = code
@@ -2587,6 +3052,7 @@ func (s *sh) selectLoop(c *compound, stdin string) (string, string) {
 		if n, err := strconv.Atoi(line); err == nil && n >= 1 && n <= len(items) {
 			s.env[c.name] = items[n-1]
 		}
+		s.bodyAt(c.bodyLine(0))
 		po, pe, _ := s.script(c.bodies[0], "")
 		o.WriteString(po)
 		e.WriteString(pe)

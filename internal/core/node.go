@@ -194,7 +194,7 @@ func (s *Server) nodeRequest(a *Adversary, ip string, m *Module, r *vite.HTTPReq
 	trigger, stage, tech := s.nodeOutcome(a, m, res, nil, cloudOut{sink, nodeClient(r)})
 	tpl := s.tplSignal(a, ip, r.Method, r.Target, r.Body, stage)
 	t0 := time.Now()
-	held := s.hold(a, m.plugin.Delay, stage, time.Duration(res.Sleep*float64(time.Second)), 0)
+	held := s.hold(a, m.plugin.Delay, stage, shell.SleepHold(res.Sleep), 0)
 	d := time.Since(t0)
 	ev := s.nodeLog(a, ip, m.Match.Listener, r, rt, res, trigger, tech, tpl)
 	cveField(ev, s.cveShown(a, m, tech))

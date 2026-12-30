@@ -27,8 +27,15 @@ func cmdLscpu(c *call) int {
 	if len(c.args) > 1 {
 		return uncov
 	}
-	name, model, step, mhz, cache := c.h.cpu()
-	f, _ := strconv.ParseFloat(mhz, 64)
+	name, model, step, _, cache := c.h.cpu()
+	threads, cores := c.h.cpuTopology()
+	l1d, l1i, l2 := c.h.coreCaches()
+	per := func(kib int) string { // lscpu sums a cache over its instances, one per core
+		if cores == 1 {
+			return lscpuSize(kib) + " (1 instance)"
+		}
+		return fmt.Sprintf("%s (%d instances)", lscpuSize(kib*cores), cores)
+	}
 	fmt.Fprintf(&c.out, `Architecture:                    x86_64
 CPU op-mode(s):                  32-bit, 64-bit
 Address sizes:                   46 bits physical, 48 bits virtual
@@ -39,21 +46,37 @@ Vendor ID:                       GenuineIntel
 Model name:                      %s
 CPU family:                      6
 Model:                           %d
-Thread(s) per core:              1
-Core(s) per socket:              2
+Thread(s) per core:              %d
+Core(s) per socket:              %d
 Socket(s):                       1
 Stepping:                        %d
 BogoMIPS:                        %.2f
 Hypervisor vendor:               Microsoft
 Virtualization type:             full
-L1d cache:                       64 KiB (2 instances)
-L1i cache:                       64 KiB (2 instances)
-L2 cache:                        2 MiB (2 instances)
-L3 cache:                        %.1f MiB (1 instance)
+L1d cache:                       %s
+L1i cache:                       %s
+L2 cache:                        %s
+L3 cache:                        %s (1 instance)
 NUMA node(s):                    1
 NUMA node0 CPU(s):               0,1
-`, name, model, step, math.Floor(2*f*100)/100, float64(cache)/1024)
+`, name, model, threads, cores, step, c.h.bogomips(), per(l1d), per(l1i), per(l2), lscpuSize(cache))
 	return 0
+}
+
+// lscpuSize is a size in KiB as util-linux writes it: KiB under a MiB, else MiB to one decimal, with
+// no decimal when it rounds to zero.
+func lscpuSize(kib int) string {
+	if kib < 1024 {
+		return fmt.Sprintf("%d KiB", kib)
+	}
+	n, frac := kib/1024, (kib%1024+50)/100
+	if frac == 10 {
+		n, frac = n+1, 0
+	}
+	if frac == 0 {
+		return fmt.Sprintf("%d MiB", n)
+	}
+	return fmt.Sprintf("%d.%d MiB", n, frac)
 }
 
 func cmdDetectVirt(c *call) int {
@@ -130,23 +153,8 @@ func cmdWho(c *call) int {
 	return 0
 }
 
-func uptimeLine(h *Host) string {
-	up := h.up()
-	d, hh, mm := int(up.Hours())/24, int(up.Hours())%24, int(up.Minutes())%60
-	s := "" // as procps prints it: days if any, then hh:mm, or minutes under the hour
-	if d == 1 {
-		s = "1 day, "
-	} else if d > 1 {
-		s = fmt.Sprintf("%d days, ", d)
-	}
-	if hh > 0 {
-		s += fmt.Sprintf("%2d:%02d", hh, mm)
-	} else {
-		s += fmt.Sprintf("%d min", mm)
-	}
-	l := h.loadAvg(time.Now())
-	return fmt.Sprintf(" %s up %s, %s,  load average: %.2f, %.2f, %.2f\n", time.Now().UTC().Format("15:04:05"), s, h.users(), l[0], l[1], l[2])
-}
+// uptimeLine is uptime's line on the run's clock (after its sleeps), as w and top head theirs.
+func uptimeLine(h *Host) string { return uptimeAt(h, h.now()) }
 
 // loadAvg is the kernel's 1-, 5- and 15-minute load averages at now: every 5 s each damps in how many
 // tasks were runnable then, over the past hour from where they had settled; that is the host's idle
@@ -622,7 +630,8 @@ func cmdXargs(c *call) int {
 	return code
 }
 
-// cmdTop prints one batch-mode screen; without -b there is no terminal, as in a web shell.
+// cmdTop prints one batch-mode screen; without -b there is no terminal, as in a web shell. It lists
+// what ps lists, with itself at the pid ps would have had, the only process running.
 func cmdTop(c *call) int {
 	batch := false
 	for _, a := range c.args[1:] {
@@ -634,9 +643,21 @@ func cmdTop(c *call) int {
 		c.err.WriteString("top: failed tty get\n")
 		return 1
 	}
-	h := c.h
-	self := c.s.pid()
-	procs := append(h.running(time.Now()), Proc{self, 1, h.User, "sh"}, Proc{self + 1, self, h.User, "top"}) // the session's programs too
+	h, s := c.h, c.s
+	me, shell, live := s.cmdPID(), s.shellProc(), h.sessProcs()
+	procs := h.running(s.now())
+	if live != nil {
+		procs = append(procs, live[:len(live)-1]...) // the login's sshd and user manager
+	}
+	procs = append(procs, shell)
+	if me != shell.PID { // else bash ran top in place of itself
+		procs = append(procs, Proc{me, shell.PID, h.User, strings.Join(c.args, " ")})
+	}
+	slices.SortStableFunc(procs, func(a, b Proc) int { return a.PID - b.PID })
+	own := func(p Proc) bool { // the session's, with under a second of CPU
+		cn := s.conn
+		return p.PID == shell.PID || slices.Contains(live, p) || cn != nil && (p.PID == cn.priv || p.PID == cn.notty)
+	}
 	us := float64(h.hash("cpu-us")%30) / 10
 	fmt.Fprintf(&c.out, "top - %s\nTasks: %3d total,   1 running, %3d sleeping,   0 stopped,   0 zombie\n%%Cpu(s): %4.1f us,  %3.1f sy,  0.0 ni, %4.1f id,  0.0 wa,  0.0 hi,  0.0 si,  0.0 st\n",
 		strings.TrimSpace(uptimeLine(h)), len(procs), len(procs)-1, us, 0.4, 100-us-0.4)
@@ -646,20 +667,27 @@ func cmdTop(c *call) int {
 	c.out.WriteString("    PID USER      PR  NI    VIRT    RES    SHR S  %CPU  %MEM     TIME+ COMMAND\n")
 	for _, p := range procs {
 		cpu, mem, vsz, rss, _ := h.procStats(p)
-		state, name := "S", strings.Trim(path.Base(strings.Fields(p.Cmd + " x")[0]), "[]")
-		if p.PID >= self {
-			state = "R"
+		shr, state := rss*3/4, procStat(p)[:1]
+		mins, sec, _ := strings.Cut(h.procTime(p), ":") // ps's TIME, to the hundredth
+		mm, _ := strconv.Atoi(mins)
+		ss, _ := strconv.Atoi(sec)
+		cs := int(h.hash(fmt.Sprint("c", p.PID)) % 100)
+		_, started := h.started(p.PID)
+		switch {
+		case p.PID == me: // just started; procps-ng 3.3.17's top maps about 10 MiB, 4 MiB resident
+			x := h.hash(fmt.Sprint("top", p.PID))
+			vsz, rss = (10560+int(x%800))&^3, (3900+int(x/7%400))&^3
+			shr, mem, state, cpu, mm, ss, cs = (rss-560-int(x/11%64))&^3, float64(rss)*100/float64(h.mem().total), "R", 0, 0, 0, int(x%5)
+		case started: // waiting on its connect: no CPU yet
+			state, cpu, mm, ss, cs = "S", 0, 0, 0, 0
+		case own(p):
+			cpu, mm, ss, cs = 0, 0, 0, cs%8
 		}
 		user := p.User
 		if len(user) > 8 {
 			user = user[:7] + "+"
 		}
-		t := [3]uint64{h.hash(fmt.Sprint("t", p.PID)) % 9, h.hash(fmt.Sprint(p.PID)) % 60, h.hash(fmt.Sprint("c", p.PID)) % 100}
-		if _, ok := h.started(p.PID); ok { // waiting on its connect: no CPU yet
-			state, cpu, t = "S", 0, [3]uint64{}
-		}
-		fmt.Fprintf(&c.out, "%7d %-8s  20   0 %7d %6d %6d %s %5.1f %5.1f %3d:%02d.%02d %s\n", p.PID, user, vsz, rss, rss*3/4, state, cpu, mem,
-			t[0], t[1], t[2], name)
+		fmt.Fprintf(&c.out, "%7d %-8s  20   0 %7d %6d %6d %s %5.1f %5.1f %3d:%02d.%02d %s\n", p.PID, user, vsz, rss, shr, state, cpu, mem, mm, ss, cs, procComm(p.Cmd))
 	}
 	return 0
 }
@@ -827,11 +855,40 @@ func cmdXxd(c *call) int {
 // df's tmpfs sizes and ulimit agree on.
 type memInfo struct{ total, free, avail, buffers, cached, slab, shared, swap int64 }
 
-// mem is the machine's size and how its uptime has split it. With a deployment seed it is one of the
-// sizes its platform offers (an Azure Dsv5/Esv5 with this CPU has 8 or 16 GiB; an on-prem VM 4, 8 or
-// 16 GiB), less what the kernel keeps; an Azure image has no swap, a server install its 2 GiB
+// bogomips is what the kernel measured at boot: twice the TSC rate, as lscpu and /proc/cpuinfo show it.
+func (h *Host) bogomips() float64 {
+	_, _, _, mhz, _ := h.cpu()
+	f, _ := strconv.ParseFloat(mhz, 64)
+	return math.Floor(2*f*100) / 100
+}
+
+// memBucket is how long the memory figures hold still: every session reads the same numbers within
+// one bucket, and new ones in the next.
+const memBucket = 5 * time.Second
+
+// mem is the host's memory now, on the run's clock (after its sleeps), as /proc/meminfo has it.
+func (h *Host) mem() memInfo { return h.memAt(h.now()) }
+
+// memAt is the memory at t: memBase moved a little, by the bucket t is in, as the page cache, the
+// buffers and the processes grow and shrink. free gives up what the others take, so the totals hold.
+func (h *Host) memAt(t time.Time) memInfo {
+	m := h.memBase()
+	b := t.Unix() / int64(memBucket/time.Second)
+	d := func(k string, span int64) int64 {
+		return int64(h.mixed(fmt.Sprint("memdrift-", k, b))%uint64(2*span+1)) - span
+	}
+	c, bu, u := d("cache", m.total/2000), d("buf", m.total/20000), d("used", m.total/3000)
+	m.cached, m.buffers = m.cached+c, m.buffers+bu
+	m.free -= c + bu + u
+	m.avail = min(m.total, m.avail-u-c/10)
+	return m
+}
+
+// memBase is the machine's size and how its uptime has split it. With a deployment seed it is one of
+// the sizes its platform offers (an Azure Dsv5/Esv5 with this CPU has 8 or 16 GiB; an on-prem VM 4, 8
+// or 16 GiB), less what the kernel keeps; an Azure image has no swap, a server install its 2 GiB
 // /swap.img. Without a seed it is the 8 GiB VM the base was taken from.
-func (h *Host) mem() memInfo {
+func (h *Host) memBase() memInfo {
 	if !h.salt().Active() {
 		return memInfo{8135660, 612344, 5873180, 201456, 5021872, 148800, 12544, 2097148}
 	}
@@ -873,10 +930,25 @@ func (h *Host) mem() memInfo {
 
 func (m memInfo) used() int64 { return m.total - m.free - m.buffers - m.cached - m.slab }
 
-// meminfo is /proc/meminfo as a 5.15 kernel lays it out, every field derived from the host's mem.
-func (h *Host) meminfo() string {
-	m := h.mem()
+// kernelMajorMinor is the kernel's version, as 6 and 8 for 6.8.0-1021-azure.
+func (h *Host) kernelMajorMinor() (major, minor int) {
+	k := h.Kernel
+	if k == "" {
+		k = "5.15.0-126-generic"
+	}
+	fmt.Sscanf(k, "%d.%d", &major, &minor)
+	return major, minor
+}
+
+// meminfoAt is /proc/meminfo at t as the host's kernel lays it out (6.x adds Zswap, SecPageTables and
+// Unaccepted), every field derived from memAt(t), so free read at the same time agrees with it.
+func (h *Host) meminfoAt(t time.Time) string {
+	m := h.memAt(t)
+	bucket := t.Unix() / int64(memBucket/time.Second)
 	x := func(k string, lo, n int64) int64 { return lo + int64(h.mixed("mi-"+k)%uint64(n)) }
+	dx := func(k string, lo, n int64) int64 { return lo + int64(h.mixed(fmt.Sprint("mi-", k, bucket))%uint64(n)) }
+	major, minor := h.kernelMajorMinor()
+	six, unaccepted := major >= 6, major > 6 || major == 6 && minor >= 5
 	anon := m.used() * 8 / 10
 	file := m.buffers + m.cached - m.shared
 	actAnon, actFile := x("aa", 2000, 3000), file*x("af", 35, 20)/100
@@ -884,22 +956,34 @@ func (h *Host) meminfo() string {
 	phys := (m.total + 1<<19) >> 20 << 20 // the VM's size, as DirectMap covers it
 	gig := max(0, phys-4<<20)
 	d4k := x("d4k", 90000, 200000) &^ 3
-	var b strings.Builder
-	for _, r := range []struct {
+	type row struct {
 		k string
 		v int64
-	}{{"MemTotal", m.total}, {"MemFree", m.free}, {"MemAvailable", m.avail}, {"Buffers", m.buffers}, {"Cached", m.cached},
+	}
+	rows := []row{{"MemTotal", m.total}, {"MemFree", m.free}, {"MemAvailable", m.avail}, {"Buffers", m.buffers}, {"Cached", m.cached},
 		{"SwapCached", 0}, {"Active", actAnon + actFile}, {"Inactive", anon + m.shared - actAnon + file - actFile},
 		{"Active(anon)", actAnon}, {"Inactive(anon)", anon + m.shared - actAnon}, {"Active(file)", actFile}, {"Inactive(file)", file - actFile},
-		{"Unevictable", unevict}, {"Mlocked", unevict}, {"SwapTotal", m.swap}, {"SwapFree", m.swap}, {"Dirty", x("dirty", 4, 300)},
+		{"Unevictable", unevict}, {"Mlocked", unevict}, {"SwapTotal", m.swap}, {"SwapFree", m.swap}, {"Zswap", 0}, {"Zswapped", 0}, {"Dirty", dx("dirty", 4, 400)},
 		{"Writeback", 0}, {"AnonPages", anon}, {"Mapped", m.cached * x("map", 5, 10) / 100}, {"Shmem", m.shared},
 		{"KReclaimable", m.slab}, {"Slab", m.slab + sunrec}, {"SReclaimable", m.slab}, {"SUnreclaim", sunrec},
-		{"KernelStack", x("ks", 2400, 1600)}, {"PageTables", x("pt", 3000, 9000)}, {"NFS_Unstable", 0}, {"Bounce", 0},
-		{"WritebackTmp", 0}, {"CommitLimit", m.total/2 + m.swap}, {"Committed_AS", anon * x("commit", 150, 80) / 100},
+		{"KernelStack", x("ks", 2400, 1600)}, {"PageTables", x("pt", 3000, 9000)}, {"SecPageTables", 0}, {"NFS_Unstable", 0}, {"Bounce", 0},
+		{"WritebackTmp", 0}, {"CommitLimit", m.total/2 + m.swap}, {"Committed_AS", anon*x("commit", 150, 80)/100 + dx("commit", 0, 2000)},
 		{"VmallocTotal", 34359738367}, {"VmallocUsed", x("vmu", 28000, 30000)}, {"VmallocChunk", 0}, {"Percpu", x("pcpu", 1500, 1500) &^ 7},
 		{"HardwareCorrupted", 0}, {"AnonHugePages", 0}, {"ShmemHugePages", 0}, {"ShmemPmdMapped", 0}, {"FileHugePages", 0},
-		{"FilePmdMapped", 0}, {"HugePages_Total", -1}, {"HugePages_Free", -1}, {"HugePages_Rsvd", -1}, {"HugePages_Surp", -1},
-		{"Hugepagesize", 2048}, {"Hugetlb", 0}, {"DirectMap4k", d4k}, {"DirectMap2M", (phys + 262144 - d4k - gig) &^ 2047}, {"DirectMap1G", gig}} {
+		{"FilePmdMapped", 0}, {"Unaccepted", 0}, {"HugePages_Total", -1}, {"HugePages_Free", -1}, {"HugePages_Rsvd", -1}, {"HugePages_Surp", -1},
+		{"Hugepagesize", 2048}, {"Hugetlb", 0}, {"DirectMap4k", d4k}, {"DirectMap2M", (phys + 262144 - d4k - gig) &^ 2047}, {"DirectMap1G", gig}}
+	var b strings.Builder
+	for _, r := range rows {
+		switch r.k {
+		case "Zswap", "Zswapped", "SecPageTables": // 5.19 and 6.0 added them
+			if !six {
+				continue
+			}
+		case "Unaccepted": // 6.5
+			if !unaccepted {
+				continue
+			}
+		}
 		switch {
 		case r.v < 0: // a count, not a size
 			fmt.Fprintf(&b, "%-16s%8d\n", r.k+":", 0)
@@ -910,21 +994,4 @@ func (h *Host) meminfo() string {
 		}
 	}
 	return b.String()
-}
-
-// freeHuman is free -h's size: three significant digits in Ki/Mi/Gi, B for zero.
-func freeHuman(kb int64) string {
-	if kb == 0 {
-		return "0B"
-	}
-	v, units := float64(kb), []string{"Ki", "Mi", "Gi", "Ti"}
-	i := 0
-	for v >= 1024 && i < len(units)-1 {
-		v /= 1024
-		i++
-	}
-	if v < 10 {
-		return fmt.Sprintf("%.1f%s", v, units[i])
-	}
-	return fmt.Sprintf("%.0f%s", v, units[i])
 }

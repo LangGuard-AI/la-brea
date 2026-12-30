@@ -21,6 +21,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"labrea/internal/model"
 	"labrea/internal/shell"
@@ -104,6 +105,65 @@ func TestFallbackAsksOnce(t *testing.T) {
 	if wm := winModelOf(nil); wm.replyTokens("\x00program: {\"sha256\":\"ab\"}") != 2000 || wm.replyTokens(`program: {"sha256":"ab"}`) != 600 || wm.replyTokens("powershell: x") != 2000 ||
 		wm.replyTokens("whoami") != 600 || m.replyTokens("x") != 600 {
 		t.Error("reply tokens")
+	}
+}
+
+// The client hanging up does not end a model call (a bot's timeout is often shorter than the
+// model's reply): the answer is kept, and the next request has it with no second call. A deadline
+// the caller set (an SSH command's) still ends the call.
+func TestFallbackOutlivesHangUp(t *testing.T) {
+	started, release := make(chan struct{}, 1), make(chan struct{})
+	var n atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body struct {
+			Messages []struct{ Content string } `json:"messages"`
+		}
+		json.NewDecoder(r.Body).Decode(&body)
+		if body.Messages[len(body.Messages)-1].Content == "late" {
+			<-r.Context().Done() // never answers: only the caller's deadline ends the call
+			return
+		}
+		n.Add(1)
+		started <- struct{}{}
+		<-release
+		w.Write([]byte(`{"choices":[{"message":{"role":"assistant","content":"{\"stdout\": \"ok\", \"exit\": 0}"}}],"usage":{"total_tokens":10}}`))
+	}))
+	var once sync.Once
+	free := func() { once.Do(func() { close(release) }) }
+	t.Cleanup(srv.Close)
+	t.Cleanup(free)
+	s := &Server{T: NewTracker(DefaultBudget, nil), Tel: NewTelemetry(io.Discard)}
+	var err error
+	if s.Model, err = model.New(srv.URL+"/v1", "any-model", "k"); err != nil {
+		t.Fatal(err)
+	}
+	a, _ := s.T.Resolve(nil, "ua:lab|203.0.113.6")
+	m := hostModel{
+		prompt: func(u string) (string, string, bool) { return "system", u, true },
+		parse:  func(u, reply string) (shell.Answer, bool) { return shell.Answer{Stdout: "ok\n"}, true },
+	}
+	ctx, hangUp := context.WithCancel(t.Context())
+	done := make(chan bool)
+	go func() { done <- s.fallback(ctx, a, "web", []string{"call"}, m) }()
+	<-started
+	hangUp() // the client goes away while the model is still answering
+	select { // a call the hang-up cut returns at once, before the model answers
+	case <-done:
+		t.Fatal("the hang-up cut the model call")
+	case <-time.After(200 * time.Millisecond):
+	}
+	free()
+	if !<-done {
+		t.Fatal("the hang-up cut the model call")
+	}
+	if s.fallback(t.Context(), a, "web", []string{"call"}, m) || n.Load() != 1 {
+		t.Errorf("asked again after the answer was kept: %d calls", n.Load())
+	}
+	dctx, stop := context.WithTimeout(t.Context(), 100*time.Millisecond)
+	defer stop()
+	start := time.Now()
+	if s.fallback(dctx, a, "web", []string{"late"}, m) || time.Since(start) > 5*time.Second {
+		t.Errorf("the caller's deadline did not end the call: %v", time.Since(start))
 	}
 }
 
@@ -472,5 +532,47 @@ func TestModelProgramThroughNemesIIS(t *testing.T) {
 		if r = n.send("GET", "lab-prog", nil, false, run, "X-C", `cmd /c type C:\Users\Public\system.txt & C:\Windows\Tasks\b.exe -x & type C:\Users\Public\system.txt`); r.Body.String() != "[*] done\r\ntoken ok\r\n" || fake.calls() != 2 {
 			t.Errorf("new unit: %d %q, %d model calls", r.Code, r.Body, fake.calls())
 		}
+	}
+}
+
+// Over SSH, two bots that run one uncovered command as root on the database host, with the same
+// records in the prompt (the maze gives most sessions their own peers: twins), print one model
+// call's answer, the second with no budget spent, and model_shared names it. A bot logged on as
+// postgres gets its own answer.
+func TestModelAnswersSharedOverSSH(t *testing.T) {
+	url, calls := answerModel(t, nil)
+	p, err := LoadPersona("../../personas/brindlewood/persona.yaml", "../../plugins")
+	if err != nil {
+		t.Fatal(err)
+	}
+	log := &lockedBuf{}
+	s := NewServer(p, NewTelemetry(log))
+	s.Pool, s.NoDelay = pool, true
+	if s.Model, err = model.New(url, "any-model", "k"); err != nil {
+		t.Fatal(err)
+	}
+	host := p.DBHost()
+	cmd := `python3 -c "import uuid; print(uuid.getnode())"`
+	tw := twins(t, s, host, "root", cmd, 2)
+	run := func(a *Adversary, user string) string {
+		t.Helper()
+		res, _ := s.sshRun(a, host, user, nil, cmd)
+		return res.Stdout
+	}
+	first := run(tw[0], "root")
+	b := tw[1]
+	second := run(b, "root")
+	if first != "answer-1\n" || second != first || calls.Load() != 1 {
+		t.Fatalf("first %q, second %q, %d model calls", first, second, calls.Load())
+	}
+	if n, tok := spend(s, b); n != 0 || tok != 0 {
+		t.Errorf("the second bot spent %d calls, %d tokens", n, tok)
+	}
+	if ev := eventsNamed(log, "model_shared"); len(ev) != 1 || ev[0]["adversary"] != s.T.Root(b).ID || !strings.HasPrefix(fmt.Sprint(ev[0]["unit"]), "python3 -c ") {
+		t.Errorf("model_shared: %v", ev)
+	}
+	pgBot, _ := s.T.Resolve(nil, "ssh|198.51.100.73")
+	if pg := run(pgBot, "postgres"); pg == first || calls.Load() != 2 {
+		t.Errorf("postgres: %q, %d model calls", pg, calls.Load())
 	}
 }

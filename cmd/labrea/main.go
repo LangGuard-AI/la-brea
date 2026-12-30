@@ -596,7 +596,8 @@ func main() {
 			log.Fatal(err)
 		}
 	}
-	var store atomic.Pointer[core.TrackerStore] // set once the tracker is loaded; the handler may run before
+	var store atomic.Pointer[core.TrackerStore]  // set once the tracker is loaded; the handler may run before
+	var answers atomic.Pointer[core.AnswerCache] // the shared model answers, set with it
 	go func() {
 		c := make(chan os.Signal, 1)
 		signal.Notify(c, os.Interrupt, syscall.SIGTERM)
@@ -605,6 +606,9 @@ func main() {
 		if st := store.Load(); st != nil {
 			st.Save() // logs its own error
 		}
+		if ac := answers.Load(); ac != nil {
+			ac.Save() // logs its own error
+		}
 		if err := iocs.Save(); err != nil {
 			log.Printf("feed store: %v", err)
 		}
@@ -612,6 +616,11 @@ func main() {
 	}()
 	if err := p.SetPublicPorts(tarpit().Plugins); err != nil { // before the self-tests and any session
 		log.Fatal(err)
+	}
+	if *sshL != "" && *sshKey != "" { // before the server, the sandbox and any listener: every host key comes from this seed
+		if err := core.SSHKeyFile(*sshKey); err != nil {
+			log.Fatal(err)
+		}
 	}
 	s := core.NewServer(p, tel)
 	if err := s.Lim.SetFloor(time.Duration(floor)); err != nil { // before any listener or world takes s.Lim
@@ -708,6 +717,11 @@ func main() {
 		s.Store = st
 		store.Store(st)
 		go st.Run(nil)
+		// the model's answers too, so a command prints the same to every visitor after a restart
+		ac := s.SharedAnswers()
+		ac.Load(filepath.Join(filepath.Dir(*seedFile), "answers.jsonl"))
+		answers.Store(ac)
+		go ac.Run(nil)
 	}
 	s.SetSeepSites(seepG) // with seep off (nil), this withdraws what earlier seep sites showed
 	if *feedPush != "" {
@@ -832,11 +846,6 @@ func main() {
 	if *sshL != "" {
 		if s.Pool == nil {
 			log.Fatal("-ssh-listen needs the sandbox")
-		}
-		if *sshKey != "" {
-			if err := core.SSHKeyFile(*sshKey); err != nil {
-				log.Fatal(err)
-			}
 		}
 		h := s.SSHHost
 		ln, err := net.Listen("tcp", *sshL)

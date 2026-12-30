@@ -266,7 +266,7 @@ func (s *Server) webshell(m *Module, a *Adversary, r *http.Request, out outFn) *
 	} else {
 		resp = out(res.Status, outcome, []byte(res.Body), res.ContentType+"; charset=utf-8")
 	}
-	resp.sleep = time.Duration(min(res.Sleep, 300) * float64(time.Second))
+	resp.sleep = shell.SleepHold(res.Sleep)
 	resp.inMB = float64(len(req.Body)+len(req.File)) / (1 << 20)
 	return resp
 }
@@ -481,8 +481,19 @@ func winModelOf(h *winshell.Host) hostModel {
 		parse:  func(u, reply string) (shell.Answer, bool) { return winshell.ParseAnswer(h, u, reply) },
 		tokens: winshell.ReplyTokens,
 	}
-	if h != nil && len(h.Users) > 0 {
-		m.account = h.Users[0].Name
+	if h != nil { // the host's own name and the folder the prompt names, for the shared answers' second guard
+		m.host, m.cwd = h.Hostname, h.Cwd
+		if len(h.Users) > 0 {
+			m.account = h.Users[0].Name
+		}
+		if c := h.Conn; c != nil {
+			// The prompt lists the request's connection with the client's address and port, which change
+			// from call to call: the shared answers' key leaves the client out, and an answer that holds
+			// the client's address stays in its session.
+			row := c.Local + " to " + c.Remote + " (PID "
+			m.stable = func(user string) string { return strings.Replace(user, row, c.Local+" to the client (PID ", 1) }
+			m.peer = c.Remote[:max(strings.LastIndexByte(c.Remote, ':'), 0)]
+		}
 	}
 	return m
 }
