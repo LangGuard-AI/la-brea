@@ -2,6 +2,7 @@
 package shell
 
 import (
+	"encoding/binary"
 	"fmt"
 	"hash/fnv"
 	"labrea/internal/azure"
@@ -10,6 +11,7 @@ import (
 	"labrea/internal/k8s"
 	"labrea/internal/salt"
 	"maps"
+	"net/netip"
 	"path"
 	"slices"
 	"sort"
@@ -487,6 +489,15 @@ func (h *Host) content(p string) string {
 			return c
 		}
 	}
+	if _, ok := h.Links[p]; ok { // a link reads as what it points to (the resolver reads resolv.conf so)
+		if r := h.resolve(p, true); r != p && h.kindOf(r) == file {
+			return h.content(r)
+		}
+		return ""
+	}
+	if c, ok := h.made(p); ok {
+		return c
+	}
 	if c, ok := h.Files[p]; ok {
 		if s, ok := h.Bulk[p]; ok {
 			return bulk.Get(s)
@@ -511,6 +522,185 @@ func (h *Host) content(p string) string {
 		return string(append(b, make([]byte, max(0, min(n, 4096)-int64(len(b))))...))
 	}
 	return ""
+}
+
+// made is the content of an image file the host keeps no bytes for (empty in Files, or only a size),
+// made when read: the ssh host keys sshd presents, moduli, utmp, and the heads of the kernel and
+// initrd images. ok is false for any other file, and for one the world wrote or the session changed.
+func (h *Host) made(p string) (string, bool) {
+	if h.Authored[p] || h.Mtimes[p] != 0 {
+		return "", false
+	}
+	c, kept := h.Files[p]
+	switch {
+	case kept && c != "":
+		return "", false
+	case kept && strings.HasPrefix(p, "/etc/ssh/ssh_host_"):
+		return hostKeyFile(h.World, h.Hostname, p)
+	case kept && p == "/etc/ssh/moduli":
+		return sshModuli(), true
+	case kept && p == "/run/utmp":
+		return h.utmp(), true
+	case kept:
+		return "", false
+	}
+	if _, ok := h.Sizes[p]; !ok {
+		return "", false
+	}
+	if rel, ok := strings.CutPrefix(p, "/boot/vmlinuz-"); ok {
+		return h.bzImage(rel), true
+	}
+	if strings.HasPrefix(p, "/boot/initrd.img-") {
+		return h.initrdHead(p), true
+	}
+	if n, ok := h.Sizes[p]; ok && strings.HasPrefix(p, "/boot/efi/") { // shim, grub and the fallback: PE images
+		return "MZ" + strings.Repeat("\x00", int(min(n, 4096))-2), true
+	}
+	return "", false
+}
+
+// utmp is /run/utmp as glibc lays it out (384-byte records): the boot and run level records
+// systemd-update-utmp writes, a LOGIN record for each getty, and the live ssh login on pts/0.
+func (h *Host) utmp() string {
+	type rec struct {
+		typ            uint16
+		pid            int
+		line, id, user string
+		host           string
+		at             time.Time
+		session        int
+		addr           string
+	}
+	boot := h.bootTime()
+	recs := []rec{{typ: 2, line: "~", id: "~~", user: "reboot", host: h.Release(), at: boot}, // BOOT_TIME
+		{typ: 1, pid: '5' | 'N'<<8, line: "~", id: "~~", user: "runlevel", host: h.Release(), // RUN_LVL: 5, from N
+			at: boot.Add(time.Duration(9+h.mixed("utmp-runlevel")%12) * time.Second)}}
+	for _, p := range h.Procs {
+		if !strings.Contains(p.Cmd, "agetty") {
+			continue
+		}
+		for _, f := range strings.Fields(p.Cmd) {
+			if !strings.HasPrefix(f, "tty") {
+				continue
+			}
+			id := strings.TrimPrefix(f, "tty")          // a virtual console's number
+			if id == "" || id[0] < '0' || id[0] > '9' { // a serial line's last four letters
+				id = f[max(0, len(f)-4):]
+			}
+			recs = append(recs, rec{typ: 6, pid: p.PID, line: f, id: id, user: "LOGIN", session: p.PID, // LOGIN_PROCESS
+				at: boot.Add(time.Duration(6+h.mixed("utmp-"+f)%4) * time.Second)})
+			break
+		}
+	}
+	if h.live != nil {
+		_, _, bash := h.login()
+		recs = append(recs, rec{typ: 7, pid: bash, line: "pts/0", id: "ts/0", user: h.User, host: h.live.From, // USER_PROCESS
+			at: time.Unix(h.live.Since, 0), session: bash, addr: h.live.From})
+	}
+	var out []byte
+	for _, r := range recs {
+		b := make([]byte, 384)
+		binary.LittleEndian.PutUint16(b[0:], r.typ)
+		binary.LittleEndian.PutUint32(b[4:], uint32(r.pid))
+		copy(b[8:40], r.line)
+		copy(b[40:44], r.id)
+		copy(b[44:76], r.user)
+		copy(b[76:332], r.host)
+		binary.LittleEndian.PutUint32(b[336:], uint32(r.session))
+		binary.LittleEndian.PutUint32(b[340:], uint32(r.at.Unix()))
+		binary.LittleEndian.PutUint32(b[344:], uint32(h.mixed(fmt.Sprint("utmp-usec", r.typ, r.pid))%1000000))
+		if a, err := netip.ParseAddr(r.addr); err == nil && a.Is4() {
+			copy(b[348:352], a.AsSlice())
+		}
+		out = append(out, b...)
+	}
+	return string(out)
+}
+
+// prevRelease is the kernel the boot before last ran, which apt keeps installed beside the running one:
+// "" when the running kernel is the image's own.
+func (h *Host) prevRelease() string {
+	_, _, steps := h.kernelSteps()
+	if steps == 0 {
+		return ""
+	}
+	var abi int
+	var rest string
+	for _, v := range []string{"6.8.0", "5.15.0"} {
+		if k, err := fmt.Sscanf(h.Kernel, v+"-%d-%s", &abi, &rest); err == nil && k == 2 {
+			return fmt.Sprintf("%s-%d-%s", v, abi+steps-1, rest)
+		}
+	}
+	return ""
+}
+
+// kernelBuilt is when Ubuntu built the running kernel, or with prev the one before it.
+func (h *Host) kernelBuilt(prev bool) time.Time {
+	_, built, steps := h.kernelSteps()
+	switch {
+	case !prev && steps > 0:
+		return h.kernelInstalled()
+	case prev && steps > 1:
+		return h.kernelInstalled().Add(-time.Duration(26*24*3600+h.hash("kbuild-prev")%(7*24*3600)) * time.Second)
+	}
+	return built
+}
+
+// kernelVersion is the version string built into kernel rel's image, as file shows it: uname -r, the
+// builder and uname -v.
+func (h *Host) kernelVersion(rel string) string {
+	n, _, steps := h.kernelSteps()
+	prev := rel != h.Release()
+	if prev {
+		steps--
+	}
+	builder := "lcy02-amd64-080" // /proc/version's
+	if prev {
+		builder = fmt.Sprintf("lcy02-amd64-%03d", 1+h.hash("buildd-prev")%120)
+	}
+	return fmt.Sprintf("%s (buildd@%s) #%d%s SMP %s", rel, builder, n+steps, h.kernelSuffix(), h.kernelBuilt(prev).Format("Mon Jan _2 15:04:05 UTC 2006"))
+}
+
+// bzImage is the head of /boot/vmlinuz-rel, as far as file and a reader of the header look: the EFI
+// stub's MZ and PE signatures, the boot sector's 55 AA, the setup header and the version string.
+func (h *Host) bzImage(rel string) string {
+	b := make([]byte, 4096)
+	copy(b, "MZ")
+	pe := 0x40
+	if strings.HasPrefix(rel, "5.") { // 6.1 dropped the message to anyone who boots it from DOS
+		pe = 0x82
+		copy(b[0x40:], "Use a boot loader.\r\n\nRemove disk and press any key to reboot...\r\n\x00")
+	}
+	binary.LittleEndian.PutUint32(b[0x3c:], uint32(pe))
+	copy(b[pe:], "PE\x00\x00\x64\x86") // x86-64
+	b[0x1f1] = 0x1b                    // setup sectors
+	b[0x1f2] = 1                       // root read-only
+	if n, ok := h.Sizes["/boot/vmlinuz-"+rel]; ok {
+		binary.LittleEndian.PutUint32(b[0x1f4:], uint32(n/16))
+	}
+	binary.LittleEndian.PutUint16(b[0x1fa:], 0xffff) // normal VGA
+	b[0x1fe], b[0x1ff], b[0x200], b[0x201] = 0x55, 0xaa, 0xeb, 0x6a
+	copy(b[0x202:], "HdrS")
+	binary.LittleEndian.PutUint16(b[0x206:], 0x020f) // boot protocol 2.15
+	binary.LittleEndian.PutUint16(b[0x20e:], 0x0d00) // the version string, from 0x200
+	b[0x211] = 1                                     // loaded high
+	copy(b[0xf00:], h.kernelVersion(rel)+"\x00")
+	return string(b)
+}
+
+// initrdHead is the head of an initrd image: the uncompressed cpio of early CPU microcode that
+// update-initramfs puts first, as file and cpio -t read it.
+func (h *Host) initrdHead(p string) string {
+	var b strings.Builder
+	t := h.mtime(p).Unix()
+	for i, name := range []string{".", "kernel", "kernel/x86", "kernel/x86/microcode"} {
+		hdr := fmt.Sprintf("070701%08X%08X%08X%08X%08X%08X%08X%08X%08X%08X%08X%08X%08X", i+1, 0o40755, 0, 0, 2, t, 0, 0, 0, 0, 0, len(name)+1, 0)
+		b.WriteString(hdr + name + "\x00")
+		for b.Len()%4 != 0 {
+			b.WriteByte(0)
+		}
+	}
+	return b.String() + strings.Repeat("\x00", 4096-b.Len())
 }
 
 // binMagic are the first bytes of data files the host has only a size for, by name ending.

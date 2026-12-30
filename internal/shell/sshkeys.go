@@ -14,11 +14,14 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/binary"
+	"fmt"
 	"math/big"
+	"path"
 	"regexp"
 	"slices"
 	"strings"
 	"sync"
+	"time"
 
 	"labrea/internal/salt"
 )
@@ -59,6 +62,13 @@ var hostKeys struct {
 
 // SetHostKeySeed makes every host key come from seed; call it before any key is made.
 func SetHostKeySeed(seed [32]byte) { hostKeys.once.Do(func() { hostKeys.seed = seed }) }
+
+// HostKeySeed is the seed every host key comes from, for another process that must make the same
+// keys (a sandbox worker): pass it to SetHostKeySeed there before any key is made.
+func HostKeySeed() [32]byte {
+	hostKeyName("", "")
+	return hostKeys.seed
+}
 
 // hostKeyName is host's name in the host key seeds: world is the host's (Host.World), so a host of
 // another company by the same name has keys of its own.
@@ -252,30 +262,130 @@ func RenderKeys(d string) string {
 			return string(pub[4:4+binary.BigEndian.Uint32(pub)]) + " " + base64.StdEncoding.EncodeToString(pub) + " " + g[3]
 		}
 		seed := KeySeed(g[4])
-		check := binary.BigEndian.Uint32(seed[28:])
-		p := binary.BigEndian.AppendUint32(binary.BigEndian.AppendUint32(nil, check), check)
-		p = append(p, priv...)
-		for i := byte(1); len(p)%8 != 0; i++ {
-			p = append(p, i)
-		}
-		b := []byte("openssh-key-v1\x00")
-		b = append(b, sshStr([]byte("none"))...)
-		b = append(b, sshStr([]byte("none"))...)
-		b = append(b, sshStr(nil)...)
-		b = binary.BigEndian.AppendUint32(b, 1)
-		b = append(b, sshStr(pub)...)
-		b = append(b, sshStr(p)...)
-		s := base64.StdEncoding.EncodeToString(b)
-		var out strings.Builder
-		out.WriteString("-----BEGIN OPENSSH PRIVATE KEY-----\n")
-		for len(s) > 70 {
-			out.WriteString(s[:70] + "\n")
-			s = s[70:]
-		}
-		out.WriteString(s + "\n-----END OPENSSH PRIVATE KEY-----")
-		return out.String()
+		return openSSHKey(pub, priv, binary.BigEndian.Uint32(seed[28:]))
 	})
 }
+
+// openSSHKey is an unencrypted OpenSSH private key file (without its last newline): pub is the
+// public blob, priv the private part (type, keys and comment), check the check word.
+func openSSHKey(pub, priv []byte, check uint32) string {
+	p := binary.BigEndian.AppendUint32(binary.BigEndian.AppendUint32(nil, check), check)
+	p = append(p, priv...)
+	for i := byte(1); len(p)%8 != 0; i++ {
+		p = append(p, i)
+	}
+	b := []byte("openssh-key-v1\x00")
+	b = append(b, sshStr([]byte("none"))...)
+	b = append(b, sshStr([]byte("none"))...)
+	b = append(b, sshStr(nil)...)
+	b = binary.BigEndian.AppendUint32(b, 1)
+	b = append(b, sshStr(pub)...)
+	b = append(b, sshStr(p)...)
+	s := base64.StdEncoding.EncodeToString(b)
+	var out strings.Builder
+	out.WriteString("-----BEGIN OPENSSH PRIVATE KEY-----\n")
+	for len(s) > 70 {
+		out.WriteString(s[:70] + "\n")
+		s = s[70:]
+	}
+	out.WriteString(s + "\n-----END OPENSSH PRIVATE KEY-----")
+	return out.String()
+}
+
+// hostKeyFile is one of host's /etc/ssh/ssh_host_*_key files, as ssh-keygen -A wrote them at first
+// boot: the keys sshd presents (HostKey, HostKeyECDSA, HostKeyRSA), commented root@host.
+func hostKeyFile(world, host, p string) (string, bool) {
+	name, pub := strings.CutSuffix(path.Base(p), ".pub")
+	var blob, priv []byte
+	switch name {
+	case "ssh_host_ed25519_key":
+		k := HostKey(world, host)
+		pk := k.Public().(ed25519.PublicKey)
+		blob = edBlob(pk)
+		priv = append(append(sshStr([]byte("ssh-ed25519")), sshStr(pk)...), sshStr(k)...)
+	case "ssh_host_ecdsa_key":
+		k := HostKeyECDSA(world, host)
+		q, err := k.PublicKey.ECDH()
+		if err != nil {
+			return "", false
+		}
+		blob = append(append(sshStr([]byte("ecdsa-sha2-nistp256")), sshStr([]byte("nistp256"))...), sshStr(q.Bytes())...)
+		priv = append(slices.Clone(blob), sshMpint(k.D)...)
+	case "ssh_host_rsa_key":
+		k := HostKeyRSA(world, host)
+		e := big.NewInt(int64(k.E))
+		blob = append(append(sshStr([]byte("ssh-rsa")), sshMpint(e)...), sshMpint(k.N)...)
+		priv = sshStr([]byte("ssh-rsa"))
+		for _, n := range []*big.Int{k.N, e, k.D, new(big.Int).ModInverse(k.Primes[1], k.Primes[0]), k.Primes[0], k.Primes[1]} {
+			priv = append(priv, sshMpint(n)...)
+		}
+	default:
+		return "", false
+	}
+	comment := "root@" + host
+	if pub {
+		return string(blob[4:4+binary.BigEndian.Uint32(blob)]) + " " + base64.StdEncoding.EncodeToString(blob) + " " + comment + "\n", true
+	}
+	sum := sha256.Sum256(blob)
+	return openSSHKey(blob, append(priv, sshStr([]byte(comment))...), binary.BigEndian.Uint32(sum[:4])) + "\n", true
+}
+
+// hostRSAFileSizes are the sizes of host's ssh_host_rsa_key and .pub, worked out without making the
+// key (a search of up to a second), so ls can show them. A 3072-bit key's d and iqmp usually have
+// their top bit clear; when one has it set the private file can be 8 bytes of padding longer.
+func hostRSAFileSizes(host string) (priv, pub int64) {
+	c := int64(len("root@" + host))
+	blob := int64(11 + 7 + 389) // "ssh-rsa", e, n
+	pub = 8 + (blob+2)/3*4 + 1 + c + 1
+	// the two check words, then type, n, e, d, iqmp, p, q and the comment, padded to 8
+	sect := (8 + 11 + 389 + 7 + 388 + 196 + 197 + 197 + 4 + c + 7) / 8 * 8
+	bin := 15 + 8 + 8 + 4 + 4 + 4 + blob + 4 + sect
+	b64 := (bin + 2) / 3 * 4
+	return 36 + b64 + (b64+69)/70 + 34, pub
+}
+
+// sshModuli is /etc/ssh/moduli as the openssh-server package ships it: the same safe primes on every
+// host, made once per process from a fixed stream, so they look the part but are not checked.
+var sshModuli = sync.OnceValue(func() string {
+	var b strings.Builder
+	b.WriteString("#    $OpenBSD: moduli,v 1.32 2022/02/21 21:18:00 dtucker Exp $\n# Time Type Tests Tries Size Generator Modulus\n")
+	ctr := uint32(0)
+	next := func() []byte {
+		x := sha256.Sum256(binary.BigEndian.AppendUint32([]byte("labrea moduli\x00"), ctr))
+		ctr++
+		return x[:]
+	}
+	t := time.Date(2022, 2, 11, 1, 46, 21, 0, time.UTC)
+	const hex = "0123456789ABCDEF"
+	for _, g := range []struct {
+		bits, n int
+		step    time.Duration
+	}{{2047, 81, 40 * time.Second}, {3071, 79, 3 * time.Minute}, {4095, 76, 9 * time.Minute},
+		{6143, 70, 45 * time.Minute}, {7679, 63, 2 * time.Hour}, {8191, 68, 3 * time.Hour}} {
+		for range g.n {
+			r := next()
+			t = t.Add(g.step/2 + time.Duration(binary.BigEndian.Uint32(r)%uint32(g.step/time.Second))*time.Second)
+			size := (g.bits + 1) / 4
+			var digits []byte
+			for len(digits) < size {
+				for _, c := range next() {
+					digits = append(digits, hex[c>>4], hex[c&15])
+				}
+			}
+			digits = digits[:size]
+			digits[0] = hex[8+r[4]%8] // the top bit set: a full-size prime
+			gen := 2                  // a safe prime 7 mod 8 takes generator 2, one 3 mod 8 generator 5
+			if r[5]%3 == 0 {
+				gen = 5
+				digits[len(digits)-1] = "3B"[r[6]%2]
+			} else {
+				digits[len(digits)-1] = "7F"[r[6]%2]
+			}
+			fmt.Fprintf(&b, "%s 2 6 100 %d %d %s\n", t.Format("20060102150405"), g.bits, gen, digits)
+		}
+	}
+	return b.String()
+})
 
 func sshStr(b []byte) []byte { return append(binary.BigEndian.AppendUint32(nil, uint32(len(b))), b...) }
 

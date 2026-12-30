@@ -27,8 +27,7 @@ func cmdLscpu(c *call) int {
 	if len(c.args) > 1 {
 		return uncov
 	}
-	name, model, step, mhz, cache := c.h.cpu()
-	f, _ := strconv.ParseFloat(mhz, 64)
+	name, model, step, _, cache := c.h.cpu()
 	fmt.Fprintf(&c.out, `Architecture:                    x86_64
 CPU op-mode(s):                  32-bit, 64-bit
 Address sizes:                   46 bits physical, 48 bits virtual
@@ -52,7 +51,7 @@ L2 cache:                        2 MiB (2 instances)
 L3 cache:                        %.1f MiB (1 instance)
 NUMA node(s):                    1
 NUMA node0 CPU(s):               0,1
-`, name, model, step, math.Floor(2*f*100)/100, float64(cache)/1024)
+`, name, model, step, c.h.bogomips(), float64(cache)/1024)
 	return 0
 }
 
@@ -827,11 +826,40 @@ func cmdXxd(c *call) int {
 // df's tmpfs sizes and ulimit agree on.
 type memInfo struct{ total, free, avail, buffers, cached, slab, shared, swap int64 }
 
-// mem is the machine's size and how its uptime has split it. With a deployment seed it is one of the
-// sizes its platform offers (an Azure Dsv5/Esv5 with this CPU has 8 or 16 GiB; an on-prem VM 4, 8 or
-// 16 GiB), less what the kernel keeps; an Azure image has no swap, a server install its 2 GiB
+// bogomips is what the kernel measured at boot: twice the TSC rate, as lscpu and /proc/cpuinfo show it.
+func (h *Host) bogomips() float64 {
+	_, _, _, mhz, _ := h.cpu()
+	f, _ := strconv.ParseFloat(mhz, 64)
+	return math.Floor(2*f*100) / 100
+}
+
+// memBucket is how long the memory figures hold still: every session reads the same numbers within
+// one bucket, and new ones in the next.
+const memBucket = 5 * time.Second
+
+// mem is the host's memory now.
+func (h *Host) mem() memInfo { return h.memAt(time.Now()) }
+
+// memAt is the memory at t: memBase moved a little, by the bucket t is in, as the page cache, the
+// buffers and the processes grow and shrink. free gives up what the others take, so the totals hold.
+func (h *Host) memAt(t time.Time) memInfo {
+	m := h.memBase()
+	b := t.Unix() / int64(memBucket/time.Second)
+	d := func(k string, span int64) int64 {
+		return int64(h.mixed(fmt.Sprint("memdrift-", k, b))%uint64(2*span+1)) - span
+	}
+	c, bu, u := d("cache", m.total/2000), d("buf", m.total/20000), d("used", m.total/3000)
+	m.cached, m.buffers = m.cached+c, m.buffers+bu
+	m.free -= c + bu + u
+	m.avail = min(m.total, m.avail-u-c/10)
+	return m
+}
+
+// memBase is the machine's size and how its uptime has split it. With a deployment seed it is one of
+// the sizes its platform offers (an Azure Dsv5/Esv5 with this CPU has 8 or 16 GiB; an on-prem VM 4, 8
+// or 16 GiB), less what the kernel keeps; an Azure image has no swap, a server install its 2 GiB
 // /swap.img. Without a seed it is the 8 GiB VM the base was taken from.
-func (h *Host) mem() memInfo {
+func (h *Host) memBase() memInfo {
 	if !h.salt().Active() {
 		return memInfo{8135660, 612344, 5873180, 201456, 5021872, 148800, 12544, 2097148}
 	}
@@ -873,10 +901,25 @@ func (h *Host) mem() memInfo {
 
 func (m memInfo) used() int64 { return m.total - m.free - m.buffers - m.cached - m.slab }
 
-// meminfo is /proc/meminfo as a 5.15 kernel lays it out, every field derived from the host's mem.
-func (h *Host) meminfo() string {
-	m := h.mem()
+// kernelMajorMinor is the kernel's version, as 6 and 8 for 6.8.0-1021-azure.
+func (h *Host) kernelMajorMinor() (major, minor int) {
+	k := h.Kernel
+	if k == "" {
+		k = "5.15.0-126-generic"
+	}
+	fmt.Sscanf(k, "%d.%d", &major, &minor)
+	return major, minor
+}
+
+// meminfoAt is /proc/meminfo at t as the host's kernel lays it out (6.x adds Zswap, SecPageTables and
+// Unaccepted), every field derived from memAt(t), so free read at the same time agrees with it.
+func (h *Host) meminfoAt(t time.Time) string {
+	m := h.memAt(t)
+	bucket := t.Unix() / int64(memBucket/time.Second)
 	x := func(k string, lo, n int64) int64 { return lo + int64(h.mixed("mi-"+k)%uint64(n)) }
+	dx := func(k string, lo, n int64) int64 { return lo + int64(h.mixed(fmt.Sprint("mi-", k, bucket))%uint64(n)) }
+	major, minor := h.kernelMajorMinor()
+	six, unaccepted := major >= 6, major > 6 || major == 6 && minor >= 5
 	anon := m.used() * 8 / 10
 	file := m.buffers + m.cached - m.shared
 	actAnon, actFile := x("aa", 2000, 3000), file*x("af", 35, 20)/100
@@ -884,22 +927,34 @@ func (h *Host) meminfo() string {
 	phys := (m.total + 1<<19) >> 20 << 20 // the VM's size, as DirectMap covers it
 	gig := max(0, phys-4<<20)
 	d4k := x("d4k", 90000, 200000) &^ 3
-	var b strings.Builder
-	for _, r := range []struct {
+	type row struct {
 		k string
 		v int64
-	}{{"MemTotal", m.total}, {"MemFree", m.free}, {"MemAvailable", m.avail}, {"Buffers", m.buffers}, {"Cached", m.cached},
+	}
+	rows := []row{{"MemTotal", m.total}, {"MemFree", m.free}, {"MemAvailable", m.avail}, {"Buffers", m.buffers}, {"Cached", m.cached},
 		{"SwapCached", 0}, {"Active", actAnon + actFile}, {"Inactive", anon + m.shared - actAnon + file - actFile},
 		{"Active(anon)", actAnon}, {"Inactive(anon)", anon + m.shared - actAnon}, {"Active(file)", actFile}, {"Inactive(file)", file - actFile},
-		{"Unevictable", unevict}, {"Mlocked", unevict}, {"SwapTotal", m.swap}, {"SwapFree", m.swap}, {"Dirty", x("dirty", 4, 300)},
+		{"Unevictable", unevict}, {"Mlocked", unevict}, {"SwapTotal", m.swap}, {"SwapFree", m.swap}, {"Zswap", 0}, {"Zswapped", 0}, {"Dirty", dx("dirty", 4, 400)},
 		{"Writeback", 0}, {"AnonPages", anon}, {"Mapped", m.cached * x("map", 5, 10) / 100}, {"Shmem", m.shared},
 		{"KReclaimable", m.slab}, {"Slab", m.slab + sunrec}, {"SReclaimable", m.slab}, {"SUnreclaim", sunrec},
-		{"KernelStack", x("ks", 2400, 1600)}, {"PageTables", x("pt", 3000, 9000)}, {"NFS_Unstable", 0}, {"Bounce", 0},
-		{"WritebackTmp", 0}, {"CommitLimit", m.total/2 + m.swap}, {"Committed_AS", anon * x("commit", 150, 80) / 100},
+		{"KernelStack", x("ks", 2400, 1600)}, {"PageTables", x("pt", 3000, 9000)}, {"SecPageTables", 0}, {"NFS_Unstable", 0}, {"Bounce", 0},
+		{"WritebackTmp", 0}, {"CommitLimit", m.total/2 + m.swap}, {"Committed_AS", anon*x("commit", 150, 80)/100 + dx("commit", 0, 2000)},
 		{"VmallocTotal", 34359738367}, {"VmallocUsed", x("vmu", 28000, 30000)}, {"VmallocChunk", 0}, {"Percpu", x("pcpu", 1500, 1500) &^ 7},
 		{"HardwareCorrupted", 0}, {"AnonHugePages", 0}, {"ShmemHugePages", 0}, {"ShmemPmdMapped", 0}, {"FileHugePages", 0},
-		{"FilePmdMapped", 0}, {"HugePages_Total", -1}, {"HugePages_Free", -1}, {"HugePages_Rsvd", -1}, {"HugePages_Surp", -1},
-		{"Hugepagesize", 2048}, {"Hugetlb", 0}, {"DirectMap4k", d4k}, {"DirectMap2M", (phys + 262144 - d4k - gig) &^ 2047}, {"DirectMap1G", gig}} {
+		{"FilePmdMapped", 0}, {"Unaccepted", 0}, {"HugePages_Total", -1}, {"HugePages_Free", -1}, {"HugePages_Rsvd", -1}, {"HugePages_Surp", -1},
+		{"Hugepagesize", 2048}, {"Hugetlb", 0}, {"DirectMap4k", d4k}, {"DirectMap2M", (phys + 262144 - d4k - gig) &^ 2047}, {"DirectMap1G", gig}}
+	var b strings.Builder
+	for _, r := range rows {
+		switch r.k {
+		case "Zswap", "Zswapped", "SecPageTables": // 5.19 and 6.0 added them
+			if !six {
+				continue
+			}
+		case "Unaccepted": // 6.5
+			if !unaccepted {
+				continue
+			}
+		}
 		switch {
 		case r.v < 0: // a count, not a size
 			fmt.Fprintf(&b, "%-16s%8d\n", r.k+":", 0)
