@@ -84,10 +84,44 @@ func TestFloorWiring(t *testing.T) {
 	}
 }
 
+// install.sh checks LABREA_SENSOR before it changes the host (letters, digits, ., _ and -, then
+// labrea's own flag parser) and sets -sensor in labrea.conf at a first install and an upgrade;
+// ec2.sh checks it the same way and passes it on.
+func TestSensorWiring(t *testing.T) {
+	for file, wants := range map[string][]string{
+		"install.sh": {`*[!A-Za-z0-9._-]*) die "LABREA_SENSOR=`, `./bin/labrea -sensor="$LABREA_SENSOR" -h`, `flag_set "$conf" sensor "$LABREA_SENSOR"`},
+		"ec2.sh":     {`*[!A-Za-z0-9._-]*) die "LABREA_SENSOR=`, `go run ./cmd/labrea -sensor="$LABREA_SENSOR" -h`, `env="$env LABREA_SENSOR=$LABREA_SENSOR"`},
+	} {
+		b, err := os.ReadFile(file)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, w := range wants {
+			if !strings.Contains(string(b), w) {
+				t.Errorf("%s has no %s", file, w)
+			}
+		}
+	}
+	b, _ := os.ReadFile("install.sh")
+	s := string(b)
+	if c, u := strings.Index(s, `-sensor="$LABREA_SENSOR" -h`), strings.Index(s, "useradd"); c < 0 || c > u {
+		t.Error("install.sh checks LABREA_SENSOR after it changes the host")
+	}
+	// flag_set gives a labrea.conf the name in place of the one there, the other flags kept
+	f := filepath.Join(t.TempDir(), "labrea.conf")
+	os.WriteFile(f, []byte(`LABREA_FLAGS="-listen=192.0.2.10:80 -sensor=old-name -floor=1s"`+"\n"), 0o644)
+	if b, err := exec.Command("sh", "-c", `. ./flags.sh && flag_set "$1" sensor "$2"`, "sh", f, "eu-west.1_a").CombinedOutput(); err != nil {
+		t.Fatalf("%v: %s", err, b)
+	}
+	if b, _ := os.ReadFile(f); string(b) != `LABREA_FLAGS="-listen=192.0.2.10:80 -floor=1s -sensor=eu-west.1_a"`+"\n" {
+		t.Errorf("labrea.conf %q", b)
+	}
+}
+
 var floorLine = regexp.MustCompile(`floor \S+ \(to \S+ with jitter\)`)
 
-// labrea takes -floor as install.sh and ec2.sh check it (-h exits 0 for a good value, 2 with the
-// range for a bad one), and logs the floor in use at start.
+// labrea takes -floor and -sensor as install.sh and ec2.sh check them (-h exits 0 for a good value,
+// 2 with the reason for a bad one), and logs the floor in use at start.
 func TestFloorFlagBinary(t *testing.T) {
 	gobin, err := exec.LookPath("go")
 	if err != nil {
@@ -97,8 +131,8 @@ func TestFloorFlagBinary(t *testing.T) {
 	if b, err := exec.Command(gobin, "build", "-o", bin, "../cmd/labrea").CombinedOutput(); err != nil {
 		t.Fatalf("build: %v: %s", err, b)
 	}
-	check := func(v string) (int, string) {
-		cmd := exec.Command(bin, "-floor="+v, "-h")
+	run := func(name, v string) (int, string) {
+		cmd := exec.Command(bin, "-"+name+"="+v, "-h")
 		b, err := cmd.CombinedOutput()
 		var ee *exec.ExitError
 		if errors.As(err, &ee) {
@@ -106,6 +140,7 @@ func TestFloorFlagBinary(t *testing.T) {
 		}
 		return 0, ""
 	}
+	check := func(v string) (int, string) { return run("floor", v) }
 	for _, v := range []string{"750ms", "1s", "10s"} {
 		if code, line := check(v); code != 0 {
 			t.Errorf("-floor=%s: exit %d: %s", v, code, line)
@@ -114,6 +149,16 @@ func TestFloorFlagBinary(t *testing.T) {
 	for v, msg := range map[string]string{"0": "at most 10s", "-1s": "at most 10s", "11s": "at most 10s", "abc": "750ms or 1s"} {
 		if code, line := check(v); code != 2 || !strings.Contains(line, "-floor") || !strings.Contains(line, msg) {
 			t.Errorf("-floor=%s: exit %d, %q; want 2 and an error naming %q", v, code, line, msg)
+		}
+	}
+	for _, v := range []string{"eu-west-1a", "sensor.example_01", strings.Repeat("a", 64)} {
+		if code, line := run("sensor", v); code != 0 {
+			t.Errorf("-sensor=%s: exit %d: %s", v, code, line)
+		}
+	}
+	for v, msg := range map[string]string{strings.Repeat("a", 65): "at most 64 bytes", "a\tb": "not a printable", " a": "space"} {
+		if code, line := run("sensor", v); code != 2 || !strings.Contains(line, "-sensor") || !strings.Contains(line, msg) {
+			t.Errorf("-sensor=%q: exit %d, %q; want 2 and an error naming %q", v, code, line, msg)
 		}
 	}
 
@@ -399,7 +444,8 @@ func TestASNVerifyBinary(t *testing.T) {
 }
 
 // With LABREA_SEEP=1, install.sh checks the tarpit address before it changes the host, then adds the
-// seep listener's flags, a sites file and LABREA_SEEP_KEY. ec2.sh opens tcp 9443 to each
+// seep listener's flags, a sites file and LABREA_SEEP_KEY, the key only when La Brea has made no
+// seep.key (the variable would win and change every site key). ec2.sh opens tcp 9443 to each
 // LABREA_SEEP_ADDRS address only and passes LABREA_SEEP=1 on; compose.yaml names the key and the port.
 func TestSeepWiring(t *testing.T) {
 	read := func(f string) string {
@@ -415,7 +461,8 @@ func TestSeepWiring(t *testing.T) {
 		wants   []string
 	}{
 		{"install.sh", in, []string{`if ! flag_has "$conf" seep-listen; then`, `flag_set "$conf" seep-listen "$pub:9443"`,
-			`flag_set "$conf" seep-sites /etc/labrea/seep-sites`, `grep -q '^LABREA_SEEP_KEY=' /etc/labrea/secrets.env ||`,
+			`sf=/var/lib/labrea/seep-sites`, `flag_set "$conf" seep-sites "$sf"`, `seep_sites_move "$conf" /etc/labrea/seep-sites "$sf"`,
+			`[ ! -f "$sf" ] || { chown labrea:labrea "$sf" && chmod 600 "$sf"; }`, `[ -f /var/lib/labrea/seep.key ] || grep -q '^LABREA_SEEP_KEY=' /etc/labrea/secrets.env ||`,
 			`LABREA_SEEP_KEY=%s\n`, `>>/etc/labrea/secrets.env`}},
 		{"ec2.sh", ec, []string{`for sa in $(echo "${LABREA_SEEP_ADDRS:-}" | tr ',' ' '); do`,
 			`\"FromPort\":9443,\"ToPort\":9443,\"IpRanges\":[{\"CidrIp\":\"$sa/32\"}]`, `env="$env LABREA_SEEP=1"`}},
@@ -433,9 +480,74 @@ func TestSeepWiring(t *testing.T) {
 	if strings.Contains(ec, "tcp:9443") || strings.Count(ec, `\"FromPort\":9443`) != 1 {
 		t.Error("ec2.sh opens 9443 more widely than to the seep sites")
 	}
+	// the sites file moves out of /etc (after useradd and the state folder), then goes to the labrea user
+	u, m, c := strings.Index(in, "install -d -o labrea -g labrea -m 0700 /var/lib/labrea"), strings.Index(in, `seep_sites_move "$conf"`), strings.Index(in, `chown labrea:labrea "$sf"`)
+	if u < 0 || m < u || c < m || strings.Contains(in, `>/etc/labrea/seep-sites`) {
+		t.Error("install.sh does not move the sites file as it should")
+	}
 }
 
-// labrea -seep-kit writes a site's kit beside -seed-file and prints no key. With -seep-listen, each
+// seep_sites_move (flags.sh) moves an older install's /etc/labrea/seep-sites beside the seed, its
+// content kept, and changes -seep-sites; run again, or on a conf that names another file, it changes
+// nothing.
+func TestSeepSitesMove(t *testing.T) {
+	dir := t.TempDir()
+	conf, old, nw := filepath.Join(dir, "labrea.conf"), filepath.Join(dir, "etc-seep-sites"), filepath.Join(dir, "lib-seep-sites")
+	move := func() string {
+		t.Helper()
+		b, err := exec.Command("sh", "-c", `. ./flags.sh && seep_sites_move "$1" "$2" "$3"`, "sh", conf, old, nw).CombinedOutput()
+		if err != nil {
+			t.Fatalf("%v: %s", err, b)
+		}
+		return string(b)
+	}
+	const head = "# -seep-sites=OLD in a comment\n"
+	text := "# seep sites\nshop@1 quiet 198.51.100.8 shop.example.com\n"
+	for _, form := range []string{"-seep-sites=" + old, "-seep-sites " + old, "--seep-sites=" + old} {
+		writeFile(t, conf, []byte(head+`LABREA_FLAGS="-listen=192.0.2.10:80 `+form+` -seep-listen=192.0.2.10:9443"`+"\n"))
+		writeFile(t, old, []byte(text))
+		os.Remove(nw)
+		if out := move(); !strings.Contains(out, "moved from "+old) {
+			t.Errorf("%s: %s", form, out)
+		}
+		b, _ := os.ReadFile(conf)
+		got, _ := os.ReadFile(nw)
+		if _, err := os.Stat(old); err == nil || string(got) != text || strings.Contains(string(b), old) ||
+			string(b) != head+`LABREA_FLAGS="-listen=192.0.2.10:80 -seep-listen=192.0.2.10:9443 -seep-sites=`+nw+`"`+"\n" {
+			t.Errorf("%s: conf %q, file %q", form, b, got)
+		}
+		if out := move(); out != "" { // again: nothing to move
+			t.Errorf("%s again: %s", form, out)
+		}
+		if b2, _ := os.ReadFile(conf); string(b2) != string(b) {
+			t.Errorf("%s again: conf %q", form, b2)
+		}
+	}
+	// the flag names OLD but the file is gone: the flag still moves, so the service starts with the new path
+	writeFile(t, conf, []byte(`LABREA_FLAGS="-seep-sites=`+old+`"`+"\n"))
+	move()
+	if b, _ := os.ReadFile(conf); string(b) != `LABREA_FLAGS="-seep-sites=`+nw+`"`+"\n" {
+		t.Errorf("no old file: %q", b)
+	}
+	// another file, or a longer path that starts with OLD: not touched
+	for _, flags := range []string{"-seep-sites=" + filepath.Join(dir, "mine"), "-seep-sites=" + old + ".bak", "-listen=192.0.2.10:80"} {
+		c := `LABREA_FLAGS="` + flags + `"` + "\n"
+		writeFile(t, conf, []byte(c))
+		writeFile(t, old, []byte(text))
+		if out := move(); out != "" {
+			t.Errorf("%s: %s", flags, out)
+		}
+		if b, _ := os.ReadFile(conf); string(b) != c {
+			t.Errorf("%s: conf %q", flags, b)
+		}
+		if _, err := os.Stat(old); err != nil {
+			t.Errorf("%s: moved the file", flags)
+		}
+	}
+}
+
+// labrea -seep-kit writes a site's kit beside -seed-file and prints no key. No offline mode makes
+// seep.key or the sites file. With -seep-listen, each
 // SIGHUP reloads -seep-sites with no restart, and a file that fails the checks keeps the sites in use.
 func TestSeepBinary(t *testing.T) {
 	gobin, err := exec.LookPath("go")
@@ -459,6 +571,18 @@ func TestSeepBinary(t *testing.T) {
 	}
 	if out, err := run(nil, "-seep-kit", "acme-www@1", "-seep-endpoint", "192.0.2.10:9443"); err == nil || !strings.Contains(out, "$LABREA_SEEP_KEY") {
 		t.Errorf("-seep-kit with no key: %v %s", err, out)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "seep.key")); err == nil {
+		t.Error("-seep-kit made seep.key") // run as root, it would leave a key the service cannot read
+	}
+	// another offline mode with -seep-listen: no sites file, so no sites, and it makes neither file
+	if out, err := run(nil, "-seep-listen", "127.0.0.1:9443", "-feed-export", filepath.Join(dir, "feed.json")); err != nil || !strings.Contains(out, "wrote the feed") {
+		t.Errorf("-feed-export with -seep-listen: %v %s", err, out)
+	}
+	for _, f := range []string{"seep.key", "seep-sites"} {
+		if _, err := os.Stat(filepath.Join(dir, f)); err == nil {
+			t.Errorf("-feed-export made %s", f)
+		}
 	}
 	for _, id := range []string{"acme-www@1", "shop@1"} {
 		out, err := run([]string{"LABREA_SEEP_KEY=" + key}, "-seep-kit", id, "-seep-endpoint", "192.0.2.10:9443")

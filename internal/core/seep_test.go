@@ -468,6 +468,92 @@ func TestSeepRequest(t *testing.T) {
 	}
 }
 
+// A seep adversary's AS is its attested address's (an IPv6 one's by its /64), on adversary_new, its
+// request events and its status page row. Its request events have no src_port (the app's peer port
+// is not the client's) and no dst_ip or dst_port (the private listener is not where the client sent
+// it).
+func TestSeepEventFields(t *testing.T) {
+	s, buf := seepServer(t, seepTestSites)
+	s.T.IOC.ASN = must(parseASN(strings.NewReader("203.0.113.0\t203.0.113.255\t64500\tZZ\tEXAMPLE-NET\n" +
+		"2001:db8:5::\t2001:db8:5:ffff:ffff:ffff:ffff:ffff\t64501\t\tEXAMPLE-NET-6\n")))
+	lis := &net.TCPAddr{IP: net.ParseIP("10.0.1.10"), Port: 9443}
+	for _, c := range []struct {
+		ip, key string
+		as      float64
+		name    string
+	}{
+		{"203.0.113.9", "seep|acme-www/203.0.113.9", 64500, "EXAMPLE-NET"},
+		{"2001:db8:5::9", "seep|acme-www/2001:db8:5::", 64501, "EXAMPLE-NET-6"},
+	} {
+		r := seepNow("GET", "/x", c.ip)
+		seepServe(s, r.WithContext(context.WithValue(r.Context(), http.LocalAddrContextKey, net.Addr(lis))))
+		if ev := seepLast(buf, "adversary_new"); ev["fp_ip"] != c.key || ev["asn"] != c.as || ev["as_name"] != c.name {
+			t.Errorf("%s: adversary_new %v", c.ip, ev)
+		}
+		ev := seepLast(buf, "request")
+		if ev["ip"] != c.ip || ev["asn"] != c.as || ev["as_name"] != c.name {
+			t.Errorf("%s: request %v", c.ip, ev)
+		}
+		for _, k := range []string{"src_port", "dst_ip", "dst_port", "hdr_fp", "hdr_order"} {
+			if ev[k] != nil {
+				t.Errorf("%s: request has %s: %v", c.ip, k, ev)
+			}
+		}
+		id := seepAdv(s.T, c.key)
+		for _, v := range s.T.Snapshot() {
+			if v.ID == id && (v.ASN != uint32(c.as) || v.ASName != c.name) {
+				t.Errorf("%s: status page row AS %d %q", c.ip, v.ASN, v.ASName)
+			}
+		}
+	}
+	if got := asAddr("seep|acme-www/203.0.113.0/24", "acme-www/203.0.113.0/24"); got != "203.0.113.0" {
+		t.Errorf("asAddr of a shared prefix key: %q", got)
+	}
+	if got := asAddr("ua:x|192.0.2.5", "192.0.2.5"); got != "192.0.2.5" {
+		t.Errorf("asAddr of a direct key: %q", got)
+	}
+	for in, want := range map[string]string{"198.51.100.7": "198.51.100.7", "2001:db8::7": "2001:db8::7",
+		"acme-www/203.0.113.9": "203.0.113.9", "acme-www/2001:db8:5::": "2001:db8:5::", "acme-www/203.0.113.0/24": "203.0.113.0",
+		"acme-www/2001:db8:1::/48": "2001:db8:1::", "203.0.113.0/24": "203.0.113.0"} {
+		if got := listedAddr(in); got != want {
+			t.Errorf("listedAddr(%q) = %q, want %q", in, got, want)
+		}
+	}
+
+	// The status page's asn map has the AS of a seep adversary's entry (SITE/ADDR), so its Network
+	// row and the Networks view show it; the page shows the adversary's own asn, as_name and country
+	// in no raw rows.
+	const tok = "admin-token-0123456789"
+	get := func(path string) []byte {
+		req := httptest.NewRequest("GET", path, nil)
+		req.Header.Set("Authorization", "Bearer "+tok)
+		rec := httptest.NewRecorder()
+		s.Admin(tok, "", &[]Listening{}).ServeHTTP(rec, req)
+		return rec.Body.Bytes()
+	}
+	var st struct {
+		ASN map[string]struct {
+			AS      uint32 `json:"as"`
+			Name    string `json:"name"`
+			Country string `json:"country"`
+		} `json:"asn"`
+	}
+	if err := json.Unmarshal(get("/api/status"), &st); err != nil {
+		t.Fatal(err)
+	}
+	for k, want := range map[string]uint32{"acme-www/203.0.113.9": 64500, "acme-www/2001:db8:5::": 64501} {
+		if st.ASN[k].AS != want {
+			t.Errorf("/api/status asn[%q] = %+v, want AS%d", k, st.ASN[k], want)
+		}
+	}
+	if x := st.ASN["acme-www/203.0.113.9"]; x.Name != "EXAMPLE-NET" || x.Country != "ZZ" {
+		t.Errorf("/api/status asn of the IPv4 seep entry: %+v", x)
+	}
+	if js := string(get("/app.js")); !strings.Contains(js, `"asn", "as_name", "country"]`) {
+		t.Error("the status page lists an adversary's asn, as_name and country as raw facts")
+	}
+}
+
 // Modules never see the app's other headers: no Seep-Auth, cookie, forwarded address or trace
 // header. Another adversary's cookie does not resolve the request to it.
 func TestSeepHeaders(t *testing.T) {

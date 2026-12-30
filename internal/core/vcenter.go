@@ -296,6 +296,7 @@ func (s *Server) vmdirConn(c net.Conn, a *Adversary, ip string, sv *Service, m *
 		if len(tech) > 0 {
 			ev["attack"] = tech
 		}
+		cveField(ev, s.cveShown(a, m, tech))
 		if len(res.Set) > 0 {
 			ev["password_set"] = true
 		}

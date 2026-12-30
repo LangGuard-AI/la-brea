@@ -191,8 +191,9 @@ func (s *sizer) key(k reflect.Value) {
 }
 
 // quotedLen is the length of s as a JSON string with no HTML escaping, as encoding/json writes it:
-// a control character takes 6 bytes (\b, \f, \n, \r and \t take 2), as do U+2028 and U+2029, and a
-// byte that is not UTF-8 takes 3 (U+FFFD).
+// a control character takes 6 bytes (\b, \f, \n, \r and \t take 2), as do U+2028 and U+2029 and a
+// byte that is not UTF-8 (the escape \ufffd). shortcut: with GOEXPERIMENT=jsonv2, encoding/json
+// writes that byte as U+FFFD itself (3 bytes), so the size is 3 more than the line per such byte.
 func quotedLen(s string) int {
 	n := 2
 	for i := 0; i < len(s); {
@@ -211,9 +212,7 @@ func quotedLen(s string) int {
 		}
 		r, size := utf8.DecodeRuneInString(s[i:])
 		switch {
-		case r == utf8.RuneError && size == 1:
-			n += 3
-		case r == '\u2028' || r == '\u2029':
+		case r == utf8.RuneError && size == 1, r == '\u2028' || r == '\u2029':
 			n += 6
 		default:
 			n += size

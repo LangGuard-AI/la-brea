@@ -213,6 +213,7 @@ func (x *mcpReq) log(f map[string]any, trigger string, tech []string) {
 	if len(tech) > 0 {
 		f["attack"] = tech
 	}
+	cveField(f, x.s.cveShown(x.a, x.m, tech))
 	x.pending = append(x.pending, f)
 	if x.held {
 		x.flush(true)

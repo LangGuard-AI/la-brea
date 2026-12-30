@@ -26,8 +26,8 @@ import (
 //	{% pick "name" "a" "b" %}      one of the alternatives given in place
 //	{% num "name" 100 400 %}       a number in [lo, hi]
 //	{% rnd "name" "HEX" 8 %}       characters from digit, hex, HEX, upper, lower, alnum or the alphabet given
-//	{% viewstate "name" "ZGQ=" %}  an ASP.NET __VIEWSTATE: the page hash, the state given (base64), a MAC
-//	{% evalidation "name" 4 %}     an ASP.NET __EVENTVALIDATION for that many entries
+//	{% viewstate "name" "ZGQ=" %}  an ASP.NET __VIEWSTATE, serialized: the page hash, the state given (base64)
+//	{% evalidation "name" 4 %}     an ASP.NET __EVENTVALIDATION for that many entries, serialized
 //	{% fields "a b" %}             the words of a string, for alternatives that travel together
 //	{% habits "\t" "a" "b" %}     to the next {% habits %}: another hand's indent unit, and a written as b
 //
@@ -179,9 +179,10 @@ func rnd(s salt.S, name, alphabet string, n int) string {
 	return string(b)
 }
 
-// viewstate is ObjectStateFormatter's output for a page with no other state than given: the version
-// marker, Pair(Pair(page hash, ...state), ...) and an HMACSHA256 of it under this deployment's machine
-// key. The same page has the same hash and MAC on every request, as on a real server.
+// viewstate is ObjectStateFormatter's output for a page with no other state than given, base64: the
+// version marker and Pair(Pair(page hash, ...state), ...). It has no MAC: the server protects it for
+// each session under the machine key that session's web.config shows (core's signState). The same
+// page has the same hash on every request, as on a real server.
 func viewstate(s salt.S, name, state string) (string, error) {
 	r := rng(s, "viewstate\x00"+name)
 	h := strconv.Itoa(int(int32(r.Uint32())))
@@ -193,18 +194,19 @@ func viewstate(s salt.S, name, state string) (string, error) {
 		return "", fmt.Errorf("viewstate %q: %w", name, err)
 	}
 	b := append(append([]byte{0xff, 0x01, 0x0f, 0x0f, 0x05, byte(len(h))}, h...), st...)
-	return base64.StdEncoding.EncodeToString(append(b, macBytes(r, 32)...)), nil
+	return base64.StdEncoding.EncodeToString(b), nil
 }
 
-// evalidation is an __EVENTVALIDATION for n entries (the page and its postback controls).
+// evalidation is an __EVENTVALIDATION for n entries (the page and its postback controls), base64:
+// an EventValidationStore of n 16-byte hashes, with no MAC (as viewstate).
 // shortcut: entry bytes are random, not the real per-control hashes; fine until someone decodes them against a page.
 func evalidation(s salt.S, name string, n int) string {
 	r := rng(s, "evalidation\x00"+name)
-	b := append([]byte{0xff, 0x01, 0x1d, 0x00, byte(n)}, macBytes(r, 8*n+32)...)
+	b := append([]byte{0xff, 0x01, 0x1d, 0x00, byte(n)}, seedBytes(r, 16*n)...)
 	return base64.StdEncoding.EncodeToString(b)
 }
 
-func macBytes(r *mrand.Rand, n int) []byte {
+func seedBytes(r *mrand.Rand, n int) []byte {
 	b := make([]byte, n)
 	for i := 0; i < n; i += 8 {
 		var w [8]byte

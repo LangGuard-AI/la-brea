@@ -29,7 +29,8 @@
 #   Each run, and each start of the service, drops the pool's ports labrea.conf does not serve on the
 #   tarpit address, with no answer and no reset (/etc/labrea/nftables.d/public.nft, from labrea
 #   -public-ports; the firewall file includes it), so they look like every port the security group
-#   does not open.
+#   does not open. The same file sets TTL 128, Windows' value, on the replies from the served ports
+#   whose listener poses as a Windows host (the site, RDP, the DC's DNS); the others keep 64.
 #   LABREA_PUBLIC_REPLAN=1  on an upgrade, write the plan again from the deployment's seed: it replaces
 #                     the listener flags (-listen, -rdp-listen, -plugin-listen, -ssh-listen, -dns-listen,
 #                     -dns-dc-addr) and keeps every other flag, -public-ip too. -plugin-tls stays: when it
@@ -42,11 +43,20 @@
 #                     -floor in labrea.conf and keeps the other flags. Unset, it writes or changes nothing.
 #                     To change it later, edit -floor in labrea.conf and systemctl restart labrea; the
 #                     start log (journalctl -u labrea) shows it: floor 750ms (to 937.5ms with jitter).
+#   LABREA_SENSOR     this sensor's name (-sensor): the sensor field of every telemetry event and the
+#                     feed's identity name. Letters, digits, ., _ and -, at most 64. labrea.conf gets
+#                     -sensor=$LABREA_SENSOR in place of any -sensor there, and keeps the other flags.
+#                     Unset, it writes or changes nothing.
 #   LABREA_SEEP=1     serve seep sites (docs/node-lure-design.md) on tcp 9443 of the tarpit address, a
 #                     private port the security group opens only to each site's egress address (aws.md,
-#                     Seep sites). Adds -seep-listen=<tarpit address>:9443 -seep-sites=/etc/labrea/seep-sites
-#                     to labrea.conf when it has no -seep-listen, an empty /etc/labrea/seep-sites when there
-#                     is none, and a new LABREA_SEEP_KEY to secrets.env when it has none. Unset, it changes nothing.
+#                     Seep sites). Adds -seep-listen=<tarpit address>:9443 -seep-sites=/var/lib/labrea/seep-sites
+#                     to labrea.conf when it has no -seep-listen, an empty sites file there when there is
+#                     none, and a new LABREA_SEEP_KEY to secrets.env when it has none and La Brea has not
+#                     made /var/lib/labrea/seep.key (the variable wins over that file, so it would change
+#                     every site key). Unset, it changes nothing; the status page can turn seep on too
+#                     (Settings, Seep). Each run moves the /etc/labrea/seep-sites of an older install to
+#                     /var/lib/labrea/seep-sites, where the service can write it and the status page
+#                     edits it, and changes -seep-sites.
 #   LABREA_SITE_TLS=1 serve the site over HTTPS on tcp 443 of the tarpit address too, with the company
 #                     domain's wildcard certificate (aws.md, HTTPS site on 443). Upgrade only: install
 #                     without it first. It needs /etc/labrea/tls/site.crt and site.key (deploy/cert.sh push,
@@ -83,6 +93,11 @@ if [ -n "${LABREA_FLOOR:-}" ]; then # labrea's own flag parser checks it, and ex
 	case $LABREA_FLOOR in *[!0-9.a-z]*) die "LABREA_FLOOR=$LABREA_FLOOR: a Go duration such as 750ms or 1s" ;; esac
 	err=$(./bin/labrea -floor="$LABREA_FLOOR" -h 2>&1 >/dev/null) ||
 		die "LABREA_FLOOR: $(printf '%s\n' "$err" | head -n 1)"
+fi
+if [ -n "${LABREA_SENSOR:-}" ]; then # labrea.conf's flags are split on spaces: a name without any
+	case $LABREA_SENSOR in *[!A-Za-z0-9._-]*) die "LABREA_SENSOR=$LABREA_SENSOR: letters, digits, ., _ and - only" ;; esac
+	err=$(./bin/labrea -sensor="$LABREA_SENSOR" -h 2>&1 >/dev/null) ||
+		die "LABREA_SENSOR: $(printf '%s\n' "$err" | head -n 1)"
 fi
 if [ -e "$asn_pkg" ]; then # the package holds an ASN table (package.sh, ASN_DB)
 	asn_check "$asn_pkg" && asn_verify ./bin/labrea "$asn_pkg" ||
@@ -201,6 +216,10 @@ elif [ -n "${LABREA_FLOOR:-}" ]; then # an upgrade keeps labrea.conf, but for th
 	flag_set "$conf" floor "$LABREA_FLOOR"
 	echo "$conf: -floor=$LABREA_FLOOR"
 fi
+if [ -n "${LABREA_SENSOR:-}" ]; then # first install and upgrade: the name asked for, every other flag kept
+	flag_set "$conf" sensor "$LABREA_SENSOR"
+	echo "$conf: -sensor=$LABREA_SENSOR"
+fi
 if [ "$replan" = 1 ]; then # an upgrade with LABREA_PUBLIC_REPLAN=1: the seed's listener flags in place of those there
 	out=$(cd /opt/labrea && runuser -u labrea -- /opt/labrea/bin/labrea $(public_flags "$conf") -public-plan -public-addr="$pub" -public-dns="$dns" $pssh $psite) ||
 		die "labrea -public-plan failed (above); $conf is unchanged: correct the cause, then run install.sh again"
@@ -227,18 +246,23 @@ LABREA_LURE_KEY=$(od -An -tx1 -N32 /dev/urandom | tr -d ' \n')
 EOF
 	)
 fi
+sf=/var/lib/labrea/seep-sites # beside the seed: the service can write it (/etc is read-only to it), so the status page edits it
+seep_sites_move "$conf" /etc/labrea/seep-sites "$sf"
 if [ "${LABREA_SEEP:-}" = 1 ]; then # the seep listener, on the tarpit address but outside the public pool
 	if ! flag_has "$conf" seep-listen; then
 		flag_set "$conf" seep-listen "$pub:9443"
-		flag_set "$conf" seep-sites /etc/labrea/seep-sites
-		echo "$conf: -seep-listen=$pub:9443 -seep-sites=/etc/labrea/seep-sites"
+		flag_set "$conf" seep-sites "$sf"
+		echo "$conf: -seep-listen=$pub:9443 -seep-sites=$sf"
 	fi
-	[ -f /etc/labrea/seep-sites ] || printf '%s\n' '# seep sites, one per line: NAME@GEN PROFILE ADDR[,ADDR] DOMAIN[,DOMAIN] [dedicated] [hold-only|off] (aws.md, Seep sites)' \
-		'# after an edit: sudo kill -HUP "$(systemctl show -p MainPID --value labrea)"' >/etc/labrea/seep-sites
-	grep -q '^LABREA_SEEP_KEY=' /etc/labrea/secrets.env ||
+	[ -f "$sf" ] || printf '%s\n' '# seep sites, one per line: NAME@GEN PROFILE ADDR[,ADDR] DOMAIN[,DOMAIN] [dedicated] [hold-only|off] (aws.md, Seep sites)' \
+		'# the status page edits this file (Settings, 404 seep). After an edit by hand, send La Brea SIGHUP:' \
+		'# sudo kill -HUP "$(systemctl show -p MainPID --value labrea)", or docker compose kill -s HUP labrea' >"$sf"
+	# the variable wins over the seep.key La Brea made, so adding one then would change every site key
+	[ -f /var/lib/labrea/seep.key ] || grep -q '^LABREA_SEEP_KEY=' /etc/labrea/secrets.env ||
 		printf '# derives each seep site key (labrea -seep-kit); keep it, or every site needs a new kit\nLABREA_SEEP_KEY=%s\n' \
 			"$(od -An -tx1 -N32 /dev/urandom | tr -d ' \n')" >>/etc/labrea/secrets.env
 fi
+[ ! -f "$sf" ] || { chown labrea:labrea "$sf" && chmod 600 "$sf"; }
 if [ "${LABREA_SITE_TLS:-}" = 1 ]; then # the site's HTTPS on 443 of the tarpit address, with the pair cert.sh pushed
 	site_tls "$conf"
 fi

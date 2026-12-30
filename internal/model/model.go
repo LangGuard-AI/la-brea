@@ -37,7 +37,7 @@ const anthropicVersion = "2023-06-01"
 var tokenFields = map[string]bool{"max_tokens": true, "max_completion_tokens": true}
 
 type Client struct {
-	URL   string // base URL, e.g. https://api.openai.com/v1 or http://127.0.0.1:11434/v1; a query (?api-version=...) is kept
+	URL   string // base URL, e.g. https://api.openai.com/v1 or http://127.0.0.1:11434/v1; a query (?api-version=...) is kept; a full endpoint works too (Base)
 	Model string
 	Key   string // empty for local servers that need none
 	// API is Chat (also when empty) or Messages.
@@ -106,6 +106,7 @@ func Setup(cfg Config, getenv func(string) string) (*Client, error) {
 	if c.API, err = APIFrom(cfg.API, getenv("LABREA_MODEL_API")); err != nil {
 		return nil, fmt.Errorf("-model-api: %w", err)
 	}
+	c.URL = Base(c.URL, c.API) // the start log shows the base URL, also for a full endpoint
 	body := cfg.Body
 	if body == "" { // systemd splits $LABREA_FLAGS honouring, then removing, quotes (systemd.service, Command lines): JSON's own are lost
 		body = getenv("LABREA_MODEL_BODY")
@@ -147,6 +148,7 @@ func (st Settings) Client() (*Client, error) {
 	if c.API, err = CheckAPI(st.API); err != nil {
 		return nil, err
 	}
+	c.URL = Base(c.URL, c.API)
 	if strings.TrimSpace(st.Body) != "" {
 		if err := json.Unmarshal([]byte(st.Body), &c.Extra); err != nil {
 			return nil, fmt.Errorf("request fields: %w", err)
@@ -215,9 +217,34 @@ func (c *Client) KeyIn() string {
 	return "key in " + h + ": " + strings.TrimSpace(p)
 }
 
-// endpoint puts /chat/completions after the base URL's path, ahead of any query it carries.
-func endpoint(base string) string {
-	return join(base, "/chat/completions")
+// apiPath is the path that api's calls go to, under the base URL.
+func apiPath(api string) string {
+	if api == Messages {
+		return "/messages"
+	}
+	return "/chat/completions"
+}
+
+// Base is base without api's call path at its end (/chat/completions, or /messages for Messages)
+// and without a trailing slash; a query is kept. So a full endpoint, as a provider's docs give it,
+// works as the base URL, and a call never goes to .../chat/completions/chat/completions.
+func Base(base, api string) string {
+	p, query, ok := strings.Cut(base, "?")
+	if ok {
+		query = "?" + query
+	}
+	p = strings.TrimSuffix(p, "/")
+	if rest, ok := strings.CutSuffix(p, apiPath(api)); ok {
+		if _, host, ok := strings.Cut(rest, "://"); ok && host != "" { // the path's end, not the host's name
+			p = rest
+		}
+	}
+	return p + query
+}
+
+// endpoint is where api's calls go: its path after the base URL's path (Base), ahead of any query.
+func endpoint(base, api string) string {
+	return join(Base(base, api), apiPath(api))
 }
 
 // join puts path after the base URL's path, ahead of any query it carries.
@@ -245,14 +272,14 @@ func (c *Client) Complete(ctx context.Context, system, user string, maxTokens in
 		// max_completion_tokens, which counts hidden reasoning too: reasoning models reject max_tokens. No
 		// temperature: current models reject any but their default.
 		fields = map[string]any{"model": c.Model, "messages": []message{{"system", system}, {"user", user}}, "max_completion_tokens": maxTokens}
-		url = endpoint(c.URL)
+		url = endpoint(c.URL, Chat)
 	case Messages:
 		// the system text is a top-level field; max_tokens counts thinking too. No temperature, as above.
 		fields = map[string]any{"model": c.Model, "messages": []message{{"user", user}}, "max_tokens": maxTokens}
 		if system != "" {
 			fields["system"] = system
 		}
-		url = join(c.URL, "/messages")
+		url = endpoint(c.URL, Messages)
 	default:
 		return "", 0, fmt.Errorf("model: API %q: want %s or %s", c.API, Chat, Messages)
 	}

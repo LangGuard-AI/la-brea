@@ -924,9 +924,9 @@ hosts:
       /etc/postgresql/16/main/pg_hba.conf: |
         local   all             postgres                                peer
         local   all             all                                     peer
-        host    all             all             127.0.0.1/32            scram-sha-256
-        host    bwpay           postgres        10.20.2.0/24            scram-sha-256
-        host    bwpay           postgres        10.20.4.0/24            scram-sha-256
+        host    all             all             127.0.0.1/32            password
+        host    bwpay           postgres        10.20.2.0/24            password
+        host    bwpay           postgres        10.20.4.0/24            password
       # The cluster's log, rotated weekly by postgresql-common's logrotate (Sunday, delaycompress): a day is
       # "date pid-prefix kind" (kind: wd weekday, we weekend, last = only the night's lines so far). Each night
       # pg_dump's COPY of transfers passes log_min_duration_statement; BWP-WEB01 sends formatted amounts; the
@@ -936,7 +936,8 @@ hosts:
         {%- if eq (pick "db01_oldpw" "yes" "no" "no" "yes") "yes" %}
         {%- $t = printf "%s 06:00:0%d.%03d UTC [%s2%s]" $d (num (printf "db01_pgos_%s" $d) 1 4) (num (printf "db01_pgof_%s" $d) 0 999) $p (rnd (printf "db01_pgop_%s" $d) "digit" 2) %}
         {% $t %} postgres@bwpay FATAL:  password authentication failed for user "postgres"
-        {% $t %} postgres@bwpay DETAIL:  Connection matched file "/etc/postgresql/16/main/pg_hba.conf" line 4: "host    bwpay           postgres        10.20.2.0/24            scram-sha-256"
+        {% $t %} postgres@bwpay DETAIL:  Password does not match for user "postgres".
+        {% "\t" %}Connection matched file "/etc/postgresql/16/main/pg_hba.conf" line 4: "host    bwpay           postgres        10.20.2.0/24            password"
         {%- end %}
         {%- if ne $k "last" %}
         {%- $q := pick "db01_numq" "SELECT reference, amount, created_at FROM transfers WHERE amount = '%s' ORDER BY created_at DESC" "SELECT id, reference, amount, created_at FROM transfers WHERE amount >= '%s' AND created_at > now() - interval '30 days' ORDER BY created_at DESC" "select reference, amount, created_at from transfers where amount = '%s'" %}

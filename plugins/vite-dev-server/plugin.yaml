@@ -140,7 +140,7 @@ canaries:
 crumbs:
   bwp-db01:
     /etc/postgresql/16/main/pg_hba.conf: |
-      host    bwpay           postgres        10.20.5.24/32           scram-sha-256
+      host    bwpay           postgres        10.20.5.24/32           password
 modules:
   - name: dev-server
     cve: CVE-2026-140097

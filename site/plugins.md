@@ -87,6 +87,7 @@ curl -i http://127.0.0.1:8080/debug/
 - `modules` each have a `match` (`listener`, `methods`, `path` or `path_regex`), a `respond` with a core responder `kind` and its settings, and a `trigger`. The general-purpose kinds include `static`, `page`, `login`, `redirect`, `sql`, `dump`, `upload` and `webshell`. `cost` weights a module's delay (at least 1), and `cost_per_mb` adds weight for each megabyte sent or received.
 - `stage_map` maps each trigger to a stage, from 0 (recon) to 5 (the whole domain). An adversary's stage never goes down.
 - `attack` maps triggers to MITRE ATT&CK technique IDs. Every ID must be in the core's table, `internal/core/attack.go`. A plug-in that names any other ID is refused, and so is one with a trigger missing from `stage_map`. A request fires only its highest trigger, so list the techniques of the lower triggers it implies there too.
+- A module's `cve` lists the CVE IDs of the flaw it emulates, separated by commas or spaces. When a request fires a trigger that `attack` maps to T1190, the event and the threat intelligence feed get those IDs. A plug-in with a value that is not a CVE ID is refused.
 - `delay` sets per-stage `base` and `growth`. The core clamps both, so no plug-in can make La Brea fast.
 - `tests` are `request` and `expect` steps, run at every start. A plug-in with modules and no tests is refused. One that only adds hosts or tool profiles needs none.
 - `maze` adds kinds of generated host, and `tools` adds tool profiles (both below).

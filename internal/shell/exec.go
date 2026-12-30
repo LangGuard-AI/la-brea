@@ -40,6 +40,8 @@ type ExecRequest struct {
 	// Command: ssh's command (ssh host 'cmd'), which bash runs non-interactive: it expands no aliases,
 	// and Ubuntu's ~/.bashrc returns before it defines any.
 	Command bool `json:"command,omitempty"`
+	// Stdin is the line's input: what was typed at a terminal for the prompts of passwd.
+	Stdin string `json:"stdin,omitempty"`
 }
 
 // ExecResult is the line's output, the files it wrote, and the shell's state after it.
@@ -79,7 +81,7 @@ func Exec(r ExecRequest) ExecResult {
 	}
 	s.env["SHELL"], s.env["PWD"] = "/bin/bash", s.cwd
 	s.tty = [2]bool{h.live != nil, h.live != nil}
-	o, e, code := s.script(r.Line, "")
+	o, e, code := s.script(r.Line, r.Stdin)
 	s.out.Stdout, s.out.Stderr, s.out.Exit, s.out.Missing = o, e, code, h.missing
 	sess := Session{Cwd: s.cwd, Env: s.env, Last: code, Funcs: s.funcs, Aliases: s.aliases, PID: s.sessPID, Forks: s.forks, LastBg: s.lastBg}
 	if r.Sess != nil {
