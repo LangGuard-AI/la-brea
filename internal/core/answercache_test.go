@@ -406,20 +406,21 @@ func TestSharedAnswerSingleFlight(t *testing.T) {
 }
 
 // The answers saved are the answers loaded, in the same order, in a file only La Brea's user reads
-// that holds each key's hash, not the prompt. A broken line, one of another fingerprint and one with
-// no key (an older version's) are skipped, and another fingerprint loads none. Through a server: an
-// answer made before a restart is printed after it with no model call.
+// that holds each key's hash, not the prompt. A broken line, one of another fingerprint, one with no
+// key (an older version's) and one with no time are skipped, and another fingerprint loads only its
+// own. Through a server: an answer made before a restart is printed after it with no model call.
 func TestSharedAnswersSaveLoad(t *testing.T) {
 	dir := t.TempDir()
 	p := filepath.Join(dir, "answers.jsonl")
 	c := newAnswerCache("fp-1")
 	c.Load(p)
 	key := func(unit string) string { return answerKeyOf("fp-1", unit, "system", "records of "+unit) }
+	made := int64(1798600000)
 	recs := []*answerRec{
-		{FP: "fp-1", Key: key("dmidecode -s system-uuid"), Stdout: "4c4c4544\n"},
-		{FP: "fp-1", Key: key("tar xzf a.tgz" + shell.StdinSep + "x"), Stdout: "", Exit: 2,
+		{FP: "fp-1", Key: key("dmidecode -s system-uuid"), Made: made, Stdout: "4c4c4544\n"},
+		{FP: "fp-1", Key: key("tar xzf a.tgz" + shell.StdinSep + "x"), Made: made, Stdout: "", Exit: 2, Created: []string{"/tmp/a"},
 			Files: map[string]shell.Change{"/tmp/a": {Meta: "0644 root root", Mtime: 1767225600}}},
-		{FP: "fp-1", Key: key("\x00program: {\"sha256\":\"ab\"}"), Stdout: "[*] done\n", Writes: map[string]string{`C:\Users\Public\system.txt`: "token ok\n"}},
+		{FP: "fp-1", Key: key("\x00program: {\"sha256\":\"ab\"}"), Made: made, Stdout: "[*] done\n", Writes: map[string]string{`C:\Users\Public\system.txt`: "token ok\n"}},
 	}
 	for _, r := range recs {
 		c.add(r)
@@ -434,10 +435,11 @@ func TestSharedAnswersSaveLoad(t *testing.T) {
 		t.Errorf("the file holds a prompt:\n%s", b)
 	}
 	f, _ := os.OpenFile(p, os.O_APPEND|os.O_WRONLY, 0)
-	f.WriteString("{broken\n" + `{"fp":"fp-2","key":"00","stdout":"uid=0"}` + "\n" + `{"fp":"fp-1","host":"x","unit":"id","stdout":"uid=0"}` + "\n")
+	f.WriteString("{broken\n" + `{"fp":"fp-2","key":"00","made":1798600000,"stdout":"uid=0"}` + "\n" + `{"fp":"fp-1","host":"x","unit":"id","stdout":"uid=0"}` + "\n" +
+		`{"fp":"fp-1","key":"01","stdout":"uid=0"}` + "\n")
 	f.Close()
 	d := newAnswerCache("fp-1")
-	if n, skipped := d.Load(p); n != 3 || skipped != 3 {
+	if n, skipped := d.Load(p); n != 3 || skipped != 4 {
 		t.Fatalf("loaded %d, skipped %d", n, skipped)
 	}
 	order := func(c *AnswerCache) (out []string) {
@@ -633,9 +635,9 @@ func TestSharedAnswerPrivateState(t *testing.T) {
 	}
 }
 
-// A shared answer runs the receiver's own checks before it is used. One they refuse (here an uptime
-// days away from the host's, as an answer kept since then would show) is removed and asked again,
-// and the new answer takes its place.
+// A shared answer runs the receiver's checks before it is used. One that shows the clock as it was
+// when it was made and is older than clockMax (here an uptime header the receiver's own checks still
+// take, as they allow the model a day) is removed and asked again, and the new answer takes its place.
 func TestSharedAnswerRecheck(t *testing.T) {
 	url, calls := answerModel(t, nil)
 	s := personaServer(t, url, &lockedBuf{})
@@ -643,15 +645,14 @@ func TestSharedAnswerRecheck(t *testing.T) {
 	b, _ := s.T.Resolve(nil, "ssh|198.51.100.95")
 	v := sshView(s, b, host, "root")
 	m := linuxModelOf(v)
-	unit := "w -i"
+	unit := "landscape-sysinfo"
 	system, records, _ := m.prompt(unit)
 	sh := s.SharedAnswers()
 	sk := sh.keyOf(unit, system, m.stableText(records))
-	days := int(time.Since(v.BootTime()).Hours() / 24)
-	line := " 08:00:00 up %d days,  1:00,  1 user,  load average: 0.10, 0.11, 0.12\n"
-	stale := &answerRec{FP: sh.fp, Key: sk, Stdout: fmt.Sprintf(line, days+5)}
-	if m.accepts(unit, stale) || !m.accepts(unit, &answerRec{Stdout: fmt.Sprintf(line, days)}) {
-		t.Fatal("the checks do not tell the uptimes apart")
+	made := time.Now().Add(-2 * clockMax)
+	stale := &answerRec{FP: sh.fp, Key: sk, Made: made.Unix(), Stdout: upHeader(made, v.BootTime()) + "\n"}
+	if !m.accepts(unit, stale) {
+		t.Fatal("the receiver's checks refuse the header")
 	}
 	sh.add(stale)
 	if !s.fallback(t.Context(), b, host, []string{unit}, m) || calls.Load() != 1 {
@@ -665,9 +666,9 @@ func TestSharedAnswerRecheck(t *testing.T) {
 	}
 }
 
-// The receiver's checks run on an answer it waited for too: one they refuse is removed, one of the
-// sessions that waited asks the model itself and the others wait for that call, and its answer is
-// kept in its place.
+// The receiver's checks run on an answer it waited for too. One a session refuses for its own reasons
+// stays for the others: that session asks the model alone, with no flight, and another session that
+// waited with it prints the answer that came.
 func TestSharedAnswerRefusedAfterWait(t *testing.T) {
 	started, release := make(chan struct{}, 2), make(chan struct{})
 	var once sync.Once
@@ -678,7 +679,7 @@ func TestSharedAnswerRefusedAfterWait(t *testing.T) {
 		}
 		started <- struct{}{}
 		<-release
-		return "stale\n"
+		return "first\n"
 	})
 	t.Cleanup(free)
 	s := answerServer(t, url, &lockedBuf{})
@@ -686,7 +687,7 @@ func TestSharedAnswerRefusedAfterWait(t *testing.T) {
 	mb := ma
 	mb.parse = func(u, reply string) (shell.Answer, bool) {
 		ans, ok := ma.parse(u, reply)
-		return ans, ok && ans.Stdout != "stale\n"
+		return ans, ok && ans.Stdout != "first\n"
 	}
 	a, _ := s.T.Resolve(nil, "ssh|198.51.100.96")
 	b, _ := s.T.Resolve(nil, "ssh|198.51.100.97")
@@ -695,18 +696,79 @@ func TestSharedAnswerRefusedAfterWait(t *testing.T) {
 	go func() { done <- s.fallback(t.Context(), a, "web01", []string{"u"}, ma) }()
 	<-started
 	go func() { done <- s.fallback(t.Context(), b, "web01", []string{"u"}, mb) }()
-	go func() { done <- s.fallback(t.Context(), c, "web01", []string{"u"}, mb) }()
+	go func() { done <- s.fallback(t.Context(), c, "web01", []string{"u"}, ma) }()
 	waitWaiters(t, s.SharedAnswers(), 2)
 	free()
 	if !<-done || !<-done || !<-done {
 		t.Fatal("no answer")
 	}
 	ga, gb, gc := a.Overlay.Answers("web01")["u"].Stdout, b.Overlay.Answers("web01")["u"].Stdout, c.Overlay.Answers("web01")["u"].Stdout
-	if ga != "stale\n" || gb != "answer-2\n" || gc != gb || calls.Load() != 2 {
+	if ga != "first\n" || gb != "answer-2\n" || gc != ga || calls.Load() != 2 {
 		t.Errorf("a %q, b %q, c %q, %d model calls", ga, gb, gc, calls.Load())
 	}
 	system, records, _ := ma.prompt("u")
-	if r, ok := s.SharedAnswers().get(s.SharedAnswers().keyOf("u", system, records)); !ok || r.Stdout != "answer-2\n" {
+	if r, ok := s.SharedAnswers().get(s.SharedAnswers().keyOf("u", system, records)); !ok || r.Stdout != "first\n" {
+		t.Errorf("kept: %+v", r)
+	}
+}
+
+// An answer one session's checks refuse stays for the others: what they refuse can be that session's
+// own state, which the records do not show (its quota, a file it removed). That session asks the model
+// itself and prints its own answer, which takes no one's place.
+func TestSharedAnswerRefusedKept(t *testing.T) {
+	url, calls := answerModel(t, nil)
+	s := answerServer(t, url, &lockedBuf{})
+	ma := stubModel("web01", "root", "/root")
+	mb := ma
+	mb.parse = func(u, reply string) (shell.Answer, bool) {
+		ans, ok := ma.parse(u, reply)
+		return ans, ok && ans.Stdout != "answer-1\n"
+	}
+	ask := func(ip string, m hostModel) string {
+		t.Helper()
+		x, _ := s.T.Resolve(nil, "ssh|"+ip)
+		if !s.fallback(t.Context(), x, "web01", []string{"u"}, m) {
+			t.Fatalf("%s: no answer", ip)
+		}
+		return x.Overlay.Answers("web01")["u"].Stdout
+	}
+	ga, gb, gc := ask("198.51.100.110", ma), ask("198.51.100.111", mb), ask("198.51.100.112", ma)
+	if ga != "answer-1\n" || gb != "answer-2\n" || gc != ga || calls.Load() != 2 {
+		t.Errorf("a %q, b %q, c %q, %d model calls", ga, gb, gc, calls.Load())
+	}
+}
+
+// An answer that comes after a wait and is stale (an old clock) is removed for every session: one of
+// the sessions that waited asks the model, and the other waits for that call and prints its answer.
+func TestSharedAnswerStaleAfterWait(t *testing.T) {
+	url, calls := answerModel(t, nil)
+	s := answerServer(t, url, &lockedBuf{})
+	m := stubModel("web01", "root", "/root")
+	sh := s.SharedAnswers()
+	system, records, _ := m.prompt("u")
+	k := sh.keyOf("u", system, records)
+	_, f, lead := sh.join(k) // another session's call
+	if !lead {
+		t.Fatal("no flight")
+	}
+	b, _ := s.T.Resolve(nil, "ssh|198.51.100.113")
+	c, _ := s.T.Resolve(nil, "ssh|198.51.100.114")
+	done := make(chan bool, 2)
+	for _, x := range []*Adversary{b, c} {
+		go func() { done <- s.fallback(t.Context(), x, "web01", []string{"u"}, m) }()
+	}
+	waitWaiters(t, sh, 2)
+	made := time.Now().Add(-2 * clockMax)
+	sh.add(&answerRec{FP: sh.fp, Key: k, Made: made.Unix(), Stdout: dateU(made) + "\n"})
+	sh.land(k, f)
+	if !<-done || !<-done {
+		t.Fatal("no answer")
+	}
+	gb, gc := b.Overlay.Answers("web01")["u"].Stdout, c.Overlay.Answers("web01")["u"].Stdout
+	if gb != "answer-1\n" || gc != gb || calls.Load() != 1 {
+		t.Errorf("b %q, c %q, %d model calls", gb, gc, calls.Load())
+	}
+	if r, ok := sh.get(k); !ok || r.Stdout != "answer-1\n" {
 		t.Errorf("kept: %+v", r)
 	}
 }
@@ -806,5 +868,86 @@ func TestSharedAnswerFiles(t *testing.T) {
 	}
 	if calls.Load() != 2 || got[0].Stdout != "done\n" || len(got[0].Writes) != 1 || !reflect.DeepEqual(got[0].Writes, got[1].Writes) || got[1].Stdout != got[0].Stdout {
 		t.Errorf("Windows: a %+v, b %+v, %d model calls", got[0], got[1], calls.Load())
+	}
+}
+
+// A shared answer keeps the created list the model gave, so a receiver's checks read the reply the
+// asker's read: a path the asker's store could not make (its folder does not exist) still lets the
+// output name it, and the second session prints the answer with no model call.
+func TestSharedAnswerCreatedKept(t *testing.T) {
+	url, calls := rawModel(t, func(string) string {
+		return `{"stdout": "inflating: /opt/x/y.txt", "exit": 0, "created": ["/opt/x/y.txt"]}`
+	})
+	s := personaServer(t, url, &lockedBuf{})
+	host := s.P.DBHost()
+	unit := "unzip a.zip"
+	var got []string
+	for i, x := range twins(t, s, host, "root", unit, 2) {
+		v := sshView(s, x, host, "root")
+		if !s.fallback(t.Context(), x, host, []string{unit}, linuxModelOf(v)) {
+			t.Fatalf("session %d: no answer", i)
+		}
+		if _, ok := s.ov(x).Files(v.Hostname)["/opt/x/y.txt"]; ok {
+			t.Errorf("session %d: the store made /opt/x/y.txt", i)
+		}
+		got = append(got, s.ov(x).Answers(v.Hostname)[unit].Stdout)
+	}
+	if calls.Load() != 1 || got[0] != "inflating: /opt/x/y.txt\n" || got[1] != got[0] {
+		t.Errorf("%q, %d model calls", got, calls.Load())
+	}
+}
+
+// The files a shared answer makes get the receiver's time, when it ran the unit, not the asker's:
+// through useShared, and through put when another session's answer came first.
+func TestSharedAnswerFilesStamped(t *testing.T) {
+	var hook atomic.Pointer[func()]
+	url, calls := rawModel(t, func(string) string {
+		if f := hook.Load(); f != nil {
+			(*f)()
+		}
+		return `{"stdout": "", "exit": 0, "created": ["/tmp/zz.out"]}`
+	})
+	s := personaServer(t, url, &lockedBuf{})
+	host := s.P.DBHost()
+	unit := `python3 -c "open('/tmp/zz.out','w').write('x')"`
+	tw := twins(t, s, host, "root", unit, 3)
+	sh := s.SharedAnswers()
+	ask := func(x *Adversary) (file, dir int64) {
+		t.Helper()
+		v := sshView(s, x, host, "root")
+		if !s.fallback(t.Context(), x, host, []string{unit}, linuxModelOf(v)) {
+			t.Fatalf("%s: no answer", x.ID)
+		}
+		f := s.ov(x).Files(v.Hostname)
+		return f["/tmp/zz.out"].Mtime, f["/tmp"].Mtime
+	}
+	m := linuxModelOf(sshView(s, tw[0], host, "root")) // its records before the file is there
+	system, records, _ := m.prompt(unit)
+	sk := sh.keyOf(unit, system, m.stableText(records))
+	ask(tw[0])
+	r, ok := sh.get(sk)
+	if !ok || r.Files["/tmp"].Mtime == 0 {
+		t.Fatalf("kept %+v", r)
+	}
+	old := time.Now().Add(-3 * time.Hour).Unix()
+	aged := make(map[string]shell.Change, len(r.Files))
+	for p, c := range r.Files {
+		c.Mtime = old
+		aged[p] = c
+	}
+	r.Files = aged // as if the first session ran the unit three hours ago
+	start := time.Now().Unix()
+	if f, d := ask(tw[1]); f < start || d < start || calls.Load() != 1 {
+		t.Errorf("shared: file %d, folder %d, not after %d (%d model calls)", f, d, start, calls.Load())
+	}
+	sh.drop(r)
+	other := &answerRec{FP: sh.fp, Key: sk, Made: time.Now().Unix(), Created: r.Created, Files: aged}
+	lands := func() { sh.add(other) } // another session's answer lands while the third waits for its reply
+	hook.Store(&lands)
+	if f, d := ask(tw[2]); f < start || d < start || calls.Load() != 2 {
+		t.Errorf("put: file %d, folder %d, not after %d (%d model calls)", f, d, start, calls.Load())
+	}
+	if kept, _ := sh.get(sk); kept != other {
+		t.Errorf("kept %+v, not the other session's", kept)
 	}
 }
