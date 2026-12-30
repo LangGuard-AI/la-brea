@@ -16,8 +16,10 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -42,9 +44,10 @@ import (
 // request's connection on Windows). Two sessions share an answer only when the model saw the same
 // records byte for byte, so an answer holds nothing that is the asker's alone: the receiver's own
 // prompt holds the same text. The host, the account, the folder, the files the unit names, the users,
-// processes and peers are all in the records. Only an answer the checks accepted goes in, and the
-// receiver's own checks run on it again before it is used (fit): one they refuse, such as an uptime
-// that is too old now, is removed and asked again. shareView is a second guard: what it finds of the
+// processes and peers are all in the records. Only an answer the checks accepted goes in, and never
+// one that shows the clock (showsClock): it would show the asker's time to later visitors. The
+// receiver's own checks run on an answer again before it is used (fit): one they refuse is not used,
+// and the receiver asks the model itself. shareView is a second guard: what it finds of the
 // asker's own (its address, a secret, a maze peer, a file it wrote) stays in its session. A session
 // that asks a unit another session is asking waits for that call.
 //
@@ -55,10 +58,15 @@ import (
 const (
 	// answerVersion is in the fingerprint: bump it when the prompts or checks change what an answer
 	// may say, and the old answers are not used.
-	answerVersion   = 2
+	answerVersion   = 3
 	answerEntryMax  = 64 << 10        // one answer's text: a larger one stays in its session
 	answerSaveEvery = 2 * time.Minute // as tracker.jsonl: a crash loses at most this much
 	answerLineMax   = 1 << 20         // a longer line ends the read: no answer La Brea writes is that long
+	// clockMax is how long an answer that shows the clock may be printed: past it the clock is wrong.
+	clockMax = time.Minute
+	// clockNear is how far from the asker's time a time of day in an answer may be and still be its
+	// clock: the model renders the clock line it is given, and a session's clock moves with its sleeps.
+	clockNear = 15 * time.Minute
 )
 
 // Variables for the tests.
@@ -70,12 +78,16 @@ var (
 
 // answerRec is one shared answer, as answers.jsonl holds it.
 type answerRec struct {
-	FP     string                  `json:"fp"`
-	Key    string                  `json:"key"` // answerKeyOf, in hex
-	Stdout string                  `json:"stdout"`
-	Exit   int                     `json:"exit"`
-	Writes map[string]string       `json:"writes,omitempty"` // a Windows answer's files, written at each use
-	Files  map[string]shell.Change `json:"files,omitempty"`  // a Linux answer's files, made when a session gets it
+	FP     string `json:"fp"`
+	Key    string `json:"key"`  // answerKeyOf, in hex
+	Made   int64  `json:"made"` // when it was made, in Unix seconds
+	Stdout string `json:"stdout"`
+	Exit   int    `json:"exit"`
+	// The paths the reply said the command created, as the model gave them, so a receiver's checks
+	// read the reply the asker's read: the asker's store made only some of them (Files).
+	Created []string                `json:"created,omitempty"`
+	Writes  map[string]string       `json:"writes,omitempty"` // a Windows answer's files, written at each use
+	Files   map[string]shell.Change `json:"files,omitempty"`  // a Linux answer's files, made when a session gets it
 }
 
 // answerKeyOf is the key of the answer for unit when the model is given system and records (the
@@ -101,12 +113,22 @@ func (r *answerRec) size() int {
 	for p, c := range r.Files {
 		n += len(p) + len(c.Data) + len(c.Meta)
 	}
+	for _, p := range r.Created {
+		n += len(p)
+	}
 	return n
 }
 
 // answer is the record as a session's overlay takes it. The maps are shared: no one changes them.
 func (r *answerRec) answer() shell.Answer {
 	return shell.Answer{Stdout: r.Stdout, Exit: r.Exit, Writes: r.Writes, Files: r.Files}
+}
+
+// stale reports whether r shows the clock as it was when r was made and is older than clockMax at
+// now: the clock it shows is wrong for every session by now.
+func (r *answerRec) stale(unit string, now time.Time) bool {
+	made := time.Unix(r.Made, 0)
+	return now.Sub(made) > clockMax && showsClock(unit, answerText(r.Stdout, r.Writes), made)
 }
 
 // AnswerCache is a deployment's shared model answers. It is safe for concurrent use.
@@ -234,22 +256,38 @@ func (c *AnswerCache) removeLocked(e *list.Element) {
 	c.bytes -= old.size
 }
 
-// fit reports whether the asker's own checks accept r, a shared answer for unit (hostModel.accepts).
-// One they refuse is removed, so a new answer can take its place.
+// has reports whether r is the answer kept for its key.
+func (c *AnswerCache) has(r *answerRec) bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	e, ok := c.byKey[r.Key]
+	return ok && e.Value.(*answerEntry).rec == r
+}
+
+// fit reports whether the asker may use r, a shared answer for unit. One that is stale (an old
+// clock) is wrong for every session: it is removed, so a new answer can take its place. Else the
+// asker's own checks decide (hostModel.accepts), and an answer they refuse stays for the others:
+// what they refuse can be the asker's own state, which the records do not show (its quota, a file it
+// removed). The asker then asks the model itself.
 func (c *AnswerCache) fit(m hostModel, unit string, r *answerRec) bool {
-	if m.accepts(unit, r) {
-		return true
+	if r.stale(unit, time.Now()) {
+		c.drop(r)
+		return false
 	}
-	c.drop(r)
-	return false
+	return m.accepts(unit, r)
 }
 
 // put adds r, the asker's accepted answer for unit, and gives the answer the asker prints: the one
-// kept for the key when the asker's checks accept it, else r, which takes the refused one's place.
+// kept for the key when the asker's checks accept it, else r. r takes the kept one's place only
+// when that one was stale.
 func (c *AnswerCache) put(m hostModel, unit string, r *answerRec) *answerRec {
 	for range 2 {
-		if kept := c.add(r); kept == r || c.fit(m, unit, kept) {
+		kept := c.add(r)
+		if kept == r || c.fit(m, unit, kept) {
 			return kept
+		}
+		if c.has(kept) { // only the asker refuses it
+			return r
 		}
 	}
 	return r
@@ -315,9 +353,9 @@ func (c *AnswerCache) land(k string, f *answerFlight) {
 
 // Load reads the answers of this fingerprint from path, most recently used first, up to the bounds,
 // and keeps path for Save. It never fails the start: a missing file is no answers, a broken line or
-// one of another fingerprint is skipped, and a line over answerLineMax ends the read. It first
-// removes the temporary files of a save that was killed. A loaded answer is checked as any shared
-// one is, by the session that uses it (fit).
+// one of another fingerprint or with no time is skipped, and a line over answerLineMax ends the read.
+// It first removes the temporary files of a save that was killed. A loaded answer is checked as any
+// shared one is, by the session that uses it (fit).
 func (c *AnswerCache) Load(path string) (n, skipped int) {
 	c.mu.Lock()
 	c.path = path
@@ -336,7 +374,7 @@ func (c *AnswerCache) Load(path string) (n, skipped int) {
 	sc.Buffer(make([]byte, 64<<10), answerLineMax)
 	for sc.Scan() {
 		r := &answerRec{}
-		if json.Unmarshal(sc.Bytes(), r) != nil || r.FP != c.fp || r.Key == "" {
+		if json.Unmarshal(sc.Bytes(), r) != nil || r.FP != c.fp || r.Key == "" || r.Made <= 0 {
 			skipped++
 			continue
 		}
@@ -610,15 +648,16 @@ func (v *shareView) answerOK(t *Tracker, a *Adversary, unit string, ans shell.An
 }
 
 // useShared puts a shared answer in the session's overlay as a fresh accepted one goes there: a
-// Linux answer's files land now, a Windows answer's are written at each use. It costs no model call
-// and no budget. It reports false when the session already has an answer for the unit.
+// Linux answer's files land now, with the session's time, a Windows answer's are written at each use.
+// It costs no model call and no budget. It reports false when the session already has an answer for
+// the unit.
 func (s *Server) useShared(a *Adversary, ov *world.Overlay, okey, akey, unit string, r *answerRec) bool {
 	if _, ok := ov.Answers(akey)[unit]; ok {
 		return false
 	}
 	ans := r.answer()
 	if len(ans.Files) > 0 && len(ans.Writes) == 0 {
-		ov.PutFiles(okey, ans.Files)
+		ov.PutFiles(okey, stamped(ans.Files, time.Now()))
 	}
 	ans.Files = nil
 	ov.PutAnswer(akey, unit, ans)
@@ -628,6 +667,144 @@ func (s *Server) useShared(a *Adversary, ov *world.Overlay, okey, akey, unit str
 	}
 	s.Tel.Log("model_shared", ev)
 	return true
+}
+
+// stamped is a copy of files with now's time on each file and folder made: a shared answer's files
+// are made when the receiver runs the unit, as its own run would make them. Removals stay as they are.
+func stamped(files map[string]shell.Change, now time.Time) map[string]shell.Change {
+	if len(files) == 0 {
+		return nil
+	}
+	out := make(map[string]shell.Change, len(files))
+	for p, c := range files {
+		if !c.Gone {
+			c.Mtime = now.Unix()
+		}
+		out[p] = c
+	}
+	return out
+}
+
+// answerText is what an answer shows: its output and the files it writes.
+func answerText(stdout string, writes map[string]string) string {
+	if len(writes) == 0 {
+		return stdout
+	}
+	var b strings.Builder
+	b.WriteString(stdout)
+	for _, d := range writes {
+		b.WriteString("\n" + d)
+	}
+	return b.String()
+}
+
+const monthNames = `jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|june?|july?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?`
+
+var (
+	// Units that read the clock, whose output can show it in a form the text checks miss (date +%j):
+	// date, uptime, w, hwclock and timedatectl as a command (first, after a shell separator, a wrapper
+	// or variable settings such as TZ=UTC, by name or by its /bin path; not a quoted word such as
+	// Python's 'w' mode), /proc/uptime and /proc/loadavg, Python's time and datetime, JavaScript's Date,
+	// Get-Date, Get-Uptime, [DateTime], TickCount, %TIME%, %DATE%, time /t, bash's EPOCHSECONDS and
+	// SQL's now().
+	clockUnit = regexp.MustCompile(`(?i)(?:^|[;&|({` + "`" + `]|\b(?:sudo|env|nice|nohup|busybox|command|exec|time|watch)\s)\s*` +
+		`(?:\w+=\S*\s+)*(?:(?:/usr)?/s?bin/)?(?:date|uptime|w|hwclock|timedatectl)(?:[\s;&|)}` + "`" + `]|$)` +
+		`|/proc/(?:uptime|loadavg)\b|\btime\.(?:time|time_ns|ctime|localtime|gmtime|strftime|asctime)\b|\bdatetime\b|\bdate\.today\b|\bDate\.now\b|\bnew Date\b` +
+		`|\bget-(?:date|uptime)\b|%(?:time|date)%|\btime\s+/t\b|\btickcount|\$EPOCH|\bnow\(\)`)
+	// An uptime or load header: uptime, w and top; uptime -p; docker's Up 3 days; Windows' Up Time.
+	upClock = regexp.MustCompile(`(?i)\bload averages?:|\bup\s+(?:\d+\s+(?:weeks?|days?|hours?|hrs?|minutes?|mins?)\b|\d{1,2}:\d\d\b)|\bup\s?time\s*:\s*\d`)
+	// A time of day: 14:59, 14:59:47.12, 2:59:47 PM.
+	dayClock = regexp.MustCompile(`\b(\d{1,2}):([0-5]\d)(?::[0-5]\d)?\b(?:[.,]\d+)?(?:\s?([AaPp])\.?[Mm]\b)?`)
+	// A date: Dec 30 and December 30 (date(1), ls, Get-Date), 30 Dec (RFC 2822), 2026-12-30 (ISO
+	// 8601), 12/30/2026 and 30.12.2026 (Windows and others).
+	monthDay = regexp.MustCompile(`(?i)\b(` + monthNames + `)\b\.?,?\s+(\d{1,2})\b`)
+	dayMonth = regexp.MustCompile(`(?i)\b(\d{1,2})\.?\s+(` + monthNames + `)\b`)
+	ymdDate  = regexp.MustCompile(`\b(\d{4})[-/.](\d{1,2})[-/.](\d{1,2})`)
+	mdyDate  = regexp.MustCompile(`\b(\d{1,2})[-/.](\d{1,2})[-/.](\d{4})\b`)
+	digitRun = regexp.MustCompile(`\d+`)
+)
+
+// showsClock reports whether an answer for unit that shows text (answerText), made at at, shows the
+// clock: unit reads it (clockUnit), or text holds an uptime or load header, a time of day within
+// clockNear of at, the date of at or a day either side in a common form, or a Unix time within a day
+// of at, in seconds to nanoseconds. A wrong guess costs a model call; a missed clock shows the asker's
+// time to another session, or to the same one later.
+func showsClock(unit, text string, at time.Time) bool {
+	if clockUnit.MatchString(unit) || upClock.MatchString(text) {
+		return true
+	}
+	at = at.UTC()
+	day := func(y, m, d int) bool { // the date of at or a day either side; y 0 is any year
+		for i := -1; i <= 1; i++ {
+			t := at.AddDate(0, 0, i)
+			if (y == 0 || y == t.Year()) && m == int(t.Month()) && d == t.Day() {
+				return true
+			}
+		}
+		return false
+	}
+	num := func(s string) int { n, _ := strconv.Atoi(s); return n }
+	tod := at.Sub(at.Truncate(24 * time.Hour))
+	for _, m := range dayClock.FindAllStringSubmatchIndex(text, -1) {
+		if m[0] > 0 && strings.IndexByte(".:", text[m[0]-1]) >= 0 {
+			continue // an address's port, or part of a longer run
+		}
+		h := num(text[m[2]:m[3]])
+		if m[6] >= 0 { // AM or PM
+			if h < 1 || h > 12 {
+				continue
+			}
+			h %= 12
+			if text[m[6]]|0x20 == 'p' {
+				h += 12
+			}
+		}
+		if h > 23 {
+			continue
+		}
+		d := time.Duration(h)*time.Hour + time.Duration(num(text[m[4]:m[5]]))*time.Minute - tod
+		if d = (d%(24*time.Hour) + 24*time.Hour) % (24 * time.Hour); d <= clockNear || 24*time.Hour-d <= clockNear {
+			return true
+		}
+	}
+	for _, m := range monthDay.FindAllStringSubmatch(text, -1) {
+		if day(0, monthOf(m[1]), num(m[2])) {
+			return true
+		}
+	}
+	for _, m := range dayMonth.FindAllStringSubmatch(text, -1) {
+		if day(0, monthOf(m[2]), num(m[1])) {
+			return true
+		}
+	}
+	for _, m := range ymdDate.FindAllStringSubmatch(text, -1) {
+		if day(num(m[1]), num(m[2]), num(m[3])) {
+			return true
+		}
+	}
+	for _, m := range mdyDate.FindAllStringSubmatch(text, -1) {
+		if y := num(m[3]); day(y, num(m[1]), num(m[2])) || day(y, num(m[2]), num(m[1])) {
+			return true
+		}
+	}
+	for _, r := range digitRun.FindAllString(text, -1) {
+		switch len(r) {
+		case 10, 13, 16, 19: // Unix seconds, milli-, micro- or nanoseconds
+			if d := int64(num(r[:10])) - at.Unix(); d >= -86400 && d <= 86400 {
+				return true
+			}
+		case 8, 12, 14: // 20261230, with the time after it
+			if day(num(r[:4]), num(r[4:6]), num(r[6:8])) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// monthOf is the month a name starts with, 1 to 12.
+func monthOf(name string) int {
+	return strings.Index("janfebmaraprmayjunjulaugsepoctnovdec", strings.ToLower(name[:3]))/3 + 1
 }
 
 // requestDeadline is when a request's fallback stops waiting for the model: fallbackCalls calls'

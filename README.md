@@ -883,13 +883,17 @@ Answers are shared between sessions and kept across restarts in `answers.jsonl` 
 `-seed-file`. A session gets the first accepted answer of another session only when the model was
 given the same unit and the same records, byte for byte: the same host, account, working directory,
 users, processes, peers and file contents. Only the clock line, and on Windows the client end of the
-request's connection, are left out. A shared answer costs no model call and nothing from the
-session's calls, even when its budget is spent. Before a session uses it, the session's own checks
-run on it again: an answer they refuse (for example an uptime that is too old by now) is removed and
-asked again. A session that changed the host, or that a maze led its own way, has other records and
-so gets its own answers. As a second guard, an answer stays in its own session when the unit or the
-answer holds the visitor's address, a secret issued to anyone, a maze host it was led to, or a file
-it wrote on that host. One request waits at most the time of 3 model calls (60 s) in all, for its
+request's connection, are left out. An answer that shows the clock (the time or date of now, a Unix
+time, an uptime or a load average, or the output of a command that reads the clock, such as `date`
+or `Get-Date`) is never shared or saved, and a session asks for it again when its own copy is more
+than a minute old. A shared answer costs no model call and nothing from the session's calls, even
+when its budget is spent. Before a session uses it, the session's own checks run on it again: when
+they refuse it, the session asks the model itself and the answer stays for the other sessions. The
+files a shared answer makes get the time at which the session ran the command. A session that
+changed the host, or that a maze led its own way, has other records and so gets its own answers.
+As a second guard, an answer stays in its own session when the unit or the answer holds the
+visitor's address, a secret issued to anyone, a maze host it was led to, or a file it wrote on that
+host. One request waits at most the time of 3 model calls (60 s) in all, for its
 own calls and for the calls of other sessions it waits for; after that it takes only answers already
 kept. The file holds a hash of each prompt, not the prompt. At most 20000 answers (32 MiB) are kept;
 the least recently used goes first.
