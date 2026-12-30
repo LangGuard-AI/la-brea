@@ -983,7 +983,8 @@ func (h *Host) kill(pid int) {
 	h.change(fmt.Sprintf("/proc/%d", pid), Change{Gone: true})
 }
 
-// change records what a run did to p. Writes and new directories get the current time unless c says otherwise.
+// change records what a run did to p. Writes and new directories get the run's clock (after its
+// sleeps) unless c says otherwise.
 func (h *Host) change(p string, c Change) {
 	if h.Changes == nil {
 		h.Changes = map[string]Change{}
@@ -992,7 +993,7 @@ func (h *Host) change(p string, c Change) {
 		h.Mtimes = map[string]int64{}
 	}
 	if !c.Gone && c.Mtime == 0 {
-		c.Mtime = time.Now().Unix()
+		c.Mtime = h.now().Unix()
 	}
 	if c.Mtime != 0 {
 		h.Mtimes[p] = c.Mtime

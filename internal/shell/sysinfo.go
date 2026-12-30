@@ -129,23 +129,8 @@ func cmdWho(c *call) int {
 	return 0
 }
 
-func uptimeLine(h *Host) string {
-	up := h.up()
-	d, hh, mm := int(up.Hours())/24, int(up.Hours())%24, int(up.Minutes())%60
-	s := "" // as procps prints it: days if any, then hh:mm, or minutes under the hour
-	if d == 1 {
-		s = "1 day, "
-	} else if d > 1 {
-		s = fmt.Sprintf("%d days, ", d)
-	}
-	if hh > 0 {
-		s += fmt.Sprintf("%2d:%02d", hh, mm)
-	} else {
-		s += fmt.Sprintf("%d min", mm)
-	}
-	l := h.loadAvg(time.Now())
-	return fmt.Sprintf(" %s up %s, %s,  load average: %.2f, %.2f, %.2f\n", time.Now().UTC().Format("15:04:05"), s, h.users(), l[0], l[1], l[2])
-}
+// uptimeLine is uptime's line on the run's clock (after its sleeps), as w and top head theirs.
+func uptimeLine(h *Host) string { return uptimeAt(h, h.now()) }
 
 // loadAvg is the kernel's 1-, 5- and 15-minute load averages at now: every 5 s each damps in how many
 // tasks were runnable then, over the past hour from where they had settled; that is the host's idle
@@ -837,8 +822,8 @@ func (h *Host) bogomips() float64 {
 // one bucket, and new ones in the next.
 const memBucket = 5 * time.Second
 
-// mem is the host's memory now.
-func (h *Host) mem() memInfo { return h.memAt(time.Now()) }
+// mem is the host's memory now, on the run's clock (after its sleeps), as /proc/meminfo has it.
+func (h *Host) mem() memInfo { return h.memAt(h.now()) }
 
 // memAt is the memory at t: memBase moved a little, by the bucket t is in, as the page cache, the
 // buffers and the processes grow and shrink. free gives up what the others take, so the totals hold.

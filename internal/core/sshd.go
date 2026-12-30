@@ -191,7 +191,7 @@ func (s *Server) sshConn(c net.Conn, host string, keys []ssh.Signer) {
 	// The login: sshd's privileged and session halves and PAM's helpers take their pids now.
 	lk := &sshLink{peer: c.RemoteAddr().String(), since: time.Now()}
 	since := lk.since.UnixMilli()
-	pidUse(pidKey(s.P.world.ID, host), shell.PIDUse{At: since, N: shell.ConnPIDs(since), Logins: 1})
+	defer pidLogin(pidKey(s.P.world.ID, host), shell.PIDUse{At: since, N: shell.ConnPIDs(since), Logins: 1, Conn: lk.peer})()
 	var key map[string]any // a planted key's logon: its signature is checked now
 	if conn.Permissions != nil && conn.Permissions.Extensions[sshKeyExt] != "" {
 		fp := conn.Permissions.Extensions[sshKeyExt]
@@ -352,6 +352,8 @@ func (s *Server) shellLoop(ch ssh.Channel, in *bufio.Reader, a *Adversary, host,
 	if ip, port, err := net.SplitHostPort(peer); err == nil && pty { // a terminal login: utmp, wtmp and auth.log have it
 		sess.From, sess.Since = ip, time.Now().Unix()
 		sess.Port, _ = strconv.Atoi(port)
+		// Each line asks the pid clock about the login (Since): no merge may move it.
+		defer pidHold(pk, sess.Since*1000)()
 		defer func() { // the pids the login took, for the host's later connections
 			if used > 0 {
 				pidUse(pk, shell.PIDUse{At: time.Now().UnixMilli(), N: used})
@@ -919,7 +921,8 @@ func (s *Server) sshRunWith(a *Adversary, host, user string, sess *shell.Session
 	}
 	s.ov(a).PutFiles(view().Hostname, res.Files)
 	if res.PIDs > 0 && (sess == nil || sess.From == "") { // a terminal login's are kept when it ends (shellLoop)
-		pidUse(pk, shell.PIDUse{At: at, N: res.PIDs})
+		// Recorded now, not at the start: a connection that asked the pid clock meanwhile saw none of them.
+		pidUse(pk, shell.PIDUse{At: time.Now().UnixMilli(), N: res.PIDs})
 	}
 	// The cloud events wait for the hold and get its delay_ms. SSH has no User-Agent or fingerprint
 	// for ua and fp.
@@ -956,15 +959,17 @@ func (s *Server) sshRunWith(a *Adversary, host, user string, sess *shell.Session
 
 // pidLedger is the pids the ssh connections to each host (world and name) took, shared by every
 // adversary and connection, so the host's pid clock moves on between them and each connection's
-// shell has a pid of its own. It lives as long as the process.
+// shell has a pid of its own. It lives as long as the process. live is, per host, the times (unix
+// ms) open connections still ask the pid clock about (their logins), with how many hold each.
 var pidLedger = struct {
 	sync.Mutex
-	m map[string][]shell.PIDUse
-}{m: map[string][]shell.PIDUse{}}
+	m    map[string][]shell.PIDUse
+	live map[string]map[int64]int
+}{m: map[string][]shell.PIDUse{}, live: map[string]map[int64]int{}}
 
 const (
-	pidLedgerHosts = 4096 // hosts kept: past it one is dropped
-	pidLedgerMax   = 128  // entries a host keeps: past it the older half merge into one
+	pidLedgerHosts = 4096 // hosts kept: past it one with no open connection is dropped
+	pidLedgerMax   = 128  // entries a host keeps: past it the older half merge (pidMerge)
 )
 
 func pidKey(world, host string) string { return world + "|" + strings.ToLower(host) }
@@ -975,20 +980,83 @@ func pidUse(key string, u shell.PIDUse) {
 	defer pidLedger.Unlock()
 	l, ok := pidLedger.m[key]
 	if !ok && len(pidLedger.m) >= pidLedgerHosts {
+		drop := ""
 		for k := range pidLedger.m {
-			delete(pidLedger.m, k)
-			break
+			if drop = k; len(pidLedger.live[k]) == 0 {
+				break
+			}
 		}
+		delete(pidLedger.m, drop)
 	}
 	l = append(l, u)
-	if len(l) > pidLedgerMax { // the sums at later times stay the same
-		m := shell.PIDUse{}
-		for _, x := range l[:len(l)/2] {
-			m.At, m.N, m.Logins = max(m.At, x.At), m.N+x.N, m.Logins+x.Logins
-		}
-		l = append([]shell.PIDUse{m}, l[len(l)/2:]...)
+	if len(l) > pidLedgerMax {
+		l = pidMerge(l, pidLedger.live[key])
 	}
 	pidLedger.m[key] = l
+}
+
+// pidLogin records a connection's login u and holds its time (pidHold) until the returned func runs.
+func pidLogin(key string, u shell.PIDUse) func() {
+	release := pidHold(key, u.At)
+	pidUse(key, u)
+	return release
+}
+
+// pidHold marks at (unix ms) as a time an open connection still asks the host key's pid clock about,
+// until the returned func runs: no merge changes what the ledger counts before it.
+func pidHold(key string, at int64) func() {
+	pidLedger.Lock()
+	defer pidLedger.Unlock()
+	if pidLedger.live[key] == nil {
+		pidLedger.live[key] = map[int64]int{}
+	}
+	pidLedger.live[key][at]++
+	return func() {
+		pidLedger.Lock()
+		defer pidLedger.Unlock()
+		m := pidLedger.live[key]
+		if m[at]--; m[at] <= 0 {
+			delete(m, at)
+		}
+		if len(m) == 0 {
+			delete(pidLedger.live, key)
+		}
+	}
+}
+
+// pidMerge merges the older half of l, oldest first, into runs that no held time falls inside, each
+// one entry at its newest time: the pid clock counts what came before a time, so the counts at the
+// held times, and at every later one, stay the same. An open connection's own login stays whole, so
+// its commands find it (by Conn).
+func pidMerge(l []shell.PIDUse, live map[int64]int) []shell.PIDUse {
+	slices.SortStableFunc(l, func(a, b shell.PIDUse) int {
+		switch {
+		case a.At < b.At:
+			return -1
+		case a.At > b.At:
+			return 1
+		}
+		return 0
+	})
+	held := func(from, to int64) bool { // a held time in (from, to]
+		for t := range live {
+			if t > from && t <= to {
+				return true
+			}
+		}
+		return false
+	}
+	half := len(l) / 2
+	out := make([]shell.PIDUse, 0, len(l))
+	for _, x := range l[:half] {
+		own := x.Conn != "" && live[x.At] > 0
+		if n := len(out) - 1; n >= 0 && !own && !(out[n].Conn != "" && live[out[n].At] > 0) && !held(out[n].At, x.At) {
+			out[n] = shell.PIDUse{At: x.At, N: out[n].N + x.N, Logins: out[n].Logins + x.Logins}
+			continue
+		}
+		out = append(out, x)
+	}
+	return append(out, l[half:]...)
 }
 
 // pidUses is a copy of what the host key's connections took.

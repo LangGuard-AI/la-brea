@@ -59,13 +59,14 @@ type procReader struct {
 	self, shell Proc
 	env         map[string]string // nil: environOf finds one
 	cwd         string
+	shellEnv    map[string]string // the shell's own environment, as it started (ssh's bash -c); nil: env
 }
 
 // isProcPath reports whether p is /proc or under it.
 func isProcPath(p string) bool { return p == "/proc" || strings.HasPrefix(p, "/proc/") }
 
 func (h *Host) procView() *procView {
-	now := time.Now()
+	now := h.now()
 	if v := h.pv; v != nil && v.n == len(h.Procs) && v.ns == len(h.Started) && now.Sub(v.at) < procViewTTL {
 		return v
 	}
@@ -331,6 +332,9 @@ func (h *Host) environOf(p Proc) []string {
 		if e, ok := h.Environ[p.PID]; ok {
 			return sortedEnv(e)
 		}
+		if p.PID == r.shell.PID && r.shellEnv != nil { // export does not change it
+			return sortedEnv(r.shellEnv)
+		}
 		if (p.PID == r.self.PID || p.PID == r.shell.PID) && r.env != nil {
 			return sortedEnv(r.env)
 		}
@@ -456,6 +460,9 @@ func (h *Host) procContent(p string) (string, bool) {
 	}
 	switch entry {
 	case "cmdline":
+		if c, ok := strings.CutPrefix(pr.Cmd, "bash -c "); ok && pr.PID == h.reader().shell.PID {
+			return "bash\x00-c\x00" + c + "\x00", true // sshd runs bash -c with the command as one argument
+		}
 		return procCmdline(pr.Cmd), true
 	case "comm":
 		return procComm(pr.Cmd) + "\n", true
@@ -599,8 +606,8 @@ const procFilesystems = "nodev\tsysfs\nnodev\ttmpfs\nnodev\tbdev\nnodev\tproc\nn
 
 // procStart is when a process started: the reader just now, others by the pid clock.
 func (h *Host) procStart(p Proc) time.Time {
-	if p.PID == h.reader().self.PID {
-		return time.Now()
+	if r := h.reader(); p.PID == r.self.PID && p.PID != r.shell.PID {
+		return h.now()
 	}
 	if st, ok := h.started(p.PID); ok {
 		return time.Unix(st.Start, 0)
