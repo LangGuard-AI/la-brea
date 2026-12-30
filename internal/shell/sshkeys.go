@@ -126,7 +126,7 @@ func HostKey(world, host string) ed25519.PrivateKey {
 }
 
 // HostKeyRSA is host's RSA host key (3072 bits, as Ubuntu 22.04's ssh-keygen makes it), from the
-// same seed as HostKey. Kept once made, as the search takes 0.3 to 1 s of CPU.
+// same seed as HostKey. Kept once made, as the search takes 0.1 to 0.5 s of CPU.
 func HostKeyRSA(world, host string) *rsa.PrivateKey {
 	name := hostKeyName(world, host)
 	seed := sha256.Sum256(append(hostKeys.seed[:], name...))
@@ -529,11 +529,7 @@ func seededRSA(label string, seed [32]byte) *rsa.PrivateKey {
 		}
 		b[0] |= 0xc0 // the product has all 3072 bits
 		b[len(b)-1] |= 1
-		p := new(big.Int).SetBytes(b[:192])
-		for two := big.NewInt(2); !p.ProbablyPrime(20) || new(big.Int).GCD(nil, nil, new(big.Int).Sub(p, big.NewInt(1)), big.NewInt(65537)).Cmp(big.NewInt(1)) != 0; {
-			p.Add(p, two)
-		}
-		return p
+		return nextPrime(new(big.Int).SetBytes(b[:192]), 4096)
 	}
 	p, q := prime(), prime()
 	if p.Cmp(q) < 0 {
@@ -546,3 +542,54 @@ func seededRSA(label string, seed [32]byte) *rsa.PrivateKey {
 	k.Precompute()
 	return k
 }
+
+// nextPrime is the first of x, x+2, x+4 and so on (x odd) that ProbablyPrime(20) takes, with p-1
+// not a multiple of 65537. A sieve passes over span candidates at a time and skips those an odd
+// prime below 2^16 divides, which ProbablyPrime turns down anyway: the same prime as testing each
+// candidate, for less than half the Miller-Rabin tests.
+func nextPrime(x *big.Int, span int) *big.Int {
+	ps := sievePrimes()
+	off := make([]int, len(ps)) // for each small prime: the first candidate of this pass it divides
+	m := new(big.Int)
+	for i, p := range ps {
+		r := int(m.Mod(x, big.NewInt(int64(p))).Int64())
+		off[i] = (p - r) % p * ((p + 1) / 2) % p // x + 2j = 0 mod p: j = -r/2 mod p
+	}
+	e, one := big.NewInt(65537), big.NewInt(1)
+	skip := make([]bool, span)
+	for base := 0; ; base += span {
+		clear(skip)
+		for i, p := range ps {
+			j := off[i]
+			for ; j < span; j += p {
+				skip[j] = true
+			}
+			off[i] = j - span
+		}
+		for j, s := range skip {
+			if s {
+				continue
+			}
+			c := new(big.Int).Add(x, big.NewInt(int64(2*(base+j))))
+			if c.ProbablyPrime(20) && new(big.Int).GCD(nil, nil, new(big.Int).Sub(c, one), e).Cmp(one) == 0 {
+				return c
+			}
+		}
+	}
+}
+
+// sievePrimes are the odd primes below 2^16.
+var sievePrimes = sync.OnceValue(func() []int {
+	const n = 1 << 16
+	comp := make([]bool, n)
+	var ps []int
+	for i := 3; i < n; i += 2 {
+		if !comp[i] {
+			ps = append(ps, i)
+			for j := i * i; j < n; j += 2 * i {
+				comp[j] = true
+			}
+		}
+	}
+	return ps
+})
