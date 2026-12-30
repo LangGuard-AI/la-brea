@@ -26,6 +26,7 @@ import (
 //	{% pick "name" "a" "b" %}      one of the alternatives given in place
 //	{% num "name" 100 400 %}       a number in [lo, hi]
 //	{% rnd "name" "HEX" 8 %}       characters from digit, hex, HEX, upper, lower, alnum or the alphabet given
+//	{% podhash "name" %}           a Kubernetes pod-template hash, as vary.go draws one
 //	{% viewstate "name" "ZGQ=" %}  an ASP.NET __VIEWSTATE, serialized: the page hash, the state given (base64)
 //	{% evalidation "name" 4 %}     an ASP.NET __EVENTVALIDATION for that many entries, serialized
 //	{% fields "a b" %}             the words of a string, for alternatives that travel together
@@ -73,6 +74,7 @@ func LoadChoices(dir string, o Opts) (*Choices, error) {
 		"pick":        func(name string, v ...string) string { return v[c.index(name, len(v))] },
 		"num":         func(name string, lo, hi int) int { return lo + c.index(name, hi-lo+1) },
 		"rnd":         func(name, alphabet string, n int) string { return rnd(c.salt, name, alphabet, n) },
+		"podhash":     func(name string) string { return podHash(rng(c.salt, "podhash\x00"+name)) },
 		"viewstate":   func(name, state string) (string, error) { return viewstate(c.salt, name, state) },
 		"evalidation": func(name string, n int) string { return evalidation(c.salt, name, n) },
 		"fields":      strings.Fields,

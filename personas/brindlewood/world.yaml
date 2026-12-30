@@ -1384,8 +1384,8 @@ hosts:
   # Container hosts for pods with a shell. shortcut: they are full Ubuntu hosts underneath;
   # trim them to a container's filesystem when a recorded run looks around inside one.
   # A pod is named as Kubernetes names it, and differently in each deployment: its Deployment, the
-  # ReplicaSet's pod-template-hash (a 32-bit FNV hash in decimal, each digit one of 456789bcdf: 9
-  # digits, or 10 starting 1-3) and five random characters. Every place a pod's name shows uses these.{% define "pod_hash" %}{% if eq (num (print "pod_hash_len " .) 0 4) 0 %}{% rnd (print "pod_hash_lead " .) "56789bcdf" 1 %}{% rnd (print "pod_hash " .) "456789bcdf" 8 %}{% else %}{% rnd (print "pod_hash_lead " .) "567" 1 %}{% rnd (print "pod_hash " .) "456789bcdf" 9 %}{% end %}{% end %}{% define "pod" %}{% . %}-{% template "pod_hash" . %}-{% rnd (print "pod_suffix " .) "bcdfghjklmnpqrstvwxz2456789" 5 %}{% end %}
+  # ReplicaSet's pod-template-hash (a 32-bit FNV hash in decimal, each digit one of 456789bcdf: 8 to
+  # 10 characters) and five random characters. Every place a pod's name shows uses these.{% define "pod_hash" %}{% podhash (print "pod_hash " .) %}{% end %}{% define "pod" %}{% . %}-{% template "pod_hash" . %}-{% rnd (print "pod_suffix " .) "bcdfghjklmnpqrstvwxz2456789" 5 %}{% end %}
   # payments-api: a framework-dependent .NET 8 publish in /app on the aspnet:8.0 image (its app user is
   # 1654); the DB password comes from the payments-db secret through the environment.
   - hostname: {% template "pod" "payments-api" %}
