@@ -192,7 +192,7 @@ func (r *run) wmic(c *call) int {
 		}}},
 		"computersystem": {[]string{"Domain", "Manufacturer", "Model", "Name", "PrimaryOwnerName", "TotalPhysicalMemory"}, []map[string]string{{
 			"Domain": h.DNSDomain, "Manufacturer": "Microsoft Corporation", "Model": "Virtual Machine", "Name": h.Hostname, "PrimaryOwnerName": "N/A",
-			"TotalPhysicalMemory": "8589463552", "PartOfDomain": "TRUE", "DomainRole": "3", "UserName": "", "Workgroup": "", "SystemType": "x64-based PC",
+			"TotalPhysicalMemory": "17178820608", "PartOfDomain": "TRUE", "DomainRole": "3", "UserName": "", "Workgroup": "", "SystemType": "x64-based PC",
 		}}},
 		"logicaldisk": {[]string{"DeviceID", "DriveType", "FreeSpace", "ProviderName", "Size", "VolumeName"}, []map[string]string{
 			{"DeviceID": "C:", "Name": "C:", "Caption": "C:", "DriveType": "3", "FreeSpace": free, "Size": disk, "FileSystem": "NTFS", "VolumeName": "", "ProviderName": "", "Description": "Local Fixed Disk"},

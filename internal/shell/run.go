@@ -2245,7 +2245,7 @@ func (s *sh) pid() int {
 	if s.sessPID != 0 {
 		return s.sessPID
 	}
-	return s.h.pidAt(time.Now())
+	return s.h.pidAt(s.now())
 }
 
 // reader is the command args as /proc shows it while it runs: the pid ps would get in its place

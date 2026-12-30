@@ -620,13 +620,13 @@ func (h *Host) bootStamp() string {
 func cmdPs(c *call) int {
 	args := strings.Join(c.args[1:], " ")
 	self := c.s.pid()
-	now := time.Now()
+	now := c.s.now()
 	procs := c.h.running(now)
 	shell, name, tty, ps := Proc{self, 1, c.h.User, "sh -c " + "-"}, "sh", "?", self+1
 	live := c.h.sessProcs() // an ssh login: sshd, the user manager and -bash on pts/0
 	if live != nil {
 		procs, shell, name, tty = append(procs, live[:len(live)-1]...), live[len(live)-1], "bash", "pts/0"
-		ps = max(ps, c.h.pidAt(time.Now())+c.s.forks-1) // after what this line has started before it
+		ps = max(ps, c.h.pidAt(now)+c.s.forks-1) // after what this line has started before it
 	}
 	for _, p := range c.h.Started {
 		if p.alive(now) {
@@ -673,7 +673,7 @@ func cmdPs(c *call) int {
 					p.PPID = 1 // its shell has gone: init adopted it
 				}
 			case p.PID == ps:
-				stat, start, pt, cpu, tm = "R", time.Now().UTC().Format("15:04"), tty, 0, "0:00"
+				stat, start, pt, cpu, tm = "R", now.UTC().Format("15:04"), tty, 0, "0:00"
 				if tty != "?" {
 					stat = "R+"
 				}

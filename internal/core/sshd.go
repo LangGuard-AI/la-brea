@@ -866,14 +866,6 @@ func (s *Server) sshRunWith(a *Adversary, host, user string, sess *shell.Session
 	a = s.T.Root(a)
 	at, pk := time.Now().UnixMilli(), pidKey(s.P.world.ID, host)
 	pids := pidUses(pk)
-	var hostKeys []string
-	if strings.Contains(line, "ssh-keygen") { // ssh-keygen -l on the host keys: sshd's own
-		if keys, err := s.sshHostKeys(host); err == nil {
-			for _, k := range keys {
-				hostKeys = append(hostKeys, strings.TrimSpace(string(ssh.MarshalAuthorizedKey(k.PublicKey()))))
-			}
-		}
-	}
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel()
 	view := func() *shell.Host {
@@ -892,7 +884,7 @@ func (s *Server) sshRunWith(a *Adversary, host, user string, sess *shell.Session
 		// with no session the line is ssh's command, not one typed at the prompt
 		v := view()
 		req := shell.ExecRequest{Host: v, Line: line, Sess: sess, Command: sess == nil, Stdin: stdin, At: at, PIDs: pids,
-			Local: net.JoinHostPort(v.Addr, "22"), HostKeys: hostKeys}
+			Local: net.JoinHostPort(v.Addr, "22")}
 		if lk != nil {
 			req.Peer, req.Since = lk.peer, lk.since.UnixMilli()
 		}
@@ -912,7 +904,7 @@ func (s *Server) sshRunWith(a *Adversary, host, user string, sess *shell.Session
 		}
 	}
 	if len(res.Uncovered) > 0 {
-		m := linuxModelOf(view()) // its user and folder key the shared answers
+		m := linuxModelOf(view()) // its prompt keys the shared answers
 		if s.fallback(ctx, a, host, res.Uncovered, m) {
 			if res, ok = run(); !ok {
 				return res, false

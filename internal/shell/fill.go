@@ -145,7 +145,7 @@ var altSizes = map[string]int64{"/usr/bin/mawk": 158504, "/usr/bin/vim.basic": 3
 	"/usr/sbin/pam_extrausers_chkpwd": 22680, "/usr/lib/dbus-1.0/dbus-daemon-launch-helper": 35112, "/usr/lib/openssh/ssh-keysign": 338536,
 	"/usr/lib/x86_64-linux-gnu/utempter/utempter": 14488, "/usr/libexec/polkit-agent-helper-1": 22832}
 
-var sbinTools = map[string]int64{"sshd": 921288, "cron": 51792, "useradd": 130720, "usermod": 126424, "agetty": 56896,
+var sbinTools = map[string]int64{"sshd": 921288, "cron": 51792, "useradd": 130720, "usermod": 126424, "userdel": 88536, "groupadd": 68168, "groupdel": 63944, "agetty": 56896,
 	"unix_chkpwd": 26776, "visudo": 225064, "iptables": 0, "ip6tables": 0, "ufw": 4938, "sysctl": 30960, "chpasswd": 63960,
 	"dmidecode": 131200}
 

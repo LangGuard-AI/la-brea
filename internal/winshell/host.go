@@ -189,6 +189,9 @@ func (h *Host) Fill() error {
 func (h *Host) abs(p string) string {
 	p = strings.ReplaceAll(strings.Trim(p, `"`), "/", `\`)
 	cwd := h.Cwd
+	if len(cwd) < 2 {
+		cwd = "C:"
+	}
 	switch {
 	case len(p) >= 2 && p[1] == ':':
 		d := strings.ToUpper(p[:1]) + ":"
@@ -676,7 +679,7 @@ func (h *Host) mtime(p string) time.Time {
 func (h *Host) boot() time.Time {
 	cycle := time.Duration(h.UptimeD+30) * 24 * time.Hour
 	start := time.Unix(0, 0).Add(time.Duration(h.hash("boot") % uint64(cycle)))
-	return start.Add(time.Since(start) / cycle * cycle).Truncate(time.Second)
+	return start.Add(time.Since(start) / cycle * cycle).Truncate(time.Second).UTC()
 }
 
 func (h *Host) size(p string) int64 {
