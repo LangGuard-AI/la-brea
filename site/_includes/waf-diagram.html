@@ -1,0 +1,71 @@
+<figure class="wide">
+<div class="diagram" tabindex="0" role="group" aria-label="AWS WAF diagram">
+<svg viewBox="0 0 930 740" role="img" aria-labelledby="waf-title waf-desc" xmlns="http://www.w3.org/2000/svg">
+<title id="waf-title">How La Brea's feed reaches your AWS WAF</title>
+<desc id="waf-desc">A lured adversary used a leaked lure login, or probed your web app through the 404 seep, and so reached La Brea. Other scanners reach La Brea too, but by default they are not blocked. La Brea marks the addresses of lured adversaries in its threat intelligence feed with x_labrea_lure. Every minute it pushes new and changed objects over TAXII 2.1, on HTTPS with a token, to the receiver: a Lambda function URL in your AWS account. The receiver checks the token and the lure mark, keeps the newest version of each address indicator in a DynamoDB table, and updates the IPv4 and IPv6 IP sets when they change. An EventBridge schedule starts a sweep every 15 minutes, which takes out the addresses that have expired. The rule group in your own web ACL has one rule for each IP set and counts or blocks the requests from those addresses. When the lured adversary later sends requests to your site, the web ACL counts or blocks them. Only the requests that pass reach your resources, such as an Application Load Balancer, API Gateway or CloudFront.</desc>
+<defs>
+<marker id="waf-ah" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path class="d-head" d="M0 0L10 5L0 10z"/></marker>
+</defs>
+<rect class="d-zone" x="20" y="250" width="890" height="380" rx="12"/>
+<text class="d-z" x="185" y="616" text-anchor="middle">Your AWS account</text>
+<rect class="d-key" x="40" y="24" width="290" height="80" rx="10"/>
+<text class="d-t" x="185" y="49" text-anchor="middle">Lured adversary</text>
+<text class="d-s" x="185" y="69" text-anchor="middle">used a leaked lure login, or</text>
+<text class="d-s" x="185" y="87" text-anchor="middle">probed your app (404 seep)</text>
+<rect class="d-box" x="40" y="134" width="290" height="62" rx="10" stroke-dasharray="6 5"/>
+<text class="d-t" x="185" y="159" text-anchor="middle">Other scanners</text>
+<text class="d-s" x="185" y="179" text-anchor="middle">not blocked by default</text>
+<rect class="d-key" x="600" y="24" width="290" height="172" rx="10"/>
+<text class="d-t" x="745" y="84" text-anchor="middle">La Brea</text>
+<text class="d-s" x="745" y="106" text-anchor="middle">tracks each adversary;</text>
+<text class="d-s" x="745" y="124" text-anchor="middle">marks the addresses of lured</text>
+<text class="d-s" x="745" y="142" text-anchor="middle">adversaries: x_labrea_lure</text>
+<rect class="d-box" x="40" y="272" width="290" height="80" rx="10" stroke-dasharray="6 5"/>
+<text class="d-t" x="185" y="297" text-anchor="middle">Sweep schedule</text>
+<text class="d-s" x="185" y="317" text-anchor="middle">EventBridge, every 15 minutes</text>
+<text class="d-s" x="185" y="335" text-anchor="middle">takes out what has expired</text>
+<rect class="d-key" x="600" y="272" width="290" height="80" rx="10"/>
+<text class="d-t" x="745" y="297" text-anchor="middle">Receiver</text>
+<text class="d-s" x="745" y="317" text-anchor="middle">Lambda function URL</text>
+<text class="d-s" x="745" y="335" text-anchor="middle">checks the token and the lure mark</text>
+<rect class="d-box" x="40" y="392" width="290" height="80" rx="10"/>
+<text class="d-t" x="185" y="417" text-anchor="middle">Address table</text>
+<text class="d-s" x="185" y="437" text-anchor="middle">DynamoDB: the newest version</text>
+<text class="d-s" x="185" y="455" text-anchor="middle">of each address indicator</text>
+<rect class="d-key" x="600" y="392" width="290" height="80" rx="10"/>
+<text class="d-t" x="745" y="417" text-anchor="middle">IPv4 and IPv6 IP sets</text>
+<text class="d-s" x="745" y="437" text-anchor="middle">/32 and /128 entries,</text>
+<text class="d-s" x="745" y="455" text-anchor="middle">at most 10,000 in each</text>
+<rect class="d-box" x="40" y="512" width="290" height="80" rx="10"/>
+<text class="d-t" x="185" y="537" text-anchor="middle">Your resources</text>
+<text class="d-s" x="185" y="557" text-anchor="middle">Application Load Balancer,</text>
+<text class="d-s" x="185" y="575" text-anchor="middle">API Gateway, CloudFront and more</text>
+<rect class="d-key" x="600" y="512" width="290" height="80" rx="10"/>
+<text class="d-t" x="745" y="537" text-anchor="middle">Rule group in your web ACL</text>
+<text class="d-s" x="745" y="557" text-anchor="middle">one rule for each IP set;</text>
+<text class="d-s" x="745" y="575" text-anchor="middle">counts or blocks those addresses</text>
+<rect class="d-box" x="600" y="660" width="290" height="62" rx="10"/>
+<text class="d-t" x="745" y="685" text-anchor="middle">The lured adversary, later</text>
+<text class="d-s" x="745" y="705" text-anchor="middle">sends requests to your site</text>
+<path class="d-line" d="M330 64H598" marker-end="url(#waf-ah)"/>
+<text class="d-s" x="465" y="54" text-anchor="middle">lure login, or a relayed probe</text>
+<path class="d-dash" d="M330 165H598" marker-end="url(#waf-ah)"/>
+<text class="d-s" x="465" y="155" text-anchor="middle">reach La Brea too</text>
+<path class="d-line" d="M745 196V270" marker-end="url(#waf-ah)"/>
+<text class="d-s" x="735" y="220" text-anchor="end">TAXII 2.1 push over HTTPS,</text>
+<text class="d-s" x="735" y="238" text-anchor="end">with a token, every minute</text>
+<path class="d-line" d="M330 300H598" marker-end="url(#waf-ah)"/>
+<text class="d-s" x="465" y="290" text-anchor="middle">starts a sweep</text>
+<path class="d-line" d="M598 336H465V432H332" marker-start="url(#waf-ah)" marker-end="url(#waf-ah)"/>
+<text class="d-s" x="455" y="386" text-anchor="end">stores, then reads all</text>
+<path class="d-line" d="M745 352V390" marker-end="url(#waf-ah)"/>
+<text class="d-s" x="755" y="376">updates on a change</text>
+<path class="d-line" d="M745 472V510" marker-end="url(#waf-ah)"/>
+<text class="d-s" x="755" y="496">matched by</text>
+<path class="d-line" d="M600 552H332" marker-end="url(#waf-ah)"/>
+<text class="d-s" x="465" y="542" text-anchor="middle">requests that pass</text>
+<path class="d-line" d="M745 660V594" marker-end="url(#waf-ah)"/>
+<text class="d-s" x="755" y="616">counted or blocked</text>
+</svg>
+</div>
+<figcaption>How the address of a lured adversary gets from La Brea to your web ACL. By default, only lured adversaries are blocked.</figcaption></figure>
