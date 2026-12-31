@@ -69,7 +69,7 @@ func replyText(s string, n int) string {
 		for k > 0 && !utf8.RuneStart(t[k]) {
 			k--
 		}
-		t = t[:k]
+		t = strings.TrimRight(t[:k], " ")
 	}
 	return t + "…"
 }

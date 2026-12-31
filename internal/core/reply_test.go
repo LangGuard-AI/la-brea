@@ -3,6 +3,7 @@ package core
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -198,5 +199,35 @@ func TestSSHCmdReply(t *testing.T) {
 		if got := x.Recent[len(x.Recent)-1].Reply; got != want {
 			t.Errorf("%s: reply %q, want %q", cmd, got, want)
 		}
+	}
+}
+
+// TestNodeMCPReply: an MCP message's action shows the result the server answered, and a node app's
+// request the response it got.
+func TestNodeMCPReply(t *testing.T) {
+	s, addr, tel := rulesMCP(t)
+	c := dialRules(t, addr)
+	c.do("POST", "/mcp", fmt.Sprintf(mcpInit, "2025-06-18"), jsonCT)
+	res, body := c.do("GET", "/nope", "")
+	id := ""
+	for _, l := range strings.Split(tel.String(), "\n") {
+		var ev map[string]any
+		if json.Unmarshal([]byte(l), &ev) == nil && ev["event"] == "node" {
+			id, _ = ev["adversary"].(string)
+		}
+	}
+	var got []string
+	if x := s.Tel.Activity(id); x != nil {
+		for _, a := range x.Recent {
+			got = append(got, a.Event+" "+a.Reply)
+		}
+	}
+	want := []string{`mcp {"protocolVersion":"2025-06-18","capabilities":{"tools":{"listChanged":false}},"serverInfo":{"name":"rules-runner","version":"1.1.0"}}`,
+		"node " + httpReply(res.StatusCode, nil, body, len(body))}
+	if strings.Join(got, "\n") != strings.Join(want, "\n") || !strings.HasPrefix(want[1], "node 404 · ") {
+		t.Fatalf("actions %q, want %q", got, want)
+	}
+	if strings.Contains(tel.String(), replyKey) {
+		t.Fatal("the reply is logged")
 	}
 }

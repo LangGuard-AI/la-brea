@@ -180,6 +180,12 @@ func (x *mcpReq) handle(sess *mcpSession, m mcpMsg, transport string) ([]byte, m
 	if fault != nil {
 		f["error"] = fault.code
 	}
+	if request && !o.drop { // the answer: its result or its error
+		f[replyKey] = result
+		if fault != nil {
+			f[replyKey] = "error " + strconv.Itoa(fault.code) + ": " + fault.msg
+		}
+	}
 	x.log(f, o.trigger, o.tech)
 	switch {
 	case !request || o.drop:
