@@ -12,7 +12,8 @@
 # Main stack: NamePrefix RuleAction BlockWhich MinConfidence AllowList MaxAddresses AlarmTopicArn
 # Regional WebAclArn CreateWebAcl RulePriority ExtraIPSetArns. CloudFront target:
 # CloudFrontWebAclArn CloudFrontCreateWebAcl CloudFrontRulePriority. NamePrefix and RuleAction go
-# to both stacks. A value you do not give stays as it is. Run the script again to change one.
+# to both stacks. A value you do not give stays as it is (a new CloudFront target gets the
+# NamePrefix of the main stack). Run the script again to change one.
 #
 # Examples:
 #   ./deploy.sh --region eu-west-1
@@ -28,7 +29,7 @@ CF_REGION=us-east-1 # AWS WAF keeps every resource of the CloudFront scope in us
 OWNER_TAG=labrea:receiver # tag of the CloudFront target stack: REGION/NAME of the main stack that writes it
 
 usage() {
-  sed -n '2,23p' "$0" | sed 's/^# \{0,1\}//'
+  sed -n '2,24p' "$0" | sed 's/^# \{0,1\}//'
 }
 
 die() {
@@ -45,6 +46,7 @@ cf_given=""
 user_extra=""
 extra_given=""
 prefix=labrea
+prefix_given=""
 allow=""
 while [ $# -gt 0 ]; do
   case "$1" in
@@ -64,7 +66,7 @@ while [ $# -gt 0 ]; do
     CloudFrontRulePriority=*) cf_params+=("RulePriority=${1#*=}"); cf_given=1; shift ;;
     NamePrefix=* | RuleAction=*)
       main_params+=("$1"); cf_params+=("$1")
-      case "$1" in NamePrefix=*) prefix=${1#NamePrefix=} ;; esac
+      case "$1" in NamePrefix=*) prefix=${1#NamePrefix=}; prefix_given=1 ;; esac
       shift ;;
     ExtraIPSetArns=*) user_extra=${1#*=}; extra_given=1; shift ;;
     AllowList=*) allow=${1#AllowList=}; main_params+=("$1"); shift ;;
@@ -159,6 +161,43 @@ merge_arns() {
   done
   out=${out#,}
   echo "${out%,}"
+}
+
+# cf_named_arns ARNS: the ARNs in ARNS (comma-separated) of the IP sets that a CloudFront target
+# with NamePrefix $prefix makes: $prefix-ipv4 and $prefix-ipv6 in us-east-1.
+cf_named_arns() {
+  local out="" a
+  local -a items
+  IFS=, read -r -a items <<<"$1"
+  for a in ${items[@]+"${items[@]}"}; do
+    a=${a// /}
+    case "$a" in
+      arn:*:wafv2:"$CF_REGION":*:global/ipset/"$prefix"-ipv[46]/*) out="$out,$a" ;;
+    esac
+  done
+  echo "${out#,}"
+}
+
+# stale_arns ARNS REF: the ARNs in ARNS (comma-separated) that are not in REF, but have the account,
+# region, scope and name of an ARN in REF. AWS WAF names are unique in an account, region and scope,
+# so these IP sets were deleted (for example, with their target stack in the console).
+stale_arns() {
+  local out="" a r
+  local -a items refs
+  IFS=, read -r -a items <<<"$1"
+  IFS=, read -r -a refs <<<"$2"
+  for a in ${items[@]+"${items[@]}"}; do
+    a=${a// /}
+    [ -n "$a" ] || continue
+    for r in ${refs[@]+"${refs[@]}"}; do
+      r=${r// /}
+      if [ -n "$r" ] && [ "$a" != "$r" ] && [ "${a%/*}" = "${r%/*}" ]; then
+        case ",${2// /}," in *",$a,"*) ;; *) out="$out,$a" ;; esac
+        break
+      fi
+    done
+  done
+  echo "${out#,}"
 }
 
 # target_arns NAME REGION: the two IP set ARNs of a target stack, comma-separated, or nothing.
@@ -261,6 +300,14 @@ its rule group in your web ACL in place of the old one, set La Brea's -feed-push
 CollectionUrl and LABREA_FEED_PUSH_TOKEN to its token, then delete the old stack. Guide: $GUIDE"
 fi
 
+# Without NamePrefix=, the NamePrefix of the main stack: for the names of the artifacts buckets and
+# of a new CloudFront target.
+main_prefix=""
+if [ -z "$prefix_given" ] && [ -n "$main_status" ]; then
+  main_prefix=$(stack_param "$stack" "$region" NamePrefix)
+  prefix=${main_prefix:-$prefix}
+fi
+
 # The IP sets of the CloudFront target as the main stack knows them now: they leave
 # ExtraIPSetArns when the target goes, or when it gets new ones.
 cf_status=$(stack_status "$cf_stack" "$CF_REGION")
@@ -312,6 +359,10 @@ esac
 # 1. The CloudFront target first: the main stack needs its IP set ARNs.
 cf_new=""
 if [ "$cf_mode" = deploy ]; then
+  # A new CloudFront target (or one whose first create failed) gets the NamePrefix of the main stack.
+  if [ -n "$main_prefix" ]; then
+    case "$cf_status" in "" | ROLLBACK_COMPLETE) cf_params+=("NamePrefix=$main_prefix") ;; esac
+  fi
   deploy_stack "$cf_stack" "$CF_REGION" target.yaml "$OWNER_TAG=$owner" Scope=CLOUDFRONT ${cf_params[@]+"${cf_params[@]}"}
   cf_new=$(target_arns "$cf_stack" "$CF_REGION")
   [ -n "$cf_new" ] || die "stack $cf_stack in $CF_REGION has no IPv4SetArn and IPv6SetArn outputs"
@@ -325,7 +376,19 @@ elif [ -n "$main_status" ]; then
 else
   extra_base=""
 fi
-extra=$(merge_arns "$extra_base" "$cf_old" "$cf_new")
+# Remove the ARNs of earlier CloudFront IP sets. If not, the receiver goes on writing IP sets that
+# do not exist, and each sweep fails. --no-cloudfront when the target stack is gone (for example,
+# deleted in the console) or shows no IP sets: remove the ARNs with the names of its IP sets. In
+# the other runs: remove the ARNs with the names of the IP sets of the target but with other IDs
+# (the target stack was deleted and made again).
+if [ "$cf_mode" = remove ] && [ -z "$cf_old" ]; then
+  cf_stale=$(cf_named_arns "$extra_base")
+  [ -z "$cf_stale" ] || echo "Removing the IP sets of the CloudFront target from ExtraIPSetArns: $cf_stale"
+else
+  cf_stale=$(stale_arns "$extra_base" "$(merge_arns "$cf_old" "" "$cf_new")")
+  [ -z "$cf_stale" ] || echo "Removing IP sets of the CloudFront target that do not exist from ExtraIPSetArns: $cf_stale"
+fi
+extra=$(merge_arns "$extra_base" "$(merge_arns "$cf_old" "" "$cf_stale")" "$cf_new")
 if [ -n "$extra" ] || [ -n "$main_status" ] || [ -n "$extra_given" ]; then
   main_params+=("ExtraIPSetArns=$extra")
 fi

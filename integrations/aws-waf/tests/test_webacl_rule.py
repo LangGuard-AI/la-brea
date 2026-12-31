@@ -7,8 +7,11 @@ import json
 import logging
 import os
 import re
+import sys
 import threading
+import types
 import unittest
+from unittest import mock
 
 from helpers import ACCOUNT, ROOT  # first: it puts src/ and local/ on the path
 
@@ -334,11 +337,39 @@ class Retries(unittest.TestCase):
     def test_retries_stop_before_the_timeout(self):
         rig = Rig()
         rig.waf.unavailable = 1000
-        answer = rig.run("Create", deadline=60)
+        client = rig.waf.client("eu-west-1")
+        real, starts = client.get_web_acl, []
+
+        def get(**kw):  # the start of each try
+            starts.append(rig.clock.t)
+            return real(**kw)
+
+        client.get_web_acl = get
+        answer = rig.run("Create", deadline=300)
         self.assertEqual(answer["Status"], "FAILED")
         self.assertIn("still answers WAFUnavailableEntityException", answer["Reason"])
-        self.assertLessEqual(rig.clock.t, 60 - wr.SAFETY_MS / 1000)
+        self.assertGreater(len(starts), 3)
+        # a try starts only when one read and one write can end SAFETY_MS before the timeout
+        self.assertLessEqual(max(starts), 300 - (wr.TRY_MS + wr.SAFETY_MS) / 1000)
         self.assertNotIn(NAME, rig.rules())
+
+    def test_client_config_gives_the_try_time(self):
+        made = {}
+        boto3, config = types.ModuleType("boto3"), types.ModuleType("botocore.config")
+        boto3.client = lambda service, **kw: made.update(kw, service=service)
+        config.Config = lambda **kw: kw
+        with mock.patch.dict(sys.modules, {"boto3": boto3, "botocore": types.ModuleType("botocore"),
+                                           "botocore.config": config}):
+            wr._boto_client("eu-west-1")
+        self.assertEqual(made["config"], {"retries": {"mode": "standard", "total_max_attempts": wr.ATTEMPTS},
+                                          "connect_timeout": wr.CONNECT_S, "read_timeout": wr.READ_S})
+        # The attempts that botocore makes (botocore/args.py, _compute_retry_max_attempts): with
+        # total_max_attempts, that number; with max_attempts only, that number of retries + the first.
+        retries = made["config"]["retries"]
+        attempts = retries.get("total_max_attempts", retries.get("max_attempts", 2) + 1)
+        self.assertEqual(attempts, 3)
+        # every attempt of GetWebACL and UpdateWebACL times out, with botocore's backoff (1 s, 2 s)
+        self.assertEqual(wr.TRY_MS, 2 * (attempts * (5 + 10) + 1 + 2) * 1000)
 
     def test_capacity(self):
         rig = Rig()
@@ -580,6 +611,49 @@ class Answers(unittest.TestCase):
         release.set()
         done.join(5)
         self.assertEqual(len(rig.answers), 1)  # the late result is not sent again
+        self.assertEqual(rig.ops("UpdateWebACL"), [])  # and no write after the FAILED answer
+        self.assertNotIn(NAME, rig.rules())
+
+    def test_watchdog_waits_for_a_write_that_runs(self):
+        rig = Rig()
+        release, writing, closing, answered = (threading.Event() for _ in range(4))
+        client = rig.waf.client("eu-west-1")
+        real = client.update_web_acl
+
+        def slow(**kw):  # an UpdateWebACL that runs when the watchdog fires
+            writing.set()
+            release.wait(10)
+            return real(**kw)
+
+        client.update_web_acl = slow
+        close = wr.WebAclRule.close
+
+        def watch_close(rule):
+            closing.set()
+            close(rule)
+
+        def put(url, body):
+            rig.answers.append((url, json.loads(body), len(body)))
+            answered.set()
+
+        with mock.patch.object(wr.WebAclRule, "close", watch_close):
+            done = threading.Thread(target=wr.Handler(rig.waf.client, put=put, sleep=rig.sleep).handle, args=(
+                {"RequestType": "Create", "ResponseURL": "https://x.example/r", "RequestId": "r",
+                 "ResourceProperties": Rig.props()},
+                type("Ctx", (), {"get_remaining_time_in_millis": lambda self: wr.WATCHDOG_MS + 200})()))
+            done.start()
+            self.assertTrue(writing.wait(5))
+            self.assertTrue(closing.wait(5))
+            self.assertFalse(answered.wait(0.5))  # no answer while the write runs
+            release.set()
+            done.join(5)
+            self.assertTrue(answered.wait(5))
+        self.assertEqual(len(rig.answers), 1)
+        self.assertEqual(len(rig.ops("UpdateWebACL")), 1)
+        self.assertIn(NAME, rig.rules())
+        got = rig.answers[-1][1]
+        if got["Status"] == "FAILED":  # the Delete of the rollback removes the rule
+            self.assertEqual(got["PhysicalResourceId"], f"{ACL}|{NAME}")
 
     def test_put_response_sends_an_empty_content_type(self):
         seen = {}

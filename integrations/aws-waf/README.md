@@ -60,10 +60,14 @@ Parameters go as `Name=Value`:
 | `CloudFrontRulePriority` | CloudFront | `RulePriority` of the CloudFront target |
 
 Run the script again to change a value, with the same `--region` (and `--stack`, if you gave one):
-with another region or name it makes a second stack. A value you do not give stays as it is. An
-existing CloudFront target is updated too (so `RuleAction=BLOCK` reaches both). `--no-cloudfront`
-updates the main stack first (the receiver stops writing the CloudFront IP sets), then deletes the
-CloudFront target. The script prints the command to run again at the end of each deploy.
+with another region or name it makes a second stack. A value you do not give stays as it is, and
+a new CloudFront target gets the `NamePrefix` of the main stack. An existing CloudFront target is
+updated too (so `RuleAction=BLOCK` reaches both). `--no-cloudfront` updates the main stack first
+(the receiver stops writing the CloudFront IP sets), then deletes the CloudFront target. If the
+CloudFront target stack is gone already, `--no-cloudfront` removes the ARNs of its IP sets
+(`<NamePrefix>-ipv4` and `<NamePrefix>-ipv6` in us-east-1) from `ExtraIPSetArns`, and
+`--cloudfront` replaces them with the ARNs of the new IP sets. The script prints the command to run
+again at the end of each deploy.
 
 The CloudFront target belongs to the main stack that made it: the stack tag `labrea:receiver`
 holds `<region>/<stack>` of that main stack. The script stops when another main stack (for

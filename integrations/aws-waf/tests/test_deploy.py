@@ -336,6 +336,72 @@ class Deploy(unittest.TestCase):
         self.assertIn("nothing to delete", p.stdout)
         self.assertEqual(self.ops("cloudformation", "delete-stack"), [])
 
+    def test_no_cloudfront_when_the_target_stack_is_gone(self):
+        # the target stack was deleted in the console: its IP sets stay in ExtraIPSetArns
+        other = f"arn:aws:wafv2:eu-central-1:{ACCOUNT}:regional/ipset/labrea-ipv4/o4"
+        self.add_stack("eu-west-1/labrea-waf", {"ExtraIPSetArns": f"{other},{self.cf_arns()}"})
+        p = self.run_deploy("--region", "eu-west-1", "--no-cloudfront")
+        self.assertEqual(self.deploys(), [("eu-west-1", "labrea-waf", {"ExtraIPSetArns": other})])
+        self.assertIn(f"Removing the IP sets of the CloudFront target from ExtraIPSetArns: {self.cf_arns()}", p.stdout)
+        self.assertIn("nothing to delete", p.stdout)
+        self.assertEqual(self.ops("cloudformation", "delete-stack"), [])
+
+    def test_no_cloudfront_when_the_target_stack_is_gone_uses_the_name_prefix(self):
+        lab4 = self.cf_arns().split(",")[0]  # the name of another prefix: not this target's IP set
+        self.add_stack("eu-west-1/labrea-waf", {"NamePrefix": "edge", "ExtraIPSetArns": f"{lab4},{self.cf_arns('edge')}"})
+        p = self.run_deploy("--region", "eu-west-1", "--no-cloudfront")
+        self.assertEqual(self.deploys(), [("eu-west-1", "labrea-waf", {"ExtraIPSetArns": lab4})])
+        self.assertIn(self.cf_arns("edge"), p.stdout)
+
+    def stale_arns(self, prefix="labrea"):
+        """IP sets of an earlier CloudFront target: the names of cf_arns, other IDs."""
+        return (f"arn:aws:wafv2:us-east-1:{ACCOUNT}:global/ipset/{prefix}-ipv4/old4,"
+                f"arn:aws:wafv2:us-east-1:{ACCOUNT}:global/ipset/{prefix}-ipv6/old6")
+
+    def test_cloudfront_when_the_target_stack_is_gone(self):
+        # the target stack was deleted in the console, then --cloudfront makes it again
+        other = f"arn:aws:wafv2:eu-central-1:{ACCOUNT}:regional/ipset/labrea-ipv4/o4"  # same name, other region
+        self.add_stack("eu-west-1/labrea-waf", {"ExtraIPSetArns": f"{other},{self.stale_arns()}"})
+        p = self.run_deploy("--region", "eu-west-1", "--cloudfront")
+        self.assertEqual(self.deploys()[1], ("eu-west-1", "labrea-waf", {"ExtraIPSetArns": f"{other},{self.cf_arns()}"}))
+        self.assertIn(f"that do not exist from ExtraIPSetArns: {self.stale_arns()}", p.stdout)
+        # and --no-cloudfront after that removes the new ones
+        self.run_deploy("--region", "eu-west-1", "--no-cloudfront")
+        self.assertEqual(self.deploys(), [("eu-west-1", "labrea-waf", {"ExtraIPSetArns": other})])
+
+    def test_stale_arns_go_when_the_target_exists(self):
+        self.run_deploy("--region", "eu-west-1", "--cloudfront")
+        old4, old6 = self.stale_arns().split(",")
+        st = self.read_state()
+        st["stacks"]["eu-west-1/labrea-waf"]["params"]["ExtraIPSetArns"] = f"{old4},{self.cf_arns()},{old6}"
+        self.write_state(st)
+        p = self.run_deploy("--region", "eu-west-1")  # no flag: the target is updated
+        self.assertEqual(self.deploys()[1][2]["ExtraIPSetArns"], self.cf_arns())
+        self.assertIn(self.stale_arns(), p.stdout)
+        p = self.run_deploy("--region", "eu-west-1")
+        self.assertNotIn("do not exist", p.stdout)
+        st = self.read_state()
+        st["stacks"]["eu-west-1/labrea-waf"]["params"]["ExtraIPSetArns"] = f"{old4},{self.cf_arns()},{old6}"
+        self.write_state(st)
+        self.run_deploy("--region", "eu-west-1", "--no-cloudfront")
+        self.assertEqual(self.deploys(), [("eu-west-1", "labrea-waf", {"ExtraIPSetArns": ""})])
+
+    def test_name_prefix_of_the_main_stack(self):
+        self.add_stack("eu-west-1/labrea-waf", {"NamePrefix": "edge", "ExtraIPSetArns": ""})
+        p = self.run_deploy("--region", "eu-west-1", "--cloudfront")
+        self.assertEqual(self.deploys(), [
+            ("us-east-1", "labrea-waf-cloudfront", {"Scope": "CLOUDFRONT", "NamePrefix": "edge"}),
+            ("eu-west-1", "labrea-waf", {"ExtraIPSetArns": self.cf_arns("edge")}),
+        ])
+        buckets = {a[a.index("--s3-bucket") + 1] for a in self.ops("cloudformation", "package")}
+        self.assertEqual(buckets, {f"edge-artifacts-{ACCOUNT}-us-east-1", f"edge-artifacts-{ACCOUNT}-eu-west-1"})
+        self.assertIn("--stack labrea-waf --region eu-west-1 NamePrefix=edge RuleAction=BLOCK", p.stdout)
+        # an existing target keeps its own NamePrefix: a new one would replace its resources
+        self.run_deploy("--region", "eu-west-1", "RuleAction=BLOCK")
+        self.assertEqual(self.deploys()[0], ("us-east-1", "labrea-waf-cloudfront",
+                                             {"Scope": "CLOUDFRONT", "RuleAction": "BLOCK"}))
+        self.assertEqual(self.ops("s3api", "create-bucket"), [])
+
     def test_a_failed_cloudfront_deploy_stops_before_the_main_stack(self):
         st = self.read_state()
         st["deploy_fails"] = ["us-east-1/labrea-waf-cloudfront"]

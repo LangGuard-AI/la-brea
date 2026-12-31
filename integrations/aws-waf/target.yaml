@@ -222,10 +222,18 @@ Resources:
       Role: !GetAtt AttachRole.Arn
       LoggingConfig:
         LogGroup: !Ref AttachLogs
+      # CloudFormation invokes the function asynchronously, and Lambda runs a failed or timed-out
+      # event again (2 times by default). A second run after CloudFormation has acted on the answer
+      # can write a web ACL that the rollback put back: no retries.
+      EventInvokeConfig:
+        MaximumRetryAttempts: 0
 
   WebAclRule:
     Type: Custom::WebAclRule
     Condition: AttachToWebAcl
+    # AttachFunctionEventInvokeConfig: the resource that SAM makes from EventInvokeConfig. The
+    # custom resource waits for it, so that also the first event gets no retries.
+    DependsOn: AttachFunctionEventInvokeConfig
     Properties:
       ServiceToken: !GetAtt AttachFunction.Arn
       ServiceTimeout: 360  # seconds: fail fast if the function cannot answer (it answers itself before its timeout)

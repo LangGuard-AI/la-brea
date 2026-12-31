@@ -226,6 +226,12 @@ class Target(unittest.TestCase):
         self.assertIn("CodeUri: src/", fn)
         timeout = int(value(fn, "Timeout"))
         self.assertGreater(timeout * 1000, webacl_rule.SAFETY_MS + webacl_rule.WATCHDOG_MS)
+        # time for the first try and one more: a try starts only when TRY_MS + SAFETY_MS is left
+        self.assertGreaterEqual(timeout * 1000, 2 * webacl_rule.TRY_MS + webacl_rule.SAFETY_MS)
+        # Lambda does not run a timed-out event again, also not the first one
+        self.assertIn("EventInvokeConfig:", fn)
+        self.assertEqual(value(fn, "MaximumRetryAttempts"), "0")
+        self.assertEqual(value(cr, "DependsOn"), "AttachFunctionEventInvokeConfig")
         self.assertGreater(int(value(cr, "ServiceTimeout").split()[0]), timeout)
 
     def test_attach_role_is_scoped(self):

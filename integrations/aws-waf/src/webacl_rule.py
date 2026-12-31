@@ -24,7 +24,10 @@ raw GetWebACL answer with the model, at every depth, and refuses to update when 
 field that this boto3 does not know: the update would remove that field.
 
 The function always answers CloudFormation with a PUT to the pre-signed ResponseURL, also after an
-exception, and before the Lambda timeout: without an answer the stack waits for a long time.
+exception, and before the Lambda timeout: without an answer the stack waits for a long time. When
+the work runs too long, a watchdog answers FAILED. No UpdateWebACL starts after that answer, and
+the watchdog waits for one that runs: CloudFormation acts on the answer only after the last write.
+target.yaml sets MaximumRetryAttempts 0, so Lambda does not run a timed-out event again.
 
 Standard library and boto3 only. boto3 is imported at the first AWS call, so the tests run
 without it.
@@ -42,7 +45,7 @@ import time
 import urllib.request
 from dataclasses import dataclass
 
-SAFETY_MS = 30_000  # stop retrying when less than this is left before the Lambda timeout
+SAFETY_MS = 30_000  # a try ends at least this long before the Lambda timeout: time for the answer
 WATCHDOG_MS = 5_000  # answer FAILED this long before the timeout when the work still runs
 PUT_TRIES = 3  # tries of the PUT to the ResponseURL
 REASON_MAX = 1500  # characters of Reason: the whole answer must stay under 4 KB
@@ -51,6 +54,13 @@ UNKNOWN_SHOWN = 10  # unknown fields named in a refusal
 # Create and Update: try AccessDeniedException again this long. The policy of a new role can take
 # that long to apply.
 DENIED_RETRY_MS = 30_000
+# The wafv2 client (_boto_client): connect and read timeouts in seconds, and all the attempts of one
+# call, the first one included (total_max_attempts; the max_attempts of botocore counts only the
+# retries, so it would give one attempt more). TRY_MS is the longest time of one try (GetWebACL, then
+# UpdateWebACL) when each attempt times out, with the standard backoff of botocore between the
+# attempts (at most 1 s, then 2 s). mutate() starts a try only when TRY_MS + SAFETY_MS is left.
+CONNECT_S, READ_S, ATTEMPTS = 5, 10, 3
+TRY_MS = 2 * (ATTEMPTS * (CONNECT_S + READ_S) + 2 ** (ATTEMPTS - 1) - 1) * 1000
 FMS_PREFIX = "FMManagedWebACL"  # the name of every web ACL that AWS Firewall Manager makes
 RAW_HOOK = "labrea-webacl-rule-raw"
 
@@ -190,6 +200,13 @@ class WebAclRule:
     def __init__(self, waf, sleep=time.sleep, remaining_ms=lambda: 900_000):
         self.waf, self.sleep, self.remaining_ms = waf, sleep, remaining_ms
         self.writing = False  # True from the first UpdateWebACL call on
+        self.gate = threading.Lock()  # held during each UpdateWebACL call
+        self.closed = False  # True after close(): no UpdateWebACL starts
+
+    def close(self):
+        """No UpdateWebACL starts after this. Waits until an UpdateWebACL call that runs ends."""
+        with self.gate:
+            self.closed = True
 
     def client(self, region):
         c = self.waf(region)
@@ -267,10 +284,10 @@ class WebAclRule:
     def mutate(self, acl, change, retry_denied=False):
         """Read the web ACL; change(WebACL) gives its new Rules, or None for no change; write them,
         with every other updatable field as it was. Read and write again after a lock conflict, or
-        while AWS WAF does not show a new rule group yet, with backoff, until SAFETY_MS before the
-        timeout. With retry_denied, also after AccessDeniedException during the first
-        DENIED_RETRY_MS: the role policy of a new stack can take that long to apply. Returns True
-        when it wrote."""
+        while AWS WAF does not show a new rule group yet, with backoff. A new try starts only when
+        it can end (TRY_MS) SAFETY_MS before the timeout. With retry_denied, also after
+        AccessDeniedException during the first DENIED_RETRY_MS: the role policy of a new stack can
+        take that long to apply. After close(), no write starts. Returns True when it wrote."""
         started = self.remaining_ms()
         for tries in itertools.count():
             try:
@@ -285,8 +302,12 @@ class WebAclRule:
                         f"know: {shown}. UpdateWebACL replaces the whole web ACL, so an update would remove them. "
                         f"Add the rule group to the web ACL yourself (see the guide), or try again after AWS "
                         f"updates the Lambda runtime.")
-                self.writing = True
-                self.write(acl, got, rules)
+                with self.gate:
+                    if self.closed:
+                        raise Refused("The function ran out of time before it changed the web ACL. Try the stack "
+                                      "operation again.")
+                    self.writing = True
+                    self.write(acl, got, rules)
                 return True
             except Refused:
                 raise
@@ -301,7 +322,7 @@ class WebAclRule:
                 if code not in AGAIN and not denied:
                     raise
                 delay = min(10.0, 0.5 * 2**tries) * random.uniform(0.5, 1.0)
-                if self.remaining_ms() - delay * 1000 < SAFETY_MS:
+                if self.remaining_ms() - delay * 1000 < TRY_MS + SAFETY_MS:
                     raise Refused(
                         f"AWS WAF still answers {code} for web ACL {acl.name} after {tries + 1} tries. Try the "
                         f"stack operation again.") from e
@@ -402,17 +423,19 @@ class Handler:
     def handle(self, event, context):
         remaining = context.get_remaining_time_in_millis
         answer = Answer(event, self.put, self.sleep, getattr(context, "log_stream_name", ""))
-        self.rule = None
+        rule = self.rule = WebAclRule(self.waf, self.sleep, remaining)
         timer = None
         if self.watchdog:
-            timer = threading.Timer(
-                max(0.0, (remaining() - WATCHDOG_MS) / 1000),
-                lambda: answer.send("FAILED", "The function ran out of time. Try the stack operation again.",
-                                    self.fallback_id(event)))
+            def out_of_time():
+                rule.close()  # no write after the answer: CloudFormation can act on it at once
+                answer.send("FAILED", "The function ran out of time. Try the stack operation again.",
+                            self.fallback_id(event))
+
+            timer = threading.Timer(max(0.0, (remaining() - WATCHDOG_MS) / 1000), out_of_time)
             timer.daemon = True
             timer.start()
         try:
-            physical, data = self.run(event, remaining)
+            physical, data = self.run(event, rule)
             answer.send("SUCCESS", "", physical, data)
         except Refused as e:
             log.error("%s refused: %s", event.get("RequestType"), e)
@@ -425,10 +448,9 @@ class Handler:
                 timer.cancel()
         return answer.sent
 
-    def run(self, event, remaining):
+    def run(self, event, rule):
         """(PhysicalResourceId, Data) of a successful event. Refused or another exception: FAILED."""
         kind = event.get("RequestType")
-        rule = self.rule = WebAclRule(self.waf, self.sleep, remaining)
         props = event.get("ResourceProperties") or {}
         if kind == "Delete":
             return self.delete(rule, event.get("PhysicalResourceId", ""), props), {}
@@ -483,7 +505,8 @@ def _boto_client(region):
     import boto3  # in the Lambda runtime
     from botocore.config import Config
 
-    conf = Config(retries={"mode": "standard", "max_attempts": 3}, connect_timeout=5, read_timeout=20)
+    conf = Config(retries={"mode": "standard", "total_max_attempts": ATTEMPTS}, connect_timeout=CONNECT_S,
+                  read_timeout=READ_S)
     return boto3.client("wafv2", region_name=region, config=conf)
 
 
