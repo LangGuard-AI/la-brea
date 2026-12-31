@@ -1,0 +1,41 @@
+<!doctype html>
+<!-- The share card that links to the site show (assets/social-card.png, 1200x630). To make the PNG
+     again, see README.md. Text stays 60px or more from each edge, so the crops of X, LinkedIn, Slack
+     and Facebook do not cut it. -->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>La Brea share card</title>
+<style>
+  html, body { margin: 0; }
+  body {
+    position: relative; width: 1200px; height: 630px; overflow: hidden;
+    background: #0a0d11; color: #e6eaee;
+    font-family: "Ubuntu Sans", "Segoe UI", system-ui, sans-serif;
+  }
+  .bar { position: absolute; left: 0; right: 0; top: 0; height: 10px; background: linear-gradient(90deg, #4fb6ee, #35d0a3); }
+  .glow { position: absolute; left: -76px; top: 15px; width: 600px; height: 600px; background: radial-gradient(closest-side, rgba(82, 196, 232, 0.2), rgba(82, 196, 232, 0.13) 30%, rgba(82, 196, 232, 0.06) 55%, rgba(82, 196, 232, 0.015) 80%, rgba(82, 196, 232, 0)); }
+  .card { position: absolute; inset: 60px 80px 60px 64px; display: flex; align-items: center; gap: 48px; }
+  /* the mark's picture has space under the tar: move it down so the picture is centered */
+  .mark { flex: none; position: relative; top: 42px; width: 360px; height: 360px; }
+  .text { min-width: 0; }
+  h1 { margin: 0; font-size: 116px; font-weight: 800; line-height: 1; letter-spacing: -0.025em; }
+  .rule { width: 140px; height: 8px; margin: 26px 0 28px; border-radius: 4px; background: linear-gradient(90deg, #4fb6ee, #35d0a3); }
+  .tag { margin: 0; font-size: 42px; font-weight: 600; line-height: 1.25; }
+  .by { margin: 30px 0 0; font-size: 30px; font-weight: 500; color: #a6b0bb; }
+</style>
+</head>
+<body>
+<div class="bar"></div>
+<div class="glow"></div>
+<div class="card">
+  <img class="mark" src="../assets/mark.webp" alt="">
+  <div class="text">
+    <h1>La Brea</h1>
+    <div class="rule"></div>
+    <p class="tag">A honeypot and tarpit for AI attack bots (like ARTEX), that also actively defends</p>
+    <p class="by">by LangGuard</p>
+  </div>
+</div>
+</body>
+</html>

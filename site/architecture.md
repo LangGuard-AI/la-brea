@@ -1,5 +1,5 @@
 ---
-title: Architecture
+title: "Architecture: how the tarpit works"
 description: "How La Brea is built: listeners, tracker, world, telemetry and the threat intelligence feed."
 permalink: /architecture/
 ---

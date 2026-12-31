@@ -252,8 +252,8 @@ module LaBrea
       dropped.each { |d| Jekyll.logger.info "docs:", "left out #{d}" }
       page = Jekyll::PageWithoutAFile.new(site, site.source, "docs", "index.html")
       page.content = body
-      page.data.merge!("layout" => "default", "title" => "Documentation", "render_with_liquid" => false,
-                       "description" => "Operator documentation, rendered from the La Brea source.")
+      page.data.merge!("layout" => "default", "title" => "Operator documentation", "render_with_liquid" => false,
+                       "description" => "Operator docs built from the La Brea source: Docker, telemetry export and webhooks, status page settings, the STIX and TAXII feed, and the settings reference.")
       site.pages << page
     end
   end

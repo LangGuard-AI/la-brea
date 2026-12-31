@@ -1,5 +1,5 @@
 ---
-title: Status page
+title: "Status page: watch the adversaries"
 description: "The operator's page: the adversaries, a map of the company, each one's path, the plug-ins and settings."
 permalink: /status-page/
 ---
