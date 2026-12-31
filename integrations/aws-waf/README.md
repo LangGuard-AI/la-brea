@@ -28,7 +28,9 @@ deploys the stack (default name `labrea-waf`, change it with `--stack`), and pri
 Other parameters go as `Name=Value`: `RuleAction` (COUNT or BLOCK), `BlockWhich` (lured or all),
 `MinConfidence` (default 60), `AllowList` (CIDRs never listed), `MaxAddresses` (default 10000,
 the WAF limit per IP set), `AlarmTopicArn` (an SNS topic for the alarms), `NamePrefix`. Run the
-script again to change a value. A value you do not give stays as it is.
+script again to change a value, with the same `--region` (and `--stack`, if you gave one): with
+another region or name it makes a second stack. A value you do not give stays as it is. The
+script prints the command to run again at the end of each deploy.
 
 Without the script:
 
@@ -51,21 +53,28 @@ aws cloudformation deploy --template-file packaged.yaml --stack-name labrea-waf 
 ## Add the rule group to your web ACL
 
 Add the `RuleGroupArn` output to your web ACL (same scope and region) as a rule group rule, with
-no override. It counts first. When the counts look right, run `./deploy.sh RuleAction=BLOCK`.
+no override. It counts first. When the counts look right, run
+`./deploy.sh --region <region> RuleAction=BLOCK` (add `--stack <name>` if you gave one).
 
 ## Notes
 
 - Only indicators with one address (`[ipv4-addr:value = '...']`, `[ipv6-addr:value = '...']`)
   are used. Networks and other patterns are ignored.
 - In lured mode an address is listed only when its indicator has `x_labrea_lure`. A La Brea
-  build without that property lists nothing in this mode.
+  build without that property lists nothing in this mode. Logins that La Brea plants inside its
+  own fake hosts do not count as lures: only a lure kit's credential, a 404 seep bait file's
+  login, and a 404 seep probe do.
 - An address leaves the IP sets when La Brea revokes it (for example, the operator whitelists
   it on the status page), when its `valid_until` passes (30 days after La Brea last saw it), or
   when it falls in `AllowList`.
 - After `BlockWhich` changes from `lured` to `all`, addresses without a lure come in as La Brea
   sends new versions of them; La Brea sends only new and changed objects.
-- The IP sets fill at the first POST that changes them, or at the next sweep (at most 15
-  minutes). The same applies after a stack update that replaces them (new `NamePrefix`).
+- The IP sets fill at the first POST with address indicators, or at the next sweep (at most 15
+  minutes).
+- Do not change `NamePrefix` or `WafScope` on a stack in use. A new value makes a new rule group
+  and new IP sets; the web ACL keeps the old rule group, whose IP sets then stay as they are. To
+  change them, deploy a second stack (`--stack`), swap the rule group in the web ACL, then delete
+  the old stack.
 - Shared addresses (cloud egress, carrier NAT) can be listed. Use `AllowList` for your own.
 - To remove: take the rule group out of every web ACL, then delete the stack and the bucket.
 

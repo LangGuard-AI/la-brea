@@ -22,6 +22,7 @@ class FakeDynamo:
         self.items = {}  # (pk, sk) -> item
         self.page = page
         self.scans = 0
+        self.after_scan = None  # called after each scan page (to play another writer)
         self.lock = threading.Lock()
 
     def _check(self, key, cond, names, values):
@@ -69,6 +70,8 @@ class FakeDynamo:
             out = {"Items": [dict(self.items[k]) for k in page]}
         if len(keys) > self.page:
             out["LastEvaluatedKey"] = {"pk": {"S": page[-1][0]}, "sk": {"S": page[-1][1]}}
+        if self.after_scan:
+            self.after_scan()
         return out
 
 

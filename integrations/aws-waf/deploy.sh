@@ -36,14 +36,24 @@ region=${region:-${AWS_REGION:-${AWS_DEFAULT_REGION:-$(aws configure get region 
 
 prefix=labrea
 scope=REGIONAL
+allow=""
 for p in ${params[@]+"${params[@]}"}; do
   case "$p" in
     NamePrefix=*) prefix=${p#NamePrefix=} ;;
     WafScope=*) scope=${p#WafScope=} ;;
+    AllowList=*) allow=${p#AllowList=} ;;
   esac
 done
 if [ "$scope" = CLOUDFRONT ] && [ "$region" != us-east-1 ]; then
   die "WafScope=CLOUDFRONT must be deployed in us-east-1 (use --region us-east-1)"
+fi
+# The receiver refuses every push when AllowList holds an entry it cannot read: check it here.
+if [ -n "$allow" ] && command -v python3 >/dev/null; then
+  python3 -c 'import ipaddress, sys
+for p in sys.argv[1].split(","):
+    if p.strip():
+        ipaddress.ip_network(p.strip(), strict=False)' "$allow" 2>/dev/null ||
+    die "AllowList=$allow: give addresses or CIDRs, with commas between them"
 fi
 
 here=$(cd "$(dirname "$0")" && pwd)
@@ -101,6 +111,13 @@ output() {
 aws cloudformation describe-stacks --region "$region" --stack-name "$stack" \
   --query 'Stacks[0].Outputs[].[OutputKey,OutputValue]' --output table
 
+# The command to change this stack later: the same region and stack (another one makes a second
+# stack), and the same NamePrefix, so that the same artifacts bucket is used.
+again="$0 --stack $stack --region $region"
+if [ "$prefix" != labrea ]; then
+  again="$again NamePrefix=$prefix"
+fi
+
 cat <<EOF
 
 Next steps:
@@ -111,6 +128,8 @@ Next steps:
      La Brea must reach that URL over HTTPS (port 443).
   3. Add the rule group to your web ACL (in the same scope and region):
        $(output RuleGroupArn)
-     It counts requests (RuleAction=COUNT). To block, run this script again with RuleAction=BLOCK.
+     The stack starts with RuleAction=COUNT. To block when the counts look right, or to change
+     another value, run this script again with the same region and stack:
+       $again RuleAction=BLOCK
   Guide: https://labrea.langguard.ai/aws-waf/
 EOF

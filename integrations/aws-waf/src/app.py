@@ -2,9 +2,9 @@
 
 La Brea pushes new and changed STIX objects every minute to the collection this function serves
 (its -feed-push-url). Only indicators whose pattern is one IPv4 or IPv6 address are kept: in
-DynamoDB, the newest version per (address, indicator id). After a POST that changes which
-addresses are blocked, and on every sweep (EventBridge, every 15 minutes), both IP sets are
-rebuilt from the whole table.
+DynamoDB, the newest version per (address, indicator id). After each POST that holds address
+indicators, and on every sweep (EventBridge, every 15 minutes), both IP sets are rebuilt from the
+whole table.
 
 By default only adversaries La Brea saw come in through a lure are blocked: their address
 indicators carry x_labrea_lure. BLOCK_WHICH=all blocks every address indicator.
@@ -369,9 +369,9 @@ class Store:
     def __init__(self, ddb, table, sleep):
         self.ddb, self.table, self.sleep = ddb, table, sleep
 
-    def apply(self, rec, now):
-        """Store or delete one version unless the table holds a newer one. Returns (what, matters):
-        what is "stored", "deleted" or "kept"; matters says the blocked addresses may have changed."""
+    def apply(self, rec):
+        """Store or delete one version unless the table holds a newer one. Returns "stored",
+        "deleted" or "kept" (a newer version is stored, or there was nothing to delete)."""
         args = {
             "TableName": self.table,
             "ConditionExpression": self.NEWER,
@@ -381,18 +381,14 @@ class Store:
         }
         try:
             if rec.eligible:
-                old = retry(self.ddb.put_item, self.sleep, Item=to_item(rec), **args).get("Attributes")
-                if not old:
-                    return "stored", True
-                prev = from_item(old)
-                expired = prev.valid_until is not None and prev.valid_until <= now
-                return "stored", expired or prev.confidence != rec.confidence or bool(prev.lure) != bool(rec.lure)
+                retry(self.ddb.put_item, self.sleep, Item=to_item(rec), **args)
+                return "stored"
             key = {"pk": {"S": rec.address}, "sk": {"S": rec.id}}
             old = retry(self.ddb.delete_item, self.sleep, Key=key, **args).get("Attributes")
-            return ("deleted", True) if old else ("kept", False)
+            return "deleted" if old else "kept"
         except Exception as e:
             if error_code(e) == "ConditionalCheckFailedException":
-                return "kept", False  # a newer version is stored
+                return "kept"  # a newer version is stored
             raise
 
     def scan(self):
@@ -428,15 +424,22 @@ class Store:
 class IPSets:
     """The two WAF IP sets. This function owns their address lists."""
 
+    FAMILIES = ("ipv4", "ipv6")
+
     def __init__(self, waf, scope, sets, sleep):
         self.waf, self.scope, self.sets, self.sleep = waf, scope, sets, sleep
 
-    def apply(self, family, want):
-        """Make the family's IP set hold want (CIDRs). Returns (added, removed), or None when it
-        held them already. A WAFOptimisticLockException (another writer changed the set since the
-        read) goes to the caller."""
+    def read(self, family):
+        """The family's IP set as GetIPSet gives it, with its lock token."""
         name, sid = self.sets[family]
-        got = retry(self.waf.get_ip_set, self.sleep, Name=name, Scope=self.scope, Id=sid)
+        return retry(self.waf.get_ip_set, self.sleep, Name=name, Scope=self.scope, Id=sid)
+
+    def write(self, family, got, want):
+        """Make the family's IP set hold want (CIDRs), with the lock token of got (an earlier
+        read). Returns (added, removed), or None when it held them already. A
+        WAFOptimisticLockException (another writer changed the set since that read) goes to the
+        caller."""
+        name, sid = self.sets[family]
         have = {norm_cidr(a) for a in got["IPSet"].get("Addresses", [])}
         if have == want:
             return None
@@ -546,7 +549,7 @@ class Receiver:
         return respond(200, st) if st else error(404, "Not Found", "No such status resource (it may have expired).")
 
     def add(self, event, headers):
-        """POST .../objects/: store the envelope's address indicators, then sync if that matters."""
+        """POST .../objects/: store the envelope's address indicators, then sync when it held any."""
         if not is_taxii(headers.get("content-type")):
             return error(415, "Unsupported Media Type", f"Send the envelope as {TAXII}.")
         body = event.get("body") or ""
@@ -569,11 +572,15 @@ class Receiver:
         results = []
         if records:
             with ThreadPoolExecutor(min(WRITERS, len(records))) as pool:
-                results = list(pool.map(lambda r: self.store.apply(r, now), records))
-        did = Counter(what for what, _ in results)
-        log.info("POST: %d objects, %d address indicators: %d stored, %d deleted, %d unchanged or older; %d failed",
+                results = list(pool.map(self.store.apply, records))
+        did = Counter(results)
+        log.info("POST: %d objects, %d address indicators: %d stored, %d deleted, %d older or nothing to delete; %d failed",
                  len(objects), len(records), did["stored"], did["deleted"], did["kept"], len(failures))
-        if any(matters for _, matters in results):
+        if records:
+            # Every time, not only when this POST changed the table: when the sync after an
+            # earlier POST failed (its records stored, the answer a 5xx), La Brea sends the same
+            # envelope again, which changes nothing in the table. The sync writes an IP set only
+            # when it differs.
             self.sync("post")
 
         st = {
@@ -594,23 +601,29 @@ class Receiver:
     # -- WAF sync
 
     def sync(self, why):
-        """Rebuild both IP sets from a consistent scan of the table, deleting expired records. On a
-        WAF lock conflict (another writer changed a set since the read) start again from a new scan:
-        the sets are always recomputed from the whole table, so concurrent runs agree."""
+        """Rebuild both IP sets from a consistent scan of the table, deleting expired records.
+
+        Both IP sets, with their lock tokens, are read BEFORE the scan. Another run that writes a
+        set after that read (a POST that stored an address after our scan began) makes our
+        UpdateIPSet fail with WAFOptimisticLockException, so a plan from a scan older than its
+        write is never written. On that conflict, start again from the read: the sets are always
+        recomputed from the whole table, so concurrent runs agree."""
+        families = IPSets.FAMILIES
         for attempt in range(LOCK_RETRIES + 1):
+            got = {fam: self.ipsets.read(fam) for fam in families}
             now = self.now()
             records = self.store.scan()
             expired = [r for r in records if r.valid_until is not None and r.valid_until <= now]
             for rec in expired:
                 self.store.forget(rec)
             ranked = rank(records, self.cfg, now)
-            plan = {fam: cap(ranked[fam], self.cfg.max_addresses) for fam in ("ipv4", "ipv6")}
+            plan = {fam: cap(ranked[fam], self.cfg.max_addresses) for fam in families}
             try:
-                changes = {fam: self.ipsets.apply(fam, plan[fam][0]) for fam in plan}
+                changes = {fam: self.ipsets.write(fam, got[fam], plan[fam][0]) for fam in families}
             except Exception as e:
                 if error_code(e) != "WAFOptimisticLockException" or attempt == LOCK_RETRIES:
                     raise
-                log.info("WAF lock conflict: reading the table and the IP sets again")
+                log.info("WAF lock conflict: reading the IP sets and the table again")
                 self.sleep(random.uniform(0.1, 0.5) * 2**attempt)
                 continue
             for fam, change in changes.items():

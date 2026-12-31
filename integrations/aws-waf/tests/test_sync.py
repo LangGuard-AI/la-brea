@@ -107,12 +107,12 @@ class Sync(unittest.TestCase):
         rig.push(indicator("192.0.2.5", 3))
         self.assertEqual(rig.waf.updates, 3)  # only the IPv4 set changed
 
-    def test_refresh_without_change_does_not_sync(self):
+    def test_refresh_without_change_writes_no_ip_set(self):
         rig = Rig()
         rig.push(indicator("192.0.2.1", 1, modified=ts(NOW - 100), until=NOW + DAY))
-        scans = rig.ddb.scans
+        updates = rig.waf.updates
         rig.push(indicator("192.0.2.1", 1, modified=ts(NOW - 50), until=NOW + 9 * DAY))  # seen again
-        self.assertEqual(rig.ddb.scans, scans)
+        self.assertEqual(rig.waf.updates, updates)
         self.assertEqual(rig.keys(), [("192.0.2.1", "indicator--00000000-0000-4000-8000-000000000001")])
         self.assertEqual(rig.ddb.items[rig.keys()[0]]["valid_until"]["N"], str(NOW + 9 * DAY))
         self.assertEqual(rig.ddb.items[rig.keys()[0]]["expires"]["N"], str(NOW + 10 * DAY))
@@ -128,6 +128,13 @@ class Sync(unittest.TestCase):
         self.assertEqual(rig.v4(), ["192.0.2.2/32"])
         self.assertEqual(rig.v6(), [])
         self.assertEqual([k[0] for k in rig.keys()], ["192.0.2.2"])
+
+    def test_no_address_indicator_no_sync(self):
+        rig = Rig()
+        scans = rig.ddb.scans
+        rig.push({"type": "sighting", "spec_version": "2.1", "id": "sighting--00000000-0000-4000-8000-000000000001"},
+                 indicator("example.com", 2, pattern="[domain-name:value = 'example.com']"))
+        self.assertEqual(rig.ddb.scans, scans)
 
     def test_scan_reads_every_page(self):
         rig = Rig()  # the fake's pages hold 3 items
@@ -151,7 +158,7 @@ class Retries(unittest.TestCase):
 
         def other_writer(key):  # between our read and our write, another invocation stored an address
             rig.waf.before_update = None
-            rig.r.store.apply(app.read_indicator(late, rig.cfg, NOW), NOW)
+            rig.r.store.apply(app.read_indicator(late, rig.cfg, NOW))
 
         rig.waf.before_update = other_writer
         rig.waf.conflicts = 1
@@ -160,6 +167,59 @@ class Retries(unittest.TestCase):
         self.assertEqual(rig.v4(), ["192.0.2.1/32", "192.0.2.2/32", "192.0.2.9/32"])
         self.assertEqual(rig.ddb.scans, scans + 2)
         self.assertEqual(len(rig.sleeps), 1)
+
+    def test_post_during_a_sweep_is_not_undone(self):
+        """A POST that stores an address and syncs after the sweep scanned the table, but before
+        the sweep writes, must not be undone by the sweep's older plan."""
+        rig = Rig()
+        rig.push(indicator("192.0.2.1", 1))
+
+        def post_now():  # right after the sweep's scan
+            rig.ddb.after_scan = None
+            rig.push(indicator("192.0.2.2", 2))
+            self.assertEqual(rig.v4(), ["192.0.2.1/32", "192.0.2.2/32"])
+
+        rig.ddb.after_scan = post_now
+        rig.r.handle({"sweep": True})
+        self.assertEqual(rig.v4(), ["192.0.2.1/32", "192.0.2.2/32"])
+
+    def test_revoke_during_a_sweep_is_not_undone(self):
+        rig = Rig()
+        rig.push(indicator("192.0.2.1", 1, modified=ts(NOW - 100)), indicator("192.0.2.2", 2))
+
+        def revoke_now():
+            rig.ddb.after_scan = None
+            rig.push(indicator("192.0.2.1", 1, modified=ts(NOW - 50), revoked=True))  # whitelisted on La Brea
+            self.assertEqual(rig.v4(), ["192.0.2.2/32"])
+
+        rig.ddb.after_scan = revoke_now
+        rig.r.handle({"sweep": True})
+        self.assertEqual(rig.v4(), ["192.0.2.2/32"])
+
+    def test_retried_post_syncs_after_a_failed_sync(self):
+        """The sync after a POST fails after its records are stored (here: WAF throttles past every
+        try). La Brea gets a 5xx and sends the same envelope again: that POST must sync."""
+        rig = Rig()
+        rig.waf.throttle = app.THROTTLE_TRIES
+        with self.assertRaises(ClientError):
+            rig.push(indicator("192.0.2.1", 1))
+        self.assertEqual(len(rig.keys()), 1)  # stored before the sync failed
+        self.assertEqual(rig.v4(), [])
+        resp, doc = rig.push(indicator("192.0.2.1", 1))  # the same version again
+        self.assertEqual((resp["statusCode"], doc["status"]), (202, "complete"))
+        self.assertEqual(rig.v4(), ["192.0.2.1/32"])
+
+    def test_retried_revoke_syncs_after_a_failed_sync(self):
+        rig = Rig()
+        rig.push(indicator("192.0.2.1", 1, modified=ts(NOW - 100)))
+        revoke = indicator("192.0.2.1", 1, modified=ts(NOW - 50), revoked=True)
+        rig.waf.throttle = app.THROTTLE_TRIES
+        with self.assertRaises(ClientError):
+            rig.push(revoke)
+        self.assertEqual(rig.keys(), [])  # deleted before the sync failed
+        self.assertEqual(rig.v4(), ["192.0.2.1/32"])
+        rig.push(revoke)  # nothing left to delete, but the sets must follow the table
+        self.assertEqual(rig.v4(), [])
 
     def test_lock_conflict_gives_up_after_five_retries(self):
         rig = Rig()

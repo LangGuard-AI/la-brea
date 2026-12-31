@@ -15,10 +15,10 @@ By default, the package blocks only lured adversaries: those that used a leaked 
 
 {% include waf-diagram.html %}
 
-1. La Brea gives each address indicator that a lured adversary showed the property `x_labrea_lure`: `credential` when the adversary logged in with a lure login (from a lure kit, or from a 404 seep bait file), `seep` when it probed a 404 seep site, or both. The seep site's name never goes into the feed. Your own traffic (`-operator-nets`) never goes into the feed.
+1. La Brea gives each address indicator that a lured adversary showed the property `x_labrea_lure`: `credential` when the adversary logged in with a lure login (from a lure kit, or from a 404 seep bait file), `seep` when it probed a 404 seep site, or both. La Brea also plants logins inside its own fake hosts, for example a password in a backup script on a fake file server. An adversary that uses one of those found it by scanning La Brea, not through a lure, so its addresses get no mark. The seep site's name never goes into the feed. Your own traffic (`-operator-nets`) never goes into the feed.
 2. Every minute, La Brea pushes new and changed objects to the receiver over TAXII 2.1, on HTTPS, with a token (`-feed-push-url`). The receiver is a Lambda function with a function URL in your account. The URL takes requests from the internet, but the receiver refuses each request that does not have the token, which it reads from Secrets Manager.
 3. The receiver keeps only the indicators of one IPv4 or IPv6 address, never a network, and only the newest version of each. It stores the address in a DynamoDB table when the indicator is not revoked, has not expired, has a confidence of `MinConfidence` or more, and has the lure mark (when `BlockWhich` is `lured`). If not, it deletes that record.
-4. After each change, the receiver reads the whole table and writes the IPv4 set (/32 entries) and the IPv6 set (/128 entries), but only when a set changes. AWS WAF usually applies a change to an IP set within a minute.
+4. After each push that has address indicators, and at each sweep, the receiver reads the whole table and writes the IPv4 set (/32 entries) and the IPv6 set (/128 entries), but only when a set changes. AWS WAF usually applies a change to an IP set within a minute.
 5. The rule group has one rule for each set. In your web ACL, it counts or blocks the requests from those addresses (`RuleAction`). Addresses inside `AllowList` are never blocked.
 
 An address leaves the sets in these cases:
@@ -52,6 +52,8 @@ The script makes a private S3 bucket for the package's files if it does not exis
 
 `REGIONAL` scope is for an Application Load Balancer, API Gateway and the other regional resources, in the stack's region. `CLOUDFRONT` scope is for CloudFront, and the stack must be in `us-east-1`. `BlockWhich=lured` blocks only addresses with the lure mark, and `all` blocks every address in the feed. Without `AlarmTopicArn`, the alarms notify nobody.
 
+Do not change `NamePrefix` or `WafScope` on a stack that your web ACL uses. A new value makes a new rule group and new IP sets. Your web ACL keeps the old rule group, and the receiver no longer updates its IP sets, so it goes on counting or blocking an old list. To change them, deploy a second stack with another `--stack` name, put its rule group in your web ACL in place of the old one, then delete the old stack.
+
 The outputs:
 
 | Output | What |
@@ -80,14 +82,14 @@ The push URL changes only on the command line, never in the status page's Settin
 
 La Brea must reach the function URL over HTTPS. The function URL is a host name on the internet, and AWS can change its addresses. A host set up with `install.sh` makes no DNS queries, and its firewall drops new outbound traffic, so the push fails until you open a path. Choose one of these:
 
-- **Pin the addresses.** On your machine, look up the function URL's host name (`dig +short <host>`). On the La Brea host, add a line to `/etc/hosts` for each address. In `/etc/nftables.conf`, in the output chain under `# rules you add`, add a rule with those addresses:
+- **Pin the addresses.** On your machine, look up the function URL's host name (`dig +short <host>`). On the La Brea host, add a line to `/etc/hosts` for each address. After a reboot, make sure that the lines are still there: cloud-init can write `/etc/hosts`. In the firewall file, in the output chain under `# rules you add`, add a rule with those addresses. The firewall file is `/etc/nftables.conf` on Ubuntu and `/etc/sysconfig/nftables.conf` on Amazon Linux (`install.sh` uses the file that the nftables service loads):
 
   ```
   ip daddr { 203.0.113.20, 203.0.113.21 } tcp dport 443 meta skuid "labrea" accept
   ```
 
-  Load it with `sudo nft -c -f /etc/nftables.conf && sudo systemctl reload nftables`. Then add an outbound rule for TCP 443 to each address in the security group of the interface that has the default route (on a host from `deploy/ec2.sh`, `<NAME>-tarpit`). When AWS changes the addresses, the push fails and the status page shows it. Do these steps again with the new addresses. La Brea keeps what it could not send, and sends it when the path is open again.
-- **Let the host look up the name.** In `/etc/nftables.conf`, allow the host's DNS queries to the VPC's DNS server, and TCP 443 to any address for the `labrea` user. Add an outbound rule for TCP 443 in the security group. This keeps working when the addresses change. La Brea itself connects only to the hosts of its outbound URLs, but the firewall no longer holds it to them.
+  Load it with `sudo nft -c -f <firewall file> && sudo systemctl reload nftables`. Then add an outbound rule for TCP 443 to each address in the security group of the interface that has the default route (on a host from `deploy/ec2.sh`, `<NAME>-tarpit`). When AWS changes the addresses, the push fails and the status page shows it. Do these steps again with the new addresses. La Brea keeps what it could not send, and sends it when the path is open again.
+- **Let the host look up the name.** In the firewall file, allow the host's DNS queries to the VPC's DNS server, and TCP 443 to any address for the `labrea` user. Add an outbound rule for TCP 443 in the security group. This keeps working when the addresses change. La Brea itself connects only to the hosts of its outbound URLs, but the firewall no longer holds it to them.
 
 In Docker, `deploy/docker-egress.sh` drops new outbound connections from the container. Add an accept line for each address above the drop, as the script's comments show.
 
@@ -124,14 +126,14 @@ The stack starts with `RuleAction=COUNT`: the web ACL counts the requests from t
 ./deploy.sh --region <region> RuleAction=BLOCK
 ```
 
-The other parameters keep their values. To go back, deploy again with `RuleAction=COUNT`.
+Give the same `--region`, and the same `--stack` if you gave one, as at the first deploy. With another region or another name, the script makes a second stack, and the first one goes on counting. At the end of each deploy, the script prints this command with the region and the stack it used. The other parameters keep their values. To go back, deploy again with `RuleAction=COUNT`.
 
 A change that blocks fewer addresses (`BlockWhich=lured`, a higher `MinConfidence`, a new `AllowList` network) applies at the next sweep, within 15 minutes. A change that blocks more (`BlockWhich=all`, a lower `MinConfidence`) adds an address only when La Brea sends a new version of its indicator, because La Brea sends only new and changed objects. A network taken out of `AllowList` applies at the next sweep.
 
 ## Limits and notes
 
 - An IP set holds at most 10,000 addresses (`MaxAddresses`, for each set). Past that, the receiver keeps the addresses with the highest confidence, then the latest expiry, and counts the rest in the `DroppedByCap` metric. One alarm watches that metric and one watches the receiver's errors. Set `AlarmTopicArn` to get their notifications.
-- The lure mark needs a La Brea release that sends `x_labrea_lure`. An older release sends no mark, so with `BlockWhich=lured` nothing is blocked.
+- The lure mark needs a La Brea release that sends `x_labrea_lure`. An older release sends no mark, so with `BlockWhich=lured` nothing is blocked. After the upgrade, a lure login from before the upgrade does not give the `credential` mark.
 - An address can be shared: cloud egress, carrier-grade NAT, VPN and Tor exits. A lured adversary can have the same address as some of your real users. Count first, and put your own networks and those of your partners in `AllowList`.
 - `CLOUDFRONT` scope needs the stack in `us-east-1`. The template refuses all other regions.
 - La Brea pushes to one collection, so one stack serves one scope in one region.
@@ -146,4 +148,11 @@ A change that blocks fewer addresses (`BlockWhich=lured`, a higher `MinConfidenc
 
 ## Cost
 
-The receiver costs less than a dollar a month at La Brea's rate: at most one push a minute, a sweep every 15 minutes, a small on-demand table, one secret and two alarms. AWS WAF charges for each web ACL, for the rules and rule groups in it, and for the requests it inspects: see [AWS WAF pricing](https://aws.amazon.com/waf/pricing/). Prices change, so check the AWS pricing pages before you budget.
+The receiver's cost depends on how many addresses it keeps. It is lowest with `BlockWhich=lured`, where the table holds only the lured adversaries. AWS charges for these parts:
+
+- Lambda: one call for each push (at most one a minute) and for each sweep (every 15 minutes).
+- DynamoDB on-demand: a write for each address indicator in a push, and a read of the whole table after each push that has address indicators and at each sweep. This part grows with the table. With `BlockWhich=all` and full IP sets, each read of the table is thousands of records.
+- Secrets Manager: one secret, charged each month, and its reads.
+- CloudWatch: two alarms, three custom metrics (`DroppedByCap`, `Blocked4` and `Blocked6`) and the receiver's logs.
+
+See the pricing of [Lambda](https://aws.amazon.com/lambda/pricing/), [DynamoDB](https://aws.amazon.com/dynamodb/pricing/on-demand/), [Secrets Manager](https://aws.amazon.com/secrets-manager/pricing/) and [CloudWatch](https://aws.amazon.com/cloudwatch/pricing/). AWS WAF charges for each web ACL, for the rules and rule groups in it, and for the requests it inspects: see [AWS WAF pricing](https://aws.amazon.com/waf/pricing/). Prices change, so check the AWS pricing pages before you budget.
