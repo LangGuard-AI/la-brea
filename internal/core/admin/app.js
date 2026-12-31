@@ -283,9 +283,8 @@ function otxText(a) {
   const o = a.otx || {};
   const ip = o.addr || "its first address";
   const at = o.checked ? ", checked " + when(o.checked) : "";
-  if (a.zero_day) return "OTX had " + ip + " in no pulse when La Brea first saw it" + (o.state === "unseen" ? at : "");
+  if (o.state === "unseen") return "OTX had " + ip + " in no pulse when La Brea first saw it" + at;
   if (o.state === "seen") return "Seen before: OTX had " + ip + " in " + pulseText(o.pulses || 0) + " when La Brea first saw it" + at;
-  if (o.state === "unseen") return "OTX had " + ip + " in no pulse" + at;
   if (o.state === "pending") {
     const next = o.next ? when(o.next) : "";
     return o.tries ? "Check of " + ip + " pending: " + o.tries + (o.tries === 1 ? " try" : " tries") + " failed" + (next ? ", the next not before " + next : "")

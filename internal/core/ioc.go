@@ -110,7 +110,8 @@ type advIOC struct {
 	// (x_labrea_lure) on the addresses it showed only for Lured.
 	Lured bool `json:"lured,omitempty"`
 	// OTX is the 0-Day check of its first public address (otx.go). ZeroDay says OTX had that address
-	// in no pulse when La Brea first saw it; it is never cleared. The feed says x_labrea_zero_day on
+	// in no pulse when La Brea first saw it; it is never cleared. A merge keeps the check of the
+	// adversary merged into, and drops the other one's (merge). The feed says x_labrea_zero_day on
 	// the addresses it came from.
 	OTX     otxState `json:"otx,omitzero"`
 	ZeroDay bool     `json:"zero_day,omitempty"`
@@ -686,10 +687,8 @@ func (c *IOCs) merge(from, to string) {
 			t.Seep = f.Seep
 		}
 		t.Lured = t.Lured || f.Lured
-		t.ZeroDay = t.ZeroDay || f.ZeroDay // what OTX knew at first sight stays
-		if f.OTX.State != "" && (t.OTX.State == "" || !t.OTX.done() && f.OTX.done()) {
-			t.OTX = f.OTX
-		}
+		// to keeps its own 0-Day check (of its first address), also while it is pending or when it
+		// has none. from's first address is a later address of to: its result and flag go.
 		delete(c.adv, from)
 	}
 	for _, o := range c.obs {

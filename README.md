@@ -1503,7 +1503,8 @@ adversary that showed the address is 0-Day: at the adversary's first contact, OT
 address in no pulse (see [the 0-Day check](#the-0-day-check)). Only the adversary's own addresses
 get it, not the addresses found in its payloads. Other indicators and other objects do not have the
 property. When it is added, the indicator goes out again as a new version, so TAXII clients and
-`-feed-push-url` get it. A later OTX pulse does not remove it. The feed reports only hostile
+`-feed-push-url` get it. A later OTX pulse does not remove it. A link of the adversary into one
+that is not 0-Day removes it, also in a new version. The feed reports only hostile
 adversaries, so a 0-Day adversary that is still at recon has no indicator yet.
 
 One client network (a /24, or an IPv6 /48) can add only so many entries of each kind, so a client
@@ -1613,7 +1614,9 @@ page run in your browser (Telemetry, Status page).
   network (an IPv6 /64, a shared /24 or /48). A seep client's IPv4 address that its site attests is
   looked up. Adversaries that came while the check was off are not looked up when a key is set
   later. A result applies for 1 hour to other new adversaries from the same address, so one address
-  that makes many adversaries costs one request.
+  that makes many adversaries costs one request. When La Brea links two adversaries into one, the
+  adversary that stays keeps its own check and mark. The check of the other one is dropped: its
+  first address is a later address of the adversary that stays.
 - **The result.** The result is `pulse_info.count` in an HTTP 200 reply. 0 makes the adversary
   0-Day, and more than 0 means that OTX knew the address. The mark does not change after that: it
   records what OTX knew when La Brea first saw the adversary, so a later pulse does not remove it.

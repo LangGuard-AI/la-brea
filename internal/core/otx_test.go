@@ -218,10 +218,106 @@ func TestOTXZeroDay(t *testing.T) {
 		t.Fatalf("view %+v", st)
 	}
 
-	// A merge keeps the flag, and the result of the adversary merged into.
+	// A merge keeps the check of the adversary merged into: a's address is a later one of b.
 	e.c.merge(a.ID, b.ID)
-	if r := e.rec(b.ID); !r.ZeroDay || r.OTX.State != otxSeen {
+	if r := e.rec(b.ID); r.ZeroDay || r.OTX.State != otxSeen || r.OTX.Pulses != 3 || r.OTX.Addr != "203.0.113.9" {
 		t.Fatalf("merged: %+v", r)
+	}
+}
+
+// A credential link merges the adversary that used it into the one it was issued to. The one that
+// stays keeps its own check: a 0-Day adversary merged into it does not make it 0-Day, and a pending
+// check of it ends with its own lookup. The feed and the log follow its check.
+func TestOTXMergeKeepsRootCheck(t *testing.T) {
+	docReportable(t)
+	f := newFakeOTX(t, map[string]int{"198.51.100.20": 3, "198.51.100.40": 2})
+	e := newOTXEnv(t, f, "", otxTestKey)
+	link := func(root, used *Adversary, user string) {
+		t.Helper()
+		sec := e.tr.Issue(root, "ssh", user)
+		if !e.tr.CheckIssued(used, "ssh", user, sec) || e.tr.Root(used) != root {
+			t.Fatalf("%s: no link", user)
+		}
+	}
+	login := func(x *Adversary) { e.c.See("ip", x.ip, "smb", x.ID, x.ip, "login", "") }
+
+	// The root's own lookup found pulses.
+	a, _ := e.tr.Resolve(nil, "fp|198.51.100.20")
+	b, _ := e.tr.Resolve(nil, "fp|203.0.113.9")
+	login(a)
+	login(b)
+	if n := e.drain(); n != 2 || e.rec(a.ID).ZeroDay || !e.rec(b.ID).ZeroDay {
+		t.Fatalf("%d requests, a %+v, b %+v", n, e.rec(a.ID), e.rec(b.ID))
+	}
+	if ind := otxIndicator(feedObjects(t, e.c), "203.0.113.9"); ind == nil || ind["x_labrea_zero_day"] != true {
+		t.Fatalf("b before the link: %v", ind)
+	}
+	e.now = e.now.Add(time.Minute)
+	link(a, b, "root@db01")
+	if r := e.rec(a.ID); r.ZeroDay || r.OTX.State != otxSeen || r.OTX.Pulses != 3 || r.OTX.Addr != "198.51.100.20" {
+		t.Fatalf("seen root after the link: %+v", r)
+	}
+	if r := e.rec(b.ID); r.OTX.State != "" {
+		t.Fatalf("the merged record stays: %+v", r)
+	}
+	objs := feedObjects(t, e.c)
+	for _, ip := range []string{"198.51.100.20", "203.0.113.9"} {
+		if ind := otxIndicator(objs, ip); ind == nil || ind["x_labrea_zero_day"] != nil {
+			t.Errorf("%s after the link: %v", ip, ind)
+		}
+	}
+	v := []AdversaryView{{ID: a.ID}}
+	e.c.fillOTX(v)
+	if v[0].ZeroDay || v[0].OTX == nil || v[0].OTX.State != otxSeen || v[0].OTX.Pulses != 3 {
+		t.Fatalf("status page: %+v %+v", v[0], v[0].OTX)
+	}
+
+	// The root's own lookup failed and is pending: it stays pending and ends with its own result.
+	f.setReply(func(w http.ResponseWriter, r *http.Request, addr string) {
+		if addr == "198.51.100.40" {
+			http.Error(w, "down", http.StatusInternalServerError)
+			return
+		}
+		otxPulses(nil)(w, r, addr)
+	})
+	c, _ := e.tr.Resolve(nil, "fp|198.51.100.40")
+	d, _ := e.tr.Resolve(nil, "fp|203.0.113.40")
+	if n := e.drain(); n != 2 || e.rec(c.ID).OTX.State != otxPending || !e.rec(d.ID).ZeroDay {
+		t.Fatalf("%d requests, c %+v, d %+v", n, e.rec(c.ID), e.rec(d.ID))
+	}
+	link(c, d, "root@db02")
+	if r := e.rec(c.ID); r.ZeroDay || r.OTX.State != otxPending || r.OTX.Addr != "198.51.100.40" || r.OTX.Tries != 1 {
+		t.Fatalf("pending root after the link: %+v", r)
+	}
+	f.setReply(otxPulses(map[string]int{"198.51.100.40": 2}))
+	e.now = e.now.Add(otxBackoff(1))
+	e.o.scan()
+	if n := e.drain(); n != 1 {
+		t.Fatalf("%d requests for the pending root", n)
+	}
+	if r := e.rec(c.ID); r.ZeroDay || r.OTX.State != otxSeen || r.OTX.Pulses != 2 {
+		t.Fatalf("pending root after its lookup: %+v", r)
+	}
+
+	// The root's first contact had no check (DNS): it stays without one.
+	g, _ := e.tr.Resolve(nil, "dns|198.51.100.60")
+	h, _ := e.tr.Resolve(nil, "fp|203.0.113.60")
+	if n := e.drain(); n != 1 || e.rec(g.ID).OTX.State != "" || !e.rec(h.ID).ZeroDay {
+		t.Fatalf("%d requests, g %+v, h %+v", n, e.rec(g.ID), e.rec(h.ID))
+	}
+	link(g, h, "root@db03")
+	if r := e.rec(g.ID); r.ZeroDay || r.OTX.State != "" {
+		t.Fatalf("root with no check after the link: %+v", r)
+	}
+
+	var flagged []string
+	for _, ev := range events(bytes.NewBufferString(e.log.String())) {
+		if ev["event"] == "zero_day" {
+			flagged = append(flagged, fmt.Sprint(ev["adversary"]))
+		}
+	}
+	if !slices.Equal(flagged, []string{b.ID, d.ID, h.ID}) {
+		t.Errorf("zero_day events for %v, want b, d and h only", flagged)
 	}
 }
 
