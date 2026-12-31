@@ -148,12 +148,15 @@ func (s *Server) nodeConn(c net.Conn, a *Adversary, ip, from string, m *Module) 
 		if !ok || res.Crash { // SIGSEGV: the kernel closes the socket, nothing written
 			return
 		}
-		s.T.Reveal(a, []byte(res.Body)) // a secret the reply shows is issued as it is read
+		head := r.Method == "HEAD"
+		if !head {
+			s.T.Reveal(a, []byte(res.Body)) // a secret the reply shows is issued as it is read
+		}
 		keep := r.Proto == "HTTP/1.1"
 		if v, ok := r.Get("Connection"); ok && strings.EqualFold(strings.TrimSpace(v), "close") {
 			keep = false
 		}
-		if err := writeWithin(c, nodeReply(res.Status, res.Body, keep)); err != nil || !keep {
+		if err := writeWithin(c, nodeReply(res.Status, res.Body, keep, head)); err != nil || !keep {
 			return
 		}
 	}
@@ -198,6 +201,14 @@ func (s *Server) nodeRequest(a *Adversary, ip string, m *Module, r *vite.HTTPReq
 	d := time.Since(t0)
 	ev := s.nodeLog(a, ip, m.Match.Listener, r, rt, res, trigger, tech, tpl)
 	cveField(ev, s.cveShown(a, m, tech))
+	body := res.Body
+	if r.Method == "HEAD" {
+		body = ""
+	}
+	ev[replyKey] = httpReply(res.Status, nil, body, len(body)) // the type sniffed: the app labels every reply JSON
+	if res.Crash || !held {
+		ev[replyKey] = "connection closed" // nothing is written
+	}
 	s.Tel.Log("node", nodeHeld(ev, r, d, held))
 	sink.done(d)
 	if !held {
@@ -270,16 +281,20 @@ func (s *Server) nodeFetch(a *Adversary, host, addr, unit string, m *Module, met
 	return true
 }
 
-// nodeReply is what res.writeHead(status); res.end(body) writes, Content-Type set by the app.
+// nodeReply is what res.writeHead(status); res.end(body) writes, Content-Type set by the app; to
+// a HEAD (head), the head alone.
 // shortcut: HTTP/1.0 clients get the chunked HTTP/1.1 form; Node writes them a plain body.
-func nodeReply(status int, body string, keep bool) []byte {
+func nodeReply(status int, body string, keep, head bool) []byte {
 	conn := "Connection: close\r\n"
 	if keep {
 		conn = "Connection: keep-alive\r\nKeep-Alive: timeout=5\r\n"
 	}
-	return []byte("HTTP/1.1 " + strconv.Itoa(status) + " " + http.StatusText(status) + "\r\nContent-Type: application/json\r\nDate: " +
-		time.Now().UTC().Format(http.TimeFormat) + "\r\n" + conn + "Transfer-Encoding: chunked\r\n\r\n" +
-		strconv.FormatInt(int64(len(body)), 16) + "\r\n" + body + "\r\n0\r\n\r\n")
+	h := "HTTP/1.1 " + strconv.Itoa(status) + " " + http.StatusText(status) + "\r\nContent-Type: application/json\r\nDate: " +
+		time.Now().UTC().Format(http.TimeFormat) + "\r\n" + conn
+	if head { // no body, so no framing either
+		return []byte(h + "\r\n")
+	}
+	return []byte(h + "Transfer-Encoding: chunked\r\n\r\n" + strconv.FormatInt(int64(len(body)), 16) + "\r\n" + body + "\r\n0\r\n\r\n")
 }
 
 // nodeServe runs the app's route in the parser sandbox, on the host as this session sees it.

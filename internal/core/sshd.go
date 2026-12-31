@@ -948,6 +948,7 @@ func (s *Server) sshRunWith(a *Adversary, host, user string, sess *shell.Session
 	if cls != "" {
 		ev["class"] = cls
 	}
+	ev[replyKey] = outReply(res.Stdout, res.Stderr, res.Exit)
 	s.Tel.Log("ssh_cmd", ev)
 	s.payloads(a, host, "linux", res.Files, res.Runs)
 	// pauseExtra at the command's stage: the hold advances the adversary to it. It lasts slept at

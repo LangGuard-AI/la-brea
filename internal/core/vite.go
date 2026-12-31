@@ -479,7 +479,7 @@ func (s *Server) viteConn(c net.Conn, a *Adversary, ip, from string, m *Module) 
 		t0 := time.Now()
 		held := s.hold(a, m.plugin.Delay, stage, shell.SleepHold(sleep), 0)
 		d := time.Since(t0)
-		s.viteLog(a, ip, m.Match.Listener, r, rep, trigger, tech, out, tpl, viteTiming{d, c.RemoteAddr().String(), s.cveShown(a, m, tech)})
+		s.viteLog(a, ip, m.Match.Listener, r, rep, trigger, tech, out, tpl, viteTiming{d, c.RemoteAddr().String(), s.cveShown(a, m, tech), held})
 		sink.done(d)
 		if !held {
 			closeAll(drop)
@@ -766,11 +766,13 @@ func (s *Server) uriIntel(a *Adversary, service, target string, calls []vite.Cal
 const viteURILog = 16 << 10
 
 // viteTiming is what viteLog adds of the connection: the hold the request got, the client's
-// address (its TLS fingerprint, if a front stored one), and the CVE ids it exploited (cveShown).
+// address (its TLS fingerprint, if a front stored one), the CVE ids it exploited (cveShown), and
+// held false when the hold gave up and nothing is written.
 type viteTiming struct {
 	delay time.Duration
 	addr  string
 	cve   []string
+	held  bool
 }
 
 // viteFP is the client's ua (cut at 512 bytes) and fp, as request events write them, for a request
@@ -863,6 +865,14 @@ func (s *Server) viteLog(a *Adversary, ip, service string, r *vite.HTTPRequest, 
 	}
 	if res := rep.Res; res != nil && res.Status == 404 && res.Site == "" && res.Class == "probe" {
 		s.unmatchedRaw(a, service, r, ev)
+	}
+	switch {
+	case !tm.held:
+		ev[replyKey] = "connection closed"
+	case rep.Crash:
+		ev[replyKey] = "connection reset"
+	default:
+		ev[replyKey] = rawReply(rep.Out, r.Method)
 	}
 	s.Tel.Log("vite", ev)
 }

@@ -216,7 +216,7 @@ func (s *Server) remcomLine(a *Adversary, host string, st *smbState, p *remcomPr
 			cwd = out.Cwd
 		}
 		s.Tel.Log("listener", map[string]any{"adversary": a.ID, "service": "smb", "ip": st.ip, "event": "psexec_command", "user": st.user.Name,
-			"cmdline": truncate(line, 4096), "exit": out.Exit})
+			"cmdline": truncate(line, 4096), "exit": out.Exit, replyKey: outReply(out.Stdout, out.Stderr, out.Exit)})
 	}
 	p.mu.Lock()
 	p.cwd = cwd

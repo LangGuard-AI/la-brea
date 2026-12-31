@@ -23,8 +23,9 @@ var botDecoyRoots = []string{"/root", "/home", "/opt", "/srv", "/var/www", "/etc
 
 // honeypotNames are honeypot products' names. A theme word, host name, account, path or text that
 // holds one, in any case and inside a longer word too, is what scanners and bots grep for. Only tpot
-// must start a word: inside one it is where two words join (bridgetpotter@, Bridget Potter's mail).
-var honeypotNames = regexp.MustCompile(`(?i)cowrie|kippo|dionaea|conpot|\bt-?pot|honeyd|glastopf|opencanary|heralding|beelzebub|galah|honeyfs|txtcmds|sshesame|endlessh`)
+// must start a word and not go on into a name: inside one, or as tpotter@, it is where two words
+// join (bridgetpotter@ and tpotter@, Bridget's and T. Potter's mail).
+var honeypotNames = regexp.MustCompile(`(?i)cowrie|kippo|dionaea|conpot|\bt-?pot(?:[^t]|$)|honeyd|glastopf|opencanary|heralding|beelzebub|galah|honeyfs|txtcmds|sshesame|endlessh`)
 
 var (
 	podSuffix = regexp.MustCompile(`^[bcdfghjklmnpqrstvwxz2456789]{5}$`)

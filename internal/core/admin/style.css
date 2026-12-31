@@ -123,6 +123,7 @@ pre.cmd { margin:0; white-space:pre-wrap; word-break:break-all; font:12.5px/1.4 
 ul.acts { list-style:none; margin:0; padding:0; }
 ul.acts li + li { margin-top:8px; }
 ul.acts pre.cmd { margin-top:2px; }
+ul.acts .reply { margin-top:2px; padding-left:8px; color:var(--muted); font:12px/1.4 ui-monospace, "SFMono-Regular", Menlo, monospace; white-space:pre-wrap; overflow-wrap:anywhere; }
 [role=tablist] { display:flex; flex-wrap:wrap; gap:2px; margin:4px 0 0; border-bottom:1px solid var(--line); }
 [role=tab] { border:0; border-bottom:2px solid transparent; border-radius:0; background:none; color:var(--muted); }
 [role=tab][aria-selected=true] { color:var(--ink); border-bottom-color:var(--acc); }

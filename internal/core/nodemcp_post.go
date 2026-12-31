@@ -70,14 +70,20 @@ func (x *mcpReq) post() bool {
 	var out mcpOut
 	size := 0
 	for _, m := range msgs {
-		rep, o := x.handle(sess, m, "streamable")
-		if rep = mcpCapped(m, rep, size); rep != nil {
+		rep, o := x.handle(sess, m, "streamable", size)
+		if rep != nil {
 			replies = append(replies, rep)
 			size += len(rep)
 		}
 		if out.add(o); out.drop {
 			break
 		}
+	}
+	switch {
+	case out.drop:
+		x.replyAll("connection closed")
+	case len(replies) == 0:
+		x.replyAll("202 · empty")
 	}
 	if !x.hold(out.stage, out.sleep, size) {
 		return false
