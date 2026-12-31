@@ -231,6 +231,14 @@ module LaBrea
     end
   end
 
+  # Liquid filters for the pages.
+  module Filters
+    # A whole number with a comma between each group of three digits: 1479 becomes "1,479".
+    def delimit(n)
+      n.to_i.to_s.gsub(/(\d)(?=(?:\d{3})+\z)/, '\1,')
+    end
+  end
+
   def self.rules(site)
     @rules ||= {}
     @rules[site.source] ||= Rules.new(File.join(site.source, "denylist.txt"), File.expand_path(site.config["repo_root"], site.source))
@@ -250,6 +258,8 @@ module LaBrea
     end
   end
 end
+
+Liquid::Template.register_filter(LaBrea::Filters)
 
 # Code blocks and tables scroll sideways on a phone: keyboard users must be able to focus them.
 Jekyll::Hooks.register [:pages, :documents], :post_render do |page|

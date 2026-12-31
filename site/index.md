@@ -2,11 +2,16 @@
 title: Home
 description: "La Brea is a honeypot and tarpit. It poses as a whole fake company, lets attack bots break in, and keeps them busy."
 permalink: /
+scripts: [/assets/counter.js]
 ---
 <section class="hero" aria-labelledby="hero-title">
 <div>
 <h1 id="hero-title"><img class="hero-logo" src="{{ '/assets/mark.webp' | relative_url }}" alt="" width="112" height="112"><span>La Brea by LangGuard</span></h1>
 <p class="tag">A honeypot and tarpit for AI attack bots (like ARTEX), that also actively defends</p>
+<div class="stats">
+<p class="stat"><span class="stat-n">{{ site.data.stats.adversaries | delimit }}+</span> <span class="stat-l">adversaries found</span></p>
+<p class="stat"><span class="stat-n">{{ site.data.stats.hours_wasted | delimit }}</span> <span class="stat-l">hours wasted</span></p>
+</div>
 <p class="sub">It poses as a whole company and lets bots break in. The deeper they get, the slower it answers, and what they do becomes threat intelligence.</p>
 <div class="cta"><a class="btn primary" href="{{ '/quickstart/' | relative_url }}">Quickstart</a><a class="btn" href="{{ '/architecture/' | relative_url }}">How it works</a></div>
 </div>
