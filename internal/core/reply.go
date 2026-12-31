@@ -78,6 +78,9 @@ func replyText(s string, n int) string {
 // most, so replyText still sees whether there is more.
 func replyHead(b []byte) string { return string(b[:min(len(b), replyRead+1)]) }
 
+// htmlHeader is the header of an HTML page, for httpReply.
+var htmlHeader = http.Header{"Content-Type": {"text/html; charset=utf-8"}}
+
 // httpReply is an HTTP response's reply: its status, then a redirect's Location, an upgrade's
 // protocol, the start of a text body or the size and type of any other body (binary, compressed,
 // an image). body holds at least the first replyRead+1 bytes of the body; size is its length.
@@ -142,16 +145,19 @@ func count(n int, unit string) string {
 	return grouped(n) + " " + unit + "s"
 }
 
-// rawReply is the reply of a response written out whole (Vite's): see httpReply. Only the head and
-// the first replyRead+1 bytes of the body are copied.
-func rawReply(out []byte) string {
-	resp, err := http.ReadResponse(bufio.NewReader(bytes.NewReader(out)), nil)
+// rawReply is the reply of a response written out whole (Vite's) to a request of method: see
+// httpReply. Only the head and the first replyRead+1 bytes of the body are copied.
+func rawReply(out []byte, method string) string {
+	resp, err := http.ReadResponse(bufio.NewReader(bytes.NewReader(out)), &http.Request{Method: method})
 	if err != nil {
 		return ""
 	}
 	body, _ := io.ReadAll(io.LimitReader(resp.Body, replyRead+1))
 	size := int(resp.ContentLength)
-	if size < 0 { // chunked
+	switch {
+	case method == http.MethodHead: // its Content-Length is the GET's: no body goes out
+		size = 0
+	case size < 0: // chunked
 		n, _ := io.Copy(io.Discard, resp.Body)
 		size = len(body) + int(n)
 	}
@@ -159,20 +165,21 @@ func rawReply(out []byte) string {
 }
 
 // outReply is a run's reply: the start of its output (stderr when stdout is empty), and its exit
-// code when it is not 0.
-func outReply(stdout, stderr string, exit int) string {
+// code when it is not 0. Only the start of the output is copied.
+func outReply[T string | []byte](stdout, stderr T, exit int) string {
+	head := func(s T) string { return string(s[:min(len(s), replyRead+1)]) }
 	s := stdout
-	if strings.TrimSpace(s) == "" {
+	if strings.TrimSpace(head(s)) == "" {
 		s = stderr
 	}
 	suf := ""
 	if exit != 0 {
 		suf = " (exit " + strconv.Itoa(exit) + ")"
 	}
-	if strings.TrimSpace(s) == "" {
+	if strings.TrimSpace(head(s)) == "" {
 		return "no output" + suf
 	}
-	return bodyReply(s, len(s), "", "", replyMax-len(suf)) + suf
+	return bodyReply(head(s), len(s), "", "", replyMax-len(suf)) + suf
 }
 
 // sqlReply is a query's reply: its error, or head (its command tag or row count) and its first row.

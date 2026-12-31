@@ -101,6 +101,8 @@ func FuzzWSRead(f *testing.F) {
 func TestKubeletExecSPDY(t *testing.T) {
 	s := load(t)
 	s.NoDelay = true
+	log := &lockedBuf{}
+	s.Tel = NewTelemetry(log)
 	srv := httptest.NewServer(s.Listener("kubelet"))
 	defer srv.Close()
 	p := s.P.world.Cluster.Pods[0]
@@ -144,6 +146,9 @@ func TestKubeletExecSPDY(t *testing.T) {
 	}
 	if got[5] != "over spdy\n" {
 		t.Fatalf("%q", got)
+	}
+	if a := lastAct(t, s, log.String(), "k8s"); a.Event != "k8s" || a.Reply != "over spdy" { // the command's output is its reply
+		t.Fatalf("action %+v", a)
 	}
 }
 

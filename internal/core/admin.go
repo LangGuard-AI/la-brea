@@ -125,8 +125,13 @@ func (s *Server) Admin(token, feedToken string, listeners *[]Listening) http.Han
 		}
 		for i := range advs {
 			advs[i].Last = s.Tel.Activity(advs[i].ID)
-			if l := advs[i].Last; l != nil && l.Where != "" {
-				advs[i].At = at(l.World, l.kind, l.Where)
+			if l := advs[i].Last; l != nil {
+				for j := range l.Recent { // the replies go with ?adv= alone, as the path does
+					l.Recent[j].Reply = ""
+				}
+				if l.Where != "" {
+					advs[i].At = at(l.World, l.kind, l.Where)
+				}
 			}
 			advs[i].Whitelisted = s.T.IOC != nil && s.T.IOC.Whitelisted(advs[i].IPs)
 			advs[i].Scanner = scannerOf(advs[i].IPs)
@@ -152,7 +157,8 @@ func (s *Server) Admin(token, feedToken string, listeners *[]Listening) http.Han
 		if s.Store != nil {
 			st["tracker_store"] = s.Store.Stats()
 		}
-		// ?adv=ID: where that adversary has been. Only on request: every path on each poll is too much.
+		// ?adv=ID: where that adversary has been, the credentials it tried and its last actions with
+		// their replies. Only on request: every path on each poll is too much.
 		// One the idle sweep dropped has none, as it has no row: its path stays in memory until
 		// actMax newer adversaries push it out.
 		if id := r.URL.Query().Get("adv"); id != "" && slices.ContainsFunc(advs, func(v AdversaryView) bool { return v.ID == id }) {
@@ -164,6 +170,9 @@ func (s *Server) Admin(token, feedToken string, listeners *[]Listening) http.Han
 				st["path"] = map[string]any{"id": id, "hops": ph, "dropped": dropped}
 			}
 			st["creds"] = s.Tel.Creds(id) // passwords in clear: they are IOCs
+			if x := s.Tel.Activity(id); x != nil {
+				st["recent"] = x.Recent // its last actions with their replies
+			}
 		}
 		if s.T.IOC != nil && s.T.IOC.ASN != nil { // -asn-db: each listed address's network, for the Networks view
 			asn := map[string]any{}

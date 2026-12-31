@@ -180,6 +180,16 @@ func TestAdminStatusPage(t *testing.T) {
 	if c := sp.Creds; len(c) != 2 || c[0].Realm != "drupal" || !c[0].OK || c[0].Password != "" || c[1].User != "root" || c[1].Password != "Winter2026!" || c[1].N != 2 || c[1].OK {
 		t.Fatalf("creds %+v", c)
 	}
+	// the replies of its last actions: only with ?adv=, as the list goes out on every poll
+	s.Tel.Log("ssh_cmd", map[string]any{"adversary": a.ID, "host": "hmp-db01", "cmd": "id", replyKey: "uid=0(root) gid=0(root)"})
+	if body := do("GET", "/api/status", "", bearer).Body.String(); strings.Contains(body, "uid=0") {
+		t.Fatalf("a reply without ?adv: %.300s", body)
+	}
+	var sr struct{ Recent []Action }
+	json.Unmarshal(do("GET", "/api/status?adv="+a.ID, "", bearer).Body.Bytes(), &sr)
+	if r := sr.Recent; len(r) == 0 || r[len(r)-1].What != "id" || r[len(r)-1].Reply != "uid=0(root) gid=0(root)" {
+		t.Fatalf("recent %+v", r)
+	}
 	// with -asn-db, each listed address's network
 	s.T.IOC.ASN, _ = parseASN(strings.NewReader("198.51.100.0\t198.51.100.255\t64496\tZZ\tEXAMPLE-NET\n"))
 	var sa struct {

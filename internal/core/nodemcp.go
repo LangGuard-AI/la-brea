@@ -221,13 +221,24 @@ func (x *mcpReq) log(f map[string]any, trigger string, tech []string) {
 	}
 }
 
-// flush logs the events that waited for the hold, then the cloud events. ok false says it gave up.
+// flush logs the events that waited for the hold, then the cloud events. ok false says it gave up:
+// the connection closes with no answer.
 func (x *mcpReq) flush(ok bool) {
+	if !ok {
+		x.replyAll("connection closed")
+	}
 	for _, f := range x.pending {
 		x.s.Tel.Log("mcp", nodeHeld(f, x.r, x.delay, ok))
 	}
 	x.pending = nil
 	x.cloud.flush()
+}
+
+// replyAll sets the reply of each event that waits for the hold.
+func (x *mcpReq) replyAll(reply string) {
+	for _, f := range x.pending {
+		f[replyKey] = reply
+	}
 }
 
 // hold waits the core's delay at stage plus the commands' seconds, size the bytes of the reply it
@@ -256,7 +267,7 @@ func (x *mcpReq) write(head []byte, chunks ...[]byte) bool {
 // A POST's event holds its body fields: no tool ran it.
 func (x *mcpReq) fail(status int, body string, f map[string]any) bool {
 	maps.Copy(f, x.body)
-	f["status"] = status
+	f["status"], f[replyKey] = status, httpReply(status, nil, body, len(body))
 	stage := x.probe()
 	x.log(f, "node.probe", nil)
 	return x.hold(stage, 0, len(body)) && x.write(mcpHead(status, nil, x.keep), []byte(body))
