@@ -658,3 +658,56 @@ func TestSeepBinary(t *testing.T) {
 		wait(c.want)
 	}
 }
+
+// install.sh checks LABREA_OTX_KEY before it changes the host, then puts it in secrets.env in place
+// of any there, with printf only: the key is in no command line, and install.sh never prints it.
+// compose.yaml names it.
+func TestOTXKeyWiring(t *testing.T) {
+	read := func(f string) string {
+		b, err := os.ReadFile(f)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(b)
+	}
+	in, co := read("install.sh"), read("../compose.yaml")
+	for _, w := range []string{`*[!A-Za-z0-9._-]*) die "LABREA_OTX_KEY: letters`, `printf 'LABREA_OTX_KEY=%s\n' "$LABREA_OTX_KEY" >>/etc/labrea/secrets.env.new`} {
+		if !strings.Contains(in, w) {
+			t.Errorf("install.sh has no %s", w)
+		}
+	}
+	if !strings.Contains(co, `LABREA_OTX_KEY: ${LABREA_OTX_KEY:-}`) {
+		t.Error("compose.yaml does not name LABREA_OTX_KEY")
+	}
+	if c, u := strings.Index(in, `die "LABREA_OTX_KEY: letters`), strings.Index(in, "useradd"); c < 0 || c > u {
+		t.Error("install.sh checks LABREA_OTX_KEY after it changes the host")
+	}
+	// install.sh's own block, on a copy of secrets.env
+	start := strings.Index(in, `if [ -n "${LABREA_OTX_KEY:-}" ]; then # the 0-Day check's key`)
+	if start < 0 {
+		t.Fatal("install.sh does not write LABREA_OTX_KEY")
+	}
+	end := strings.Index(in[start:], "\nfi\n")
+	f := filepath.Join(t.TempDir(), "secrets.env")
+	block := strings.ReplaceAll(in[start:start+end+4], "/etc/labrea/secrets.env", f)
+	const key = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+	for _, c := range [][2]string{
+		{"LABREA_ADMIN_TOKEN=x\nLABREA_OTX_KEY=old\nLABREA_LURE_KEY=y\n", "LABREA_ADMIN_TOKEN=x\nLABREA_LURE_KEY=y\nLABREA_OTX_KEY=" + key + "\n"},
+		{"LABREA_OTX_KEY=old\n", "LABREA_OTX_KEY=" + key + "\n"}, // grep finds no other line
+		{"LABREA_ADMIN_TOKEN=x\n", "LABREA_ADMIN_TOKEN=x\nLABREA_OTX_KEY=" + key + "\n"},
+	} {
+		os.WriteFile(f, []byte(c[0]), 0o600)
+		cmd := exec.Command("sh", "-eu", "-c", block)
+		cmd.Env = append(os.Environ(), "LABREA_OTX_KEY="+key)
+		out, err := cmd.CombinedOutput()
+		if err != nil || strings.Contains(string(out), key) {
+			t.Fatalf("%v: %s", err, out)
+		}
+		if b, _ := os.ReadFile(f); string(b) != c[1] {
+			t.Errorf("secrets.env %q, want %q", b, c[1])
+		}
+		if fi, err := os.Stat(f); err != nil || fi.Mode().Perm() != 0o600 {
+			t.Errorf("secrets.env: %v %v", fi, err)
+		}
+	}
+}

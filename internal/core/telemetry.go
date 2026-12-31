@@ -260,7 +260,8 @@ const (
 var notActions = map[string]bool{"dns_query": true, "edr": true, "engine_error": true, "model": true, "adversary_new": true,
 	"adversary_detected": true, "stage": true, "link": true, "cred_issued": true, "cred_planted": true,
 	"world_load": true, "world_evict": true, "world_error": true, "whitelist": true, "ioc": true, "attack": true,
-	"cluster_link": true, "cluster_shared": true, "tracker_load": true, "model_shared": true}
+	"cluster_link": true, "cluster_shared": true, "tracker_load": true, "model_shared": true,
+	"otx_checked": true, "zero_day": true}
 
 // actionWhat is what an action shows: its command, request or target. A credential shows only its
 // realm and whether it worked, never its password (the event log has it).

@@ -277,19 +277,23 @@ function labels(cols) {
 }
 
 // drawNode draws one place. o.counts: adversaries here now (overview), a click on a place with some picks
-// it (o.picked); o.badge: the order it first reached the place (path); o.ring: the place it is now;
-// o.seen: places it reached, the rest dim (path).
+// it (o.picked); o.zd: the 0-Day adversaries among them, whose count is red with a mark; o.badge: the
+// order it first reached the place (path); o.ring: the place it is now; o.seen: places it reached, the
+// rest dim (path).
 function drawNode(n, x, y, o) {
   const cnt = (o.counts && o.counts.get(n.id)) || 0;
-  const c = cnt ? compact(cnt) : "";
+  const z = (o.zd && o.zd.get(n.id)) || 0;
+  const c = cnt ? (z ? "◆" : "") + compact(cnt) : ""; // a mark and a colour: colour is never the only sign
   const b = o.badge ? String(o.badge.get(n.id) || "") : "";
   const now = o.ring === n.id;
   let cls = n.kind === "pub" ? "node pub" : "node"; // pub: open to the internet
   if (o.path) cls += o.seen.has(n.id) ? " seen" : o.live.has(n.id) ? "" : " dim";
   if (cnt) cls += o.picked === n.id ? " hit picked" : " hit"; // the buttons under the map do the same from the keyboard
+  if (z) cls += " zd";
   const g = svg("g", {}, cls);
   if (cnt) g.onclick = () => pickPlace(n.id);
-  g.append(svg("title", {}, undefined, n.title + (now ? ". The adversary last opened is here now." : "")));
+  const zt = z ? (z === 1 ? "A 0-Day adversary is" : z + " 0-Day adversaries are") + " here now" : "";
+  g.append(svg("title", {}, undefined, [n.title, zt, now ? "The adversary last opened is here now" : ""].filter(Boolean).join(". ") + (zt || now ? "." : "")));
   g.append(svg("rect", { x, y, width: NW, height: NH, rx: 4 }, "box"));
   let tx = x + 6;
   if (b) { // the order number, inside the node so it never covers a neighbour
@@ -304,9 +308,9 @@ function drawNode(n, x, y, o) {
   g.append(svg("text", { x: tx, y: y + 15 }, "lbl", fit(n.label, Math.max(4, room))));
   let right = x + NW - 3;
   if (c) {
-    const w = c.length * 7 + 10;
-    const p = svg("g", {}, "count");
-    p.append(svg("title", {}, undefined, cnt + (cnt === 1 ? " adversary here now" : " adversaries here now")));
+    const w = c.length * 7 + 10 + (z ? 3 : 0); // the mark is wider than a digit
+    const p = svg("g", {}, z ? "count zd" : "count");
+    p.append(svg("title", {}, undefined, cnt + (cnt === 1 ? " adversary here now" : " adversaries here now") + (z ? (cnt === 1 ? ": 0-Day" : ", " + z + " of them 0-Day") : "")));
     p.append(svg("rect", { x: right - w, y: y + 3, width: w, height: NH - 6, rx: 8 }));
     p.append(svg("text", { x: right - w / 2, y: y + 15, "text-anchor": "middle" }, undefined, c));
     g.append(p);
@@ -410,11 +414,12 @@ function renderMap(shown, advs) {
     if (!v && w && !MAP.byId.has(w)) { vw.strange.add(w); return "world:" + w; }
     return "";
   };
-  const counts = new Map(), who = new Map();
+  const counts = new Map(), who = new Map(), zd = new Map(); // zd: the 0-Day adversaries at each place
   for (const a of shown) {
     const id = where(a);
     if (!id) continue;
     counts.set(id, (counts.get(id) || 0) + 1);
+    if (a.zero_day) zd.set(id, (zd.get(id) || 0) + 1);
     if (!who.has(id)) who.set(id, []);
     who.get(id).push(a);
   }
@@ -422,24 +427,26 @@ function renderMap(shown, advs) {
   const ring = open ? where(open) : "";
   // sorted: the table's order follows recency, and two adversaries swapping places in it change nothing here
   const byKey = (x, y) => (x[0] < y[0] ? -1 : x[0] > y[0] ? 1 : 0);
-  const sig = JSON.stringify([v, MAP.v, [...counts].sort(byKey), ring, [...vw.otherEdge.keys()].sort(), [...vw.otherNet.keys()].sort(),
+  const sig = JSON.stringify([v, MAP.v, [...counts].sort(byKey), [...zd].sort(byKey), ring, [...vw.otherEdge.keys()].sort(), [...vw.otherNet.keys()].sort(),
     [...vw.strange].sort(), vw.moreNet, vw.roles.map((r) => r.role).sort(), Object.keys((state.s && state.s.worlds) || {}).sort(), rootName(), state.place]);
   if (sig !== renderMap.sig) {
     renderMap.sig = sig;
-    drawMap(vw, v, counts, ring);
+    drawMap(vw, v, counts, ring, zd);
   }
   renderHere(who, renderMap.names);
 }
-function drawMap(vw, v, counts, ring) {
+function drawMap(vw, v, counts, ring, zd) {
   const cols = columns(vw);
-  const d = drawCols(cols, { counts, ring, picked: state.place });
+  const d = drawCols(cols, { counts, ring, picked: state.place, zd });
   $("map-g").replaceChildren(...d.parts);
   size($("map"), d.w, 0, d.h);
   const names = labels(cols);
   renderMap.names = names;
   const here = [...counts].filter(([id]) => names.has(id)).sort((x, y) => y[1] - x[1]).map(([id, c]) => names.get(id) + " " + c);
   $("map-t").textContent = "Map of " + worldName(v) + " as an attacker meets it";
+  const zh = [...zd].filter(([id]) => names.has(id)).sort((x, y) => y[1] - x[1]).map(([id, c]) => names.get(id) + " " + c);
   $("map-d").textContent = (here.length ? "Adversaries in the table here now: " + here.join(", ") + "." : "None of the adversaries in the table is here now.") +
+    (zh.length ? " 0-Day adversaries among them: " + zh.join(", ") + "." : "") +
     (ring && names.has(ring) ? " The adversary last opened is at " + names.get(ring) + "." : "");
 }
 function pickPlace(id) { state.place = state.place === id ? null : id; render(state.s); }
@@ -448,14 +455,15 @@ function renderHere(who, names) {
   const places = [...who].filter(([id]) => names && names.has(id)).sort((x, y) => y[1].length - x[1].length || names.get(x[0]).localeCompare(names.get(y[0])));
   if (state.place && !places.some(([id]) => id === state.place)) state.place = null; // everyone left it
   const at = state.place ? who.get(state.place) : [];
-  fill($("here"), [places.map(([id, as]) => [id, names.get(id), as.length]), state.place, at.map((a) => [a.id, a.ips[0], a.stage, a.last_seen])], () => {
+  const zdOf = (as) => as.filter((a) => a.zero_day).length;
+  fill($("here"), [places.map(([id, as]) => [id, names.get(id), as.length, zdOf(as)]), state.place, at.map((a) => [a.id, a.ips[0], a.stage, a.last_seen, !!a.zero_day])], () => {
     if (!places.length) return null;
     const nav = el("div", undefined, "crumbs");
     nav.setAttribute("role", "group");
     nav.setAttribute("aria-label", "Places with adversaries now");
     nav.append(el("span", "Who is where:", "muted"));
     for (const [id, as] of places) {
-      const b = el("button", names.get(id) + " · " + as.length);
+      const b = el("button", names.get(id) + " · " + as.length + (zdOf(as) ? " (" + zdOf(as) + " 0-Day)" : ""));
       b.type = "button";
       b.dataset.k = id;
       b.setAttribute("aria-pressed", String(id === state.place));
@@ -471,6 +479,7 @@ function renderHere(who, names) {
       l.href = "#adv/" + encodeURIComponent(a.id);
       l.dataset.k = "adv " + a.id;
       li.append(l, el("span", " · " + a.ips[0] + " · stage " + stageText(a.stage) + " · last seen " + when(a.last_seen), "muted"));
+      if (a.zero_day) li.append(" ", zeroChip());
       ul.append(li);
     }
     return [nav, h, ul];

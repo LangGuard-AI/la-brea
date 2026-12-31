@@ -932,7 +932,8 @@ package has Go fuzz targets (`go test -fuzz`).
   `script_drop`, `key_planted`, `maze`, `listener`, `dns_query`, `dns_limit`, `accept_error`, `ioc`, `ioc_dropped`, `attack`, `cluster_link`,
   `cluster_shared`, `tracker_load`, `seep_reject`, `model`, `model_shared`, `world_load`, `world_evict`, `world_enter`,
   `world_error`, `whitelist` (an operator's change on the status page), `model_settings` (an
-  operator's change or test of the model settings on the status page), and the plug-ins' `vite`,
+  operator's change or test of the model settings on the status page), `otx_checked`, `zero_day`
+  and `otx_settings` (the [0-Day check](#the-0-day-check)), and the plug-ins' `vite`,
   `drupal`, `vmdir`, `node`, `mcp`, `nemesiis` and `down` (vite and node). The bullets below give their fields. Events from
   a world inside the maze carry its `world` ID. `request` carries the client's User-Agent (`ua`, cut at 512 bytes),
   its fingerprint (`fp`), `delay_ms`, and `module`, the plug-in and module that answered
@@ -994,7 +995,7 @@ package has Go fuzz targets (`go test -fuzz`).
   (`vite`, `node`, `mcp`, `vmdir`) have none: their adversary's `adversary_new` has the AS of its
   first address. The status page's adversaries have `asn`, `as_name` and `country` of their first
   address too. For a seep adversary that is the address its site attests (an IPv6 one by its /64).
-  No address is looked up online.
+  The AS data comes from the table on disk: no address is looked up online for it.
 - **Model calls.** Each call to the [model fallback](#the-model-fallback) logs `model` with `unit`
   (the command, script or call asked about), `tokens`, `accepted` (the answer passed the checks) and
   `err` (no answer: a timeout, an HTTP error, a refusal or a reply cut at its token limit). A
@@ -1286,8 +1287,10 @@ package has Go fuzz targets (`go test -fuzz`).
   latest), the moves between them where La Brea knows them, how deep into the maze, and in which
   company. Its facts give each address's reverse DNS, and its lookup tabs look the address up in
   WHOIS over RDAP, IPinfo, Shodan InternetDB, SANS ISC, AlienVault OTX and VirusTotal, each only
-  once you pick its tab. Your browser makes those lookups, straight to each service; La Brea never
-  does. IPinfo labels a VPN, proxy, Tor, relay, hosting or
+  once you pick its tab. Your browser makes those lookups, straight to each service, not La Brea.
+  La Brea makes one lookup itself, and only with an OTX API key set: the
+  [0-Day check](#the-0-day-check) of each new adversary's first address. A 0-Day adversary has a
+  ◆ 0-Day badge in the table and on its page. IPinfo labels a VPN, proxy, Tor, relay, hosting or
   residential proxy address (with the service's name) only with a token from a paid plan (Core says
   only whether it is anonymous, Plus adds the kind and name, Max residential proxies); without a
   token, or with a free one, it gives the AS and country. GreyNoise and AbuseIPDB turn away lookups
@@ -1308,8 +1311,9 @@ package has Go fuzz targets (`go test -fuzz`).
   address, `SITE/ADDR`, by the address its site attests, a shared prefix by its first address);
   `operator_counts`, `operator_nets` and `tracker_store` give the operator's event counts, the
   operator addresses and the saved state, whose `pins_dropped` counts the live cluster and key
-  pins the last save left out; each adversary has `cluster_id`, `cluster_size`,
-  `cluster_rules` and `operator`, and with `-asn-db` the `asn`, `as_name` and `country` of its
+  pins the last save left out; `otx` gives the state of the 0-Day check; each adversary has
+  `cluster_id`, `cluster_size`, `cluster_rules` and `operator`, with the 0-Day check `zero_day`
+  and `otx` (The 0-Day check), and with `-asn-db` the `asn`, `as_name` and `country` of its
   first address (Telemetry)),
   `GET /api/world` the map's places, and `POST /api/whitelist` with
   `{"entry": "198.51.100.7", "on": true}` edits the whitelist. Settings has `GET /api/settings`,
@@ -1318,7 +1322,8 @@ package has Go fuzz targets (`go test -fuzz`).
   `{"name": "shop", "host": "backoffice.example.com"}` (the kit as a zip) and `POST /api/restart`
   with `{}`. Its **Model fallback** card sets the model's provider URL, model, API, auth method and
   key while La Brea runs (The model fallback, On the status page), also as `GET` and
-  `POST /api/model`. Its **404 seep** card lists the seep sites with their last health check, also
+  `POST /api/model`. Its **0-Day check** card sets the OTX API key (The 0-Day check), also as
+  `GET` and `POST /api/otx`. Its **404 seep** card lists the seep sites with their last health check, also
   as `GET /api/seep`, and downloads the app package, `GET /api/seep/package`
   ([the 404 seep](#the-404-seep-1)). With seep off (`on` false), the card says to set
   `-seep-listen` in the Settings view's Seep group and restart. With seep on, the card edits the
@@ -1342,7 +1347,8 @@ The status page's Settings view changes these flags without editing `labrea.conf
 `-worlds-max`, `-enable-plugins`, `-ssh-host`, `-phone`, `-domain-tld`, `-dns-zone`, `-feed-tlp`,
 `-feed-ignore`, `-operator-nets`, `-webhook-events`, `-webhook-format`, `-lures`, and in the
 Seep group `-seep-listen` and `-seep-endpoint` ([the 404 seep](#the-404-seep)); its Model
-fallback card sets the model, at once (see [the model fallback](#the-model-fallback)). A change is saved in `settings.json` beside
+fallback card sets the model, at once (see [the model fallback](#the-model-fallback)), and its
+0-Day check card sets the OTX API key, at once (see [the 0-Day check](#the-0-day-check)). A change is saved in `settings.json` beside
 `-seed-file` (without `-seed-file` nothing is saved) and takes effect at the next start, over the
 command line's value; the start log lists each one. The page's Restart button ends La Brea, which
 saves its state as on SIGTERM; systemd (`install.sh`) or Docker (`restart: unless-stopped`) starts
@@ -1352,7 +1358,8 @@ settings before it and says so on the page. The offline modes (`-lure`, `-identi
 `-public-plan` and the others) use the settings in effect, never those waiting for a restart.
 
 Listener addresses, TLS files, paths (`-persona`, `-plugins`, `-telemetry`, `-seep-sites` and the
-others) and the outbound URLs (`-export-url`, `-webhook-url`, `-model-url`, `-feed-push-url`)
+others) and the outbound URLs (`-export-url`, `-webhook-url`, `-model-url`, `-feed-push-url`,
+`-otx-url`)
 change only on the command line: they open ports, write files, or would send the tokens of
 `secrets.env` to another host. The view lists their values. The seep listener is the one listener
 that is a setting: it is private, as the security group lets only each seep site's egress address
@@ -1495,6 +1502,15 @@ value changes, the indicator goes out again as a new version. The AWS WAF integr
 (`integrations/aws-waf/`) uses it: by default it blocks only the addresses that have it. A lure
 login made before the upgrade to a release with this property does not count.
 
+An address indicator has the custom property `x_labrea_zero_day`, with the value `true`, when an
+adversary that showed the address is 0-Day: at the adversary's first contact, OTX had its first
+address in no pulse (see [the 0-Day check](#the-0-day-check)). Only the adversary's own addresses
+get it, not the addresses found in its payloads. Other indicators and other objects do not have the
+property. When it is added, the indicator goes out again as a new version, so TAXII clients and
+`-feed-push-url` get it. A later OTX pulse does not remove it. A link of the adversary into one
+that is not 0-Day removes it, also in a new version. The feed reports only hostile
+adversaries, so a 0-Day adversary that is still at recon has no indicator yet.
+
 One client network (a /24, or an IPv6 /48) can add only so many entries of each kind, so a client
 flooding the tarpit with made-up user agents or programs does not push out the rest.
 
@@ -1564,6 +1580,91 @@ are kept before `-feed-ignore`'s single addresses, of which the first 64 in all 
 
 The feed is plain HTTP, like the status page. Keep it on the management address, and put a TLS
 proxy in front if the platform pulling it is not on that network.
+
+### The 0-Day check
+
+With an AlienVault OTX API key, La Brea looks up each new adversary in OTX, once. When OTX has the
+adversary's first address in no pulse, OTX did not know the address, and La Brea marks the adversary
+as 0-Day. The status page shows 0-Day adversaries, and the feed marks their addresses with
+`x_labrea_zero_day` (Threat intelligence feed). Without a key the check is off, and La Brea sends
+nothing to OTX. This is the one lookup that La Brea makes itself. The lookup tabs on an adversary's
+page run in your browser (Telemetry, Status page).
+
+- **The key.** Set `LABREA_OTX_KEY`, or enter the key in the 0-Day check card of the status page's
+  Settings view. On a host set up by `install.sh`, put `LABREA_OTX_KEY=<key>` in
+  `/etc/labrea/secrets.env` and restart; `install.sh` writes that line too when it runs with
+  `LABREA_OTX_KEY` set. Under Docker, set it in the shell or in `.env`. A key has letters, digits,
+  `.`, `_` and `-` only, at most 256 characters. A bad `LABREA_OTX_KEY` stops the start. Save and
+  use on the card applies at once, and the saved key wins over `LABREA_OTX_KEY`. With `-seed-file`,
+  La Brea keeps the card's setting in `otx.json` beside the seed file (`/var/lib/labrea/otx.json` on
+  a host set up by `install.sh`), mode 0600, the key in clear (as `secrets.env` keeps
+  `LABREA_OTX_KEY`), so it stays after a restart and an upgrade. Without `-seed-file` it stays until
+  the next restart. The page never shows the key, only whether one is set and where it comes from:
+  leave the key field empty to keep the saved key. Turn off stops the check, also when
+  `LABREA_OTX_KEY` is set and after a restart. Forget the saved setting removes `otx.json`, and
+  `LABREA_OTX_KEY` applies again if it is set. The start log says whether the check is on and where
+  the key comes from, never the key: `0-Day check on: the first address of each new adversary goes
+  to OTX at otx.alienvault.com (key from $LABREA_OTX_KEY)`.
+- **What goes to OTX.** One request for each new adversary:
+  `GET /api/v1/indicators/IPv4/<address>/general` (`IPv6` for an IPv6 address) on `-otx-url`, with
+  the key in the `X-OTX-API-KEY` header. OTX gets the adversary's first address, and the key tells
+  OTX which account made the request. Nothing else about the adversary goes to OTX.
+- **What is looked up.** Only the first address of a new adversary. Later addresses of the same
+  adversary, and the adversaries that a restart loads, are not looked up. There is no lookup for
+  operator traffic, for an address the feed never reports (private, reserved and documentation
+  ranges, the sensor's own addresses, `-feed-ignore`, the whitelist and the scanning services'
+  ranges; see Never reported, under Threat intelligence feed), for a first contact over DNS or
+  Kerberos (a UDP source address can be forged), or for a 404 seep client that is known only by a
+  network (an IPv6 /64, a shared /24 or /48). A seep client's IPv4 address that its site attests is
+  looked up. Adversaries that came while the check was off are not looked up when a key is set
+  later. A result applies for 1 hour to other new adversaries from the same address, so one address
+  that makes many adversaries costs one request. When La Brea links two adversaries into one, the
+  adversary that stays keeps its own check and mark. The check of the other one is dropped: its
+  first address is a later address of the adversary that stays.
+- **The result.** The result is `pulse_info.count` in an HTTP 200 reply. 0 makes the adversary
+  0-Day, and more than 0 means that OTX knew the address. The mark does not change after that: it
+  records what OTX knew when La Brea first saw the adversary, so a later pulse does not remove it.
+  Any other reply (another HTTP status, a timeout, a reply with no `pulse_info.count`) is an error.
+  An error never makes an adversary 0-Day. A failed lookup is tried again after 1 minute, then after
+  a wait that doubles each time, up to 6 hours. After 24 hours of failures, the check of that
+  adversary stops in the state `error`. A 429 or 503 reply stops all lookups for the time in its
+  `Retry-After` (at most 6 hours), or for 1 minute without one. A refused key (401 or 403) is an
+  error as the others are.
+- **Rate and state.** One worker makes the lookups, at most one each second. At most 1024
+  adversaries wait in its queue. Past that, an adversary stays pending, the card counts it, and a
+  scan each minute queues it later. The state of each adversary's check (`pending`, `seen`, `unseen`
+  or `error`, the pulse count and the time of the check) is kept with the feed's store in
+  `iocs.json`, so it stays after a restart, and the pending lookups continue. The store keeps at
+  most 20,000 adversaries and drops those that are not hostile first, so a 0-Day adversary that is
+  still at recon can lose its mark there.
+- **On the status page.** A 0-Day adversary has a ◆ 0-Day badge in the adversary table and on its
+  page. Its facts give the OTX result: no pulses when La Brea first saw it, with the time of the
+  check; the number of pulses; or that the check is pending or failed. The 0-Day adversaries tile
+  counts them, Only 0-Day shows them alone in the table, and on the map a red number with ◆ marks a
+  place that has 0-Day adversaries. The 0-Day check card (Settings) shows whether the check is on,
+  where the key comes from, the lookups done and pending, the errors and the last error. The card's
+  key is not the key of the OTX tab on an adversary's page: your browser makes that tab's lookup,
+  with the key under System, Lookup keys.
+- **Telemetry.** `otx_checked` when a lookup ends: `adversary`, `addr`, `result` (`seen`, `unseen`
+  or `error`) and `pulses`; `cached: true` when the result came from another adversary's lookup of
+  the address; for an error, `tries`, `err`, and `retry_at` or `final: true`. `zero_day` when an
+  adversary becomes 0-Day: `adversary` and `addr`. `otx_settings` for each change on the status
+  page: `action`, `on` and `source`. No event holds the key.
+- **Egress.** La Brea must reach `otx.alienvault.com` on TCP 443. Its client connects only to the
+  host of `-otx-url` (default `https://otx.alienvault.com`; `https`, or plain `http` to a loopback
+  address only), uses no proxy and follows no redirect. A host set up by `install.sh` makes no DNS
+  queries, and its firewall drops new outbound traffic: pin the host's addresses in `/etc/hosts`,
+  and allow them in the firewall file and the security group, as for a model provider's public API
+  (The model fallback). OTX's addresses can change. Then the lookups fail, and the card shows the
+  error and what to change. Each failed lookup is tried again for 24 hours. Under Docker, add an
+  accept line to `deploy/docker-egress.sh`.
+- **API.** `GET /api/otx` with the admin token gives the check's state, never the key: `on`,
+  `source` (`admin`, `env` or `none`), `key_set`, `env`, `off`, `saved`, `file`, `host`, `done`,
+  `errors`, `queue_full`, `pending`, `failed`, `zero_day`, `last_ok`, `last_error` and
+  `paused_until`. `GET /api/status` has the same object as `otx`, and each adversary there has
+  `zero_day` (when true) and `otx` (`state`, `addr`, `pulses`, `checked`, `tries`, `next`).
+  `POST /api/otx` with JSON changes the setting: `{"action":"save","key":"..."}` (an empty `key`
+  keeps the saved key, else `LABREA_OTX_KEY` applies), `{"action":"off"}` or `{"action":"clear"}`.
 
 ### The lure kit
 
@@ -1787,12 +1888,12 @@ What `compose.yaml` sets up:
   ports. The parser sandbox works under Docker's default seccomp profile.
 - **Secrets.** `LABREA_MODEL_KEY`, `LABREA_EXPORT_TOKEN`, `LABREA_WEBHOOK_TOKEN`,
   `LABREA_WEBHOOK_SECRET`, `LABREA_ADMIN_TOKEN`, `LABREA_FEED_TOKEN`, `LABREA_FEED_PUSH_TOKEN`,
-  `LABREA_FEED_PUSH_USER`, `LABREA_FEED_PUSH_PASSWORD`, `LABREA_LURE_KEY` and `LABREA_SEEP_KEY` pass
-  through from your environment. `LABREA_DOMAIN_TLD` and `LABREA_DNS_ZONE` do too.
+  `LABREA_FEED_PUSH_USER`, `LABREA_FEED_PUSH_PASSWORD`, `LABREA_LURE_KEY`, `LABREA_SEEP_KEY` and
+  `LABREA_OTX_KEY` pass through from your environment. `LABREA_DOMAIN_TLD` and `LABREA_DNS_ZONE` do too.
 - **Egress.** Docker forwards container traffic past the host's `deploy/nftables.conf`.
   `deploy/docker-egress.sh` drops new outbound connections from the compose network (fixed at
-  `172.30.53.0/24`) in `DOCKER-USER`. Run it after each boot. Allow a collector or model gateway
-  there, one line each.
+  `172.30.53.0/24`) in `DOCKER-USER`. Run it after each boot. Allow a collector, a model gateway
+  or OTX (the 0-Day check) there, one line each.
 
 Telemetry goes to the container's stdout (`docker compose logs`).
 
@@ -1929,7 +2030,8 @@ and installs La Brea; runbook in [deploy/ec2.md](deploy/ec2.md). In short:
   `CAP_NET_BIND_SERVICE`, no new privileges. It is bound to `nftables.service`: no firewall, no tarpit.
 - **The egress lock.** `deploy/nftables.conf` drops all new outbound traffic. It allows only DHCP,
   IPv6 neighbour discovery, AWS's time service and instance metadata for root. Add one rule per fixed
-  address for a collector, a webhook or a model gateway. It includes `/etc/labrea/nftables.d/*.nft`:
+  address for a collector, a webhook or a model gateway, and OTX's addresses for the
+  [0-Day check](#the-0-day-check). It includes `/etc/labrea/nftables.d/*.nft`:
   `install.sh` puts the drop of the public pool's unused ports there (an input chain on the tarpit
   address only; it opens nothing), and an output chain that only sets TTL 128 on the replies from the
   Windows-posed ports and accepts everything, so the egress rules stay as they are.
@@ -2325,6 +2427,7 @@ All flags, from `labrea -h`:
 | | `-feed-tlp TLP` | `white` (default; `clear` is the same), `green`, `amber`, `amber+strict` or `red` |
 | | `-feed-export FILE` | Write the feed as one STIX 2.1 bundle from the store beside `-seed-file`, and exit |
 | | `-feed-push-url URL` | Push new and changed feed objects to a TAXII 2.1 collection every minute |
+| | `-otx-url URL` | The 0-Day check: look up the first address of each new adversary in AlienVault OTX at this URL (default `https://otx.alienvault.com`; `https`, or plain `http` to a loopback address only). On only with an OTX API key, from `LABREA_OTX_KEY` or the status page. An adversary whose address OTX has in no pulse is 0-Day: the feed gives its addresses `x_labrea_zero_day` |
 | Model fallback | `-model-url URL` | Base URL of the model API. Empty turns the fallback off. Settings saved on the status page (`model.json` beside `-seed-file`) take the place of the model flags |
 | | `-model-api API` | `chat` (OpenAI-compatible, the default, also on Amazon Bedrock) or `messages` (Anthropic's Messages API, also Claude on Bedrock); unset, `LABREA_MODEL_API` |
 | | `-model NAME` | Model name |
@@ -2348,6 +2451,7 @@ Environment variables. Secrets are read only from the environment, never from fl
 | Variable | Read by | What |
 |---|---|---|
 | `LABREA_MODEL_KEY` | labrea | The model fallback's key |
+| `LABREA_OTX_KEY` | labrea, install.sh | The AlienVault OTX API key of the 0-Day check (`-otx-url`): letters, digits, `.`, `_` and `-`, at most 256. A key saved on the status page wins over it. `install.sh` writes it to `/etc/labrea/secrets.env`, in place of any there; unset changes nothing |
 | `LABREA_EXPORT_TOKEN` | labrea | Bearer token for `-export-url` |
 | `LABREA_WEBHOOK_TOKEN` | labrea | Bearer token for `-webhook-url` (PagerDuty: the routing key) |
 | `LABREA_WEBHOOK_SECRET` | labrea | HMAC key for the webhook signature |

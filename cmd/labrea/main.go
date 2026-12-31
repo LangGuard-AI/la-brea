@@ -89,6 +89,7 @@ func main() {
 	operatorNets := flag.String("operator-nets", "own", "addresses whose traffic is the operator's: own (this host's interface addresses, loopback, the listen addresses, -public-ip and -dns-dc-addr), IP addresses and CIDRs, comma separated; none turns it off. Operator events are logged with operator:true and kept out of the feed, the counts and the webhook")
 	feedTLP := flag.String("feed-tlp", "white", "the threat intelligence feed's TLP marking: white (or clear), green, amber, amber+strict or red")
 	feedPush := flag.String("feed-push-url", "", "also push the threat intelligence feed to this TAXII 2.1 collection you can write to (https://host/<api-root>/collections/<id>/): new and changed objects every minute; credentials from $LABREA_FEED_PUSH_TOKEN (Bearer) or $LABREA_FEED_PUSH_USER and $LABREA_FEED_PUSH_PASSWORD (Basic)")
+	otxURL := flag.String("otx-url", "https://otx.alienvault.com", "the 0-Day check: look up the first public address of each new adversary in AlienVault OTX at this URL. On only with an OTX API key, from $LABREA_OTX_KEY or the status page (Settings). An address OTX has in no pulse makes the adversary 0-Day: the status page shows it, and the feed says x_labrea_zero_day on its addresses")
 	feedExport := flag.String("feed-export", "", "offline: write the threat intelligence feed (a STIX 2.1 bundle) from the store beside -seed-file to this file, and exit")
 	publicPlan := flag.Bool("public-plan", false, "offline: print this deployment's public plan, the common services the tarpit address serves and their ports (the seed chooses them), as listener flags for install.sh, and exit; needs -seed-file (created if missing), -public-addr, and the -persona, -plugins and -enable-plugins the deployment runs with")
 	publicAddr := flag.String("public-addr", "", "the tarpit address, for -public-plan and -public-ports")
@@ -731,6 +732,18 @@ func main() {
 		go s.Push.Run()
 		log.Printf("feed push: to %s every %v", outbound.Host(*feedPush), core.FeedPushEvery)
 	}
+	otxFile := ""
+	if *seedFile != "" { // the key the status page saves for the 0-Day check lives beside the seed, as its model settings do
+		otxFile = filepath.Join(filepath.Dir(*seedFile), "otx.json")
+	}
+	if s.OTX, err = iocs.NewOTX(*otxURL, os.Getenv("LABREA_OTX_KEY"), otxFile, tel); err != nil {
+		log.Fatal(err)
+	}
+	if err := s.OTX.LoadSettings(); err != nil {
+		log.Printf("warning: the OTX setting saved on the status page is not used: %v; $LABREA_OTX_KEY applies", err)
+	}
+	log.Print(s.OTX.Started())
+	go s.OTX.Run() // it queues the adversaries whose lookup was pending at the last stop
 	log.Printf("persona %s serving plug-ins %v on %s", p.Name, s.Enabled(), *listen)
 
 	go func() {

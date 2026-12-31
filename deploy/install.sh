@@ -47,6 +47,11 @@
 #                     feed's identity name. Letters, digits, ., _ and -, at most 64. labrea.conf gets
 #                     -sensor=$LABREA_SENSOR in place of any -sensor there, and keeps the other flags.
 #                     Unset, it writes or changes nothing.
+#   LABREA_OTX_KEY    an AlienVault OTX API key for the 0-Day check: La Brea looks up the first public
+#                     address of each new adversary in OTX. Letters, digits, ., _ and - only. It goes in
+#                     /etc/labrea/secrets.env in place of any LABREA_OTX_KEY there; install.sh never
+#                     prints it. Unset, it writes or changes nothing; the status page can set the key
+#                     too (Settings). The host must reach otx.alienvault.com on tcp 443.
 #   LABREA_SEEP=1     serve seep sites (docs/node-lure-design.md) on tcp 9443 of the tarpit address, a
 #                     private port the security group opens only to each site's egress address (aws.md,
 #                     Seep sites). Adds -seep-listen=<tarpit address>:9443 -seep-sites=/var/lib/labrea/seep-sites
@@ -98,6 +103,10 @@ if [ -n "${LABREA_SENSOR:-}" ]; then # labrea.conf's flags are split on spaces: 
 	case $LABREA_SENSOR in *[!A-Za-z0-9._-]*) die "LABREA_SENSOR=$LABREA_SENSOR: letters, digits, ., _ and - only" ;; esac
 	err=$(./bin/labrea -sensor="$LABREA_SENSOR" -h 2>&1 >/dev/null) ||
 		die "LABREA_SENSOR: $(printf '%s\n' "$err" | head -n 1)"
+fi
+if [ -n "${LABREA_OTX_KEY:-}" ]; then # it goes in secrets.env as it is: never printed
+	case $LABREA_OTX_KEY in *[!A-Za-z0-9._-]*) die "LABREA_OTX_KEY: letters, digits, ., _ and - only (an OTX API key is 64 hexadecimal digits)" ;; esac
+	[ ${#LABREA_OTX_KEY} -le 256 ] || die "LABREA_OTX_KEY: at most 256 characters"
 fi
 if [ -e "$asn_pkg" ]; then # the package holds an ASN table (package.sh, ASN_DB)
 	asn_check "$asn_pkg" && asn_verify ./bin/labrea "$asn_pkg" ||
@@ -237,7 +246,7 @@ if [ ! -f /etc/labrea/secrets.env ]; then
 	(
 		umask 077
 		cat >/etc/labrea/secrets.env <<EOF
-# Read by the service only. Optional: LABREA_MODEL_KEY, LABREA_EXPORT_TOKEN, LABREA_WEBHOOK_TOKEN, LABREA_WEBHOOK_SECRET,
+# Read by the service only. Optional: LABREA_MODEL_KEY, LABREA_OTX_KEY, LABREA_EXPORT_TOKEN, LABREA_WEBHOOK_TOKEN, LABREA_WEBHOOK_SECRET,
 # LABREA_FEED_TOKEN (16 characters or more: serves the threat intelligence feed on the status page's address),
 # LABREA_FEED_PUSH_TOKEN or LABREA_FEED_PUSH_USER and LABREA_FEED_PUSH_PASSWORD (for -feed-push-url)
 LABREA_ADMIN_TOKEN=$(od -An -tx1 -N24 /dev/urandom | tr -d ' \n')
@@ -245,6 +254,15 @@ LABREA_ADMIN_TOKEN=$(od -An -tx1 -N24 /dev/urandom | tr -d ' \n')
 LABREA_LURE_KEY=$(od -An -tx1 -N32 /dev/urandom | tr -d ' \n')
 EOF
 	)
+fi
+if [ -n "${LABREA_OTX_KEY:-}" ]; then # the 0-Day check's key, in place of any there; printf is a builtin: the key is in no command line
+	(
+		umask 077
+		{ grep -v '^LABREA_OTX_KEY=' /etc/labrea/secrets.env || [ $? -eq 1 ]; } >/etc/labrea/secrets.env.new
+		printf 'LABREA_OTX_KEY=%s\n' "$LABREA_OTX_KEY" >>/etc/labrea/secrets.env.new
+		mv /etc/labrea/secrets.env.new /etc/labrea/secrets.env
+	)
+	echo "/etc/labrea/secrets.env: LABREA_OTX_KEY set (the 0-Day check)"
 fi
 sf=/var/lib/labrea/seep-sites # beside the seed: the service can write it (/etc is read-only to it), so the status page edits it
 seep_sites_move "$conf" /etc/labrea/seep-sites "$sf"

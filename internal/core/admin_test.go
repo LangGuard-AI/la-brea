@@ -23,6 +23,9 @@ func TestAdminStatusPage(t *testing.T) {
 	s.NoDelay = true
 	s.T.IOC, _ = LoadIOCs("", p)
 	s.Model = &model.Client{URL: "https://models.example.net/v1", Model: "m1", Key: "sk-never-shown"}
+	if s.OTX, err = s.T.IOC.NewOTX("https://otx.example.net", "otx-key-never-shown", "", s.Tel); err != nil {
+		t.Fatal(err)
+	}
 	const tok = "admin-token-0123456789"
 	up := []Listening{{"web", ":8080"}}
 	h := s.Admin(tok, "", &up)
@@ -77,7 +80,7 @@ func TestAdminStatusPage(t *testing.T) {
 		t.Fatalf("cookie: %d", r.Code)
 	}
 	body := r.Body.String()
-	if strings.Contains(body, tok) || strings.Contains(body, "sk-never-shown") {
+	if strings.Contains(body, tok) || strings.Contains(body, "sk-never-shown") || strings.Contains(body, "otx-key-never-shown") || !strings.Contains(body, `"otx":{"on":true`) {
 		t.Fatal("status echoes a secret")
 	}
 	var st struct {

@@ -37,6 +37,7 @@ type Server struct {
 	Pool    *sandbox.Pool // parsing engines; nil means plug-ins that need one fail their tests
 	Model   *model.Client // fallback for uncovered shell commands, as the flags set it; nil means off. llm() is the one in use
 	Push    *FeedPush     // the feed's push to a remote TAXII collection; nil means off
+	OTX     *OTX          // the 0-Day check (otx.go): each new adversary's first address looked up in OTX; nil means none
 	// SSHHost and SSHPort are the host the SSH listener poses as and its port (-ssh-listen), which
 	// the site's .env names; "" when this deployment serves no SSH.
 	SSHHost, SSHPort string
