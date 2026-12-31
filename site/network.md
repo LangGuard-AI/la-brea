@@ -28,6 +28,7 @@ Nothing else.
 
 - Who you are. No operator name, organisation or contact.
 - Where your sensor is. Not its public address, not its management address, and no name you point at it.
+- Your sensor name (`-sensor`), which the feed's identity carries.
 - How your deployment is set up. No persona, seed, host names, ports, configuration or world data.
 - Secrets. No passwords, issued credentials or lure kit passwords, which La Brea already keeps out of its feed.
 - Raw telemetry. No events, commands or request bodies.
