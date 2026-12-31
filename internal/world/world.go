@@ -337,6 +337,7 @@ func ParseWith(path string, b []byte, add Plugged) (*World, error) {
 				return nil, fmt.Errorf("%s: active_directory names %q, which is not in windows_hosts", path, n)
 			}
 		}
+		assignRIDs(d, w.WinHosts)
 	}
 	linRaws := map[string][]byte{}
 	for _, h := range w.Hosts {
@@ -419,6 +420,52 @@ func (w *World) WinHost(name string) *winshell.Host {
 		}
 	}
 	return nil
+}
+
+// assignRIDs gives each computer account of the domain its RID: the DCs first, then the other
+// Windows hosts in the world's order, from 1000 up, past the RIDs of its users. The order is the
+// world file's, so the RIDs are the same on each start.
+func assignRIDs(d *winshell.Domain, hosts []*winshell.Host) {
+	taken := map[int]bool{}
+	for _, u := range d.Users {
+		taken[u.RID] = true
+	}
+	names := slices.Clone(d.DCs)
+	for _, h := range hosts {
+		names = append(names, h.Hostname)
+	}
+	d.RIDs = map[string]int{}
+	rid := 1000
+	for _, n := range names {
+		k := strings.ToLower(n)
+		if _, ok := d.RIDs[k]; ok {
+			continue
+		}
+		for taken[rid] {
+			rid++
+		}
+		d.RIDs[k], rid = rid, rid+1
+	}
+}
+
+// HostRID is the RID of the computer account of a Windows host in the domain: a world host's from
+// the load (Domain.RIDs), a generated member server's from its name, clear of the RIDs of the
+// persona's accounts and the maze admins (20000-69999). It is 0 for a name that is neither.
+// LDAP, LSA and the shell all take a computer's RID from here.
+func (w *World) HostRID(name string) int {
+	if w.AD == nil {
+		return 0
+	}
+	if rid, ok := w.AD.RIDs[strings.ToLower(name)]; ok {
+		return rid
+	}
+	if k, _, ok := w.mazeParse(name); !ok || k.dc || w.mazeHostShared(name) == nil {
+		return 0 // a generated DC is in its own child domain
+	}
+	h := fnv.New32a()
+	w.salt().Mix(h)
+	h.Write([]byte(strings.ToUpper(name)))
+	return 70000 + int(h.Sum32()%20000)
 }
 
 func (w *World) Table(name string) *Table {

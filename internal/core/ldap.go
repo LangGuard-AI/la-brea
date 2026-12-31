@@ -669,16 +669,10 @@ func (s *Server) ldapDir(st *ldapState) []*ldapEntry {
 			computers = append(computers, c)
 		}
 	}
-	for i, c := range computers {
+	for _, c := range computers {
 		name := strings.ToUpper(c)
 		fqdn := strings.ToLower(c) + "." + d.DNS
-		rid := 1000 + i
-		if w.MazeHost(c) != nil { // generated: a stable RID clear of the persona's and the maze admins' (20000-69999)
-			h := fnv.New32a()
-			s.salt().Mix(h)
-			h.Write([]byte(name))
-			rid = 70000 + int(h.Sum32()%20000)
-		}
+		rid := w.HostRID(c)
 		dn, uac, pg := "CN="+name+",CN=Computers,"+base, 4096, 515
 		spn := []string{"HOST/" + name, "HOST/" + fqdn, "TERMSRV/" + name, "TERMSRV/" + fqdn, "WSMAN/" + name, "WSMAN/" + fqdn}
 		if isDC(d, c) {
