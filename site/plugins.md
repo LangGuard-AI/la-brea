@@ -120,7 +120,7 @@ A `web-service` plug-in pretends to be one real product with a known CVE. These 
 
 ## A new persona
 
-A persona is a whole fake company. To add one:
+A persona is the template for a whole fake company, which each deployment's seed turns into a company of its own. To add one:
 
 1. Copy the shipped persona's folder to `personas/<name>/`.
 2. In `persona.yaml`, set `name`, the `identity` block (brand, initials, partners, people, networks, TLDs and site paths), `plugins`, `vars` and the `server` section.

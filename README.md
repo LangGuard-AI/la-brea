@@ -131,8 +131,9 @@ persona brindlewood serving plug-ins [exposed-backups login-bruteforce ... monit
 
 ### The persona and the world
 
-A persona is one fake company, in `personas/<name>/`. The shipped persona is the original
-"Brindlewood Pay", a UK payments firm. Its files:
+A persona is the template for a fake company, in `personas/<name>/`. Each deployment's seed turns
+it into a company of its own (below). The shipped persona is the original "Brindlewood Pay", a UK
+payments firm. Its files:
 
 - `persona.yaml`: the identity block, the enabled plug-ins, variables, the web server's headers and
   pages, and the egress profile (`timeout`: outbound attempts out of the world time out, as on a
@@ -1835,7 +1836,7 @@ A request, end to end:
 | `internal/model` | Model fallback client |
 | `internal/outbound` | HTTP clients pinned to one host, for the model, export and webhook |
 | `internal/content` | Offline world builder: sanitizes a captured world (`-build-world`) |
-| `personas/<name>/` | One company: persona, world, choices, layouts, pages |
+| `personas/<name>/` | One company template: persona, world, choices, layouts, pages |
 | `plugins/<name>/` | One plug-in: `plugin.yaml` and its files. Data only |
 | `deploy/` | Firewall, Docker egress rule, EC2 guide, package and installer, systemd unit, the site certificate script (`cert.sh`, run on the operator's machine) |
 | `testdata/replay/` | Replay fixtures: recorded request and logon sequences with expected stages |
