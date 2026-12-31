@@ -234,7 +234,7 @@ func TestSeepManifest(t *testing.T) {
 		want = append(want, config)
 	}
 	slices.Sort(want)
-	if got := seepPaths(h); !slices.Equal(got, want) || !slices.Contains(lurePaths, env) {
+	if got := seepPaths(h); !slices.Equal(got, want) || !slices.Contains(seepEnvPaths, env) {
 		t.Errorf("manifest paths %v, want %v", got, want)
 	}
 	var m struct {
@@ -515,7 +515,7 @@ func TestSeepBait(t *testing.T) {
 	if got := jsonKeys(t, w.Body.Bytes()); !slices.Equal(got, []string{"app", "database", "redis", "session", "jwt", strings.ToLower(pfx), "rulesApi"}) {
 		t.Errorf("config keys %v", got)
 	}
-	for _, p := range slices.Concat(lurePaths, seepConfigPaths) {
+	for _, p := range slices.Concat(seepEnvPaths, seepConfigPaths) {
 		if slices.Contains(paths, p) {
 			continue
 		}

@@ -4,17 +4,22 @@ import (
 	"bytes"
 	"fmt"
 	"io"
+	"maps"
+	"math/rand/v2"
 	"net"
 	"net/http/httptest"
 	"net/url"
 	"os"
 	"path/filepath"
+	"regexp"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
 	"golang.org/x/crypto/ssh"
 
+	"labrea/internal/salt"
 	"labrea/internal/vite"
 )
 
@@ -134,18 +139,18 @@ func TestLureKitLogsIn(t *testing.T) {
 		}
 	}
 	env, _ := os.ReadFile(filepath.Join(dir, "env"))
-	get := func(suffixes ...string) string {
-		for _, l := range strings.Split(string(env), "\n") {
-			for _, s := range suffixes {
-				if k, v, _ := strings.Cut(l, "="); strings.HasSuffix(k, s) {
-					return strings.Trim(v, `"`)
-				}
-			}
-		}
-		return ""
+	// get is the value the file gives for one of the kit's logins (leakFields), "" when it has none
+	by, _ := leakFields(string(env), k)
+	if bad := leakMisnamed(k, by); bad != "" {
+		t.Fatalf("leak: %s:\n%s", bad, env)
 	}
-	u, err := url.Parse(get("_BACKOFFICE_URL", "_PORTAL_URL", "_ADMIN_URL"))
-	if err != nil || u.Host != "backoffice.example.net" || get("_SSH_HOST") != "backoffice.example.net" || get("_SSH_PORT") != "22" {
+	vals := map[string]string{}
+	for _, kv := range envPairs(string(env)) {
+		vals[kv[0]] = kv[1]
+	}
+	get := func(role string) string { return vals[by[role]] }
+	u, err := url.Parse(get("url"))
+	if err != nil || u.Host != "backoffice.example.net" || get("ssh-host") != "backoffice.example.net" || by["ssh-port"] != "" && get("ssh-port") != "22" {
 		t.Fatalf("leak:\n%s", env)
 	}
 	// the back office is on the planned site port, tcp 80: no https, no -listen :443 step
@@ -169,7 +174,7 @@ func TestLureKitLogsIn(t *testing.T) {
 			}
 		}
 	}
-	boUser, boPass, sshUser, sshPass := get("_BACKOFFICE_USER", "_BACKOFFICE_USERNAME"), get("_BACKOFFICE_PASSWORD"), get("_SSH_USER", "_SSH_USERNAME"), get("_SSH_PASSWORD")
+	boUser, boPass, sshUser, sshPass := get("user"), get("pass"), get("ssh-user"), get("ssh-pass")
 	const pin = "Tq8-uncommon-guess" // an uncommon guess logs on first and is pinned: only the lure path takes the leak after it
 	login := func(from, pass string) int {
 		form := url.Values{rs.UserField: {boUser}, rs.PassField: {pass}}
@@ -255,8 +260,8 @@ func TestLureKitLogsIn(t *testing.T) {
 	js, _ := os.ReadFile(filepath.Join(dir, "rules-client.js"))
 	snippet, _ := os.ReadFile(filepath.Join(dir, "rules-snippet.html"))
 	robots, _ := os.ReadFile(filepath.Join(dir, "robots.txt"))
-	key := get("_RULES_API_KEY")
-	if get("_RULES_API_URL") != "http://backoffice.example.net:3000" || key == "" || !strings.Contains(string(js), `"`+key+`"`) ||
+	key := get("api-key")
+	if get("api-url") != "http://backoffice.example.net:3000" || key == "" || !strings.Contains(string(js), `"`+key+`"`) ||
 		!strings.Contains(string(js), `post("/api/validate", rule)`) || !strings.Contains(string(js), "Node.js v26.15.0") ||
 		!strings.Contains(string(snippet), `src="/assets/js/rules-client.js"`) || !strings.Contains(string(robots), "Disallow: /assets/js/rules-client.js") {
 		t.Fatalf("API lure:\n%s\n%s\n%s", env, js, snippet)
@@ -363,5 +368,352 @@ func TestLureLoggedOnAnyAccount(t *testing.T) {
 	}
 	if len(used) != 1 || used[0]["secret"] != k.Pass || used[0]["secret_sha256"] != nil {
 		t.Errorf("lure_used %v, want one with the back-office kit password in clear in secret", used)
+	}
+}
+
+// envPairs are a dotenv file's settings in order, with their quotes taken off.
+func envPairs(env string) [][2]string {
+	var out [][2]string
+	for _, l := range strings.Split(env, "\n") {
+		k, v, ok := strings.Cut(l, "=")
+		if !ok || strings.HasPrefix(l, "#") || k == "" {
+			continue
+		}
+		if len(v) >= 2 && (v[0] == '"' || v[0] == '\'') && v[len(v)-1] == v[0] {
+			v = v[1 : len(v)-1]
+		}
+		out = append(out, [2]string{k, v})
+	}
+	return out
+}
+
+// leakFields finds k's logins in its file by their values: by role (url, user, pass, ssh-host,
+// ssh-port, ssh-user, ssh-pass, api-url, api-key) the setting's name, and the back-office and SSH
+// names in the file's order.
+func leakFields(env string, k *LureKit) (by map[string]string, order []string) {
+	roles := map[string]string{k.LoginURL: "url", k.User: "user", k.Pass: "pass"}
+	if k.SSHUser != "" {
+		roles[k.Host], roles[k.SSHUser], roles[k.SSHPass] = "ssh-host", "ssh-user", "ssh-pass"
+	}
+	if k.APIURL != "" {
+		roles[k.APIURL], roles[k.APIKey] = "api-url", "api-key"
+	}
+	by = map[string]string{}
+	for _, kv := range envPairs(env) {
+		role := roles[kv[1]]
+		if role == "" && k.SSHUser != "" && kv[1] == k.SSHPort && strings.Contains(kv[0], "SSH") {
+			role = "ssh-port"
+		}
+		if role == "" {
+			continue
+		}
+		by[role] = kv[0]
+		if !strings.HasPrefix(role, "api-") {
+			order = append(order, kv[0])
+		}
+	}
+	return by, order
+}
+
+// leakMisnamed is the first of k's logins that the file leaves out or names as something else; ""
+// when each is there under a name a reader takes for it.
+func leakMisnamed(k *LureKit, by map[string]string) string {
+	words := map[string][]string{"url": {"_URL", "_ENDPOINT", "_HOST"}, "user": {"_USER", "_USERNAME", "_LOGIN"}, "pass": {"_PASSWORD", "_PASS", "_PWD", "_SECRET"},
+		"ssh-host": {"SSH_HOST", "SSH_HOSTNAME", "SSH_SERVER"}, "ssh-port": {"SSH_PORT"}, "ssh-user": {"SSH_USER", "SSH_USERNAME", "SSH_LOGIN"},
+		"ssh-pass": {"SSH_PASSWORD", "SSH_PASS", "SSH_PWD"}, "api-url": {"_URL", "_ENDPOINT"}, "api-key": {"_KEY", "_TOKEN"}}
+	need := []string{"url", "user", "pass"}
+	if k.SSHUser != "" {
+		need = append(need, "ssh-host", "ssh-user", "ssh-pass")
+	}
+	if k.APIURL != "" {
+		need = append(need, "api-url", "api-key")
+	}
+	for _, role := range need {
+		if by[role] == "" {
+			return role + " missing"
+		}
+	}
+	for role, name := range by {
+		if !slices.ContainsFunc(words[role], func(w string) bool { return strings.HasSuffix(name, w) }) ||
+			!strings.HasPrefix(role, "ssh-") && strings.Contains(name, "SSH") {
+			return role + " named " + name
+		}
+	}
+	return ""
+}
+
+var (
+	reEnvLine  = regexp.MustCompile(`^[A-Z][A-Z0-9_]*=("[^"]*"|'[^']*'|[^\s"'#]*)$`)
+	reAspPaths = regexp.MustCompile(`new\[\] \{ ([^}]*) \}`)
+	reFlask    = regexp.MustCompile(`(?m)^for _p in \((.*),\):$`)
+)
+
+// envMalformed is the first line of a .env that is neither blank, a comment nor NAME=value with
+// closed quotes, or a name set twice; "" when there is none.
+func envMalformed(env string) string {
+	seen := map[string]bool{}
+	for _, l := range strings.Split(strings.TrimSuffix(env, "\n"), "\n") {
+		if l == "" || strings.HasPrefix(l, "#") {
+			continue
+		}
+		k, _, _ := strings.Cut(l, "=")
+		if !reEnvLine.MatchString(l) || seen[k] {
+			return l
+		}
+		seen[k] = true
+	}
+	return ""
+}
+
+// quotedList is a snippet's list of paths: "a", "b".
+func quotedList(s string) []string {
+	var out []string
+	for _, p := range strings.Split(s, ",") {
+		out = append(out, strings.Trim(strings.TrimSpace(p), `"`))
+	}
+	return out
+}
+
+// kitPaths are the paths the kit's ASP.NET snippet serves.
+func kitPaths(files map[string]string) []string {
+	if m := reAspPaths.FindStringSubmatch(files["aspnetcore.cs"]); m != nil {
+		return quotedList(m[1])
+	}
+	return nil
+}
+
+// snippetMisfit is the first of a kit's snippets that does not serve exactly paths, with what it
+// serves; "" when all do. The regex snippets are tried on every pool name and on near misses.
+func snippetMisfit(files map[string]string, paths []string) string {
+	want := slices.Sorted(slices.Values(paths))
+	try := slices.Concat([]string{"/.env"}, lurePathPool, []string{"/.envx", "/.env-bak", "/.env.bakx", "/.env.example", "/x/.env", "/.env/", "/.env.swp", "/.ENV", "/lure-x/env"})
+	res := map[string]string{"nginx.conf": `(?m)^location ~ (\S+) \{$`, "Caddyfile": `(?m)path_regexp (\S+)$`, "express.js": `(?m)^app\.get\(/(.+)/, `,
+		"apache.htaccess": `(?m)^RewriteRule (\^\\\.env\S*) lure-`}
+	for _, f := range slices.Sorted(maps.Keys(res)) {
+		m := regexp.MustCompile(res[f]).FindStringSubmatch(files[f])
+		if m == nil {
+			return f + ": no regex"
+		}
+		src := m[1]
+		if f == "express.js" {
+			src = strings.ReplaceAll(src, `\/`, "/")
+		}
+		re, err := regexp.Compile(src)
+		if err != nil {
+			return f + ": " + err.Error()
+		}
+		var got []string
+		for _, p := range try {
+			if f == "apache.htaccess" && re.MatchString(p[1:]) || f != "apache.htaccess" && re.MatchString(p) {
+				got = append(got, p)
+			}
+		}
+		if slices.Sort(got); !slices.Equal(got, want) {
+			return fmt.Sprintf("%s serves %v", f, got)
+		}
+	}
+	m := reFlask.FindStringSubmatch(files["flask_lure.py"])
+	if m == nil || !slices.Equal(quotedList(m[1]), paths) {
+		return "flask_lure.py: " + fmt.Sprint(m)
+	}
+	if !slices.Equal(kitPaths(files), paths) {
+		return fmt.Sprintf("aspnetcore.cs serves %v", kitPaths(files))
+	}
+	if !strings.Contains(files["README.txt"], "leak on "+strings.Join(paths, " ")+"\n") {
+		return "README.txt does not list the paths"
+	}
+	if !strings.Contains(files["robots.txt"], "\nDisallow: /.env\n") || slices.ContainsFunc(paths, func(p string) bool { return !strings.HasPrefix(p, "/.env") }) {
+		return "robots.txt does not cover the paths"
+	}
+	return ""
+}
+
+// lureTestPersonas are the shipped persona and a seeded deployment of it, each with the SSH host a
+// kit names (its database host).
+func lureTestPersonas(t *testing.T) (ps []*Persona, ssh []string) {
+	t.Helper()
+	for _, seed := range []string{"", "lure fingerprint seed 0123456789"} {
+		if seed != "" {
+			salt.Set([]byte(seed))
+		}
+		p, err := LoadPersona("../../personas/brindlewood/persona.yaml", "../../plugins")
+		salt.Set(nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		h, _, _ := strings.Cut(strings.ToLower(p.world.DB.Host), ".")
+		ps, ssh = append(ps, p), append(ssh, h)
+	}
+	return ps, ssh
+}
+
+// Kits of different deployments share no layout a scanner could match: no line is in more than a
+// quarter of them, almost every file has its names in an order of its own, the back-office part
+// has many forms, and the paths differ. Every framework style is drawn. Each file is well formed
+// and names its logins as a reader expects; each kit's snippets serve exactly its paths. The same
+// key and name give the same kit, and a node service adds its lines and changes no other.
+func TestLureKitFingerprint(t *testing.T) {
+	ps, sshHosts := lureTestPersonas(t)
+	rng := rand.New(rand.NewPCG(7, 11))
+	const n = 320
+	lines, seqs, forms, sets, styles := map[string]int{}, map[string]bool{}, map[string]bool{}, map[string]bool{}, map[string]int{}
+	for i := range n {
+		key := make([]byte, 24)
+		for j := range key {
+			key[j] = byte(rng.Uint32())
+		}
+		name := fmt.Sprintf("%s-%d", []string{"shop", "billing", "portal", "ops", "x"}[rng.IntN(5)], rng.IntN(100000))
+		p, ssh, services := ps[i%len(ps)], "", map[string]string(nil)
+		if i%4 != 3 {
+			ssh = sshHosts[i%len(ps)]
+		}
+		if i%3 == 0 {
+			services = map[string]string{"rules": "http://backoffice.example.net:3000"}
+		}
+		k, err := p.Lure(key, name, "backoffice.example.net", ssh, "22", services)
+		if err != nil {
+			t.Fatal(err)
+		}
+		d := p.lureDoc(key, k)
+		if d.String() != k.Env {
+			t.Fatalf("kit %d: lureDoc and the kit's file differ", i)
+		}
+		styles[d.style]++
+		if l := envMalformed(k.Env); l != "" {
+			t.Errorf("kit %d (%s): line %q", i, d.style, l)
+		}
+		by, order := leakFields(k.Env, k)
+		if bad := leakMisnamed(k, by); bad != "" {
+			t.Errorf("kit %d (%s): %s", i, d.style, bad)
+		}
+		seen := map[string]bool{}
+		for _, l := range strings.Split(k.Env, "\n") {
+			if l != "" && !seen[l] {
+				seen[l] = true
+				lines[l]++
+			}
+		}
+		var keys []string
+		for _, kv := range envPairs(k.Env) {
+			keys = append(keys, kv[0])
+		}
+		seqs[strings.Join(keys, ",")] = true
+		forms[strings.Join(order, ",")] = true
+		files := k.Files()
+		if len(k.Paths) < 4 || k.Paths[0] != "/.env" || len(slices.Compact(slices.Sorted(slices.Values(k.Paths)))) != len(k.Paths) {
+			t.Errorf("kit %d: paths %v", i, k.Paths)
+		}
+		if bad := snippetMisfit(files, k.Paths); bad != "" {
+			t.Errorf("kit %d, paths %v: %s", i, k.Paths, bad)
+		}
+		sets[strings.Join(k.Paths, " ")] = true
+		if i%8 == 0 {
+			if again, _ := p.Lure(key, name, "backoffice.example.net", ssh, "22", services); !maps.Equal(again.Files(), files) {
+				t.Errorf("kit %d: made again, it differs", i)
+			}
+		}
+		if services != nil { // drawn last: without the service, the same file less its lines
+			plain, _ := p.Lure(key, name, "backoffice.example.net", ssh, "22", nil)
+			d.groups = slices.DeleteFunc(d.groups, func(g envGroup) bool {
+				return slices.ContainsFunc(g.vars, func(v envVar) bool { return v.v == k.APIURL })
+			})
+			if d.String() != plain.Env || !slices.Equal(plain.Paths, k.Paths) {
+				t.Errorf("kit %d: a node service changed more than its own lines", i)
+			}
+		}
+	}
+	worst, most := "", 0
+	for l, c := range lines {
+		if c > most || c == most && l < worst {
+			worst, most = l, c
+		}
+	}
+	if most > n/4 {
+		t.Errorf("(a) %q is in %d of %d kits", worst, most, n)
+	}
+	if len(seqs) < n*95/100 {
+		t.Errorf("(b) %d orders of names in %d kits", len(seqs), n)
+	}
+	if len(forms) < 40 {
+		t.Errorf("(c) %d forms of the back-office part", len(forms))
+	}
+	if len(sets) < 30 {
+		t.Errorf("(d) %d sets of paths", len(sets))
+	}
+	for _, st := range lureStyles {
+		if styles[st.name] == 0 {
+			t.Errorf("style %s not drawn in %d kits", st.name, n)
+		}
+	}
+	t.Logf("%d kits: most common line in %d (%q); %d name orders, %d back-office forms, %d path sets; styles %v",
+		n, most, worst, len(seqs), len(forms), len(sets), styles)
+}
+
+// Each file reads as its framework's loader needs: a value that names another setting
+// (${APP_NAME}) comes after that setting, and a cookiecutter-django file uses PostgreSQL, the only
+// database that template supports.
+func TestLureEnvCoherent(t *testing.T) {
+	ps, _ := lureTestPersonas(t)
+	rng := rand.New(rand.NewPCG(3, 5))
+	ref := regexp.MustCompile(`\$\{([A-Z0-9_]+)\}`)
+	styles := map[string]int{}
+	for _, p := range ps {
+		k, err := p.Lure(testLureKey, "shop", "backoffice.example.net", "", "22", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for i := range 4000 {
+			key := make([]byte, 24)
+			for j := range key {
+				key[j] = byte(rng.Uint32())
+			}
+			d := p.lureDoc(key, k)
+			env := d.String()
+			styles[d.style]++
+			set := map[string]bool{}
+			for _, kv := range envPairs(env) {
+				for _, m := range ref.FindAllStringSubmatch(kv[1], -1) {
+					if !set[m[1]] {
+						t.Errorf("doc %d (%s): %s names %s before it is set", i, d.style, kv[0], m[1])
+					}
+				}
+				set[kv[0]] = true
+			}
+			if d.style == "django" && set["DJANGO_ADMIN_URL"] && strings.Contains(env, "mysql://") {
+				t.Errorf("doc %d: a cookiecutter-django file on MySQL", i)
+			}
+		}
+	}
+	t.Logf("styles %v", styles)
+}
+
+// Kits made before the file's layout varied still log in: the passwords, the API key and the
+// persona's values are the ones the earlier code gave.
+func TestLureLoginsKept(t *testing.T) {
+	if pw := LurePassword(testLureKey, "shop", "web:admin", "svc"); pw != "OIWMvflNXYo7Kpfb" {
+		t.Errorf("LurePassword changed: %q", pw)
+	}
+	p, err := LoadPersona("../../personas/brindlewood/persona.yaml", "../../plugins")
+	if err != nil {
+		t.Fatal(err)
+	}
+	k, err := p.Lure(testLureKey, "shop", "backoffice.example.net", "bwp-db01", "22", map[string]string{"rules": "http://backoffice.example.net:3000"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if k.Pass != "6b3fb5422789504b4a5775dbcec3b01d05aa7839" || k.SSHPass != "9ClS9r4oJs5jJoToObf5zzmBCV5/0pKmMSnXGsM/K8w=" || k.APIKey != "PPvYFBjDqxfijy8_?8GByea4K8#uwcUx" ||
+		k.User != "svc_reporting" || k.SSHUser != "bwpadmin" || k.Realm != "web:admin" || k.LoginURL != "http://backoffice.example.net/admin/Default.aspx" || k.SSHPort != "22" {
+		t.Errorf("kit shop: logins changed: %q %q %q %q %q %q %q", k.Pass, k.SSHPass, k.APIKey, k.User, k.SSHUser, k.Realm, k.LoginURL)
+	}
+	k2, err := p.Lure([]byte("another-lure-key-0123456789"), "billing-2", "bo.example.org", "bwp-db01", "2222", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if k2.Pass != "jvJPoaHcSC0Qq19Uupzh8VathS/955wY" || k2.SSHPass != "ELxpnYn8wXAh!FiGo3fvSUxr" || k2.SSHPort != "2222" {
+		t.Errorf("kit billing-2: logins changed: %q %q", k2.Pass, k2.SSHPass)
+	}
+	by, _ := leakFields(k2.Env, k2)
+	if bad := leakMisnamed(k2, by); bad != "" || by["ssh-port"] == "" {
+		t.Errorf("kit billing-2 (SSH on 2222): %s, port named %q", bad, by["ssh-port"])
 	}
 }

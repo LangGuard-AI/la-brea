@@ -95,7 +95,8 @@ type LureKit struct {
 	// name and routes, and the API key its client sends (never required; logged as lure_used).
 	APIURL, APIName, APIKey, APICVE string
 	APIRoutes                       []NodeRoute
-	Env                             string // the leaked file
+	Env                             string   // the leaked file
+	Paths                           []string // where the operator's site serves it: /.env and a few variants
 }
 
 // lureAPIUser is the account name of a node service's leaked API key (realm: the service's name).
@@ -142,6 +143,7 @@ func (p *Persona) Lure(key []byte, name, host, sshHost, sshPort string, services
 			}
 		}
 	}
+	k.Paths = lurePaths(key, name)
 	k.Env = p.lureEnv(key, k)
 	return k, nil
 }
@@ -164,74 +166,13 @@ func (p *Persona) sshLogin(host string) (string, error) {
 	return "", fmt.Errorf("%s has no login account to leak", host)
 }
 
-// lureEnv is the leaked file: an ordinary application's settings, all useless (localhost services,
-// random keys for nothing, the framework's own placeholder addresses), then the payments
-// integration. Its framework and names vary by lure.
-func (p *Persona) lureEnv(key []byte, k *LureKit) string {
-	r := lureRand(key, k.Name, "env")
-	pick := func(opts ...string) string { return opts[r.IntN(len(opts))] }
-	from := func(alpha string, n int) string {
-		b := make([]byte, n)
-		for i := range b {
-			b[i] = alpha[r.IntN(len(alpha))]
-		}
-		return string(b)
-	}
-	b64 := func(n int) string {
-		b := make([]byte, n)
-		for i := range b {
-			b[i] = byte(r.Uint32())
-		}
-		return base64.StdEncoding.EncodeToString(b)
-	}
-	app := pick("shop", "store", "checkout", "orders", "billing", "portal", "booking", "invoicing", "subscriptions", "merchant", "storefront", "payments")
-	dbUser := pick(app, app+"_app", "app", "web", app+"_rw")
-	dbPass := from(alnum, 16+4*r.IntN(3)) // pwgen -s: nothing to escape in a URL
-	pg := r.IntN(3) > 0
-	var b strings.Builder
-	line := func(kv ...string) { envLines(&b, kv...) }
-	dbURL := "mysql://" + dbUser + ":" + dbPass + "@localhost:3306/" + app
-	if pg {
-		dbURL = "postgres://" + dbUser + ":" + dbPass + "@localhost:5432/" + app
-	}
-	switch r.IntN(3) {
-	case 0: // Laravel
-		conn, port := "mysql", "3306"
-		if pg {
-			conn, port = "pgsql", "5432"
-		}
-		line("APP_NAME", strings.ToUpper(app[:1])+app[1:], "APP_ENV", "production", "APP_KEY", "base64:"+b64(32), "APP_DEBUG", "false", "APP_URL", "http://localhost")
-		b.WriteString("\n")
-		line("LOG_CHANNEL", "stack", "LOG_LEVEL", pick("error", "warning", "debug"))
-		b.WriteString("\n")
-		line("DB_CONNECTION", conn, "DB_HOST", "127.0.0.1", "DB_PORT", port, "DB_DATABASE", app, "DB_USERNAME", dbUser, "DB_PASSWORD", dbPass)
-		b.WriteString("\n")
-		line("BROADCAST_DRIVER", "log", "CACHE_DRIVER", pick("file", "redis"), "QUEUE_CONNECTION", pick("sync", "database", "redis"), "SESSION_DRIVER", pick("file", "database"), "SESSION_LIFETIME", "120")
-		b.WriteString("\n")
-		line("REDIS_HOST", "127.0.0.1", "REDIS_PASSWORD", "null", "REDIS_PORT", "6379")
-		b.WriteString("\n")
-		line("MAIL_MAILER", "smtp", "MAIL_HOST", pick("localhost", "127.0.0.1", "mailpit"), "MAIL_PORT", pick("25", "1025"), "MAIL_USERNAME", "null", "MAIL_PASSWORD", "null", "MAIL_ENCRYPTION", "null", "MAIL_FROM_ADDRESS", "hello@example.com", "MAIL_FROM_NAME", "${APP_NAME}")
-	case 1: // Node
-		line("NODE_ENV", "production", "PORT", pick("3000", "8080", "5000"), "LOG_LEVEL", pick("info", "warn"))
-		b.WriteString("\n")
-		line("DATABASE_URL", dbURL, "REDIS_URL", "redis://127.0.0.1:6379")
-		line("SESSION_SECRET", from("0123456789abcdef", 64), "JWT_SECRET", b64(32+16*r.IntN(2)), "JWT_EXPIRES_IN", pick("1h", "12h", "7d"))
-		b.WriteString("\n")
-		line("SMTP_HOST", "localhost", "SMTP_PORT", "25", "MAIL_FROM", "no-reply@example.com")
-	default: // Django
-		line("DJANGO_SETTINGS_MODULE", app+".settings."+pick("production", "prod"), "DJANGO_SECRET_KEY", from("abcdefghijklmnopqrstuvwxyz0123456789!@#*(-_=+)", 50),
-			"DJANGO_DEBUG", "False", "DJANGO_ALLOWED_HOSTS", "localhost,127.0.0.1")
-		b.WriteString("\n")
-		line("DATABASE_URL", dbURL, "CELERY_BROKER_URL", "redis://localhost:6379/0")
-		b.WriteString("\n")
-		line("EMAIL_HOST", "localhost", "EMAIL_PORT", "25", "DEFAULT_FROM_EMAIL", "webmaster@localhost")
-	}
-	p.envLeak(&b, r, k)
-	return b.String()
-}
+// lureEnv is the leaked file (lureDoc): one web framework's settings with the back-office part
+// among them. Its framework, layout, names and useless values vary by lure; its logins do not.
+func (p *Persona) lureEnv(key []byte, k *LureKit) string { return p.lureDoc(key, k).String() }
 
-// envLeak writes what a leaked file gives away: the back-office login, the SSH login when k has
-// one, and a node service's API key. r goes on from the file's own settings.
+// envLeak writes what the IIS site's .env and a seep bait file give away: the back-office login,
+// the SSH login when k has one, and a node service's API key, always in this form. A lure kit's
+// file varies it (kitLeak, kitAPI). r goes on from the file's own settings.
 func (p *Persona) envLeak(b *strings.Builder, r *rand.Rand, k *LureKit) {
 	pick := func(opts ...string) string { return opts[r.IntN(len(opts))] }
 	line := func(kv ...string) { envLines(b, kv...) }
@@ -317,10 +258,37 @@ func envQuote(v string) string {
 	return `"` + v + `"`
 }
 
-// lurePaths are the leak's addresses: where scanners look for a dotenv file. One regex serves them all.
-const lurePathRe = `^/\.env(\.bak|\.backup|\.local|\.old|\.prod|\.production|\.save)?$`
+// lurePathPool are the dotenv names scanners ask for beside /.env. Each starts with /.env, so the
+// kit's one robots.txt line covers them. No .env.example (a template with live values is odd) and
+// no .env.swp (an editor's binary file).
+var lurePathPool = []string{"/.env.bak", "/.env.backup", "/.env.local", "/.env.old", "/.env.prod", "/.env.production", "/.env.save",
+	"/.env.dev", "/.env.development", "/.env.stage", "/.env.staging", "/.env.live", "/.env.orig", "/.env.txt", "/.env.tmp", "/.env~",
+	"/.env.prod.local", "/.env.production.local"}
 
-var lurePaths = []string{"/.env", "/.env.bak", "/.env.backup", "/.env.local", "/.env.old", "/.env.prod", "/.env.production", "/.env.save"}
+// lurePaths are lure's addresses: /.env, the name scanners ask for most, and 3 to 7 names of
+// lurePathPool, fixed by the key.
+func lurePaths(key []byte, lure string) []string {
+	r := lureRand(key, lure, "paths")
+	pool := slices.Clone(lurePathPool)
+	r.Shuffle(len(pool), func(i, j int) { pool[i], pool[j] = pool[j], pool[i] })
+	pick := pool[:3+r.IntN(5)]
+	slices.SortFunc(pick, func(a, b string) int { return slices.Index(lurePathPool, a) - slices.Index(lurePathPool, b) })
+	return append([]string{"/.env"}, pick...)
+}
+
+// lurePathRe is one regex for paths, each /.env or /.env and a suffix.
+func lurePathRe(paths []string) string {
+	var alt []string
+	for _, p := range paths {
+		if s := strings.TrimPrefix(p, "/.env"); s != "" {
+			alt = append(alt, regexp.QuoteMeta(s))
+		}
+	}
+	if len(alt) == 0 {
+		return `^/\.env$`
+	}
+	return `^/\.env(` + strings.Join(alt, "|") + `)?$`
+}
 
 // siteStep is the kit's step for the site's port: the installed plan serves the site on tcp 80 with
 // no certificate; a deployment that serves it with -tls-cert needs one for the lure host.
@@ -347,8 +315,12 @@ func WriteLureKit(dir string, k *LureKit) error {
 // Files are k's kit, by file name: the leak, robots.txt lines, snippets that serve the leak from the
 // operator's web server or app, and the steps.
 func (k *LureKit) Files() map[string]string {
-	n := k.Name
-	quoted := `"` + strings.Join(lurePaths, `", "`) + `"`
+	n, paths := k.Name, k.Paths
+	if len(paths) == 0 {
+		paths = []string{"/.env"}
+	}
+	re := lurePathRe(paths)
+	quoted := `"` + strings.Join(paths, `", "`) + `"`
 	files := map[string]string{
 		"env":        k.Env,
 		"robots.txt": "# Add to your site's robots.txt (into an existing \"User-agent: *\" group if you have one).\n# Robots rules match by prefix: the /.env line covers every trap path.\nUser-agent: *\nDisallow: /.env\n",
@@ -361,7 +333,7 @@ location ~ %[2]s {
     default_type text/plain;
     add_header X-Robots-Tag "noindex" always;
 }
-`, n, lurePathRe),
+`, n, re),
 		"apache.htaccess": fmt.Sprintf(`# In the document root's .htaccess (needs mod_rewrite and mod_headers, AllowOverride FileInfo).
 # Put these lines above your other RewriteRules: a framework's front controller (Laravel's,
 # WordPress's) would take /.env first.
@@ -375,7 +347,7 @@ Header always set X-Robots-Tag "noindex" env=REDIRECT_LURE
 <If "-n %%{ENV:REDIRECT_LURE}">
     ForceType "text/plain; charset=utf-8"
 </If>
-`, n, strings.TrimPrefix(lurePathRe, "^/")),
+`, n, strings.TrimPrefix(re, "^/")),
 		"Caddyfile": fmt.Sprintf(`# Inside your site block. Copy the kit's env file to /etc/caddy/lure-%[1]s/env.
 # A top-level try_files or rewrite runs before handle: move it into a handle { } that follows this one.
 @lure_%[3]s path_regexp %[2]s
@@ -389,14 +361,14 @@ handle @lure_%[3]s {
 	}
 	file_server
 }
-`, n, lurePathRe, strings.ReplaceAll(n, "-", "_")),
+`, n, re, strings.ReplaceAll(n, "-", "_")),
 		"express.js": fmt.Sprintf(`// Express: register before express.static and any catch-all route.
 // Copy the kit's env file to lure-%[1]s/env next to this file.
 const lureEnv = require("fs").readFileSync(require("path").join(__dirname, "lure-%[1]s", "env"));
 app.get(/%[2]s/, (req, res) => {
   res.set({ "Content-Type": "text/plain; charset=utf-8", "X-Robots-Tag": "noindex" }).send(lureEnv);
 });
-`, n, strings.ReplaceAll(lurePathRe, "/", `\/`)),
+`, n, strings.ReplaceAll(re, "/", `\/`)),
 		"aspnetcore.cs": fmt.Sprintf(`// ASP.NET Core (Program.cs, after var app = builder.Build();).
 // Add the kit's env file to the project as lure-%[1]s/env with CopyToOutputDirectory=PreserveNewest.
 var lureEnv = File.ReadAllBytes(Path.Combine(AppContext.BaseDirectory, "lure-%[1]s", "env"));
@@ -420,7 +392,7 @@ def lure_env():
     return Response(LURE_ENV, mimetype="text/plain", headers={"X-Robots-Tag": "noindex"})
 
 
-for _p in (%[2]s):
+for _p in (%[2]s,):
     app.add_url_rule(_p, "lure_env" + _p, lure_env)
 `, n, quoted),
 	}
@@ -469,7 +441,7 @@ nowhere.
    the "leak" or tries its credentials.
 %[6]s
 Do not put the real $LABREA_LURE_KEY anywhere near your site: it is only needed where La Brea runs.
-`, n, k.LoginURL, ssh, k.Host, strings.Join(lurePaths, " "), api, siteStep(k))
+`, n, k.LoginURL, ssh, k.Host, strings.Join(paths, " "), api, siteStep(k))
 	return files
 }
 
