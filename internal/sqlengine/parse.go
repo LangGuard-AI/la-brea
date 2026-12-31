@@ -134,6 +134,8 @@ type (
 		table       string
 		cols        []string
 		types       []string
+		key         []string // the columns of a table PRIMARY KEY (columns)
+		keyPos      int
 		ifNotExists bool
 	}
 	extStmt struct {
@@ -572,6 +574,12 @@ func (ps *parser) create() any {
 	c.table = ps.tableName()
 	ps.expect("(")
 	for {
+		if ps.tableConstraint(c) {
+			if !ps.accept(",") {
+				break
+			}
+			continue
+		}
 		c.cols = append(c.cols, ps.ident())
 		ty, depth, notNull := ps.typeName(), 0, false
 		for (depth > 0 || !ps.punct(",") && !ps.punct(")")) && ps.peek().k != tEOF { // column constraints
@@ -595,6 +603,48 @@ func (ps *parser) create() any {
 	}
 	ps.expect(")")
 	return c
+}
+
+// tableConstraint reads a table constraint, [CONSTRAINT name] PRIMARY KEY (columns) or UNIQUE (columns), and is false at a
+// column. It keeps a primary key's columns in c.key; UNIQUE, the constraint name and the options after the columns change nothing, as in the column form.
+func (ps *parser) tableConstraint(c *createStmt) bool {
+	t := ps.peek()
+	if t.k != tIdent || t.s != "constraint" && t.s != "primary" && t.s != "unique" { // reserved words in PostgreSQL, so never a column
+		return false
+	}
+	if ps.acceptKw("constraint") {
+		ps.ident()
+	}
+	pk := ps.acceptKw("primary")
+	if pk {
+		ps.expectKw("key")
+		c.keyPos = t.pos
+	} else {
+		ps.expectKw("unique")
+		if ps.acceptKw("nulls") {
+			ps.acceptKw("not")
+			ps.expectKw("distinct")
+		}
+	}
+	ps.expect("(")
+	for {
+		col := ps.ident()
+		if pk {
+			c.key = append(c.key, col)
+		}
+		if !ps.accept(",") {
+			break
+		}
+	}
+	ps.expect(")")
+	for depth := 0; (depth > 0 || !ps.punct(",") && !ps.punct(")")) && ps.peek().k != tEOF; ps.next() { // INCLUDE, WITH, DEFERRABLE
+		if ps.punct("(") {
+			depth++
+		} else if ps.punct(")") {
+			depth--
+		}
+	}
+	return true
 }
 
 func (ps *parser) copy() any {
