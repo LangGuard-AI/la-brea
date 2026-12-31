@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -28,9 +29,10 @@ func isAddrPattern(p string) bool {
 }
 
 // An address indicator says how the adversaries that showed it came in (x_labrea_lure): credential
-// for a lure credential used, seep for a client of a 404 seep site, both, or nothing for an ordinary
-// adversary. A merge keeps it, the operator's lure use adds nothing, no other object carries it, and
-// the seep site's name is not in the feed.
+// for a lure credential used (a lure kit's or a lure canary's), seep for a client of a 404 seep site,
+// both, or nothing for an ordinary adversary, also one that used a canary planted inside the world
+// (it found it by scanning La Brea). A merge keeps it, the operator's lure use adds nothing, no
+// other object carries it, and the seep site's name is not in the feed.
 func TestFeedLure(t *testing.T) {
 	docReportable(t)
 	tr, _, _ := trackTracker(t)
@@ -60,6 +62,24 @@ func TestFeedLure(t *testing.T) {
 	m := seen("203.0.113.15", "EvilMerged/1.0") // a seep adversary linked to an ordinary one
 	c.setSeep(m.ID, "acme-www")
 	tr.merge(host, m)
+	const vcRealm, vcUser = "vcenter", "svc-vcbackup@vsphere.local"
+	tr.Canary(vcRealm, vcUser, "vcenter-backup", testCanaryKey) // in a backup script on a fake file server
+	tr.LureCanary("web:admin", "au_support", "seep-backoffice", testCanaryKey)
+	inWorld := seen("203.0.113.16", "EvilCanary/1.0")
+	if !tr.CheckIssued(inWorld, vcRealm, vcUser, tr.Issue(inWorld, vcRealm, vcUser)) {
+		t.Fatal("the in-world canary refused")
+	}
+	if a := c.adv[inWorld.ID]; a == nil || !slices.Contains(a.Why, "lure") || a.Lured {
+		t.Fatalf("the in-world canary's use: %+v, want why lure and not lured", a)
+	}
+	bait := seen("203.0.113.17", "EvilBait/1.0")
+	if !tr.CheckIssued(bait, "web:admin", "au_support", tr.Issue(bait, "web:admin", "au_support")) {
+		t.Fatal("the lure canary refused")
+	}
+	orphan := seen("203.0.113.18", "EvilOrphan/1.0") // a lure canary's secret no live session holds
+	if !tr.CheckIssued(orphan, "web:admin", "au_support", canarySecret(testCanaryKey, "seep-backoffice")) {
+		t.Fatal("the lure canary's orphan secret refused")
+	}
 
 	vers := func() map[string]string {
 		v := map[string]string{}
@@ -89,6 +109,9 @@ func TestFeedLure(t *testing.T) {
 		"[ipv4-addr:value = '203.0.113.13']":   nil,
 		"[ipv4-addr:value = '203.0.113.14']":   {"seep"}, // the linked adversary is one: all it showed came in through the seep
 		"[ipv4-addr:value = '203.0.113.15']":   {"seep"},
+		"[ipv4-addr:value = '203.0.113.16']":   nil, // reported (a canary's use is hostile), not lured
+		"[ipv4-addr:value = '203.0.113.17']":   {"credential"},
+		"[ipv4-addr:value = '203.0.113.18']":   {"credential"},
 	}
 	got := map[string][]string{}
 	for _, o := range objs {
@@ -186,7 +209,7 @@ func TestFeedLurePush(t *testing.T) {
 		only bool // the indicator alone goes again
 	}{
 		{func() { c.setSeep(a.ID, "acme-www") }, []string{"seep"}, true}, // no sighting, no new last seen
-		{func() { c.flag(a.ID, "lure") }, []string{"credential", "seep"}, false},
+		{func() { c.flagLured(a.ID) }, []string{"credential", "seep"}, false},
 	} {
 		clock = clock.Add(time.Hour)
 		n := sends()
@@ -203,5 +226,25 @@ func TestFeedLurePush(t *testing.T) {
 		if sent := sends() - n; step.only && sent != 1 {
 			t.Errorf("step %d: %d objects sent again, want the indicator alone", i, sent)
 		}
+	}
+}
+
+// Only the seep-bait plug-in's canary is a lure: its bait files are on the operator's own app. The
+// other plug-ins' canaries are inside the world.
+func TestLureCanaries(t *testing.T) {
+	s, _ := seepBaitServer(t, "")
+	s.T.mu.Lock()
+	defer s.T.mu.Unlock()
+	others := 0
+	for k, c := range s.T.canaries {
+		if c.lure != (c.name == "seep-backoffice") {
+			t.Errorf("canary %s (%q): lure %v", c.name, k, c.lure)
+		}
+		if c.name != "seep-backoffice" {
+			others++
+		}
+	}
+	if !slices.ContainsFunc(slices.Collect(maps.Values(s.T.canaries)), func(c canary) bool { return c.name == "seep-backoffice" }) || others == 0 {
+		t.Fatalf("canaries %v: want seep-backoffice and at least one other", s.T.canaries)
 	}
 }

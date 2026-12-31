@@ -653,15 +653,16 @@ type pubRec struct {
 }
 
 // lureKinds is an address indicator's x_labrea_lure: how the adversaries that showed the address
-// came in. "credential": one used a lure credential (why holds lure: a lure kit's, a canary's or a
-// seep bait file's); "seep": one is a client of a 404 seep site (its site's name never goes into the
-// feed). Sorted, nil for neither and for every other pattern. The operator's adversaries are never
-// flagged and record no seep (Tracker.See), so they add nothing.
-func lureKinds(pattern string, why []string, seep bool) (out []string) {
+// came in. "credential": one used a credential it got through a lure (advIOC.Lured: a lure kit's, or
+// a lure canary's, as in a seep bait file), not one planted inside the world, which why also counts
+// as lure; "seep": one is a client of a 404 seep site (its site's name never goes into the feed).
+// Sorted, nil for neither and for every other pattern. The operator's adversaries are never flagged
+// and record no seep (Tracker.See), so they add nothing.
+func lureKinds(pattern string, lured, seep bool) (out []string) {
 	if !strings.HasPrefix(pattern, "[ipv4-addr:value = ") && !strings.HasPrefix(pattern, "[ipv6-addr:value = ") {
 		return nil
 	}
-	if slices.Contains(why, "lure") {
+	if lured {
 		out = append(out, "credential")
 	}
 	if seep {
@@ -833,7 +834,7 @@ func (c *IOCs) build(s iocFile, now time.Time) (out []feedObj, changed bool) {
 	}
 	var clients []clientUA // hostile clients' scripting-library user agents
 	for _, o := range s.Observables {
-		stage, mod, why, seep := o.Stage, o.Last, []string(nil), false
+		stage, mod, why, seep, lured := o.Stage, o.Last, []string(nil), false, false
 		some, all, allIgn := false, len(o.Advs) > 0 && !o.More, len(o.Advs) > 0
 		for _, x := range o.Advs {
 			if a := s.Adversaries[x]; a != nil {
@@ -843,7 +844,7 @@ func (c *IOCs) build(s iocFile, now time.Time) (out []feedObj, changed bool) {
 						why = append(why, w)
 					}
 				}
-				seep = seep || a.Seep != ""
+				seep, lured = seep || a.Seep != "", lured || a.Lured
 			}
 			h := hostile(x)
 			some, all, allIgn = some || h, all && h, allIgn && ignored(x)
@@ -862,7 +863,7 @@ func (c *IOCs) build(s iocFile, now time.Time) (out []feedObj, changed bool) {
 		mod = at(mod)
 		iid, name := live("indicator", o.Kind+"\x00"+o.Value)
 		sent[iid] = true
-		lure := lureKinds(ind.pattern, why, seep)
+		lure := lureKinds(ind.pattern, lured, seep)
 		r := pub[iid]
 		if r == nil || r.Pattern != ind.pattern {
 			r, changed = &pubRec{Type: "indicator", Name: name, Pattern: ind.pattern, Created: o.First, Lure: strings.Join(lure, ",")}, true

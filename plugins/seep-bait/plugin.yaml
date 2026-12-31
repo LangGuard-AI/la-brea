@@ -12,9 +12,10 @@ attack:
   seep.env: [T1552.001]
 # The shared support account of the back office: a row of the table the login module checks that
 # is not the lure kits' account (lure_user). Its use logs lure_used; SQL dumps and the Users page
-# show it too, so the request events tell where a session got it.
+# show it too, so the request events tell where a session got it. lure: the bait files are on the
+# operator's own app, so its use marks the adversary as lured in the feed (x_labrea_lure).
 canaries:
-  - {name: seep-backoffice, realm: "web:admin", user: '{%template "au_support"%}', sealed: true}
+  - {name: seep-backoffice, realm: "web:admin", user: '{%template "au_support"%}', sealed: true, lure: true}
 # One module per path a site can get: the site's bait subset is served, any other path is the
 # core miss, and only a seep request of a bait site is served.
 modules:

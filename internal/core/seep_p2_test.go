@@ -532,6 +532,8 @@ func TestSeepBait(t *testing.T) {
 	}
 	if ev := seepLast(buf, "lure_used"); ev == nil || ev["lure"] != "seep-backoffice" || ev["user"] != acct.user || ev["realm"] != acct.realm || ev["secret"] != pw[1] {
 		t.Errorf("lure_used %v", ev)
+	} else if a := s.T.IOC.adv[ev["adversary"].(string)]; a == nil || !a.Lured {
+		t.Errorf("the bait account's use did not mark the adversary as lured: %+v", a)
 	}
 	s2, buf2 := seepBaitServer(t, sites) // a restart: no session holds the secret
 	if w := seepBackOffice(t, s2, acct.user, pw[1], "192.0.2.51"); w.Code != 302 {
@@ -539,6 +541,8 @@ func TestSeepBait(t *testing.T) {
 	}
 	if ev := seepLast(buf2, "lure_used"); ev == nil || ev["lure"] != "seep-backoffice" || ev["orphan"] != true {
 		t.Errorf("lure_used after a restart %v", ev)
+	} else if a := s2.T.IOC.adv[ev["adversary"].(string)]; a == nil || !a.Lured {
+		t.Errorf("the bait account's use after a restart did not mark the adversary as lured: %+v", a)
 	}
 }
 

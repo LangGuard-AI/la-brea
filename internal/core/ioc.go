@@ -103,6 +103,10 @@ type advIOC struct {
 	// Seep is the site of a seep adversary (Tracker.See), or of one merged into it, for DropSeep.
 	// The feed says seep (x_labrea_lure) on the addresses it showed, never the site.
 	Seep string `json:"seep,omitempty"`
+	// Lured says it used a credential it got through a lure: a lure kit's, or a lure canary's
+	// (Canary.Lure). Why says lure then too, as it does for any canary; the feed says credential
+	// (x_labrea_lure) on the addresses it showed only for Lured.
+	Lured bool `json:"lured,omitempty"`
 }
 
 // iocCaps bounds each kind of observable: how many the store keeps, and how many new ones one source
@@ -480,6 +484,21 @@ func (c *IOCs) flagLocked(adv, why string) {
 	}
 }
 
+// flagLured is flag(adv, "lure") for a credential that came in through a lure (advIOC.Lured): a
+// lure kit's, or a lure canary's. A canary inside the world is flag alone.
+func (c *IOCs) flagLured(adv string) {
+	if c == nil {
+		return
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.flagLocked(adv, "lure")
+	if a := c.advOf(adv); !a.Lured {
+		a.Lured, a.Last = true, c.now().UTC()
+	}
+	c.dirty()
+}
+
 // advOf is adv's record, made if missing. Caller holds c.mu.
 func (c *IOCs) advOf(adv string) *advIOC {
 	a := c.adv[adv]
@@ -640,6 +659,7 @@ func (c *IOCs) merge(from, to string) {
 		if t.Seep == "" { // what a seep adversary showed still came in through its site
 			t.Seep = f.Seep
 		}
+		t.Lured = t.Lured || f.Lured
 		delete(c.adv, from)
 	}
 	for _, o := range c.obs {

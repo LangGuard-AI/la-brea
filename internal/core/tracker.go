@@ -814,7 +814,7 @@ func (t *Tracker) lure(a *Adversary, realm, user, secret string) bool {
 			}
 			t.tel.Log("lure_used", ev)
 			if !a.operator {
-				t.IOC.flag(a.ID, "lure")
+				t.IOC.flagLured(a.ID)
 			}
 		}
 		return !stale

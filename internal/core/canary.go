@@ -16,6 +16,11 @@ type Canary struct {
 	Realm  string `yaml:"realm"`  // the ${issued:realm:user} realm
 	User   string `yaml:"user"`   // lower case, as the logon code looks it up
 	Sealed bool   `yaml:"sealed"` // the secret carries a check value under the deployment seed
+	// Lure says the canary is given away outside the world, on the operator's own site (the 404
+	// seep's bait files): an adversary that uses it came in through a lure, as with a lure kit's
+	// credential, and the feed says so (x_labrea_lure credential). A canary inside the world, such
+	// as a backup script's account on a fake file server, is found by scanning La Brea: not a lure.
+	Lure bool `yaml:"lure"`
 }
 
 // canaryMax bounds the canaries of all loaded plug-ins together.
@@ -66,26 +71,41 @@ func (s *Server) RegisterCanaries() {
 				k := s.salt().Key("canary " + c.Name)
 				key = k[:]
 			}
-			s.T.Canary(c.Realm, c.User, c.Name, key)
+			if c.Lure {
+				s.T.LureCanary(c.Realm, c.User, c.Name, key)
+			} else {
+				s.T.Canary(c.Realm, c.User, c.Name, key)
+			}
 		}
 	}
 }
 
-// canary is a registered canary: its name, and its key when sealed.
+// canary is a registered canary: its name, its key when sealed, and whether it is a lure (Canary.Lure).
 type canary struct {
 	name string
 	key  []byte
+	lure bool
 }
 
 // Canary registers realm/user as the canary name; key seals its secrets (nil: not sealed). A
 // canary matches in the root world only: a world inside the maze plants none.
 func (t *Tracker) Canary(realm, user, name string, key []byte) {
+	t.addCanary(realm, user, canary{name: name, key: key})
+}
+
+// LureCanary registers a canary as Canary does, for one given away outside the world (Canary.Lure):
+// an attacker's use also marks it as lured in the feed.
+func (t *Tracker) LureCanary(realm, user, name string, key []byte) {
+	t.addCanary(realm, user, canary{name: name, key: key, lure: true})
+}
+
+func (t *Tracker) addCanary(realm, user string, c canary) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	if t.canaries == nil {
 		t.canaries = map[string]canary{}
 	}
-	t.canaries[realm+"\x00"+user] = canary{name, key}
+	t.canaries[realm+"\x00"+user] = c
 	t.gen++ // the store keeps the names of the canaries a saved session holds
 }
 
@@ -122,7 +142,7 @@ func (t *Tracker) canaryUsed(owner, a *Adversary, k, secret string) {
 	if a != owner {
 		ev["used_by"] = a.ID
 	}
-	t.canaryLog(owner, ev)
+	t.canaryLog(owner, ev, c.lure)
 }
 
 // canaryOrphan accepts a sealed canary's secret that no live session holds: the session that read
@@ -143,19 +163,24 @@ func (t *Tracker) canaryOrphan(a *Adversary, k, secret string) bool {
 	if a.useCanary(k + "\x00" + secret) {
 		t.gen++
 		realm, user, _ := strings.Cut(k, "\x00")
-		t.canaryLog(a, map[string]any{"adversary": a.ID, "lure": c.name, "realm": realm, "user": user, "secret": secret, "canary": true, "orphan": true})
+		t.canaryLog(a, map[string]any{"adversary": a.ID, "lure": c.name, "realm": realm, "user": user, "secret": secret, "canary": true, "orphan": true}, c.lure)
 	}
 	return true
 }
 
-// canaryLog logs a canary's lure_used for owner. An attacker's use flags it in the feed; the
-// operator's is logged with operator: true and goes nowhere else (no feed, no webhook). Caller holds t.mu.
-func (t *Tracker) canaryLog(owner *Adversary, ev map[string]any) {
+// canaryLog logs a canary's lure_used for owner. An attacker's use flags it in the feed, and marks
+// it as lured when the canary is a lure (Canary.Lure); the operator's is logged with operator: true
+// and goes nowhere else (no feed, no webhook). Caller holds t.mu.
+func (t *Tracker) canaryLog(owner *Adversary, ev map[string]any, lure bool) {
 	if owner.operator {
 		ev["operator"] = true
 	}
 	t.tel.Log("lure_used", ev)
-	if !owner.operator {
+	switch {
+	case owner.operator:
+	case lure:
+		t.IOC.flagLured(owner.ID)
+	default:
 		t.IOC.flag(owner.ID, "lure")
 	}
 }
