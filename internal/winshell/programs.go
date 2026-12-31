@@ -191,10 +191,10 @@ func (h *Host) LookupSID(sid string) (domain, name string, use uint16, ok bool) 
 				return d.NetBIOS, u.Name, 1, true
 			}
 		}
-		// Computer accounts take RIDs 1000 up in DC-then-this-host order: stable across runs, and nothing a client sees orders them otherwise.
-		computers := append(slices.Clone(d.DCs), h.Hostname)
-		if i := rid - 1000; i >= 0 && i < len(computers) && !slices.ContainsFunc(computers[:i], func(c string) bool { return strings.EqualFold(c, computers[i]) }) {
-			return d.NetBIOS, strings.ToUpper(computers[i]) + "$", 1, true
+		for c, r := range d.RIDs { // the computer accounts: the world gives their RIDs, as LDAP shows them
+			if r == rid {
+				return d.NetBIOS, strings.ToUpper(c) + "$", 1, true
+			}
 		}
 		groups := []string{"Domain Admins", "Domain Users", "Domain Guests", "Domain Computers", "Domain Controllers", "Cert Publishers",
 			"Schema Admins", "Enterprise Admins", "Group Policy Creator Owners"}

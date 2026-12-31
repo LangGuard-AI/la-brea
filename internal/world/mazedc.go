@@ -64,6 +64,7 @@ func (w *World) MazeDomain(host string) *winshell.Domain {
 		add(winshell.DomainUser{Name: login.Replace(strings.ToLower(fn + "." + ln)), RID: rid, Full: fn + " " + ln, Groups: []string{"Domain Users"}})
 		rid++
 	}
+	assignRIDs(d, nil)
 	return d
 }
 

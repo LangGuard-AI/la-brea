@@ -29,6 +29,9 @@ type Domain struct {
 	// Computers are the member servers this session can know of: the persona's and the maze's it has
 	// been led to, since the maze has no end to list. DCs are not in it.
 	Computers []string `yaml:"-" json:"computers,omitempty"`
+	// RIDs are the RIDs of the computer accounts, by lower-case host name. The world gives them
+	// (world.HostRID); LDAP, LSA and the shell read them, so a host has one SID on every path.
+	RIDs map[string]int `yaml:"-" json:"rids,omitempty"`
 }
 
 type DomainUser struct {
@@ -84,7 +87,7 @@ type Session struct {
 // NT hash left empty is derived from the password, so a hash from one session fails in any other.
 func (d *Domain) View(sub func(string) string) *Domain {
 	c := *d
-	c.Users = slices.Clone(d.Users)
+	c.Users, c.RIDs = slices.Clone(d.Users), maps.Clone(d.RIDs)
 	for i := range c.Users {
 		u := &c.Users[i]
 		u.Password, u.NTLM = sub(u.Password), sub(u.NTLM)
