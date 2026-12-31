@@ -76,6 +76,7 @@ type Session struct {
 	Mapped  map[string]string `json:"mapped,omitempty"`  // \\host\share as typed -> drive letter ("T:") or ""
 	Tickets []string          `json:"tickets,omitempty"` // users with a TGT in the logon session
 	Service map[string]string `json:"service,omitempty"` // lower-case host -> user of a cifs/host service ticket in the session
+	Since   map[string]int64  `json:"since,omitempty"`   // lower-case Tickets user or Service "user@host" -> the ticket's start time (Unix seconds)
 	Kirbi   map[string]string `json:"kirbi,omitempty"`   // base64 ticket -> "user" (a TGT) or "user@host" (a service ticket)
 	Certs   []string          `json:"certs,omitempty"`   // users a certificate was issued for
 }
@@ -109,7 +110,7 @@ func (s *Session) clone() *Session {
 	for k, v := range s.Mapped {
 		c.Mapped[k] = v
 	}
-	c.Kirbi, c.Service = maps.Clone(s.Kirbi), maps.Clone(s.Service)
+	c.Kirbi, c.Service, c.Since = maps.Clone(s.Kirbi), maps.Clone(s.Service), maps.Clone(s.Since)
 	c.Tickets, c.Certs = slices.Clone(s.Tickets), slices.Clone(s.Certs)
 	return &c
 }
@@ -1128,8 +1129,7 @@ func (r *run) mimikatz(arg string, c *call, all []string) (int, bool) {
 		c.printf("\n* File: '%s': OK\n", file)
 		return 0, true
 	case strings.HasPrefix(l, "kerberos::purge"):
-		s := r.sess()
-		s.Tickets, s.Service = nil, nil
+		r.sess().purge()
 		c.printf("mimikatz(commandline) # kerberos::purge\nTicket(s) purge for current session is OK\n")
 		return 0, true
 	case strings.HasPrefix(l, "kerberos::list"):
@@ -1225,8 +1225,7 @@ func (r *run) rubeus(c *call, args []string) (int, bool) {
 	case "golden", "silver":
 		return r.forge(c, args, strings.EqualFold(args[0], "silver"), false), true
 	case "purge":
-		s := r.sess()
-		s.Tickets, s.Service = nil, nil
+		r.sess().purge()
 		c.printf("Action: Purge Tickets\nLuid: 0x0\n[+] Tickets successfully purged!\n")
 		return 0, true
 	case "klist", "triage":

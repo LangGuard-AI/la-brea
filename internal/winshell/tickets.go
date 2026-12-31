@@ -1,10 +1,12 @@
 package winshell
 
 import (
+	"cmp"
 	"encoding/hex"
 	"fmt"
 	"slices"
 	"strings"
+	"time"
 
 	"labrea/internal/shell"
 )
@@ -42,7 +44,8 @@ func (r *run) kirbiOf(t string) string {
 	return r.h.Sess.Kirbi[t]
 }
 
-// inject puts a ticket in the logon session.
+// inject puts a ticket in the logon session. It starts now and replaces a ticket for the same
+// user (a TGT) or the same host (a service ticket).
 func (r *run) inject(v string) {
 	s := r.sess()
 	user, host, svc := strings.Cut(v, "@")
@@ -53,8 +56,57 @@ func (r *run) inject(v string) {
 		if s.Service == nil {
 			s.Service = map[string]string{}
 		}
+		if old, ok := s.Service[host]; ok {
+			delete(s.Since, strings.ToLower(old+"@"+host))
+		}
 		s.Service[host] = user
+	default:
+		return
 	}
+	if s.Since == nil {
+		s.Since = map[string]int64{}
+	}
+	s.Since[strings.ToLower(v)] = r.h.now().Unix()
+}
+
+// purge empties the logon session's ticket cache.
+func (s *Session) purge() { s.Tickets, s.Service, s.Since = nil, nil, nil }
+
+// A ticket's life and renewal time, the domain policy's defaults.
+const ticketLife, ticketRenew = 10 * time.Hour, 7 * 24 * time.Hour
+
+// cachedTicket is a ticket in the logon session: client and server with their realm.
+type cachedTicket struct {
+	client, server string
+	tgt            bool
+	start          time.Time
+}
+
+// cached is the logon session's tickets as klist lists them: the TGTs in the order they came in,
+// then the service tickets in the order they started.
+func (r *run) cached() []cachedTicket {
+	s, d := r.h.Sess, r.h.Dom
+	if s == nil || d == nil {
+		return nil
+	}
+	start := func(v string) time.Time {
+		if t, ok := s.Since[strings.ToLower(v)]; ok {
+			return time.Unix(t, 0).UTC()
+		}
+		return r.h.now() // a guard: inject gives each ticket its start time
+	}
+	realm := strings.ToUpper(d.DNS)
+	var tgts, svcs []cachedTicket
+	for _, u := range s.Tickets {
+		tgts = append(tgts, cachedTicket{u + " @ " + realm, "krbtgt/" + realm + " @ " + realm, true, start(u)})
+	}
+	for host, u := range s.Service {
+		svcs = append(svcs, cachedTicket{u + " @ " + realm, "cifs/" + host + "." + strings.ToLower(d.DNS) + " @ " + realm, false, start(u + "@" + host)})
+	}
+	slices.SortFunc(svcs, func(a, b cachedTicket) int {
+		return cmp.Or(a.start.Compare(b.start), strings.Compare(a.server, b.server))
+	})
+	return append(tgts, svcs...)
 }
 
 // spnHost is the lower-case short host an SPN names, and whether its service opens shares.
