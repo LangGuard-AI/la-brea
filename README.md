@@ -1258,9 +1258,9 @@ package has Go fuzz targets (`go test -fuzz`).
   BinaryEdge, ONYPHE, LeakIX and more), or, once an adversary is opened, by SANS ISC's lists. A
   scanner's User-Agent alone shows only as a claim. Opening one rings where it is now on the map,
   until another is opened. Its page lists its facts, its last 5 actions (newest first), the
-  credentials it tried and its time. Each action shows the start of what La Brea sent back, such
-  as an HTTP status and page or a command's output. The credentials show in clear, as tried
-  passwords are IOCs:
+  credentials it tried and its time. Where La Brea answered, an action also shows the start of its
+  reply, such as an HTTP status and page or a command's output. The credentials show in clear, as
+  tried passwords are IOCs:
   the latest 64 per adversary, each once per service, user and secret, with how often it was tried
   and whether it was accepted. In its time: engaged is first to last
   contact, idle time included; slowed down is the time La Brea's delays actually made it wait, not

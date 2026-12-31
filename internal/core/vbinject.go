@@ -493,7 +493,7 @@ func (s *Server) vbinject(m *Module, a *Adversary, r *http.Request, out outFn) *
 	}
 	ev[replyKey] = outReply(res.Body, "", 0) // the page the code wrote
 	if res.Error != "" {                     // the server's error page, as below
-		ev[replyKey] = "500 · " + truncate(res.Error, replyRead)
+		ev[replyKey] = httpReply(500, htmlHeader, replyHead(rs.errorPage), len(rs.errorPage))
 	}
 	s.Tel.Log("nemesiis", ev)
 	for _, e := range res.Events {

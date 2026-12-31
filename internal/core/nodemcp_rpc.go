@@ -146,8 +146,10 @@ func (x *mcpReq) version() bool {
 }
 
 // handle answers one JSON-RPC message as the SDK's Server does, and logs it: the response (nil
-// for a notification, a client's response, or a run that gave no answer) and what it did.
-func (x *mcpReq) handle(sess *mcpSession, m mcpMsg, transport string) ([]byte, mcpOut) {
+// for a notification, a client's response, or a run that gave no answer; capped by mcpCapped, size
+// the bytes of the replies before it) and what it did. A Streamable HTTP response is the event's
+// reply; the caller gives the others theirs (replyAll).
+func (x *mcpReq) handle(sess *mcpSession, m mcpMsg, transport string, size int) ([]byte, mcpOut) {
 	method := mcpMethod(m)
 	id := m["id"]
 	request := method != "" && id != nil
@@ -180,20 +182,20 @@ func (x *mcpReq) handle(sess *mcpSession, m mcpMsg, transport string) ([]byte, m
 	if fault != nil {
 		f["error"] = fault.code
 	}
-	if request && !o.drop { // the answer: its result or its error
-		f[replyKey] = result
-		if fault != nil {
-			f[replyKey] = "error " + strconv.Itoa(fault.code) + ": " + fault.msg
-		}
-	}
-	x.log(f, o.trigger, o.tech)
+	var rep []byte
 	switch {
 	case !request || o.drop:
-		return nil, o
 	case fault != nil:
-		return mcpFault(id, fault), o
+		rep = mcpFault(id, fault)
+	default:
+		rep = mcpResult(id, result)
 	}
-	return mcpResult(id, result), o
+	rep = mcpCapped(m, rep, size)
+	if rep != nil && transport == "streamable" {
+		f[replyKey] = httpReply(200, nil, replyHead(rep), len(rep))
+	}
+	x.log(f, o.trigger, o.tech)
+	return rep, o
 }
 
 // initialize is the Server's answer to initialize: the client's version if it is one it knows,

@@ -316,11 +316,12 @@ function wlButton(a) {
 
 // ---- the adversary page ----
 // view is the view shown (route); sel the adversary last opened, which stays picked on the other views
-// (the map rings it); path and creds its path and the credentials it tried, from /api/status?adv=;
+// (the map rings it); path, creds and recent its path, the credentials it tried and its last actions
+// with their replies, from /api/status?adv=;
 // pathWorld the company its path shows (null: the one it is in now); tab its lookup tab (null: none
 // picked, so nothing is looked up until the operator asks); mapWorld the company the map shows ("" the
 // root); place the map place picked, whose adversaries are listed under the map.
-const state = { s: null, view: "overview", sel: null, ip: null, tab: null, path: null, creds: null, pathWorld: null, mapWorld: "", place: null };
+const state = { s: null, view: "overview", sel: null, ip: null, tab: null, path: null, creds: null, recent: null, pathWorld: null, mapWorld: "", place: null };
 // KNOWN are the adversary fields the page shows in its own words; facts lists any other as it came, so
 // a field a newer server sends shows without a change here.
 const KNOWN = new Set(["id", "stage", "steps", "first", "created", "last_seen", "held", "issued", "model_calls", "model_tokens", "lures", "depth",
@@ -554,7 +555,8 @@ function renderDetail(advs, now) {
   fill($("d-facts"), [{ ...a, held_ms: null }, state.ip, st(["rdns", "isc"]), MAP.v, asText(state.ip)], () => facts(a, state.ip));
   const ho = $("d-facts").querySelector(".held-open");
   if (ho && a.held_ms != null && ho.textContent !== heldText(a)) ho.textContent = heldText(a);
-  fill($("d-acts"), [l.recent, MAP.v], () => actions(l.recent) || el("p", "None yet", "muted"));
+  const recent = state.recent || l.recent; // the list's carry no replies
+  fill($("d-acts"), [recent, MAP.v], () => actions(recent) || el("p", "None yet", "muted"));
   fill($("creds"), [state.creds, sortState.creds], credRows);
   fill($("d-path"), [a.id, a.at, l.world, a.depth, rootName(), MAP.v, state.path, pathWorld(a), state.s.worlds], () => pathTab(a)); // map.js
   const tabs = [...$("tabs").children];
@@ -813,7 +815,7 @@ function route() {
   const h = decodeURIComponent(location.hash.slice(1));
   const id = h.startsWith("adv/") ? h.slice(4) : "";
   if (id && id !== state.sel) {
-    Object.assign(state, { sel: id, ip: null, tab: null, path: null, creds: null, pathWorld: null });
+    Object.assign(state, { sel: id, ip: null, tab: null, path: null, creds: null, recent: null, pathWorld: null });
     const na = $("nav-adv");
     na.textContent = id.slice(0, 8);
     na.href = "#adv/" + encodeURIComponent(id);
@@ -853,6 +855,7 @@ async function refresh() {
   if (adv && adv === state.sel) {
     state.path = s.path && s.path.id === adv ? s.path : { id: adv, hops: [], dropped: 0 };
     state.creds = Array.isArray(s.creds) ? s.creds : [];
+    state.recent = Array.isArray(s.recent) ? s.recent : null;
   }
   render(s);
   $("login").hidden = true;

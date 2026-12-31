@@ -251,7 +251,7 @@ func (s *Server) webshell(m *Module, a *Adversary, r *http.Request, out outFn) *
 	s.winResultsHTTP(r, a, w.Web.Host, &res.Out)
 	reply := outReply(res.Body, "", res.Exit) // a command's output is the body
 	if res.Status == 500 {                    // the server's error page, for the exception the handler threw
-		reply = "500 · " + truncate(res.Error, replyRead)
+		reply = httpReply(500, htmlHeader, replyHead(rs.errorPage), len(rs.errorPage))
 	}
 	s.Tel.Log("webshell", map[string]any{"adversary": a.ID, "host": strings.ToLower(w.Web.Host), "path": canon, "role": res.Handler.Role, "params": res.Handler.Params,
 		"arg": truncate(res.Arg, 4096), "status": res.Status, "error": res.Error, "targets": res.Targets, "uncovered": logUnits(res.Uncovered),

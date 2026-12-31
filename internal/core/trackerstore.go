@@ -58,7 +58,7 @@ const (
 
 // Variables for the tests.
 var (
-	trackerFileMax int64 = 32 << 20 // 20000 adversaries at about 1.5 KB each, with room to spare
+	trackerFileMax int64 = 64 << 20 // 20000 adversaries at about 2.5 KB each (1 KB of it their last actions' replies), with room to spare
 	trackerLineMax       = 4 << 20  // one adversary's line; more means corrupt or pathological
 )
 

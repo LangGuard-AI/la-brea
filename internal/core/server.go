@@ -370,6 +370,7 @@ func (s *Server) handle(w http.ResponseWriter, r *http.Request) *Adversary {
 	if r.Method == http.MethodHead { // net/http sends no body
 		out = nil
 	}
+	// shortcut: logged before Admit, so a request it drops still shows the reply it would have got.
 	ev[replyKey] = httpReply(resp.Status, resp.Header, replyHead(out), len(out))
 	s.Tel.Log("request", ev)
 	s.T.See("ip", ip, svc, a.ID, ip, "", "")

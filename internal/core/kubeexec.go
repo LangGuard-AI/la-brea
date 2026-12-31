@@ -193,7 +193,7 @@ func (s *Server) kubeStream(m *Module, a *Adversary, kr shell.KubeRequest, run *
 			s.T.Reveal(a, res.Body, res.Stderr)
 			s.Tel.Log("k8s", map[string]any{"adversary": a.ID, "listener": m.Match.Listener, "account": kr.Req.Account, "method": "EXEC",
 				"path": truncate(kr.Req.Path, 2048), "status": res.Status, "class": "lateral", "pod": run.Namespace + "/" + run.Pod,
-				"cmd": truncate(cmp.Or(cmd, run.Cmd), 4096), "exit": res.Exit})
+				"cmd": truncate(cmp.Or(cmd, run.Cmd), 4096), "exit": res.Exit, replyKey: outReply(res.Body, res.Stderr, res.Exit)})
 			return res, true
 		}
 		if yes("tty") && yes("stdin") {

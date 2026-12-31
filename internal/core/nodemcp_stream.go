@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"io"
 	mrand "math/rand/v2"
+	"net/http"
 	"net/url"
 	"regexp"
 	"strings"
@@ -22,7 +23,9 @@ func (x *mcpReq) sse(br *bufio.Reader) bool {
 		return false
 	}
 	head := mcpHead(200, [][2]string{{"Content-Type", "text/event-stream"}, {"Cache-Control", "no-cache"}, {"Connection", "keep-alive"}}, true)
-	first := mcpChunk([]byte("event: endpoint\ndata: /messages?sessionId=" + id + "\n\n"))
+	ev := "event: endpoint\ndata: /messages?sessionId=" + id + "\n\n"
+	f[replyKey] = httpReply(200, http.Header{"Content-Type": {"text/event-stream"}}, ev, len(ev))
+	first := mcpChunk([]byte(ev))
 	if !mcpTake(x.src) {
 		f["sse"] = "capped"
 		x.log(f, "node.probe", nil)
@@ -73,8 +76,15 @@ func (x *mcpReq) messages() bool {
 		return x.fail(400, "Invalid message: "+strings.ToValidUTF8(string(x.r.Body), "\uFFFD"), f)
 	}
 	sess.stream.touch()
-	rep, o := x.handle(sess, msgs[0], "sse")
-	rep = mcpCapped(msgs[0], rep, 0)
+	rep, o := x.handle(sess, msgs[0], "sse", 0)
+	switch {
+	case o.drop && !o.crash:
+		x.replyAll("connection closed")
+	case o.crash || rep == nil: // a crash: the 202 goes, the response never does
+		x.replyAll("202 · Accepted")
+	default:
+		x.replyAll(replyText("202 · Accepted; on the stream: "+string(rep[:min(len(rep), replyRead)]), replyMax))
+	}
 	if !x.hold(o.stage, o.sleep, len(rep)) || o.drop && !o.crash {
 		return false
 	}
@@ -115,9 +125,10 @@ func (x *mcpReq) get(br *bufio.Reader) bool {
 	}
 	st.Unlock()
 	if busy {
-		f["status"] = 409
+		body := `{"jsonrpc":"2.0","error":{"code":-32000,"message":"Conflict: Only one SSE stream is allowed per session"},"id":null}`
+		f["status"], f[replyKey] = 409, httpReply(409, nil, body, len(body))
 		x.log(f, "node.probe", nil)
-		return x.write(mcpHead(409, nil, x.keep), []byte(`{"jsonrpc":"2.0","error":{"code":-32000,"message":"Conflict: Only one SSE stream is allowed per session"},"id":null}`))
+		return x.write(mcpHead(409, nil, x.keep), []byte(body))
 	}
 	defer func() {
 		st.Lock()
@@ -127,9 +138,9 @@ func (x *mcpReq) get(br *bufio.Reader) bool {
 		st.Unlock()
 	}()
 	head := mcpHead(200, [][2]string{{"Content-Type", "text/event-stream"}, {"Cache-Control", "no-cache, no-transform"}, {"Connection", "keep-alive"}, {"mcp-session-id", sess.id}}, true)
-	f["status"], f["sse"] = 200, "open"
+	f["status"], f["sse"], f[replyKey] = 200, "open", "200 · event stream, open"
 	if !mcpTake(x.src) {
-		f["sse"] = "capped"
+		f["sse"], f[replyKey] = "capped", "200 · empty"
 		x.log(f, "node.probe", nil)
 		writeWithin(x.c, append(head, "0\r\n\r\n"...))
 		return false
@@ -153,7 +164,7 @@ func (x *mcpReq) delete() bool {
 	case !x.version():
 		return x.fail(400, mcpBadVersion, f)
 	}
-	f["status"], f["closed"] = 200, true
+	f["status"], f["closed"], f[replyKey] = 200, true, "200 · empty"
 	stage := x.probe()
 	x.log(f, "node.probe", nil)
 	if !x.hold(stage, 0, 0) {
