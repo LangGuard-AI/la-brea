@@ -1,6 +1,6 @@
 ---
-title: Plug-ins
-description: "How La Brea plug-ins work, and how to write one."
+title: "Plug-ins: add weaknesses and hosts"
+description: "La Brea plug-ins add weaknesses, products and hosts. A plug-in is data only: YAML, recordings and files. See the plug-ins that ship and how to write one."
 permalink: /plugins/
 ---
 # Plug-ins

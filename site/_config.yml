@@ -1,5 +1,5 @@
 title: La Brea
-description: A honeypot and tarpit for attack bots.
+description: "A honeypot and tarpit for AI attack bots (like ARTEX), that also actively defends."
 url: "https://labrea.langguard.ai"
 repo_url: https://github.com/LangGuard-AI/la-brea
 permalink: pretty

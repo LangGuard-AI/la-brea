@@ -1,6 +1,6 @@
 ---
 title: Home
-description: "La Brea is a honeypot and tarpit. It poses as a whole fake company, lets attack bots break in, and keeps them busy."
+description: "La Brea is a honeypot and tarpit for AI attack bots. It poses as a whole fake company, lets the bots break in, and keeps them busy."
 permalink: /
 scripts: [/assets/counter.js]
 ---

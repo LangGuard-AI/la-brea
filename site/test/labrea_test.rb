@@ -73,4 +73,106 @@ class LaBreaTest < Minitest::Test
       assert_empty RULES.check_html(html), f
     end
   end
+
+  # The site's own URLs and the publisher in the home page's JSON-LD pass; any other LangGuard mention
+  # still fails.
+  def test_rules_site_urls
+    ['<link rel="canonical" href="https://labrea.langguard.ai/quickstart/">', "Sitemap: https://labrea.langguard.ai/sitemap.xml",
+     '"publisher": {"@type": "Organization", "name": "LangGuard", "url": "https://langguard.ai"}'].each do |ok|
+      assert_empty RULES.check(ok), ok
+    end
+    ["LangGuard", '"name": "LangGuard gateway"', '"url": "https://langguard.ai/pricing/"', "labrea.langguard.ai"].each do |bad|
+      refute_empty RULES.check(bad), bad
+    end
+  end
+
+  # The search and share tests read the site as built once, into a temporary folder.
+  SITE = File.expand_path("..", __dir__)
+  URL = YAML.safe_load_file(File.join(SITE, "_config.yml"))["url"]
+
+  def self.built
+    @built ||= begin
+      require "tmpdir"
+      dest = Dir.mktmpdir("labrea-site-")
+      Minitest.after_run { FileUtils.rm_rf(dest) }
+      Jekyll.logger.log_level = :error
+      Jekyll::Site.new(Jekyll.configuration("source" => SITE, "destination" => dest, "disable_disk_cache" => true)).process
+      dest
+    end
+  end
+
+  # Each built page's URL and HTML.
+  def pages
+    dest = self.class.built
+    Dir.glob(File.join(dest, "**", "*.html")).sort.to_h do |f|
+      ["/" + f.delete_prefix("#{dest}/").delete_suffix("index.html"), File.read(f, encoding: "UTF-8")]
+    end
+  end
+
+  def meta(html, key)
+    v = html[/<meta (?:name|property)="#{Regexp.escape(key)}" content="([^"]*)">/, 1]
+    v && CGI.unescapeHTML(v)
+  end
+
+  def noindex?(html) = meta(html, "robots").to_s.include?("noindex")
+
+  def test_seo_head
+    card = "#{URL}/assets/social-card.png"
+    pages.each do |url, html|
+      title = html[%r{<title>([^<]+)</title>}, 1]
+      refute_nil title, url
+      assert_operator CGI.unescapeHTML(title).length, :<=, 65, "#{url}: title too long"
+      desc = meta(html, "description").to_s
+      refute_empty desc, url
+      assert_operator desc.length, :<=, 160, "#{url}: description too long"
+      assert_equal url == "/" ? "website" : "article", meta(html, "og:type"), url
+      assert_equal CGI.unescapeHTML(title), meta(html, "og:title"), url
+      assert_equal desc, meta(html, "og:description"), url
+      assert_equal card, meta(html, "og:image"), url
+      assert_equal card, meta(html, "twitter:image"), url
+      assert_equal "summary_large_image", meta(html, "twitter:card"), url
+      refute_empty meta(html, "og:image:alt").to_s, url
+      canonical = html[/<link rel="canonical" href="([^"]+)">/, 1]
+      if noindex?(html)
+        assert_nil canonical, url
+      else
+        assert_equal URL + url, canonical, url
+        assert_equal canonical, meta(html, "og:url"), url
+      end
+      assert_equal url == "/" ? 1 : 0, html.scan("application/ld+json").size, url
+    end
+    data = JSON.parse(pages["/"][%r{<script type="application/ld\+json">(.*?)</script>}m, 1])
+    assert_equal "#{URL}/", data["url"]
+    assert_equal({ "@type" => "Organization", "name" => "LangGuard", "url" => "https://langguard.ai" }, data["publisher"])
+  end
+
+  def test_seo_unique
+    { "title" => ->(h) { h[%r{<title>([^<]+)</title>}, 1] }, "description" => ->(h) { meta(h, "description") } }.each do |what, get|
+      dup = pages.group_by { |_, h| get.(h) }.select { |_, v| v.size > 1 }.map { |t, v| "#{v.map(&:first).join(', ')}: #{t}" }
+      assert_empty dup, "pages with the same #{what}"
+    end
+  end
+
+  def test_seo_sitemap
+    locs = File.read(File.join(self.class.built, "sitemap.xml")).scan(%r{<loc>([^<]+)</loc>}).flatten
+    want = pages.reject { |_, h| noindex?(h) }.keys.map { |u| URL + u }
+    assert_equal want.sort, locs.sort
+    assert_includes locs, "#{URL}/docs/"
+    refute_includes locs, "#{URL}/404.html"
+  end
+
+  def test_seo_robots
+    lines = File.readlines(File.join(self.class.built, "robots.txt"), chomp: true)
+    assert_includes lines, "User-agent: *"
+    assert_includes lines, "Sitemap: #{URL}/sitemap.xml"
+  end
+
+  def test_seo_images
+    { "social-card.png" => [1200, 630], "apple-touch-icon.png" => [180, 180] }.each do |f, size|
+      png = File.binread(File.join(SITE, "assets", f))
+      assert_equal "\x89PNG\r\n\x1a\n".b, png[0, 8], f
+      assert_equal size, png[16, 8].unpack("NN"), f
+    end
+    assert_operator File.size(File.join(SITE, "assets", "social-card.png")), :<, 300 * 1024
+  end
 end

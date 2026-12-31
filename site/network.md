@@ -1,5 +1,5 @@
 ---
-title: LaBrea Network
+title: LaBrea Network (coming soon)
 description: "A planned, opt-in network to share IOCs anonymously on a public TAXII feed."
 permalink: /network/
 ---
