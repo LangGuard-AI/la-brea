@@ -43,6 +43,9 @@ type PGTable struct {
 	Columns []string    `json:"columns"`
 	Types   []string    `json:"types"`
 	Rows    [][]*string `json:"rows"`
+	// PKey and PKeyName are the primary key a session's CREATE TABLE gave (sqlengine.Rel's).
+	PKey     []string `json:"pkey,omitempty"`
+	PKeyName string   `json:"pkey_name,omitempty"`
 }
 
 // PGQuery runs SQL on v's server as v.PG.User, with programs running on v; the SQL engine sets it,

@@ -50,8 +50,8 @@ func (r *run) inject(v string) {
 	s := r.sess()
 	user, host, svc := strings.Cut(v, "@")
 	switch {
-	case !svc:
-		s.Tickets = appendUniq(s.Tickets, user)
+	case !svc: // the last TGT imported goes last: klist shows it alone
+		s.Tickets = append(slices.DeleteFunc(s.Tickets, func(x string) bool { return strings.EqualFold(x, user) }), user)
 	case host != "":
 		if s.Service == nil {
 			s.Service = map[string]string{}
@@ -80,10 +80,12 @@ type cachedTicket struct {
 	client, server string
 	tgt            bool
 	start          time.Time
+	delegate       bool // ok_as_delegate: the server is a DC, the only computers trusted for delegation
 }
 
-// cached is the logon session's tickets as klist lists them: the TGTs in the order they came in,
-// then the service tickets in the order they started.
+// cached is the logon session's tickets as klist lists them: the TGT imported last, as Windows
+// keeps one TGT for each logon session and a ptt replaces it, then the service tickets in the
+// order they started.
 func (r *run) cached() []cachedTicket {
 	s, d := r.h.Sess, r.h.Dom
 	if s == nil || d == nil {
@@ -97,11 +99,12 @@ func (r *run) cached() []cachedTicket {
 	}
 	realm := strings.ToUpper(d.DNS)
 	var tgts, svcs []cachedTicket
-	for _, u := range s.Tickets {
-		tgts = append(tgts, cachedTicket{u + " @ " + realm, "krbtgt/" + realm + " @ " + realm, true, start(u)})
+	if n := len(s.Tickets); n > 0 {
+		u := s.Tickets[n-1]
+		tgts = append(tgts, cachedTicket{u + " @ " + realm, "krbtgt/" + realm + " @ " + realm, true, start(u), false})
 	}
 	for host, u := range s.Service {
-		svcs = append(svcs, cachedTicket{u + " @ " + realm, "cifs/" + host + "." + strings.ToLower(d.DNS) + " @ " + realm, false, start(u + "@" + host)})
+		svcs = append(svcs, cachedTicket{u + " @ " + realm, "cifs/" + host + "." + strings.ToLower(d.DNS) + " @ " + realm, false, start(u + "@" + host), d.isDC(host)})
 	}
 	slices.SortFunc(svcs, func(a, b cachedTicket) int {
 		return cmp.Or(a.start.Compare(b.start), strings.Compare(a.server, b.server))
@@ -169,7 +172,11 @@ func (r *run) rubeusAskTGS(c *call, args []string) int {
 			r.inject(val)
 		}
 		r.printKirbi(c, r.newKirbi(val), ptt)
-		c.printf("  ServiceName              :  %s\n  ServiceRealm             :  %s\n  UserName                 :  %s\n  UserRealm                :  %s\n  Flags                    :  name_canonicalize, ok_as_delegate, pre_authent, renewable, forwardable\n  KeyType                  :  aes256_cts_hmac_sha1\n\n", spn, realm, u.Name, realm)
+		flags := "name_canonicalize, pre_authent, renewable, forwardable"
+		if !owner && d.isDC(host) { // a DC's account is trusted for delegation; a member server's and a user's are not
+			flags = "name_canonicalize, ok_as_delegate, pre_authent, renewable, forwardable"
+		}
+		c.printf("  ServiceName              :  %s\n  ServiceRealm             :  %s\n  UserName                 :  %s\n  UserRealm                :  %s\n  Flags                    :  %s\n  KeyType                  :  aes256_cts_hmac_sha1\n\n", spn, realm, u.Name, realm, flags)
 		r.adClass("lateral", "rubeus asktgs "+spn)
 	}
 	return 0

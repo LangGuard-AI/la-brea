@@ -68,7 +68,7 @@ Give parameters after the options, as `NAME=VALUE`:
 | `AllowList` | empty | CIDRs that are never blocked, with commas between them |
 | `MaxAddresses` | `10000` | The most addresses in each IP set, 1 to 10,000 |
 | `AlarmTopicArn` | empty | An SNS topic for the alarms |
-| `NoRequestMinutes` | `60` | The minutes without a request from La Brea before an alarm, 20 to 1440 |
+| `NoRequestMinutes` | `60` | The minutes without a request from La Brea before an alarm, 35 to 1440 |
 | `Regional` | `true` | `true` makes the regional target in the main stack's region. `false` makes none |
 | `WebAclArn` | empty | The ARN of a regional web ACL that you have, in the main stack's region. The stack adds its rule group to it |
 | `CreateWebAcl` | `false` | `true` makes a regional web ACL with the rule group in it |

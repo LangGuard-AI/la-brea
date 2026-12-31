@@ -32,6 +32,9 @@ type Domain struct {
 	// RIDs are the RIDs of the computer accounts, by lower-case host name. The world gives them
 	// (world.HostRID); LDAP, LSA and the shell read them, so a host has one SID on every path.
 	RIDs map[string]int `yaml:"-" json:"rids,omitempty"`
+	// GroupRIDs are the RIDs of the groups with no well-known RID, by lower-case name. The world
+	// gives them too, past the RIDs of the users and the computers.
+	GroupRIDs map[string]int `yaml:"-" json:"group_rids,omitempty"`
 }
 
 type DomainUser struct {
@@ -477,6 +480,11 @@ func (h *Host) CanWrite(p string) bool { return h.canWrite(p) }
 
 func (r *run) isDC(h *Host) bool {
 	return slices.ContainsFunc(r.h.Dom.DCs, func(x string) bool { return strings.EqualFold(x, h.Hostname) })
+}
+
+// isDC reports whether the host of that name is one of the domain's DCs.
+func (d *Domain) isDC(name string) bool {
+	return slices.ContainsFunc(d.DCs, func(x string) bool { return strings.EqualFold(x, name) })
 }
 
 // DomainDN is a DNS domain's naming context: DC=corp,DC=example.

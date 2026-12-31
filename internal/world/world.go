@@ -423,8 +423,9 @@ func (w *World) WinHost(name string) *winshell.Host {
 }
 
 // assignRIDs gives each computer account of the domain its RID: the DCs first, then the other
-// Windows hosts in the world's order, from 1000 up, past the RIDs of its users. The order is the
-// world file's, so the RIDs are the same on each start.
+// Windows hosts in the world's order, from 1000 up, past the RIDs of its users. Then each group of
+// the users that has no well-known RID, in the users' order. The order is the world file's, so
+// the RIDs are the same on each start.
 func assignRIDs(d *winshell.Domain, hosts []*winshell.Host) {
 	taken := map[int]bool{}
 	for _, u := range d.Users {
@@ -445,6 +446,19 @@ func assignRIDs(d *winshell.Domain, hosts []*winshell.Host) {
 			rid++
 		}
 		d.RIDs[k], rid = rid, rid+1
+	}
+	d.GroupRIDs = map[string]int{}
+	for _, u := range d.Users {
+		for _, g := range u.Groups {
+			k := strings.ToLower(g)
+			if _, ok := d.GroupRIDs[k]; ok || winshell.WellKnownGroup(g) {
+				continue
+			}
+			for taken[rid] {
+				rid++
+			}
+			d.GroupRIDs[k], rid = rid, rid+1
+		}
 	}
 }
 
@@ -582,11 +596,13 @@ type Overlay struct {
 // Scratch is a table the attacker created or changed: on the persona database, or with Host on a
 // generated database host. Nil cells are SQL NULL.
 type Scratch struct {
-	Host    string
-	Name    string
-	Columns []string
-	Types   []string
-	Rows    [][]*string
+	Host     string
+	Name     string
+	Columns  []string
+	Types    []string
+	Rows     [][]*string
+	PKey     []string // the primary key its CREATE TABLE gave, and the key's name
+	PKeyName string
 }
 
 // OverlayCap bounds what one session can make the tarpit store.

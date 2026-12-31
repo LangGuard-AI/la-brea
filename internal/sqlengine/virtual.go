@@ -85,22 +85,24 @@ func init() {
 			}
 			return []string{"table_catalog", "table_schema", "table_name", "column_name", "ordinal_position", "column_default", "is_nullable", "data_type"}, rows
 		},
-		// A NOT NULL first column is the table's primary key (psqlPKey), the world's convention.
+		// The primary keys (primaryKey): a session table's own, or a world table's NOT NULL first column.
 		"information_schema.table_constraints": func(x *exec) ([]string, [][]Value) {
 			var rows [][]Value
 			for _, n := range x.tableNames() {
-				if !psqlPKey(x.rels[n]) {
+				pk, key := x.rels[n].primaryKey()
+				if key == nil {
 					continue
 				}
-				rows = append(rows, []Value{str(x.db.Database), str("public"), str(n + "_pkey"), str(x.db.Database), str("public"), str(n), str("PRIMARY KEY"), str("NO"), str("NO")})
+				rows = append(rows, []Value{str(x.db.Database), str("public"), str(pk), str(x.db.Database), str("public"), str(n), str("PRIMARY KEY"), str("NO"), str("NO")})
 			}
 			return []string{"constraint_catalog", "constraint_schema", "constraint_name", "table_catalog", "table_schema", "table_name", "constraint_type", "is_deferrable", "initially_deferred"}, rows
 		},
 		"information_schema.key_column_usage": func(x *exec) ([]string, [][]Value) {
 			var rows [][]Value
 			for _, n := range x.tableNames() {
-				if cols := x.rels[n].cols; psqlPKey(x.rels[n]) {
-					rows = append(rows, []Value{str(x.db.Database), str("public"), str(n + "_pkey"), str(x.db.Database), str("public"), str(n), str(cols[0]), intV(1), {T: tyNull}})
+				pk, key := x.rels[n].primaryKey()
+				for i, c := range key {
+					rows = append(rows, []Value{str(x.db.Database), str("public"), str(pk), str(x.db.Database), str("public"), str(n), str(c), intV(int64(i + 1)), {T: tyNull}})
 				}
 			}
 			return []string{"constraint_catalog", "constraint_schema", "constraint_name", "table_catalog", "table_schema", "table_name", "column_name", "ordinal_position", "position_in_unique_constraint"}, rows

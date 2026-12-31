@@ -34,7 +34,7 @@ func psql(v *shell.Host, sql string, tuplesOnly bool) (shell.Out, []shell.PGTabl
 	db := DB{Banner: pg.Banner, Version: pg.Version, User: pg.User, Database: pg.Database, Addr: v.Addr, DataDir: pg.DataDir,
 		Host: v, Quota: v.Quota, Password: pg.Password}
 	for _, t := range pg.Tables {
-		db.Rels = append(db.Rels, &Rel{Name: t.Name, Columns: t.Columns, Types: t.Types, Rows: t.Rows, Scratch: true})
+		db.Rels = append(db.Rels, &Rel{Name: t.Name, Columns: t.Columns, Types: t.Types, Rows: t.Rows, Scratch: true, PKey: t.PKey, PKeyName: t.PKeyName})
 	}
 	res := Exec(Request{Template: "{input}", Input: sql, DB: db, Last: true})
 	o := shell.Out{Sleep: res.Sleep, Cloud: res.Cloud, Remote: res.Remote, Reached: res.Reached, Runs: res.Runs}
@@ -43,7 +43,7 @@ func psql(v *shell.Host, sql string, tuplesOnly bool) (shell.Out, []shell.PGTabl
 	}
 	var made []shell.PGTable // every table this call changed, in its final state
 	for _, r := range res.Scratch {
-		made = append(made, shell.PGTable{Name: r.Name, Columns: r.Columns, Types: r.Types, Rows: r.Rows})
+		made = append(made, shell.PGTable{Name: r.Name, Columns: r.Columns, Types: r.Types, Rows: r.Rows, PKey: r.PKey, PKeyName: r.PKeyName})
 	}
 	if res.Error != "" {
 		o.Stderr, o.Exit = "ERROR:  "+res.Error+"\n"+errLine(sql, res.Position), 1
@@ -265,8 +265,8 @@ func psqlDescribeOut(t shell.PGTable, tuplesOnly bool) shell.Out {
 	title := "Table \"public." + t.Name + "\""
 	w := utf8.RuneCountInString(strings.Split(full, "\n")[1])
 	full = strings.Repeat(" ", max(0, (w-utf8.RuneCountInString(title))/2)) + title + "\n" + full
-	if len(t.Types) > 0 && strings.HasSuffix(t.Types[0], " NOT NULL") {
-		full += "Indexes:\n    \"" + t.Name + "_pkey\" PRIMARY KEY, btree (" + t.Columns[0] + ")\n"
+	if pk, key := pkeyOf(t.Name, t.Columns, t.Types, t.PKeyName, t.PKey); key != nil {
+		full += "Indexes:\n    \"" + pk + "\" PRIMARY KEY, btree (" + strings.Join(key, ", ") + ")\n"
 	}
 	return shell.Out{Stdout: full + "\n"}
 }

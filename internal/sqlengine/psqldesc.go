@@ -70,12 +70,13 @@ func (x *exec) psqlDescribe(q string) ([]string, [][]*string, bool) {
 	case strings.Contains(q, "pg_catalog.pg_index i") && strings.Contains(q, "indisprimary"): // the primary key
 		cols := []string{"relname", "indisprimary", "indisunique", "indisclustered", "indisvalid", "pg_get_indexdef", "pg_get_constraintdef",
 			"contype", "condeferrable", "condeferred", "indisreplident", "reltablespace"}
-		if !psqlPKey(rel) {
+		pk, key := rel.primaryKey()
+		if key == nil {
 			return cols, nil, true
 		}
-		pk := rel.name + "_pkey"
-		return cols, [][]*string{strs(pk, "t", "t", "f", "t", "CREATE UNIQUE INDEX "+pk+" ON public."+rel.name+" USING btree ("+rel.cols[0]+")",
-			"PRIMARY KEY ("+rel.cols[0]+")", "p", "f", "f", "f", "0")}, true
+		k := strings.Join(key, ", ")
+		return cols, [][]*string{strs(pk, "t", "t", "f", "t", "CREATE UNIQUE INDEX "+pk+" ON public."+rel.name+" USING btree ("+k+")",
+			"PRIMARY KEY ("+k+")", "p", "f", "f", "f", "0")}, true
 	}
 	// Policies, statistics, publications, inheritance, triggers, rules: none on these tables.
 	for _, t := range []string{"pg_policy", "pg_statistic_ext", "pg_publication", "pg_inherits", "pg_trigger", "pg_rewrite", "pg_constraint", "pg_foreign_table"} {
@@ -86,9 +87,29 @@ func (x *exec) psqlDescribe(q string) ([]string, [][]*string, bool) {
 	return nil, nil, false
 }
 
-// psqlPKey reports whether the table's first column is its primary key, as information_schema says.
+// psqlPKey reports whether the table has a primary key (primaryKey).
 func psqlPKey(r *relation) bool {
-	return len(r.tdefs) > 0 && strings.HasSuffix(r.tdefs[0], " NOT NULL")
+	_, key := r.primaryKey()
+	return key != nil
+}
+
+// primaryKey is the table's primary key: its constraint name and columns, or none.
+func (r *relation) primaryKey() (string, []string) {
+	return pkeyOf(r.name, r.cols, r.tdefs, r.pkName, r.pkey)
+}
+
+// pkeyOf is a table's primary key: the one a session's CREATE TABLE gave (key, with its name), else the first column
+// when it is NOT NULL, the world's convention, named <table>_pkey.
+func pkeyOf(table string, cols, types []string, name string, key []string) (string, []string) {
+	switch {
+	case len(key) > 0 && name != "":
+		return name, key
+	case len(key) > 0:
+		return table + "_pkey", key
+	case len(types) > 0 && strings.HasSuffix(types[0], " NOT NULL"):
+		return table + "_pkey", cols[:1]
+	}
+	return "", nil
 }
 
 // psqlTypeName is format_type's spelling of a type as CREATE TABLE gave it.

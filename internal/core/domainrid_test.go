@@ -11,10 +11,11 @@ import (
 	"labrea/internal/winshell"
 )
 
-// Each computer and user of the domain has one RID on every path: its objectSid in LDAP, the name
-// LsarLookupSids gives for it on each Windows host (\\host\IPC$), and whoami /user in the shell.
-// The world gives the RIDs: its users keep the RIDs the world file sets, its DCs come first from
-// 1000. Without a deployment seed and with one.
+// Each computer, user and group of the domain has one RID on every path: its objectSid in LDAP, the
+// name LsarLookupSids gives for it on each Windows host (\\host\IPC$), and whoami /user and
+// /groups in the shell. The world gives the RIDs: its users keep the RIDs the world file sets, its
+// DCs come first from 1000, groups with no well-known RID come after the computers. Without a
+// deployment seed and with one.
 func TestDomainRIDsAgree(t *testing.T) {
 	t.Cleanup(func() { salt.Set(nil) })
 	for _, seed := range []string{"", "domain-rids-agree"} {
@@ -29,9 +30,14 @@ func TestDomainRIDsAgree(t *testing.T) {
 		a, _ := s.T.Resolve(nil, "fp|192.0.2.177")
 
 		ldap, byRID := map[string]int{}, map[int]string{} // upper-case sAMAccountName <-> RID of objectSid
+		groups := map[string]int{}                        // the groups' sAMAccountName -> RID
 		for _, e := range s.ldapDir(&ldapState{a: a}) {
 			sam, sid, oc := e.get("sAMAccountName"), e.get("objectSid"), e.get("objectClass")
-			if sam == nil || sid == nil || oc == nil || !slices.ContainsFunc(oc.Vals, func(v []byte) bool { return string(v) == "user" }) {
+			if sam == nil || sid == nil || oc == nil {
+				continue
+			}
+			group := slices.ContainsFunc(oc.Vals, func(v []byte) bool { return string(v) == "group" })
+			if !group && !slices.ContainsFunc(oc.Vals, func(v []byte) bool { return string(v) == "user" }) {
 				continue
 			}
 			v, name := sid.Vals[0], strings.ToUpper(string(sam.Vals[0]))
@@ -42,7 +48,15 @@ func TestDomainRIDsAgree(t *testing.T) {
 			if o, ok := byRID[rid]; ok {
 				t.Errorf("seed %q: %s and %s have RID %d", seed, o, name, rid)
 			}
-			ldap[name], byRID[rid] = rid, name
+			byRID[rid] = name
+			if group {
+				groups[string(sam.Vals[0])] = rid
+			} else {
+				ldap[name] = rid
+			}
+		}
+		if len(groups) < 12 || groups["Domain Admins"] != 512 || groups["Protected Users"] != 525 {
+			t.Errorf("seed %q: LDAP groups %v", seed, groups)
 		}
 
 		world := map[string]int{} // the world's accounts and the RIDs it gives them
@@ -90,6 +104,12 @@ func TestDomainRIDsAgree(t *testing.T) {
 					t.Errorf("seed %q: on %s, LSA names RID %d %q (%v); LDAP gives it to %s", seed, host, rid, dom+`\`+got, ok, n)
 				}
 			}
+			for g, rid := range groups {
+				dom, got, use, ok := v.LookupSID(fmt.Sprintf("%s-%d", d.SID, rid))
+				if !ok || dom != d.NetBIOS || got != g || use != 2 {
+					t.Errorf("seed %q: on %s, LSA names RID %d %q (%v, use %d); LDAP gives it to group %s", seed, host, rid, dom+`\`+got, ok, use, g)
+				}
+			}
 		}
 
 		// The shell: whoami /user of each user that may log on to a host with winrs.
@@ -100,10 +120,15 @@ func TestDomainRIDsAgree(t *testing.T) {
 				continue
 			}
 			for _, h := range w.WinHosts {
-				o := winshell.Run(web, fmt.Sprintf(`winrs -r:%s -u:%s\%s -p:%s whoami /user`, strings.ToLower(h.Hostname), d.NetBIOS, u.Name, u.Password), s.tools()).Stdout
+				o := winshell.Run(web, fmt.Sprintf(`winrs -r:%s -u:%s\%s -p:%s whoami /user /groups`, strings.ToLower(h.Hostname), d.NetBIOS, u.Name, u.Password), s.tools()).Stdout
 				if strings.Contains(o, "USER INFORMATION") {
 					if sid := fmt.Sprintf(" %s-%d", d.SID, ldap[strings.ToUpper(u.Name)]); !strings.Contains(o, sid+"\r\n") && !strings.Contains(o, sid+"\n") {
 						t.Errorf("seed %q: whoami /user of %s on %s does not show%s:\n%s", seed, u.Name, h.Hostname, sid, o)
+					}
+					for _, g := range u.Groups {
+						if sid := fmt.Sprintf(" %s-%d ", d.SID, groups[g]); !strings.Contains(o, sid) {
+							t.Errorf("seed %q: whoami /groups of %s on %s does not show %s as%s:\n%s", seed, u.Name, h.Hostname, g, sid, o)
+						}
 					}
 					shown++
 					break

@@ -156,10 +156,12 @@ class Main(unittest.TestCase):
     def test_no_requests_alarm(self):
         """La Brea reads the collection when it has sent nothing for 15 minutes (pushAlive in
         internal/core/taxiipush.go), and the receiver counts each authenticated request: no data
-        for NoRequestMinutes means that La Brea went silent."""
+        for NoRequestMinutes means that La Brea went silent. While the receiver fails, La Brea
+        tries again after at most pushBackoffMax (30 minutes) and a push takes at most pushMax
+        (2 minutes), so the smallest value must be past 32 minutes."""
         p = MAIN["Parameters"]["NoRequestMinutes"]
-        self.assertEqual([value(p, k) for k in ("Type", "Default", "MinValue", "MaxValue")], ["Number", "60", "20", "1440"])
-        self.assertGreater(int(value(p, "MinValue")), 15)  # La Brea's read every 15 minutes never alarms
+        self.assertEqual([value(p, k) for k in ("Type", "Default", "MinValue", "MaxValue")], ["Number", "60", "35", "1440"])
+        self.assertGreater(int(value(p, "MinValue")), 30 + 2)  # La Brea's backoff never alarms
         self.assertLessEqual(int(value(p, "MaxValue")) * 60, 86400)  # CloudWatch: periods x period <= a day
         alarm = MAIN["Resources"]["NoRequestsAlarm"]
         for line in (f"Namespace: {app.NAMESPACE}", "MetricName: AuthenticatedRequests", "Value: !Ref NamePrefix",

@@ -48,9 +48,9 @@ Parameters:
   NoRequestMinutes:
     Type: Number
     Default: 60
-    MinValue: 20
+    MinValue: 35
     MaxValue: 1440
-    Description: Minutes without an authenticated request from La Brea before the NoRequests alarm. La Brea sends one at least every 15 minutes, also when it has nothing new.
+    Description: Minutes without an authenticated request from La Brea before the NoRequests alarm. La Brea sends one at least every 15 minutes, also when it has nothing new, and at least every 32 minutes while the receiver gives errors (La Brea waits at most 30 minutes between failed pushes).
   Regional:
     Type: String
     Default: "true"
@@ -334,9 +334,10 @@ Resources:
 
   # La Brea pushes only new and changed objects, so a quiet feed sends no push. When it has sent
   # nothing for 15 minutes, La Brea reads the collection (a GET, no objects). The receiver counts
-  # each authenticated request in AuthenticatedRequests. No data for NoRequestMinutes: La Brea
-  # stopped, cannot reach the function URL, or sends a wrong token. Until La Brea is connected,
-  # this alarm is in ALARM.
+  # each authenticated request in AuthenticatedRequests, also when the request then fails. After a
+  # failure, La Brea waits at most 30 minutes before it tries again, so NoRequestMinutes is at
+  # least 35. No data for NoRequestMinutes: La Brea stopped, cannot reach the function URL, or
+  # sends a wrong token. Until La Brea is connected, this alarm is in ALARM.
   NoRequestsAlarm:
     Type: AWS::CloudWatch::Alarm
     Properties:

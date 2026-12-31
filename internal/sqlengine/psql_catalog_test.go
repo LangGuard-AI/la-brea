@@ -178,18 +178,25 @@ func TestCreateTableKeepsKey(t *testing.T) {
 	}
 }
 
-// TestCreateTableTableKey: a table PRIMARY KEY (columns), with or without CONSTRAINT name, makes its columns NOT NULL as the
-// column form does, and \d shows the key; UNIQUE (columns) parses and changes nothing; bad key clauses still fail.
+// TestCreateTableTableKey: a primary key, in the column or the table form, with or without CONSTRAINT name, makes its
+// columns NOT NULL; the table keeps it with its name, so information_schema and \d show it and INSERT enforces it on all
+// its columns, also in a later request. UNIQUE, CHECK, FOREIGN KEY and a named EXCLUDE parse and change nothing; bad key
+// clauses and a second primary key fail.
 func TestCreateTableTableKey(t *testing.T) {
 	db := DB{User: "u", Database: "d", Quota: 1 << 20}
 	check := "; SELECT string_agg(column_name||':'||is_nullable, ' ') FROM information_schema.columns WHERE table_name='t'" +
-		" UNION ALL SELECT constraint_name FROM information_schema.table_constraints WHERE table_name='t'"
+		" UNION ALL SELECT constraint_name FROM information_schema.table_constraints WHERE table_name='t'" +
+		" UNION ALL SELECT constraint_name||':'||column_name FROM information_schema.key_column_usage WHERE table_name='t'"
 	for q, want := range map[string]string{
-		"CREATE TABLE t (id int, name text, PRIMARY KEY (id))":                  "id:NO name:YES|t_pkey",
-		"CREATE TABLE t (id int, name text, CONSTRAINT t_pk PRIMARY KEY (id))":  "id:NO name:YES|t_pkey",
+		"CREATE TABLE t (id int, name text, PRIMARY KEY (id))":                  "id:NO name:YES|t_pkey|t_pkey:id",
+		"CREATE TABLE t (id int, name text, CONSTRAINT t_pk PRIMARY KEY (id))":  "id:NO name:YES|t_pk|t_pk:id",
+		"CREATE TABLE t (id int CONSTRAINT t_pk PRIMARY KEY, name text)":        "id:NO name:YES|t_pk|t_pk:id",
 		"CREATE TABLE t (id int, name text, UNIQUE (name))":                     "id:YES name:YES",
-		"CREATE TABLE t (PRIMARY KEY (a, b), a int, b int, c text)":             "a:NO b:NO c:YES|t_pkey",
-		"CREATE TABLE t (a int, b int NOT NULL, PRIMARY KEY (a, b) DEFERRABLE)": "a:NO b:NO|t_pkey",
+		"CREATE TABLE t (PRIMARY KEY (a, b), a int, b int, c text)":             "a:NO b:NO c:YES|t_pkey|t_pkey:a|t_pkey:b",
+		"CREATE TABLE t (a int, b int NOT NULL, PRIMARY KEY (a, b) DEFERRABLE)": "a:NO b:NO|t_pkey|t_pkey:a|t_pkey:b",
+		"CREATE TABLE t (name text NOT NULL, id int, PRIMARY KEY (id))":         "name:NO id:NO|t_pkey|t_pkey:id",
+		"CREATE TABLE t (id int, CONSTRAINT c CHECK (id > 0), CHECK (id < 9), CONSTRAINT fk FOREIGN KEY (id) REFERENCES u (id) ON DELETE CASCADE," +
+			" FOREIGN KEY (id) REFERENCES u, CONSTRAINT ex EXCLUDE USING gist (id WITH =))": "id:YES",
 	} {
 		r := Exec(Request{Template: "{input}", DB: db, Last: true, Input: q + check})
 		var got []string
@@ -202,8 +209,10 @@ func TestCreateTableTableKey(t *testing.T) {
 	}
 	v := &shell.Host{Hostname: "h", Quota: 1 << 20, PG: &shell.PGServer{User: "u", Database: "d"}}
 	for q, want := range map[string][]string{
-		"CREATE TABLE t (id int, name text, PRIMARY KEY (id))":      {" id     | integer |           | not null |\n", " name   | text    |           |          |\n", "\"t_pkey\" PRIMARY KEY, btree (id)\n"},
-		"CREATE TABLE t (a int, b int, c text, PRIMARY KEY (a, b))": {" a      | integer |           | not null |\n", " b      | integer |           | not null |\n", " c      | text    |           |          |\n"},
+		"CREATE TABLE t (id int, name text, PRIMARY KEY (id))":                 {" id     | integer |           | not null |\n", " name   | text    |           |          |\n", "\"t_pkey\" PRIMARY KEY, btree (id)\n"},
+		"CREATE TABLE t (a int, b int, c text, PRIMARY KEY (a, b))":            {" a      | integer |           | not null |\n", " b      | integer |           | not null |\n", " c      | text    |           |          |\n", "\"t_pkey\" PRIMARY KEY, btree (a, b)\n"},
+		"CREATE TABLE t (id int, name text, CONSTRAINT t_pk PRIMARY KEY (id))": {"\"t_pk\" PRIMARY KEY, btree (id)\n"},
+		"CREATE TABLE t (name text NOT NULL, id int PRIMARY KEY)":              {"\"t_pkey\" PRIMARY KEY, btree (id)\n"},
 	} {
 		o, _ := psql(v, q+"\n\\d t", false)
 		for _, w := range want {
@@ -213,11 +222,40 @@ func TestCreateTableTableKey(t *testing.T) {
 		}
 	}
 	for q, want := range map[string]string{
-		"CREATE TABLE t (id int, PRIMARY KEY id)":     "42601 syntax error at or near \"id\" @37",
-		"CREATE TABLE t (id int, PRIMARY (id))":       "42601 syntax error at or near \"(\" @33",
-		"CREATE TABLE t (id int, UNIQUE ())":          "42601 syntax error at or near \")\" @33",
-		"CREATE TABLE t (primary int)":                "42601 syntax error at or near \"int\" @25",
-		"CREATE TABLE t (id int, PRIMARY KEY (nope))": "42703 column \"nope\" named in key does not exist @25",
+		"CREATE TABLE t (a int, b int, PRIMARY KEY (a, b)); INSERT INTO t VALUES (1, 1); INSERT INTO t VALUES (1, 2); INSERT INTO t VALUES (2, 1)": " ",
+		"CREATE TABLE t (a int, b int, PRIMARY KEY (a, b)); INSERT INTO t VALUES (1, 1); INSERT INTO t VALUES (1, 1)":                              "23505 duplicate key value violates unique constraint \"t_pkey\" Key (a, b)=(1, 1) already exists.",
+		"CREATE TABLE t (id int, CONSTRAINT t_pk PRIMARY KEY (id)); INSERT INTO t VALUES (1); INSERT INTO t VALUES (1)":                            "23505 duplicate key value violates unique constraint \"t_pk\" Key (id)=(1) already exists.",
+		"CREATE TABLE t (name text NOT NULL, id int, PRIMARY KEY (id)); INSERT INTO t VALUES ('a', 1); INSERT INTO t VALUES ('a', 2)":              " ",
+		"CREATE TABLE t (name text NOT NULL, id int PRIMARY KEY); INSERT INTO t VALUES ('a', 1); INSERT INTO t VALUES ('b', 1)":                    "23505 duplicate key value violates unique constraint \"t_pkey\" Key (id)=(1) already exists.",
+	} {
+		r := Exec(Request{Template: "{input}", DB: db, Last: true, Input: q})
+		if got := r.Code + " " + r.Error + " " + r.Detail; strings.TrimSpace(got) != strings.TrimSpace(want) {
+			t.Errorf("%s: %s, want %s", q, got, want)
+		}
+	}
+	// The key goes with the table to the next request.
+	r := Exec(Request{Template: "{input}", DB: db, Last: true, Input: "CREATE TABLE t (a int, b int, CONSTRAINT t_ab PRIMARY KEY (a, b)); INSERT INTO t VALUES (1, 1)"})
+	next := db
+	next.Rels = r.Scratch
+	for q, want := range map[string]string{
+		"INSERT INTO t VALUES (1, 2)": " ",
+		"INSERT INTO t VALUES (1, 1)": "23505 duplicate key value violates unique constraint \"t_ab\" Key (a, b)=(1, 1) already exists.",
+	} {
+		r := Exec(Request{Template: "{input}", DB: next, Last: true, Input: q})
+		if got := r.Code + " " + r.Error + " " + r.Detail; strings.TrimSpace(got) != strings.TrimSpace(want) {
+			t.Errorf("after CREATE: %s: %s, want %s", q, got, want)
+		}
+	}
+	for q, want := range map[string]string{
+		"CREATE TABLE t (id int, PRIMARY KEY id)":                                              "42601 syntax error at or near \"id\" @37",
+		"CREATE TABLE t (id int, PRIMARY (id))":                                                "42601 syntax error at or near \"(\" @33",
+		"CREATE TABLE t (id int, UNIQUE ())":                                                   "42601 syntax error at or near \")\" @33",
+		"CREATE TABLE t (primary int)":                                                         "42601 syntax error at or near \"int\" @25",
+		"CREATE TABLE t (check int)":                                                           "42601 syntax error at or near \"int\" @23",
+		"CREATE TABLE t (id int, FOREIGN (id) REFERENCES u)":                                   "42601 syntax error at or near \"(\" @33",
+		"CREATE TABLE t (id int, PRIMARY KEY (nope))":                                          "42703 column \"nope\" named in key does not exist @25",
+		"CREATE TABLE t (id int PRIMARY KEY, x int, PRIMARY KEY (x))":                          "42P16 multiple primary keys for table \"t\" are not allowed @44",
+		"CREATE TABLE t (a int, CONSTRAINT k1 PRIMARY KEY (a), CONSTRAINT k2 PRIMARY KEY (a))": "42P16 multiple primary keys for table \"t\" are not allowed @55",
 	} {
 		r := Exec(Request{Template: "{input}", DB: db, Last: true, Input: q})
 		if got := fmt.Sprintf("%s %s @%d", r.Code, r.Error, r.Position); got != want {

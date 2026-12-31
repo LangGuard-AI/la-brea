@@ -180,12 +180,12 @@ func (r *run) klist(c *call) int {
 	for i, t := range tickets {
 		// Rubeus asks for a TGT with an RC4 key, so its session key is RC4; the KDC encrypts the
 		// ticket with the krbtgt AES key. asktgs and s4u give AES service tickets, as they print.
-		flags, key, cache := "0x40a50000 -> forwardable renewable pre_authent ok_as_delegate name_canonicalize", "AES-256-CTS-HMAC-SHA1-96", "0"
-		if t.tgt {
-			flags, key = "0x40e10000 -> forwardable renewable initial pre_authent name_canonicalize", "RSADSI RC4-HMAC(NT)"
-			if i == 0 {
-				cache = "0x1 -> PRIMARY"
-			}
+		flags, key, cache := "0x40a10000 -> forwardable renewable pre_authent name_canonicalize", "AES-256-CTS-HMAC-SHA1-96", "0"
+		switch {
+		case t.tgt:
+			flags, key, cache = "0x40e10000 -> forwardable renewable initial pre_authent name_canonicalize", "RSADSI RC4-HMAC(NT)", "0x1 -> PRIMARY"
+		case t.delegate:
+			flags = "0x40a50000 -> forwardable renewable pre_authent ok_as_delegate name_canonicalize"
 		}
 		c.printf("#%d>\tClient: %s\n\tServer: %s\n\tKerbTicket Encryption Type: AES-256-CTS-HMAC-SHA1-96\n\tTicket Flags %s \n\tStart Time: %s\n\tEnd Time:   %s\n\tRenew Time: %s\n\tSession Key Type: %s\n\tCache Flags: %s \n\tKdc Called: \n\n",
 			i, t.client, t.server, flags, klistTime(t.start), klistTime(t.start.Add(ticketLife)), klistTime(t.start.Add(ticketRenew)), key, cache)

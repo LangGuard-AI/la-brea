@@ -50,7 +50,7 @@ Parameters go as `Name=Value`:
 | `AllowList` | main | CIDRs that are never listed |
 | `MaxAddresses` | main | Most addresses per IP set (default 10000, the WAF limit) |
 | `AlarmTopicArn` | main | An SNS topic for the alarms |
-| `NoRequestMinutes` | main | Minutes without a request from La Brea before the `NoRequests` alarm (default 60, 20 to 1440) |
+| `NoRequestMinutes` | main | Minutes without a request from La Brea before the `NoRequests` alarm (default 60, 35 to 1440) |
 | `Regional` | main | `true` (default): a regional target in the main stack's region |
 | `WebAclArn` | main | A regional web ACL that exists: the stack adds one rule to it |
 | `CreateWebAcl` | main | `true`: a new regional web ACL with only the rule group |

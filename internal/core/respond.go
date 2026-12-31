@@ -854,7 +854,7 @@ func (s *Server) baseView(a *Adversary, name string) *shell.Host {
 			}
 		}
 		for _, sc := range s.ov(a).HostScratch(strings.ToLower(name)) { // tables the session made or changed there
-			h.PG.Keep([]shell.PGTable{{Name: sc.Name, Columns: sc.Columns, Types: sc.Types, Rows: sc.Rows}})
+			h.PG.Keep([]shell.PGTable{{Name: sc.Name, Columns: sc.Columns, Types: sc.Types, Rows: sc.Rows, PKey: sc.PKey, PKeyName: sc.PKeyName}})
 		}
 	}
 	return h
@@ -880,7 +880,7 @@ func (s *Server) personaPG(a *Adversary) *shell.PGServer {
 		pg.Tables = append(pg.Tables, pt)
 	}
 	for _, sc := range s.ov(a).ScratchTables() {
-		pg.Tables = append(pg.Tables, shell.PGTable{Name: sc.Name, Columns: sc.Columns, Types: sc.Types, Rows: sc.Rows})
+		pg.Tables = append(pg.Tables, shell.PGTable{Name: sc.Name, Columns: sc.Columns, Types: sc.Types, Rows: sc.Rows, PKey: sc.PKey, PKeyName: sc.PKeyName})
 	}
 	return pg
 }
@@ -911,7 +911,7 @@ func (s *Server) snapshot(a *Adversary) sqlengine.DB {
 		db.Rels = append(db.Rels, rel)
 	}
 	for _, sc := range s.ov(a).ScratchTables() {
-		db.Rels = append(db.Rels, &sqlengine.Rel{Name: sc.Name, Columns: sc.Columns, Types: sc.Types, Rows: sc.Rows, Scratch: true})
+		db.Rels = append(db.Rels, &sqlengine.Rel{Name: sc.Name, Columns: sc.Columns, Types: sc.Types, Rows: sc.Rows, Scratch: true, PKey: sc.PKey, PKeyName: sc.PKeyName})
 	}
 	return db
 }
@@ -960,7 +960,7 @@ func (s *Server) applySQL(a *Adversary, res *sqlengine.Result) {
 		ov.Set(d.Table, d.Key, "", "")
 	}
 	for _, sc := range res.Scratch {
-		ov.PutScratch(&world.Scratch{Name: sc.Name, Columns: sc.Columns, Types: sc.Types, Rows: sc.Rows})
+		ov.PutScratch(&world.Scratch{Name: sc.Name, Columns: sc.Columns, Types: sc.Types, Rows: sc.Rows, PKey: sc.PKey, PKeyName: sc.PKeyName})
 	}
 	for _, d := range res.Dropped {
 		ov.DropScratch("", d)
