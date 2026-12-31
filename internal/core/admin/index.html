@@ -337,7 +337,8 @@
           <p id="lure-off" class="status warning wrap" hidden><span aria-hidden="true">!</span> Set $LABREA_LURE_KEY (at least 16 characters) in secrets.env or compose.yaml's environment:, start La Brea with -seed-file, then restart.</p>
           <form id="lure-form" class="keys">
             <label for="lure-name">Kit name</label><input id="lure-name" required pattern="[a-z0-9\-]{1,40}" autocomplete="off" spellcheck="false" placeholder="backoffice">
-            <label for="lure-host">DNS name</label><input id="lure-host" required autocomplete="off" spellcheck="false" placeholder="backoffice.example.com">
+            <label for="lure-host">DNS name</label><input id="lure-host" required autocomplete="off" spellcheck="false" placeholder="backoffice.example.com" aria-describedby="lure-host-note">
+            <span></span><p id="lure-host-note" class="note">A name in your own site's domain that you point at La Brea's public IP (an A record).</p>
             <span></span><label class="check"><input id="lure-accept" type="checkbox" checked> Accept its credentials (adds it to Lures at the next start)</label>
             <span></span><p class="actions"><button id="lure-make">Make and download</button> <span id="lure-msg" class="status wrap" role="status"></span></p>
           </form>

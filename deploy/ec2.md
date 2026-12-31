@@ -8,8 +8,8 @@ Cloud (VPC) of its own. The instance installs La Brea at first boot with the pac
 
 La Brea is a deception server that attackers are invited to probe.
 
-- Run it in its own AWS account. Keep that account away from LangGuard systems: no VPC peering, no
-  Transit Gateway, no VPN into LangGuard networks, and no credentials or IAM roles that reach them.
+- Run it in its own AWS account. Keep that account away from your other systems: no VPC peering, no
+  Transit Gateway, no VPN into your other networks, and no credentials or IAM roles that reach them.
 - The script makes a new VPC with no peering. The instance has no IAM role.
 - The script deletes the security groups' outbound rules. `nftables.conf` drops new outbound traffic
   on the host.
