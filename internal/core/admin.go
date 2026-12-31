@@ -103,6 +103,7 @@ func (s *Server) Admin(token, feedToken string, listeners *[]Listening) http.Han
 	s.settingsAPI(mux, authed, started)
 	s.seepAPI(mux, authed)
 	s.modelAPI(mux, authed)
+	s.otxAPI(mux, authed)
 	mux.HandleFunc("POST /logout", func(w http.ResponseWriter, r *http.Request) {
 		http.SetCookie(w, &http.Cookie{Name: "labrea_admin", Path: "/", MaxAge: -1})
 		http.Redirect(w, r, "/", http.StatusSeeOther)
@@ -136,6 +137,7 @@ func (s *Server) Admin(token, feedToken string, listeners *[]Listening) http.Han
 			advs[i].Whitelisted = s.T.IOC != nil && s.T.IOC.Whitelisted(advs[i].IPs)
 			advs[i].Scanner = scannerOf(advs[i].IPs)
 		}
+		s.T.IOC.fillOTX(advs) // the 0-Day check, under one lock for all
 		st := map[string]any{
 			"persona": s.P.Name, "started": started.UTC(), "now": time.Now().UTC(),
 			"plugins": s.Enabled(), "shipped": s.shippedState(shipped), "listeners": *listeners, "inflight": s.inflight.Load(),
@@ -145,6 +147,9 @@ func (s *Server) Admin(token, feedToken string, listeners *[]Listening) http.Han
 		}
 		if s.Push != nil {
 			st["feed_push"] = s.Push.Stats()
+		}
+		if s.OTX != nil { // the 0-Day check's state: never the key
+			st["otx"] = s.OTX.view()
 		}
 		if g := s.P.Generated(); g != nil {
 			st["company"] = g.Brand // what this deployment's seed made the persona
@@ -243,8 +248,10 @@ func (s *Server) Admin(token, feedToken string, listeners *[]Listening) http.Han
 
 // lookupHosts are the services the admin page's browser asks about an adversary's address (app.js):
 // reverse DNS over HTTPS, RDAP (rdap.org sends it on to the registry that holds the address), and the
-// threat intelligence lookups. La Brea itself never contacts them. GreyNoise and AbuseIPDB are not
-// here: their APIs turn away requests from other web pages, so their tabs only link to them.
+// threat intelligence lookups. La Brea itself makes none of these lookups: its own 0-Day check
+// (otx.go) is a separate request to OTX from the server, made only when an OTX API key is set.
+// GreyNoise and AbuseIPDB are not here: their APIs turn away requests from other web pages, so
+// their tabs only link to them.
 const lookupHosts = "https://cloudflare-dns.com https://rdap.org https://rdap.arin.net https://rdap.db.ripe.net https://rdap.apnic.net " +
 	"https://rdap.lacnic.net https://rdap.registro.br https://rdap.afrinic.net https://internetdb.shodan.io https://otx.alienvault.com " +
 	"https://www.virustotal.com https://isc.sans.edu https://ipinfo.io https://api.ipinfo.io"

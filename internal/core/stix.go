@@ -647,9 +647,10 @@ type pubRec struct {
 	Target  string    `json:"dst,omitempty"` // and target_ref
 	Rel     string    `json:"rel,omitempty"` // and relationship_type when not indicates
 	Created time.Time `json:"c"`
-	Changed time.Time `json:"m,omitzero"` // a grouping's last change of members, an indicator's of x_labrea_lure; when the feed first sent a relationship or an attack-pattern
+	Changed time.Time `json:"m,omitzero"` // a grouping's last change of members, an indicator's of x_labrea_lure or x_labrea_zero_day; when the feed first sent a relationship or an attack-pattern
 	Revoked time.Time `json:"r,omitzero"`
 	Lure    string    `json:"l,omitempty"` // an indicator's x_labrea_lure, comma-joined: a change makes a new version
+	ZeroDay bool      `json:"z,omitempty"` // an indicator's x_labrea_zero_day: a change makes a new version
 }
 
 // lureKinds is an address indicator's x_labrea_lure: how the adversaries that showed the address
@@ -834,7 +835,7 @@ func (c *IOCs) build(s iocFile, now time.Time) (out []feedObj, changed bool) {
 	}
 	var clients []clientUA // hostile clients' scripting-library user agents
 	for _, o := range s.Observables {
-		stage, mod, why, seep, lured := o.Stage, o.Last, []string(nil), false, false
+		stage, mod, why, seep, lured, zd := o.Stage, o.Last, []string(nil), false, false, false
 		some, all, allIgn := false, len(o.Advs) > 0 && !o.More, len(o.Advs) > 0
 		for _, x := range o.Advs {
 			if a := s.Adversaries[x]; a != nil {
@@ -845,6 +846,7 @@ func (c *IOCs) build(s iocFile, now time.Time) (out []feedObj, changed bool) {
 					}
 				}
 				seep, lured = seep || a.Seep != "", lured || a.Lured
+				zd = zd || a.ZeroDay
 			}
 			h := hostile(x)
 			some, all, allIgn = some || h, all && h, allIgn && ignored(x)
@@ -864,12 +866,15 @@ func (c *IOCs) build(s iocFile, now time.Time) (out []feedObj, changed bool) {
 		iid, name := live("indicator", o.Kind+"\x00"+o.Value)
 		sent[iid] = true
 		lure := lureKinds(ind.pattern, lured, seep)
+		// x_labrea_zero_day: an address a 0-Day adversary came from (otx.go). An address in a program
+		// (kind addr) is not one: OTX never looked it up.
+		zero := zd && o.Kind == "ip"
 		r := pub[iid]
 		if r == nil || r.Pattern != ind.pattern {
-			r, changed = &pubRec{Type: "indicator", Name: name, Pattern: ind.pattern, Created: o.First, Lure: strings.Join(lure, ",")}, true
+			r, changed = &pubRec{Type: "indicator", Name: name, Pattern: ind.pattern, Created: o.First, Lure: strings.Join(lure, ","), ZeroDay: zero}, true
 			pub[iid] = r
-		} else if l := strings.Join(lure, ","); r.Lure != l { // a lured adversary came or left: a new version, which the push sends
-			r.Lure, r.Changed, changed = l, now, true
+		} else if l := strings.Join(lure, ","); r.Lure != l || r.ZeroDay != zero { // a lured or 0-Day adversary came or left: a new version, which the push sends
+			r.Lure, r.ZeroDay, r.Changed, changed = l, zero, now, true
 		}
 		imod := maxTime(mod, at(r.Changed))
 		im := map[string]any{"type": "indicator", "spec_version": "2.1", "id": iid, "created": stixTime(o.First), "modified": stixTime(imod),
@@ -878,6 +883,9 @@ func (c *IOCs) build(s iocFile, now time.Time) (out []feedObj, changed bool) {
 			"confidence": ind.conf, "object_marking_refs": marks}
 		if len(lure) > 0 {
 			im["x_labrea_lure"] = lure
+		}
+		if zero {
+			im["x_labrea_zero_day"] = true
 		}
 		add(im, imod)
 		add(map[string]any{"type": "sighting", "spec_version": "2.1", "id": id("sighting", name), "created": stixTime(o.First), "modified": stixTime(mod),

@@ -11,5 +11,6 @@ iptables -C DOCKER-USER -s "$SUBNET" -m conntrack --ctstate NEW -j DROP 2>/dev/n
 # INPUT, not DOCKER-USER: drop those too. Replies to published ports are not NEW, so they pass.
 iptables -C INPUT -s "$SUBNET" -m conntrack --ctstate NEW -j DROP 2>/dev/null ||
   iptables -I INPUT -s "$SUBNET" -m conntrack --ctstate NEW -j DROP
-# Allowed destinations (telemetry collector, model gateway), one line each, inserted above the drop:
+# Allowed destinations (telemetry collector, model gateway, OTX for the 0-Day check), one line each,
+# inserted above the drop:
 # iptables -I DOCKER-USER -s "$SUBNET" -d <collector-ip> -p tcp --dport 443 -j ACCEPT

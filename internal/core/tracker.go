@@ -199,6 +199,13 @@ func root(a *Adversary) *Adversary {
 // rule) and its JA4 alone (ja4 rule) to the clusters (cluster.go); a source that can be forged
 // (spoofable) shows none of them.
 func (t *Tracker) Resolve(tokens []string, fpIP string) (a *Adversary, isNew bool) {
+	var otxID, otxFP string
+	var otxOp bool
+	defer func() { // deferred first, so it runs after t.mu is released: the 0-Day check takes the feed store's lock
+		if otxID != "" {
+			t.IOC.otxNew(otxID, otxFP, otxOp)
+		}
+	}()
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	ip := fpIP[strings.LastIndexByte(fpIP, '|')+1:]
@@ -237,6 +244,7 @@ func (t *Tracker) Resolve(tokens []string, fpIP string) (a *Adversary, isNew boo
 		ev := map[string]any{"adversary": a.ID, "fp_ip": fpIP}
 		t.asFields(ev, asAddr(fpIP, ip))
 		t.tel.Log("adversary_new", ev)
+		otxID, otxFP, otxOp = a.ID, fpIP, op // its first address goes to the 0-Day check (otx.go)
 	}
 	// Tokens are bound only when the tarpit issues them (BindToken), never from attacker input.
 	if _, ok := t.keys["f:"+fpIP]; !ok {
@@ -1187,6 +1195,10 @@ type AdversaryView struct {
 	At          *Place    `json:"at,omitempty"`    // where it is now on the status page's map
 	Whitelisted bool      `json:"whitelisted,omitempty"`
 	Scanner     string    `json:"scanner,omitempty"` // the scanning service whose published ranges hold an address
+	// The 0-Day check (otx.go), which the admin page adds as well: ZeroDay says OTX had its first
+	// address in no pulse when La Brea first saw it; OTX is the check's state, nil when it has none.
+	ZeroDay bool     `json:"zero_day,omitempty"`
+	OTX     *OTXView `json:"otx,omitempty"`
 
 	// The AS of its address at first contact (IPs[0]; a seep adversary's attested address, asAddr),
 	// from the -asn-db table: none without one.

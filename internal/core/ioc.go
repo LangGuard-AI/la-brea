@@ -68,6 +68,8 @@ type IOCs struct {
 	cleaned  []string
 	self     []string
 	scanNets []netip.Prefix
+
+	otx *OTX // the 0-Day check (otx.go), set before serving; nil: none
 }
 
 // Observable is one value attackers showed, with when, where and by whom.
@@ -107,6 +109,11 @@ type advIOC struct {
 	// (Canary.Lure). Why says lure then too, as it does for any canary; the feed says credential
 	// (x_labrea_lure) on the addresses it showed only for Lured.
 	Lured bool `json:"lured,omitempty"`
+	// OTX is the 0-Day check of its first public address (otx.go). ZeroDay says OTX had that address
+	// in no pulse when La Brea first saw it; it is never cleared. The feed says x_labrea_zero_day on
+	// the addresses it came from.
+	OTX     otxState `json:"otx,omitzero"`
+	ZeroDay bool     `json:"zero_day,omitempty"`
 }
 
 // iocCaps bounds each kind of observable: how many the store keeps, and how many new ones one source
@@ -679,6 +686,10 @@ func (c *IOCs) merge(from, to string) {
 			t.Seep = f.Seep
 		}
 		t.Lured = t.Lured || f.Lured
+		t.ZeroDay = t.ZeroDay || f.ZeroDay // what OTX knew at first sight stays
+		if f.OTX.State != "" && (t.OTX.State == "" || !t.OTX.done() && f.OTX.done()) {
+			t.OTX = f.OTX
+		}
 		delete(c.adv, from)
 	}
 	for _, o := range c.obs {
