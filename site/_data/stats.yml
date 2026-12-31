@@ -1,0 +1,6 @@
+# The two figures of the counter at the top of the home page (index.md). Whole numbers only: the
+# page adds the thousands separators, and assets/counter.js counts up to the values that it shows.
+# adversaries: the adversaries found. The page shows it with a "+".
+# hours_wasted: the hours of attack bot time that the tarpit wasted.
+adversaries: 1479
+hours_wasted: 133

@@ -8,6 +8,11 @@
 <meta name="color-scheme" content="dark">
 <link rel="icon" href="{{ '/assets/favicon.png' | relative_url }}" type="image/png">
 <link rel="stylesheet" href="{{ '/assets/style.css' | relative_url }}">
+{%- comment %} blocking="render": the browser does not paint the page until the script ran, so the counter
+does not show its final values for a moment before it counts up. Browsers without support ignore it. {% endcomment %}
+{%- for s in page.scripts %}
+<script src="{{ s | relative_url }}" defer blocking="render"></script>
+{%- endfor %}
 </head>
 <body>
 <a class="skip" href="#main">Skip to content</a>

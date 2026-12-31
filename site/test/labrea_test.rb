@@ -18,6 +18,13 @@ class LaBreaTest < Minitest::Test
     end
   end
 
+  def test_delimit
+    f = Object.new.extend(LaBrea::Filters)
+    { 0 => "0", 999 => "999", 1479 => "1,479", 1_234_567 => "1,234,567", "2500" => "2,500" }.each do |n, want|
+      assert_equal want, f.delimit(n), n.inspect
+    end
+  end
+
   def test_section
     src = "# Top\n## A\nkeep\n```\n# not a heading\n```\n### Sub\nalso\n## B\nno\n"
     assert_equal "## A\nkeep\n```\n# not a heading\n```\n### Sub\nalso", LaBrea::Docs.section(src, "A")

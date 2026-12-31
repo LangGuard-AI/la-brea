@@ -24,6 +24,10 @@ bundle exec jekyll serve      # then open http://127.0.0.1:4000/
   markdown: the sections that `repo_docs` in `_config.yml` lists, by heading. A heading that is
   gone fails the build.
 - `_layouts/default.html` and `assets/`: the page frame, the stylesheet, the logo and the favicon.
+  A page loads more scripts with `scripts:` in its front matter.
+- `_data/stats.yml`: the two figures of the counter at the top of the home page (adversaries found,
+  hours wasted). To change a figure, change it there only. The page shows the final values, and
+  `assets/counter.js` counts up to them. With reduced motion, the values do not move.
 - `_config.yml` also holds the nav.
 
 ## The fingerprint check
