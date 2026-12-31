@@ -5,7 +5,7 @@ permalink: /lures/
 ---
 # Lures
 
-La Brea has two kinds of lure. A lure kit plants fake leaked credentials on your own web site. The [404 seep](#the-404-seep) relays the scans that hit your web app to La Brea, through a package in the app. To block the adversaries that come in through either kind in your own AWS WAF, see [AWS WAF]({{ '/aws-waf/' | relative_url }}).
+La Brea has two kinds of lure. A lure kit plants fake leaked credentials on your own web site. The [404 seep](#the-404-seep) relays the scans that hit your web app to La Brea, through a package in the app. To block the adversaries that come in through either kind, for example in your own AWS WAF, see [Auto Blocking]({{ '/auto-blocking/' | relative_url }}).
 
 A lure kit is a fake leaked config file that you serve from your own web site, on paths that only scanners ask for. The credentials in it point at La Brea under a DNS name you control, and they work nowhere else.
 

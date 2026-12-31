@@ -60,7 +60,8 @@ ball_b64
 !drupal-newsroom
 !vcenter-vmdir
 
-# other projects. "La Brea by LangGuard" is the site's brand and github.com/LangGuard-AI/la-brea its
-# source (the owner's call); any other LangGuard mention, such as a product, still fails.
-re:(?<!La Brea by )LangGuard(?!-AI/la-brea\b)
+# other projects. "La Brea by LangGuard" is the site's brand, github.com/LangGuard-AI/la-brea its
+# source, and https://langguard.ai/demo/ the page that the Protect Me Now button opens (the owner's
+# call); any other LangGuard mention, such as a product, still fails.
+re:(?<!La Brea by )LangGuard(?!-AI/la-brea\b)(?!\.ai/demo/)
 ~crown

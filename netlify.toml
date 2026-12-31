@@ -8,3 +8,15 @@
 
 [build.environment]
   JEKYLL_ENV = "production"
+
+# Pages that moved. The AWS WAF page is under Auto Blocking now. A redirect applies only where no
+# file exists, and Netlify matches a path with or without its trailing slash.
+[[redirects]]
+  from = "/aws-waf"
+  to = "/auto-blocking/aws-waf/"
+  status = 301
+
+[[redirects]]
+  from = "/aws-waf/*"
+  to = "/auto-blocking/aws-waf/"
+  status = 301

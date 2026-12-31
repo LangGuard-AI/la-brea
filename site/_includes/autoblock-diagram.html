@@ -1,0 +1,45 @@
+<figure class="wide">
+<div class="diagram" tabindex="0" role="group" aria-label="Auto blocking diagram">
+<svg viewBox="0 0 930 310" role="img" aria-labelledby="ab-title ab-desc" xmlns="http://www.w3.org/2000/svg">
+<title id="ab-title">How auto blocking works</title>
+<desc id="ab-desc">A lured adversary used a lure login that it took from your site, or probed your web app through the 404 seep, and so came in to La Brea. La Brea tracks the adversary and reports its address in its threat intelligence feed, in STIX 2.1 over TAXII 2.1, with the lure mark x_labrea_lure. Your blocker gets the feed by push or pull, and lists the marked addresses. When the adversary comes back and sends requests to your site, the blocker counts or blocks them. Only the requests that pass reach your site.</desc>
+<defs>
+<marker id="ab-ah" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path class="d-head" d="M0 0L10 5L0 10z"/></marker>
+</defs>
+<rect class="d-key" x="40" y="24" width="230" height="80" rx="10"/>
+<text class="d-t" x="155" y="49" text-anchor="middle">Lured adversary</text>
+<text class="d-s" x="155" y="69" text-anchor="middle">used a lure login from your</text>
+<text class="d-s" x="155" y="87" text-anchor="middle">site, or probed your app</text>
+<rect class="d-box" x="350" y="24" width="230" height="80" rx="10"/>
+<text class="d-t" x="465" y="49" text-anchor="middle">La Brea</text>
+<text class="d-s" x="465" y="69" text-anchor="middle">tracks the adversary and</text>
+<text class="d-s" x="465" y="87" text-anchor="middle">reports its address</text>
+<rect class="d-key" x="660" y="24" width="230" height="80" rx="10"/>
+<text class="d-t" x="775" y="49" text-anchor="middle">Threat intelligence feed</text>
+<text class="d-s" x="775" y="69" text-anchor="middle">STIX 2.1 and TAXII 2.1;</text>
+<text class="d-s" x="775" y="87" text-anchor="middle">the address has x_labrea_lure</text>
+<rect class="d-box" x="40" y="200" width="230" height="80" rx="10"/>
+<text class="d-t" x="155" y="225" text-anchor="middle">Your site</text>
+<text class="d-s" x="155" y="245" text-anchor="middle">gets only the requests</text>
+<text class="d-s" x="155" y="263" text-anchor="middle">that pass</text>
+<rect class="d-key" x="350" y="200" width="230" height="80" rx="10"/>
+<text class="d-t" x="465" y="225" text-anchor="middle">Your blocker</text>
+<text class="d-s" x="465" y="245" text-anchor="middle">AWS WAF, or one you build;</text>
+<text class="d-s" x="465" y="263" text-anchor="middle">counts or blocks the addresses</text>
+<rect class="d-box" x="660" y="200" width="230" height="80" rx="10"/>
+<text class="d-t" x="775" y="225" text-anchor="middle">The adversary, later</text>
+<text class="d-s" x="775" y="245" text-anchor="middle">comes back and sends</text>
+<text class="d-s" x="775" y="263" text-anchor="middle">requests to your site</text>
+<path class="d-line" d="M270 64H348" marker-end="url(#ab-ah)"/>
+<text class="d-s" x="309" y="56" text-anchor="middle">comes in</text>
+<path class="d-line" d="M580 64H658" marker-end="url(#ab-ah)"/>
+<text class="d-s" x="619" y="56" text-anchor="middle">reports it</text>
+<path class="d-line" d="M775 104V150H465V198" marker-end="url(#ab-ah)"/>
+<text class="d-s" x="620" y="142" text-anchor="middle">TAXII push or pull</text>
+<path class="d-line" d="M660 240H582" marker-end="url(#ab-ah)"/>
+<text class="d-s" x="621" y="232" text-anchor="middle">requests</text>
+<path class="d-line" d="M350 240H272" marker-end="url(#ab-ah)"/>
+<text class="d-s" x="311" y="232" text-anchor="middle">what passes</text>
+</svg>
+</div>
+<figcaption>Auto blocking from end to end. The AWS WAF package is one blocker. You can build another.</figcaption></figure>

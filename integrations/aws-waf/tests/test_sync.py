@@ -28,7 +28,7 @@ class Lured(unittest.TestCase):
         rig.push(indicator("2001:DB8:0::1", 1), indicator("::ffff:198.51.100.4", 2, kind="ipv6-addr"))
         self.assertEqual(rig.v6(), ["2001:db8::1/128"])
         self.assertEqual(rig.v4(), ["198.51.100.4/32"])
-        self.assertEqual(rig.waf.sets[V4]["Description"], "fake")  # UpdateIPSet kept the description
+        self.assertEqual(rig.waf.ip_sets[V4]["Description"], "fake")  # UpdateIPSet kept the description
 
 
 class Deletes(unittest.TestCase):
@@ -94,7 +94,7 @@ class Sync(unittest.TestCase):
         spec = m["_aws"]["CloudWatchMetrics"][0]
         self.assertEqual(spec["Namespace"], "LaBrea/WAF")
         self.assertEqual(spec["Dimensions"], [["NamePrefix"]])
-        self.assertEqual({x["Name"] for x in spec["Metrics"]}, {"DroppedByCap", "Blocked4", "Blocked6"})
+        self.assertEqual({x["Name"] for x in spec["Metrics"]}, {"DroppedByCap", "Blocked4", "Blocked6", "SetFailures"})
         self.assertEqual(m["_aws"]["Timestamp"], NOW * 1000)
 
     def test_no_update_when_unchanged(self):
@@ -200,7 +200,7 @@ class Retries(unittest.TestCase):
         """The sync after a POST fails after its records are stored (here: WAF throttles past every
         try). La Brea gets a 5xx and sends the same envelope again: that POST must sync."""
         rig = Rig()
-        rig.waf.throttle = app.THROTTLE_TRIES
+        rig.waf.throttle = 2 * app.THROTTLE_TRIES  # both sets fail
         with self.assertRaises(ClientError):
             rig.push(indicator("192.0.2.1", 1))
         self.assertEqual(len(rig.keys()), 1)  # stored before the sync failed
@@ -213,7 +213,7 @@ class Retries(unittest.TestCase):
         rig = Rig()
         rig.push(indicator("192.0.2.1", 1, modified=ts(NOW - 100)))
         revoke = indicator("192.0.2.1", 1, modified=ts(NOW - 50), revoked=True)
-        rig.waf.throttle = app.THROTTLE_TRIES
+        rig.waf.throttle = 2 * app.THROTTLE_TRIES  # both sets fail
         with self.assertRaises(ClientError):
             rig.push(revoke)
         self.assertEqual(rig.keys(), [])  # deleted before the sync failed
@@ -224,12 +224,15 @@ class Retries(unittest.TestCase):
     def test_lock_conflict_gives_up_after_five_retries(self):
         rig = Rig()
         rig.waf.conflicts = 100
-        with self.assertRaises(ClientError) as e:
-            rig.push(indicator("192.0.2.1", 1))
-        self.assertEqual(e.exception.response["Error"]["Code"], "WAFOptimisticLockException")
+        resp, _ = rig.push(indicator("192.0.2.1", 1))  # the IPv6 set needs no write, so it did not fail
+        self.assertEqual(resp["statusCode"], 202)
+        self.assertEqual(rig.metric()["SetFailures"], 1)
         self.assertEqual(rig.ddb.scans, 6)
         self.assertEqual(len(rig.sleeps), 5)
-        # the record is stored: La Brea sends the envelope again after the 5xx, and the next sync works
+        with self.assertRaises(ClientError) as e:  # the sweep fails
+            rig.r.handle({"sweep": True})
+        self.assertEqual(e.exception.response["Error"]["Code"], "WAFOptimisticLockException")
+        # the record is stored: the next sync works
         rig.waf.conflicts = 0
         rig.r.handle({"sweep": True})
         self.assertEqual(rig.v4(), ["192.0.2.1/32"])

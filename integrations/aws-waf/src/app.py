@@ -1,10 +1,14 @@
-"""Receive La Brea's threat feed over TAXII 2.1 and keep two AWS WAF IP sets up to date.
+"""Receive La Brea's threat feed over TAXII 2.1 and keep AWS WAF IP sets up to date.
 
 La Brea pushes new and changed STIX objects every minute to the collection this function serves
 (its -feed-push-url). Only indicators whose pattern is one IPv4 or IPv6 address are kept: in
 DynamoDB, the newest version per (address, indicator id). After each POST that holds address
-indicators, and on every sweep (EventBridge, every 15 minutes), both IP sets are rebuilt from the
+indicators, and on every sweep (EventBridge, every 15 minutes), the IP sets are rebuilt from the
 whole table.
+
+The IP sets are the ARNs in IP_SET_ARNS: one IPv4 and one IPv6 set for each blocking target (a WAF
+scope in a region), for example a regional target in this stack's region and a CloudFront target
+in us-east-1. Each set gets the list of its IP version (GetIPSet tells it).
 
 By default only adversaries La Brea saw come in through a lure are blocked: their address
 indicators carry x_labrea_lure. BLOCK_WHICH=all blocks every address indicator.
@@ -79,12 +83,48 @@ log.setLevel(logging.INFO)
 
 
 @dataclass(frozen=True)
+class SetRef:
+    """One WAF IP set, from its ARN."""
+
+    arn: str
+    scope: str  # REGIONAL or CLOUDFRONT
+    region: str  # the region of its WAF endpoint (us-east-1 for CLOUDFRONT)
+    name: str
+    id: str
+
+    def __str__(self):
+        return f"{self.name} ({self.scope} {self.region})"
+
+
+_IPSET_ARN = re.compile(r"^arn:aws[a-zA-Z-]*:wafv2:([a-z0-9-]+):[0-9]{12}:(regional|global)/ipset/([^/]+)/([^/]+)$")
+
+
+def parse_ip_set(arn):
+    """The SetRef of an IP set ARN. ":global/ipset/" is the CLOUDFRONT scope, whose resources AWS WAF
+    keeps in us-east-1 (the region in the ARN). ":regional/ipset/" is REGIONAL in the ARN's region.
+    ValueError for anything else."""
+    m = _IPSET_ARN.match(arn.strip()) if isinstance(arn, str) else None
+    if not m:
+        raise ValueError(f"{arn!r} is not the ARN of a WAF IP set")
+    region, scope, name, sid = m.groups()
+    return SetRef(arn.strip(), "CLOUDFRONT" if scope == "global" else "REGIONAL", region, name, sid)
+
+
+def parse_ip_sets(text):
+    """The SetRefs of a comma-separated list of IP set ARNs, without duplicates, in order."""
+    refs = {}
+    for part in text.split(","):
+        if part.strip():
+            ref = parse_ip_set(part)
+            refs.setdefault(ref.arn, ref)
+    return tuple(refs.values())
+
+
+@dataclass(frozen=True)
 class Config:
     table: str
     secret: str
-    scope: str  # REGIONAL or CLOUDFRONT
-    ipv4_set: tuple  # (name, id)
-    ipv6_set: tuple
+    ip_sets: tuple  # SetRef: every IP set the function writes
     block: str = "lured"  # lured or all
     min_confidence: int = 60
     allow: tuple = ()  # ip_network: never blocked
@@ -97,15 +137,15 @@ class Config:
         cfg = cls(
             table=env["TABLE_NAME"],
             secret=env["TOKEN_SECRET_ARN"],
-            scope=env.get("WAF_SCOPE", "REGIONAL"),
-            ipv4_set=(env["IPV4_SET_NAME"], env["IPV4_SET_ID"]),
-            ipv6_set=(env["IPV6_SET_NAME"], env["IPV6_SET_ID"]),
+            ip_sets=parse_ip_sets(env["IP_SET_ARNS"]),
             block=env.get("BLOCK_WHICH", "lured"),
             min_confidence=int(env.get("MIN_CONFIDENCE", "60")),
             allow=parse_allow(env.get("ALLOW_LIST", "")),
             max_addresses=int(env.get("MAX_ADDRESSES", "10000")),
             prefix=env.get("NAME_PREFIX", "labrea"),
         )
+        if not cfg.ip_sets:
+            raise ValueError("IP_SET_ARNS is empty: want one or more WAF IP set ARNs")
         if cfg.block not in ("lured", "all"):
             raise ValueError(f"BLOCK_WHICH={cfg.block!r}: want lured or all")
         if not 0 <= cfg.min_confidence <= 100:
@@ -422,44 +462,64 @@ class Store:
 
 
 class IPSets:
-    """The two WAF IP sets. This function owns their address lists."""
+    """The WAF IP sets of every blocking target, in any scope and region. This function owns their
+    address lists. waf(region) gives the wafv2 client of a region."""
 
-    FAMILIES = ("ipv4", "ipv6")
+    FAMILIES = {"IPV4": "ipv4", "IPV6": "ipv6"}  # IPAddressVersion: the family it holds
 
-    def __init__(self, waf, scope, sets, sleep):
-        self.waf, self.scope, self.sets, self.sleep = waf, scope, sets, sleep
+    def __init__(self, waf, refs, sleep):
+        self.waf, self.refs, self.sleep = waf, refs, sleep
+        self.families = {}  # ARN -> "ipv4" or "ipv6", from GetIPSet; a set's version never changes
 
-    def read(self, family):
-        """The family's IP set as GetIPSet gives it, with its lock token."""
-        name, sid = self.sets[family]
-        return retry(self.waf.get_ip_set, self.sleep, Name=name, Scope=self.scope, Id=sid)
+    def read(self, ref):
+        """The IP set as GetIPSet gives it, with its lock token. Learns its family."""
+        got = retry(self.waf(ref.region).get_ip_set, self.sleep, Name=ref.name, Scope=ref.scope, Id=ref.id)
+        version = got["IPSet"].get("IPAddressVersion")
+        if version not in self.FAMILIES:
+            raise ValueError(f"IP set {ref}: IPAddressVersion is {version!r}, want IPV4 or IPV6")
+        self.families[ref.arn] = self.FAMILIES[version]
+        return got
 
-    def write(self, family, got, want):
-        """Make the family's IP set hold want (CIDRs), with the lock token of got (an earlier
-        read). Returns (added, removed), or None when it held them already. A
-        WAFOptimisticLockException (another writer changed the set since that read) goes to the
-        caller."""
-        name, sid = self.sets[family]
+    def family(self, ref):
+        return self.families[ref.arn]
+
+    def write(self, ref, got, want):
+        """Make the IP set hold want (CIDRs), with the lock token of got (an earlier read). Returns
+        (added, removed), or None when it held them already. A WAFOptimisticLockException (another
+        writer changed the set since that read) goes to the caller."""
         have = {norm_cidr(a) for a in got["IPSet"].get("Addresses", [])}
         if have == want:
             return None
-        kw = {"Name": name, "Scope": self.scope, "Id": sid, "Addresses": sorted(want), "LockToken": got["LockToken"]}
+        kw = {"Name": ref.name, "Scope": ref.scope, "Id": ref.id, "Addresses": sorted(want), "LockToken": got["LockToken"]}
         if got["IPSet"].get("Description"):
             kw["Description"] = got["IPSet"]["Description"]  # UpdateIPSet replaces it: keep it
-        retry(self.waf.update_ip_set, self.sleep, **kw)
+        retry(self.waf(ref.region).update_ip_set, self.sleep, **kw)
         return sorted(want - have), sorted(have - want)
+
+
+def regional_clients(make):
+    """waf(region) for IPSets: make(region) once per region, then the same client."""
+    clients = {}
+
+    def waf(region):
+        if region not in clients:
+            clients[region] = make(region)
+        return clients[region]
+
+    return waf
 
 
 # ---- the receiver -----------------------------------------------------------------------------
 
 
 class Receiver:
-    """The TAXII 2.1 collection, the store and the WAF sync, with the AWS clients injected."""
+    """The TAXII 2.1 collection, the store and the WAF sync, with the AWS clients injected.
+    waf(region) gives the wafv2 client of a region."""
 
     def __init__(self, cfg, ddb, waf, secrets, now=time.time, sleep=time.sleep, emit=print):
         self.cfg, self.secrets, self.now, self.sleep, self.emit = cfg, secrets, now, sleep, emit
         self.store = Store(ddb, cfg.table, sleep)
-        self.ipsets = IPSets(waf, cfg.scope, {"ipv4": cfg.ipv4_set, "ipv6": cfg.ipv6_set}, sleep)
+        self.ipsets = IPSets(waf, cfg.ip_sets, sleep)
         self._token, self._token_at = None, 0.0
         self.statuses = OrderedDict()
 
@@ -472,7 +532,7 @@ class Receiver:
         return cls(
             Config.from_env(),
             boto3.client("dynamodb", config=conf),
-            boto3.client("wafv2", config=conf),
+            regional_clients(lambda region: boto3.client("wafv2", region_name=region, config=conf)),
             boto3.client("secretsmanager", config=conf),
         )
 
@@ -580,8 +640,9 @@ class Receiver:
             # Every time, not only when this POST changed the table: when the sync after an
             # earlier POST failed (its records stored, the answer a 5xx), La Brea sends the same
             # envelope again, which changes nothing in the table. The sync writes an IP set only
-            # when it differs.
-            self.sync("post")
+            # when it differs. The POST fails only when every IP set failed: a 5xx makes La Brea
+            # back off, which would delay the targets that work.
+            self.sync("post", partial_ok=True)
 
         st = {
             "id": str(uuid.uuid4()),
@@ -600,51 +661,80 @@ class Receiver:
 
     # -- WAF sync
 
-    def sync(self, why):
-        """Rebuild both IP sets from a consistent scan of the table, deleting expired records.
+    def sync(self, why, partial_ok=False):
+        """Rebuild every IP set from a consistent scan of the table, deleting expired records.
 
-        Both IP sets, with their lock tokens, are read BEFORE the scan. Another run that writes a
+        The IP sets, with their lock tokens, are read BEFORE the scan. Another run that writes a
         set after that read (a POST that stored an address after our scan began) makes our
         UpdateIPSet fail with WAFOptimisticLockException, so a plan from a scan older than its
-        write is never written. On that conflict, start again from the read: the sets are always
-        recomputed from the whole table, so concurrent runs agree."""
-        families = IPSets.FAMILIES
+        write is never written. On that conflict, start again from the read for the sets that
+        conflicted: the sets are always recomputed from the whole table, so concurrent runs agree.
+
+        A set that fails otherwise (it was deleted, access is denied, AWS throttles past every
+        try) does not stop the others. The SetFailures metric counts the sets that failed, and
+        has its own alarm. When one failed, the run raises after the others are written, so that
+        the Errors alarm fires too; with partial_ok (a POST), only when every set failed. The
+        next POST or sweep tries a failed set again: it always rebuilds from the whole table."""
+        pending, failed, expired_total = list(self.ipsets.refs), {}, 0
         for attempt in range(LOCK_RETRIES + 1):
-            got = {fam: self.ipsets.read(fam) for fam in families}
+            got = {}
+            for ref in pending:
+                try:
+                    got[ref.arn] = self.ipsets.read(ref)
+                except Exception as e:
+                    failed[ref.arn] = self.set_failed(ref, "read", e)
             now = self.now()
             records = self.store.scan()
             expired = [r for r in records if r.valid_until is not None and r.valid_until <= now]
             for rec in expired:
                 self.store.forget(rec)
+            expired_total += len(expired)
             ranked = rank(records, self.cfg, now)
-            plan = {fam: cap(ranked[fam], self.cfg.max_addresses) for fam in families}
-            try:
-                changes = {fam: self.ipsets.write(fam, got[fam], plan[fam][0]) for fam in families}
-            except Exception as e:
-                if error_code(e) != "WAFOptimisticLockException" or attempt == LOCK_RETRIES:
-                    raise
-                log.info("WAF lock conflict: reading the IP sets and the table again")
-                self.sleep(random.uniform(0.1, 0.5) * 2**attempt)
-                continue
-            for fam, change in changes.items():
+            plan = {fam: cap(ranked[fam], self.cfg.max_addresses) for fam in ("ipv4", "ipv6")}
+            conflicts = []
+            for ref in pending:
+                if ref.arn not in got:
+                    continue
+                fam = self.ipsets.family(ref)
+                try:
+                    change = self.ipsets.write(ref, got[ref.arn], plan[fam][0])
+                except Exception as e:
+                    if error_code(e) == "WAFOptimisticLockException" and attempt < LOCK_RETRIES:
+                        conflicts.append(ref)
+                    else:
+                        failed[ref.arn] = self.set_failed(ref, "write", e)
+                    continue
                 if change:
-                    self.log_addresses(fam, "added", change[0])
-                    self.log_addresses(fam, "removed", change[1])
-            blocked4, blocked6 = len(plan["ipv4"][0]), len(plan["ipv6"][0])
-            dropped = plan["ipv4"][1] + plan["ipv6"][1]
-            log.info("%s sync: %d IPv4 and %d IPv6 addresses blocked, %d dropped by the cap, %d expired records deleted",
-                     why, blocked4, blocked6, dropped, len(expired))
-            self.metrics(blocked4, blocked6, dropped)
-            return {"blocked4": blocked4, "blocked6": blocked6, "dropped": dropped, "expired": len(expired)}
+                    self.log_addresses(ref, fam, "added", change[0])
+                    self.log_addresses(ref, fam, "removed", change[1])
+            if not conflicts:
+                break
+            log.info("WAF lock conflict on %s: reading them and the table again", ", ".join(map(str, conflicts)))
+            self.sleep(random.uniform(0.1, 0.5) * 2**attempt)
+            pending = conflicts
+        blocked4, blocked6 = len(plan["ipv4"][0]), len(plan["ipv6"][0])
+        dropped = plan["ipv4"][1] + plan["ipv6"][1]
+        log.info("%s sync: %d IPv4 and %d IPv6 addresses blocked, %d dropped by the cap, %d expired records deleted, "
+                 "%d of %d IP sets failed", why, blocked4, blocked6, dropped, expired_total, len(failed),
+                 len(self.ipsets.refs))
+        self.metrics(blocked4, blocked6, dropped, len(failed))
+        if failed and not (partial_ok and len(failed) < len(self.ipsets.refs)):
+            raise next(iter(failed.values()))
+        return {"blocked4": blocked4, "blocked6": blocked6, "dropped": dropped, "expired": expired_total}
 
     @staticmethod
-    def log_addresses(family, what, addresses):
-        for i in range(0, len(addresses), LOG_CHUNK):
-            log.info("%s set %s: %s", family, what, " ".join(addresses[i:i + LOG_CHUNK]))
+    def set_failed(ref, what, exc):
+        log.error("IP set %s: %s failed: %s", ref, what, exc)
+        return exc
 
-    def metrics(self, blocked4, blocked6, dropped):
+    @staticmethod
+    def log_addresses(ref, family, what, addresses):
+        for i in range(0, len(addresses), LOG_CHUNK):
+            log.info("%s set %s %s: %s", family, ref, what, " ".join(addresses[i:i + LOG_CHUNK]))
+
+    def metrics(self, blocked4, blocked6, dropped, set_failures=0):
         """CloudWatch embedded metric format: one log line, no API call."""
-        names = ("DroppedByCap", "Blocked4", "Blocked6")
+        names = ("DroppedByCap", "Blocked4", "Blocked6", "SetFailures")
         self.emit(json.dumps({
             "_aws": {
                 "Timestamp": int(self.now() * 1000),
@@ -658,6 +748,7 @@ class Receiver:
             "DroppedByCap": dropped,
             "Blocked4": blocked4,
             "Blocked6": blocked6,
+            "SetFailures": set_failures,
         }))
 
 

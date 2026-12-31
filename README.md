@@ -4,6 +4,10 @@
 
 # La Brea
 
+**Web site and documentation: [labrea.langguard.ai](https://labrea.langguard.ai).** Start there.
+It has the quickstart, the docs, the deploy guide and the guides for lures, the status page and
+auto blocking.
+
 La Brea (Lure Autonomous Bots into Recursive Emulated Attacks) is a vulnerability tarpit. It
 emulates a whole fake company: a public web site, a Windows domain, Linux servers, a Kubernetes
 cluster and an Azure tenant. Each part has real weaknesses that an autonomous attack bot can find

@@ -2,8 +2,9 @@ AWSTemplateFormatVersion: "2010-09-09"
 Transform: AWS::Serverless-2016-10-31
 Description: >-
   La Brea feed to AWS WAF. A TAXII 2.1 receiver (Lambda function URL) takes the feed La Brea
-  pushes and keeps two WAF IP sets up to date. Add the rule group to your web ACL.
-  https://labrea.langguard.ai/aws-waf/
+  pushes and keeps the WAF IP sets of one or more blocking targets up to date: a regional target in
+  this stack (target.yaml) and the targets in ExtraIPSetArns, for example CloudFront.
+  https://labrea.langguard.ai/auto-blocking/aws-waf/
 
 Parameters:
   NamePrefix:
@@ -12,16 +13,11 @@ Parameters:
     AllowedPattern: "^[a-z][a-z0-9-]{0,19}$"
     ConstraintDescription: 1 to 20 characters, lower-case letters, digits and hyphens, starting with a letter.
     Description: Prefix of the names of the IP sets, the rule group and the metrics.
-  WafScope:
-    Type: String
-    Default: REGIONAL
-    AllowedValues: [REGIONAL, CLOUDFRONT]
-    Description: REGIONAL for ALB, API Gateway, AppSync, Cognito, App Runner and Verified Access. CLOUDFRONT for CloudFront (deploy in us-east-1).
   RuleAction:
     Type: String
     Default: COUNT
     AllowedValues: [COUNT, BLOCK]
-    Description: What the rule group does with a request from a listed address. Start with COUNT, then change to BLOCK.
+    Description: What the rule group of the regional target does with a request from a listed address. Start with COUNT, then change to BLOCK.
   BlockWhich:
     Type: String
     Default: lured
@@ -49,69 +45,76 @@ Parameters:
     Default: ""
     AllowedPattern: "^$|^arn:aws[a-zA-Z-]*:sns:[a-z0-9-]+:[0-9]{12}:[A-Za-z0-9_.-]+$"
     Description: Optional SNS topic for the alarms. Empty for no notifications (the alarms still show in CloudWatch).
+  Regional:
+    Type: String
+    Default: "true"
+    AllowedValues: ["true", "false"]
+    Description: true makes a regional blocking target (IP sets and rule group, REGIONAL scope) in this stack's region. false needs ExtraIPSetArns.
+  WebAclArn:
+    Type: String
+    Default: ""
+    AllowedPattern: "^$|^arn:aws[a-zA-Z-]*:wafv2:[a-z0-9-]+:[0-9]{12}:(regional|global)/webacl/[^/]+/[^/]+$"
+    ConstraintDescription: Empty, or the ARN of a WAF web ACL.
+    Description: Optional. A regional web ACL that exists, in this stack's region. The regional target adds one rule to it (the rule group) and removes that rule when the stack is deleted.
+  CreateWebAcl:
+    Type: String
+    Default: "false"
+    AllowedValues: ["false", "true"]
+    Description: true makes a regional web ACL that holds only the rule group (default action Allow), associated with no resource. Do not use it together with WebAclArn.
+  RulePriority:
+    Type: Number
+    Default: 0
+    MinValue: 0
+    Description: The priority of the rule in the web ACL of WebAclArn (a lower number runs first). It must be free in that web ACL.
+  ExtraIPSetArns:
+    Type: String
+    Default: ""
+    AllowedPattern: "^$|^arn:aws[a-zA-Z-]*:wafv2:[a-z0-9-]+:[0-9]{12}:(regional|global)/ipset/[^/,]+/[^/,]+(,arn:aws[a-zA-Z-]*:wafv2:[a-z0-9-]+:[0-9]{12}:(regional|global)/ipset/[^/,]+/[^/,]+)*$"
+    ConstraintDescription: Empty, or WAF IP set ARNs with commas and no spaces between them.
+    Description: Optional. Comma-separated ARNs of the IP sets of other target stacks (target.yaml), for example the CloudFront target in us-east-1. The receiver writes them too.
 
 Conditions:
-  IsBlock: !Equals [!Ref RuleAction, BLOCK]
   HasTopic: !Not [!Equals [!Ref AlarmTopicArn, ""]]
+  IsRegional: !Equals [!Ref Regional, "true"]
+  HasExtra: !Not [!Equals [!Ref ExtraIPSetArns, ""]]
+  HasRegionalWebAcl: !And
+    - !Condition IsRegional
+    - !Or
+      - !Not [!Equals [!Ref WebAclArn, ""]]
+      - !Equals [!Ref CreateWebAcl, "true"]
 
 Rules:
-  CloudFrontInUsEast1:
-    RuleCondition: !Equals [!Ref WafScope, CLOUDFRONT]
+  NeedsATarget:
+    RuleCondition: !Equals [!Ref Regional, "false"]
     Assertions:
-      - Assert: !Equals [!Ref "AWS::Region", us-east-1]
-        AssertDescription: WafScope CLOUDFRONT must be deployed in us-east-1 (us-east-1 holds the WAF resources of CloudFront).
+      - Assert: !Not [!Equals [!Ref ExtraIPSetArns, ""]]
+        AssertDescription: Regional=false needs ExtraIPSetArns. The receiver must write at least one target's IP sets.
+      - Assert: !And
+          - !Equals [!Ref WebAclArn, ""]
+          - !Equals [!Ref CreateWebAcl, "false"]
+        AssertDescription: WebAclArn and CreateWebAcl are settings of the regional target. With Regional=false, leave them empty.
+  OneWebAcl:
+    RuleCondition: !Equals [!Ref CreateWebAcl, "true"]
+    Assertions:
+      - Assert: !Equals [!Ref WebAclArn, ""]
+        AssertDescription: Give WebAclArn (a web ACL that exists) or CreateWebAcl=true (a new web ACL), not both.
 
 Resources:
-  IPv4Set:
-    Type: AWS::WAFv2::IPSet
+  # The IP sets, the rule group and the web ACL connection of this region: target.yaml, REGIONAL
+  # scope. A CloudFront target is a separate target.yaml stack in us-east-1 (deploy.sh --cloudfront):
+  # CloudFormation makes a stack's resources in its own region only.
+  RegionalTarget:
+    Type: AWS::CloudFormation::Stack
+    Condition: IsRegional
     Properties:
-      Name: !Sub "${NamePrefix}-ipv4"
-      Scope: !Ref WafScope
-      IPAddressVersion: IPV4
-      Addresses: []
-      Description: La Brea feed addresses. The receiver function keeps this list. Do not edit it.
-
-  IPv6Set:
-    Type: AWS::WAFv2::IPSet
-    Properties:
-      Name: !Sub "${NamePrefix}-ipv6"
-      Scope: !Ref WafScope
-      IPAddressVersion: IPV6
-      Addresses: []
-      Description: La Brea feed addresses. The receiver function keeps this list. Do not edit it.
-
-  RuleGroup:
-    Type: AWS::WAFv2::RuleGroup
-    Properties:
-      Name: !Sub "${NamePrefix}-feed"
-      Scope: !Ref WafScope
-      Capacity: 2
-      Description: Requests from addresses in the La Brea feed.
-      VisibilityConfig:
-        SampledRequestsEnabled: true
-        CloudWatchMetricsEnabled: true
-        MetricName: !Sub "${NamePrefix}-feed"
-      Rules:
-        - Name: !Sub "${NamePrefix}-ipv4"
-          Priority: 0
-          Action: !If [IsBlock, {Block: {}}, {Count: {}}]
-          Statement:
-            IPSetReferenceStatement:
-              Arn: !GetAtt IPv4Set.Arn
-          VisibilityConfig:
-            SampledRequestsEnabled: true
-            CloudWatchMetricsEnabled: true
-            MetricName: !Sub "${NamePrefix}-ipv4"
-        - Name: !Sub "${NamePrefix}-ipv6"
-          Priority: 1
-          Action: !If [IsBlock, {Block: {}}, {Count: {}}]
-          Statement:
-            IPSetReferenceStatement:
-              Arn: !GetAtt IPv6Set.Arn
-          VisibilityConfig:
-            SampledRequestsEnabled: true
-            CloudWatchMetricsEnabled: true
-            MetricName: !Sub "${NamePrefix}-ipv6"
+      TemplateURL: target.yaml
+      Parameters:
+        NamePrefix: !Ref NamePrefix
+        Scope: REGIONAL
+        RuleAction: !Ref RuleAction
+        WebAclArn: !Ref WebAclArn
+        CreateWebAcl: !Ref CreateWebAcl
+        RulePriority: !Ref RulePriority
 
   Table:
     Type: AWS::DynamoDB::Table
@@ -150,6 +153,12 @@ Resources:
 
   ReceiverRole:
     Type: AWS::IAM::Role
+    Metadata:
+      cfn-lint:
+        config:
+          # cfn-lint resolves the IPSets resources with Regional=false and an empty ExtraIPSetArns,
+          # which the NeedsATarget rule refuses: cfn-lint does not read Rules.
+          ignore_checks: [W1033]
     Properties:
       AssumeRolePolicyDocument:
         Version: "2012-10-17"
@@ -174,9 +183,15 @@ Resources:
                 Action:
                   - wafv2:GetIPSet
                   - wafv2:UpdateIPSet
-                Resource:
-                  - !GetAtt IPv4Set.Arn
-                  - !GetAtt IPv6Set.Arn
+                Resource: !Split
+                  - ","
+                  - !If
+                    - IsRegional
+                    - !If
+                      - HasExtra
+                      - !Sub "${RegionalTarget.Outputs.IPv4SetArn},${RegionalTarget.Outputs.IPv6SetArn},${ExtraIPSetArns}"
+                      - !Sub "${RegionalTarget.Outputs.IPv4SetArn},${RegionalTarget.Outputs.IPv6SetArn}"
+                    - !Ref ExtraIPSetArns
               - Sid: Table
                 Effect: Allow
                 Action:
@@ -206,11 +221,13 @@ Resources:
         Variables:
           TABLE_NAME: !Ref Table
           TOKEN_SECRET_ARN: !Ref TokenSecret
-          WAF_SCOPE: !Ref WafScope
-          IPV4_SET_NAME: !Sub "${NamePrefix}-ipv4"
-          IPV4_SET_ID: !GetAtt IPv4Set.Id
-          IPV6_SET_NAME: !Sub "${NamePrefix}-ipv6"
-          IPV6_SET_ID: !GetAtt IPv6Set.Id
+          IP_SET_ARNS: !If
+            - IsRegional
+            - !If
+              - HasExtra
+              - !Sub "${RegionalTarget.Outputs.IPv4SetArn},${RegionalTarget.Outputs.IPv6SetArn},${ExtraIPSetArns}"
+              - !Sub "${RegionalTarget.Outputs.IPv4SetArn},${RegionalTarget.Outputs.IPv6SetArn}"
+            - !Ref ExtraIPSetArns
           BLOCK_WHICH: !Ref BlockWhich
           MIN_CONFIDENCE: !Ref MinConfidence
           ALLOW_LIST: !Ref AllowList
@@ -271,6 +288,26 @@ Resources:
       ActionsEnabled: !If [HasTopic, true, false]
       AlarmActions: !If [HasTopic, [!Ref AlarmTopicArn], !Ref "AWS::NoValue"]
 
+  # A broken target (a set that was deleted, or that the role may not write) does not fail a POST
+  # while other sets work, so the Errors alarm does not see it. This alarm does.
+  SetFailuresAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmDescription: !Sub "The ${NamePrefix} La Brea WAF receiver could not write one or more IP sets. Look in its log group."
+      Namespace: LaBrea/WAF
+      MetricName: SetFailures
+      Dimensions:
+        - Name: NamePrefix
+          Value: !Ref NamePrefix
+      Statistic: Maximum
+      Period: 900
+      EvaluationPeriods: 1
+      Threshold: 1
+      ComparisonOperator: GreaterThanOrEqualToThreshold
+      TreatMissingData: notBreaching
+      ActionsEnabled: !If [HasTopic, true, false]
+      AlarmActions: !If [HasTopic, [!Ref AlarmTopicArn], !Ref "AWS::NoValue"]
+
   DroppedAlarm:
     Type: AWS::CloudWatch::Alarm
     Properties:
@@ -300,9 +337,25 @@ Outputs:
     Description: Prints the token.
     Value: !Sub "aws secretsmanager get-secret-value --region ${AWS::Region} --secret-id ${TokenSecret} --query SecretString --output text"
   RuleGroupArn:
-    Description: Add this rule group to your web ACL.
-    Value: !GetAtt RuleGroup.Arn
+    Condition: IsRegional
+    Description: The rule group of the regional target. Add it to your web ACL if the stack did not (no WebAclArn, no CreateWebAcl).
+    Value: !GetAtt RegionalTarget.Outputs.RuleGroupArn
   IPv4SetArn:
-    Value: !GetAtt IPv4Set.Arn
+    Condition: IsRegional
+    Value: !GetAtt RegionalTarget.Outputs.IPv4SetArn
   IPv6SetArn:
-    Value: !GetAtt IPv6Set.Arn
+    Condition: IsRegional
+    Value: !GetAtt RegionalTarget.Outputs.IPv6SetArn
+  WebAclArn:
+    Condition: HasRegionalWebAcl
+    Description: The regional web ACL that holds the rule group (the one the stack made, or the one of WebAclArn).
+    Value: !GetAtt RegionalTarget.Outputs.WebAclArn
+  IPSetArns:
+    Description: Every IP set the receiver writes.
+    Value: !If
+      - IsRegional
+      - !If
+        - HasExtra
+        - !Sub "${RegionalTarget.Outputs.IPv4SetArn},${RegionalTarget.Outputs.IPv6SetArn},${ExtraIPSetArns}"
+        - !Sub "${RegionalTarget.Outputs.IPv4SetArn},${RegionalTarget.Outputs.IPv6SetArn}"
+      - !Ref ExtraIPSetArns

@@ -2,6 +2,7 @@
 
 import base64
 import json
+import logging
 import os
 import sys
 from datetime import datetime, timezone
@@ -13,8 +14,14 @@ sys.path.insert(0, os.path.join(ROOT, "local"))
 import app  # noqa: E402
 from fakes import FakeDynamo, FakeSecrets, FakeWAF  # noqa: E402
 
+app.log.addHandler(logging.NullHandler())  # failed IP sets are logged as errors: keep the test output clean
 TOKEN = "T0kenForTests0123456789abcdefghijklmnopqrstuvwx"  # 48 characters, as the template makes
-V4, V6 = ("labrea-ipv4", "v4-id"), ("labrea-ipv6", "v6-id")
+ACCOUNT = "111122223333"  # the documentation account
+V4 = f"arn:aws:wafv2:eu-west-1:{ACCOUNT}:regional/ipset/labrea-ipv4/v4-id"
+V6 = f"arn:aws:wafv2:eu-west-1:{ACCOUNT}:regional/ipset/labrea-ipv6/v6-id"
+CF4 = f"arn:aws:wafv2:us-east-1:{ACCOUNT}:global/ipset/labrea-ipv4/cf4-id"
+CF6 = f"arn:aws:wafv2:us-east-1:{ACCOUNT}:global/ipset/labrea-ipv6/cf6-id"
+SETS = {V4: "IPV4", V6: "IPV6"}
 NOW = 1_800_000_000  # 2027-01-15
 DAY = 86400
 OBJECTS = app.COLLECTION + "objects/"
@@ -33,16 +40,17 @@ class Clock:
 
 
 class Rig:
-    """A receiver wired to fakes. Sleeps are recorded, not slept."""
+    """A receiver wired to fakes. Sleeps are recorded, not slept. sets: {IP set ARN: IP version}."""
 
-    def __init__(self, **cfg):
-        settings = dict(table="t", secret="arn:aws:secretsmanager:us-east-1:111122223333:secret:x", scope="REGIONAL",
-                        ipv4_set=V4, ipv6_set=V6)
+    def __init__(self, sets=None, **cfg):
+        sets = SETS if sets is None else sets
+        settings = dict(table="t", secret=f"arn:aws:secretsmanager:eu-west-1:{ACCOUNT}:secret:x",
+                        ip_sets=app.parse_ip_sets(",".join(sets)))
         settings.update(cfg)
         self.cfg = app.Config(**settings)
-        self.ddb, self.waf, self.secrets = FakeDynamo(page=3), FakeWAF([V4, V6]), FakeSecrets(TOKEN)
+        self.ddb, self.waf, self.secrets = FakeDynamo(page=3), FakeWAF(sets), FakeSecrets(TOKEN)
         self.clock, self.sleeps, self.emitted = Clock(), [], []
-        self.r = app.Receiver(self.cfg, self.ddb, self.waf, self.secrets, now=self.clock,
+        self.r = app.Receiver(self.cfg, self.ddb, self.waf.client, self.secrets, now=self.clock,
                               sleep=self.sleeps.append, emit=self.emitted.append)
 
     def request(self, method, path, body=None, auth="bearer", b64=False, headers=None, raw=None):
@@ -73,10 +81,10 @@ class Rig:
         return self.request("POST", OBJECTS, {"objects": list(objects)}, **kw)
 
     def v4(self):
-        return self.waf.addresses(*V4)
+        return self.waf.addresses(V4)
 
     def v6(self):
-        return self.waf.addresses(*V6)
+        return self.waf.addresses(V6)
 
     def keys(self):
         return sorted(self.ddb.items)
