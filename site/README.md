@@ -16,8 +16,9 @@ bundle exec jekyll serve      # then open http://127.0.0.1:4000/
 
 - `index.md`, `quickstart.md`, `architecture.md`, `deploy.md`, `status-page.md`, `lures.md`,
   `auto-blocking/index.md`, `auto-blocking/aws-waf.md`, `plugins.md`, `network.md`: the
-  hand-written pages. The home page's picture, the architecture diagram, the lure and 404 seep
-  diagrams, and the auto blocking and AWS WAF diagrams are inline SVG in `_includes/`.
+  hand-written pages. The home page's picture and its comparison graphics (`diff-*.html`), the
+  architecture diagram, the lure and 404 seep diagrams, and the auto blocking and AWS WAF diagrams
+  are inline SVG in `_includes/`.
 - `netlify.toml` also holds the redirects for pages that moved: `/aws-waf/` goes to
   `/auto-blocking/aws-waf/`.
 - `/docs/` has no source file here. The plugin renders it at build time from the repository's own

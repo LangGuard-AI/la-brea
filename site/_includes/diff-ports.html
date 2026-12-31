@@ -1,0 +1,8 @@
+{%- comment %} A row of ports on the public address. lit="all": each one answers. Otherwise only three, and the
+three are an example, not La Brea's real set. {% endcomment -%}
+<svg viewBox="0 0 448 12" aria-hidden="true" focusable="false" xmlns="http://www.w3.org/2000/svg">
+{%- for i in (0..31) -%}
+{%- if include.lit == "all" %}{% assign c = "dg-warn" %}{% elsif i == 3 or i == 11 or i == 20 %}{% assign c = "dg-ok" %}{% else %}{% assign c = "dg-off" %}{% endif -%}
+<rect class="{{ c }}" x="{{ i | times: 14 }}" y="1" width="10" height="10" rx="2"/>
+{%- endfor -%}
+</svg>

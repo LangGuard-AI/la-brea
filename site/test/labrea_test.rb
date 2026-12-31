@@ -40,4 +40,37 @@ class LaBreaTest < Minitest::Test
     ["fine", "<td>Core</td>", "See the maze."].each { |want| assert_includes out, want }
     assert_empty RULES.check_html(out)
   end
+
+  HOME = File.expand_path("../index.md", __dir__)
+  INCLUDES = File.expand_path("../_includes", __dir__)
+  TILES = ["Slow on purpose", "Remembers each bot", "Model last, not first", "Nothing gets out",
+           "Finds who is after you", "Threat intel built in"].freeze
+
+  def test_home_different
+    src = File.read(HOME, encoding: "UTF-8")
+    assert_includes src, '<h2 id="what-makes-la-brea-different">What makes La Brea different</h2>'
+    refute_match(/^## What it does\s*$/, src)
+    ["## How it stays safe", "## Who it's for"].each { |h| assert_includes src, "\n#{h}\n", h }
+    (["A typical honeypot stack", "La Brea"] + TILES).each { |t| assert_includes src, "<h3>#{t}</h3>", t }
+    assert_includes src, ">Hard to tell from a real company</h3>"
+    rows = src.scan(%r{<tr><th scope="row">[^<]+</th><td class="diff-often">Often</td><td class="diff-avoided">Avoided</td></tr>})
+    assert_equal 8, rows.size
+    # a keyboard user can scroll the table box on a narrow screen
+    assert_includes src, '<div class="diff-scroll" tabindex="0" role="region" aria-labelledby="hard-to-tell-from-a-real-company">'
+    assert_empty RULES.check_html(src)
+  end
+
+  # The section's pictures: inline, nothing loaded from elsewhere, and each one named or hidden.
+  def test_home_graphics
+    files = File.read(HOME, encoding: "UTF-8").scan(/\{% include (diff-[\w-]+\.html)/).flatten.uniq
+    assert_equal 9, files.size
+    files.each do |f|
+      html = File.read(File.join(INCLUDES, f), encoding: "UTF-8")
+      refute_match(/<img|<image|(?:href|src)="(?:https?:)?\/\//, html, f)
+      html.scan(/<svg\b[^>]*>/).each do |tag|
+        assert tag.include?('aria-hidden="true"') || (tag.include?('role="img"') && tag.match?(/aria-label="[^"]+"/)), "#{f}: #{tag}"
+      end
+      assert_empty RULES.check_html(html), f
+    end
+  end
 end
