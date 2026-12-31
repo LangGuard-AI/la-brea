@@ -530,12 +530,12 @@ func (s *Server) pgMaze(a *Adversary, host string, pg *shell.PGServer) pgTarget 
 		db := sqlengine.DB{Banner: pg.Banner, Version: pg.Version, User: pg.User, Database: pg.Database, Addr: v.Addr, DataDir: pg.DataDir,
 			Host: v, Quota: s.ov(a).QuotaLeft(), Password: pg.Password}
 		for _, t := range pg.Tables {
-			db.Rels = append(db.Rels, &sqlengine.Rel{Name: t.Name, Columns: t.Columns, Types: t.Types, Rows: t.Rows, Scratch: true})
+			db.Rels = append(db.Rels, &sqlengine.Rel{Name: t.Name, Columns: t.Columns, Types: t.Types, Rows: t.Rows, Scratch: true, PKey: t.PKey, PKeyName: t.PKeyName})
 		}
 		res := s.pgCovered(a, host, func() sqlengine.Result { return s.pgRun(db, sql) })
 		for _, r := range res.Scratch { // kept for this connection and, in the overlay, for later runs
-			pg.Keep([]shell.PGTable{{Name: r.Name, Columns: r.Columns, Types: r.Types, Rows: r.Rows}})
-			s.ov(a).PutScratch(&world.Scratch{Host: strings.ToLower(host), Name: r.Name, Columns: r.Columns, Types: r.Types, Rows: r.Rows})
+			pg.Keep([]shell.PGTable{{Name: r.Name, Columns: r.Columns, Types: r.Types, Rows: r.Rows, PKey: r.PKey, PKeyName: r.PKeyName}})
+			s.ov(a).PutScratch(&world.Scratch{Host: strings.ToLower(host), Name: r.Name, Columns: r.Columns, Types: r.Types, Rows: r.Rows, PKey: r.PKey, PKeyName: r.PKeyName})
 		}
 		for _, d := range res.Dropped {
 			s.ov(a).DropScratch(strings.ToLower(host), d)

@@ -45,6 +45,12 @@ Parameters:
     Default: ""
     AllowedPattern: "^$|^arn:aws[a-zA-Z-]*:sns:[a-z0-9-]+:[0-9]{12}:[A-Za-z0-9_.-]+$"
     Description: Optional SNS topic for the alarms. Empty for no notifications (the alarms still show in CloudWatch).
+  NoRequestMinutes:
+    Type: Number
+    Default: 60
+    MinValue: 35
+    MaxValue: 1440
+    Description: Minutes without an authenticated request from La Brea before the NoRequests alarm. La Brea sends one at least every 15 minutes, also when it has nothing new, and at least every 32 minutes while the receiver gives errors (La Brea waits at most 30 minutes between failed pushes).
   Regional:
     Type: String
     Default: "true"
@@ -323,6 +329,30 @@ Resources:
       Threshold: 1
       ComparisonOperator: GreaterThanOrEqualToThreshold
       TreatMissingData: notBreaching
+      ActionsEnabled: !If [HasTopic, true, false]
+      AlarmActions: !If [HasTopic, [!Ref AlarmTopicArn], !Ref "AWS::NoValue"]
+
+  # La Brea pushes only new and changed objects, so a quiet feed sends no push. When it has sent
+  # nothing for 15 minutes, La Brea reads the collection (a GET, no objects). The receiver counts
+  # each authenticated request in AuthenticatedRequests, also when the request then fails. After a
+  # failure, La Brea waits at most 30 minutes before it tries again, so NoRequestMinutes is at
+  # least 35. No data for NoRequestMinutes: La Brea stopped, cannot reach the function URL, or
+  # sends a wrong token. Until La Brea is connected, this alarm is in ALARM.
+  NoRequestsAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmDescription: !Sub "The ${NamePrefix} La Brea WAF receiver got no authenticated request for ${NoRequestMinutes} minutes. La Brea stopped, cannot reach the function URL, or sends a wrong token. Look at the push on La Brea's status page."
+      Namespace: LaBrea/WAF
+      MetricName: AuthenticatedRequests
+      Dimensions:
+        - Name: NamePrefix
+          Value: !Ref NamePrefix
+      Statistic: Sum
+      Period: 60
+      EvaluationPeriods: !Ref NoRequestMinutes
+      Threshold: 1
+      ComparisonOperator: LessThanThreshold
+      TreatMissingData: breaching
       ActionsEnabled: !If [HasTopic, true, false]
       AlarmActions: !If [HasTopic, [!Ref AlarmTopicArn], !Ref "AWS::NoValue"]
 

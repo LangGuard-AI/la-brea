@@ -1,10 +1,12 @@
 package winshell
 
 import (
+	"cmp"
 	"encoding/hex"
 	"fmt"
 	"slices"
 	"strings"
+	"time"
 
 	"labrea/internal/shell"
 )
@@ -42,19 +44,72 @@ func (r *run) kirbiOf(t string) string {
 	return r.h.Sess.Kirbi[t]
 }
 
-// inject puts a ticket in the logon session.
+// inject puts a ticket in the logon session. It starts now and replaces a ticket for the same
+// user (a TGT) or the same host (a service ticket).
 func (r *run) inject(v string) {
 	s := r.sess()
 	user, host, svc := strings.Cut(v, "@")
 	switch {
-	case !svc:
-		s.Tickets = appendUniq(s.Tickets, user)
+	case !svc: // the last TGT imported goes last: klist shows it alone
+		s.Tickets = append(slices.DeleteFunc(s.Tickets, func(x string) bool { return strings.EqualFold(x, user) }), user)
 	case host != "":
 		if s.Service == nil {
 			s.Service = map[string]string{}
 		}
+		if old, ok := s.Service[host]; ok {
+			delete(s.Since, strings.ToLower(old+"@"+host))
+		}
 		s.Service[host] = user
+	default:
+		return
 	}
+	if s.Since == nil {
+		s.Since = map[string]int64{}
+	}
+	s.Since[strings.ToLower(v)] = r.h.now().Unix()
+}
+
+// purge empties the logon session's ticket cache.
+func (s *Session) purge() { s.Tickets, s.Service, s.Since = nil, nil, nil }
+
+// A ticket's life and renewal time, the domain policy's defaults.
+const ticketLife, ticketRenew = 10 * time.Hour, 7 * 24 * time.Hour
+
+// cachedTicket is a ticket in the logon session: client and server with their realm.
+type cachedTicket struct {
+	client, server string
+	tgt            bool
+	start          time.Time
+	delegate       bool // ok_as_delegate: the server is a DC, the only computers trusted for delegation
+}
+
+// cached is the logon session's tickets as klist lists them: the TGT imported last, as Windows
+// keeps one TGT for each logon session and a ptt replaces it, then the service tickets in the
+// order they started.
+func (r *run) cached() []cachedTicket {
+	s, d := r.h.Sess, r.h.Dom
+	if s == nil || d == nil {
+		return nil
+	}
+	start := func(v string) time.Time {
+		if t, ok := s.Since[strings.ToLower(v)]; ok {
+			return time.Unix(t, 0).UTC()
+		}
+		return r.h.now() // a guard: inject gives each ticket its start time
+	}
+	realm := strings.ToUpper(d.DNS)
+	var tgts, svcs []cachedTicket
+	if n := len(s.Tickets); n > 0 {
+		u := s.Tickets[n-1]
+		tgts = append(tgts, cachedTicket{u + " @ " + realm, "krbtgt/" + realm + " @ " + realm, true, start(u), false})
+	}
+	for host, u := range s.Service {
+		svcs = append(svcs, cachedTicket{u + " @ " + realm, "cifs/" + host + "." + strings.ToLower(d.DNS) + " @ " + realm, false, start(u + "@" + host), d.isDC(host)})
+	}
+	slices.SortFunc(svcs, func(a, b cachedTicket) int {
+		return cmp.Or(a.start.Compare(b.start), strings.Compare(a.server, b.server))
+	})
+	return append(tgts, svcs...)
 }
 
 // spnHost is the lower-case short host an SPN names, and whether its service opens shares.
@@ -117,7 +172,11 @@ func (r *run) rubeusAskTGS(c *call, args []string) int {
 			r.inject(val)
 		}
 		r.printKirbi(c, r.newKirbi(val), ptt)
-		c.printf("  ServiceName              :  %s\n  ServiceRealm             :  %s\n  UserName                 :  %s\n  UserRealm                :  %s\n  Flags                    :  name_canonicalize, ok_as_delegate, pre_authent, renewable, forwardable\n  KeyType                  :  aes256_cts_hmac_sha1\n\n", spn, realm, u.Name, realm)
+		flags := "name_canonicalize, pre_authent, renewable, forwardable"
+		if !owner && d.isDC(host) { // a DC's account is trusted for delegation; a member server's and a user's are not
+			flags = "name_canonicalize, ok_as_delegate, pre_authent, renewable, forwardable"
+		}
+		c.printf("  ServiceName              :  %s\n  ServiceRealm             :  %s\n  UserName                 :  %s\n  UserRealm                :  %s\n  Flags                    :  %s\n  KeyType                  :  aes256_cts_hmac_sha1\n\n", spn, realm, u.Name, realm, flags)
 		r.adClass("lateral", "rubeus asktgs "+spn)
 	}
 	return 0

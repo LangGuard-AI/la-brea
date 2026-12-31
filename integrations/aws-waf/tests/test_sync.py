@@ -73,6 +73,41 @@ class Deletes(unittest.TestCase):
         self.assertEqual(self.rig.v4(), ["192.0.2.1/32", "192.0.2.2/32"])
 
 
+class PostLog(unittest.TestCase):
+    def test_counts_what_each_indicator_did(self):
+        """Each address indicator counts once: added, updated, removed, unchanged, or filtered with
+        its reason (nothing was stored, so nothing was deleted)."""
+        rig = Rig()
+        old = ts(NOW - 100)
+        rig.push(*(indicator(f"192.0.2.{n}", n, modified=old) for n in range(1, 5)))
+        with self.assertLogs(app.log, "INFO") as logs:
+            rig.push(
+                indicator("192.0.2.1", 1, modified=old),  # the same version again
+                indicator("192.0.2.2", 2, modified=ts(NOW - 200)),  # older than the stored version
+                indicator("192.0.2.3", 3, modified=ts(NOW - 50), conf=90),  # a newer version
+                indicator("192.0.2.4", 4, modified=ts(NOW - 50), revoked=True),  # deletes the stored version
+                indicator("192.0.2.5", 5),
+                indicator("192.0.2.6", 6, lure=()),
+                indicator("192.0.2.7", 7, revoked=True),
+                indicator("192.0.2.8", 8, conf=40),
+                indicator("192.0.2.9", 9, conf=None),
+                indicator("192.0.2.10", 10, until=NOW - 1),
+                indicator("192.0.2.11", 11, lure=()),
+                {"type": "identity", "spec_version": "2.1", "id": "identity--00000000-0000-4000-8000-000000000001"},
+            )
+        line = next(m for m in logs.output if "POST:" in m)
+        self.assertIn("POST: 12 objects, 11 address indicators: 1 added, 1 updated, 1 removed, 2 unchanged, "
+                      "6 filtered (1 expired, 1 low confidence, 1 no confidence, 2 no lure, 1 revoked); 0 failed", line)
+        self.assertEqual(rig.v4(), ["192.0.2.1/32", "192.0.2.2/32", "192.0.2.3/32", "192.0.2.5/32"])
+
+    def test_no_reasons_when_nothing_is_filtered(self):
+        rig = Rig()
+        with self.assertLogs(app.log, "INFO") as logs:
+            rig.push(indicator("192.0.2.1", 1))
+        self.assertIn("1 address indicators: 1 added, 0 updated, 0 removed, 0 unchanged, 0 filtered; 0 failed",
+                      next(m for m in logs.output if "POST:" in m))
+
+
 class Sync(unittest.TestCase):
     def test_allow_list_never_blocked(self):
         rig = Rig(allow=app.parse_allow("192.0.2.0/24,2001:db8::/64"))

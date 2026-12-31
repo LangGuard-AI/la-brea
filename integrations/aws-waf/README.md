@@ -10,7 +10,7 @@ one receiver and one or more blocking targets:
 
 - The main stack (`template.yaml`), in any region: a Lambda function URL that serves a write-only
   TAXII 2.1 collection and checks a token, a DynamoDB table of the address indicators (newest
-  version of each), a sweep every 15 minutes that removes expired addresses, and three CloudWatch
+  version of each), a sweep every 15 minutes that removes expired addresses, and four CloudWatch
   alarms. By default it also holds a regional blocking target in its own region, as a nested
   stack.
 - A blocking target (`target.yaml`): two WAF IP sets (IPv4 and IPv6) in one WAF scope and region,
@@ -50,6 +50,7 @@ Parameters go as `Name=Value`:
 | `AllowList` | main | CIDRs that are never listed |
 | `MaxAddresses` | main | Most addresses per IP set (default 10000, the WAF limit) |
 | `AlarmTopicArn` | main | An SNS topic for the alarms |
+| `NoRequestMinutes` | main | Minutes without a request from La Brea before the `NoRequests` alarm (default 60, 35 to 1440) |
 | `Regional` | main | `true` (default): a regional target in the main stack's region |
 | `WebAclArn` | main | A regional web ACL that exists: the stack adds one rule to it |
 | `CreateWebAcl` | main | `true`: a new regional web ACL with only the rule group |
@@ -136,6 +137,12 @@ It counts first. When the counts look right, run
   When one IP set fails, the receiver still writes the others and counts the failure in the
   `SetFailures` metric, which has its own alarm. A push gets an error only when no IP set could
   be written; a sweep gets one when any IP set failed. The next push or sweep tries again.
+- La Brea pushes only new and changed objects. When it has sent nothing for 15 minutes, it reads
+  the collection (a GET, no objects). The receiver counts each request with the token in the
+  `AuthenticatedRequests` metric. The `NoRequests` alarm fires when that metric has no data for
+  `NoRequestMinutes`: La Brea stopped, cannot reach the function URL, or sends a wrong token. The
+  alarm is in the ALARM state from the deploy until La Brea connects. With a La Brea release that
+  does not make this read, the alarm also fires when the feed is quiet for that long.
 - Do not change `NamePrefix` on a stack in use. A new value makes a new rule group and new IP
   sets; a web ACL that you edited yourself keeps the old rule group, whose IP sets then stay as
   they are. To change it, deploy a second stack (`--stack`), swap the rule group in the web ACL,

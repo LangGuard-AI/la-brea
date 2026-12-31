@@ -418,6 +418,7 @@ func (s *Server) winRunView(a *Adversary, name string) *winshell.Host {
 	for _, k := range append(slices.Sorted(maps.Keys(h.Remotes)), strings.ToLower(name)) {
 		if !isDC(w.AD, k) && w.MazeDomain(k) == nil && !slices.ContainsFunc(h.Dom.Computers, func(c string) bool { return strings.EqualFold(c, k) }) {
 			h.Dom.Computers = append(h.Dom.Computers, strings.ToUpper(k))
+			h.Dom.RIDs[k] = w.HostRID(k) // a generated host's (the world's hosts have theirs already)
 		}
 		if u := w.MazeAdmin(k); u != nil && h.Dom.User(u.Name) == nil {
 			d := winshell.Domain{Users: []winshell.DomainUser{*u}}

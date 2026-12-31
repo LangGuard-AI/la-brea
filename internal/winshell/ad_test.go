@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 )
 
 // domainHost is testHost joined to a two-host domain, with mimikatz, Rubeus and Certify placed.
@@ -183,6 +184,94 @@ func TestTickets(t *testing.T) {
 	nt := h.Remotes["bwp-fs01"].MachineNT()
 	run(silver+hex.EncodeToString(nt[:]), "Forged a TGS")
 	run(fs, "System32")
+}
+
+// TestKlist lists the tickets the session imported, with the same times on each call, until a purge.
+func TestKlist(t *testing.T) {
+	h := domainHost(t)
+	run := func(line, want string) string {
+		t.Helper()
+		o := Run(h, line, adTools)
+		out := strings.ReplaceAll(o.Stdout+o.Stderr, "\r\n", "\n")
+		if !strings.Contains(out, want) {
+			t.Fatalf("%s: want %q in %q", line, want, out)
+		}
+		return out
+	}
+	realm := "CORP.BRINDLEWOODPAY.COM"
+	run(`klist`, "Cached Tickets: (0)")
+
+	o := run(`C:\Temp\r.exe asktgt /user:svc /password:pw-svc`, "TGT request successful!")
+	run(`C:\Temp\r.exe ptt /ticket:`+regexp.MustCompile(`doI\S+`).FindString(o), "Ticket successfully imported!")
+	first := run(`klist`, "Cached Tickets: (1)\n\n#0>\tClient: svc @ "+realm+"\n\tServer: krbtgt/"+realm+" @ "+realm+"\n")
+	for _, want := range []string{"\tKerbTicket Encryption Type: AES-256-CTS-HMAC-SHA1-96\n", "\tTicket Flags 0x40e10000 -> forwardable renewable initial pre_authent name_canonicalize \n",
+		"\tSession Key Type: RSADSI RC4-HMAC(NT)\n\tCache Flags: 0x1 -> PRIMARY \n\tKdc Called: \n"} {
+		if !strings.Contains(first, want) {
+			t.Fatalf("want %q in %q", want, first)
+		}
+	}
+	m := regexp.MustCompile(`\tStart Time: (.+) \(local\)\n\tEnd Time:   (.+) \(local\)\n\tRenew Time: (.+) \(local\)\n`).FindStringSubmatch(first)
+	if m == nil {
+		t.Fatalf("no times: %q", first)
+	}
+	var at [3]time.Time
+	for i := range at {
+		var err error
+		if at[i], err = time.Parse("1/2/2006 15:04:05", m[i+1]); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if d := time.Since(at[0]); d < -time.Second || d > time.Minute || at[1].Sub(at[0]) != 10*time.Hour || at[2].Sub(at[0]) != 7*24*time.Hour {
+		t.Fatalf("times %v", at)
+	}
+	if again := run(`klist tickets`, "Cached Tickets: (1)"); again != first {
+		t.Fatalf("klist changed between calls:\n%s\n%s", first, again)
+	}
+
+	// A member server's account is not trusted for delegation, so its ticket has no ok_as_delegate; a DC's has it.
+	block := func(out, server string) string {
+		i := strings.Index(out, "\tServer: "+server+" @ ")
+		if i < 0 {
+			t.Fatalf("no %s in %q", server, out)
+		}
+		return out[i : i+strings.Index(out[i:], "\n\n")]
+	}
+	fs := run(`C:\Temp\r.exe asktgs /ticket:`+regexp.MustCompile(`doI\S+`).FindString(o)+` /service:cifs/bwp-fs01.corp.brindlewoodpay.com /ptt`, "Ticket successfully imported!")
+	if !strings.Contains(fs, "  Flags                    :  name_canonicalize, pre_authent, renewable, forwardable\n") {
+		t.Fatalf("asktgs cifs/bwp-fs01 flags: %q", fs)
+	}
+	run(`klist`, "Cached Tickets: (2)")
+	out := run(`klist`, "#1>\tClient: svc @ "+realm+"\n\tServer: cifs/bwp-fs01.corp.brindlewoodpay.com @ "+realm+"\n")
+	if b := block(out, "cifs/bwp-fs01.corp.brindlewoodpay.com"); !strings.Contains(b, "\tTicket Flags 0x40a10000 -> forwardable renewable pre_authent name_canonicalize \n") {
+		t.Fatalf("cifs/bwp-fs01: %q", b)
+	}
+	dc := run(`C:\Temp\r.exe asktgs /ticket:`+regexp.MustCompile(`doI\S+`).FindString(o)+` /service:cifs/bwp-dc01.corp.brindlewoodpay.com /ptt`, "Ticket successfully imported!")
+	if !strings.Contains(dc, "  Flags                    :  name_canonicalize, ok_as_delegate, pre_authent, renewable, forwardable\n") {
+		t.Fatalf("asktgs cifs/bwp-dc01 flags: %q", dc)
+	}
+	out = run(`klist`, "Cached Tickets: (3)")
+	if b := block(out, "cifs/bwp-dc01.corp.brindlewoodpay.com"); !strings.Contains(b, "\tTicket Flags 0x40a50000 -> forwardable renewable pre_authent ok_as_delegate name_canonicalize \n") {
+		t.Fatalf("cifs/bwp-dc01: %q", b)
+	}
+
+	// A logon session holds one TGT: the one imported last replaces the other in klist.
+	run(`C:\Temp\r.exe asktgt /user:adm /password:pw-adm /ptt`, "Ticket successfully imported!")
+	out = run(`klist`, "Cached Tickets: (3)\n\n#0>\tClient: adm @ "+realm+"\n\tServer: krbtgt/"+realm+" @ "+realm+"\n")
+	if strings.Count(out, "\tServer: krbtgt/") != 1 || strings.Count(out, "PRIMARY") != 1 {
+		t.Fatalf("want one TGT: %q", out)
+	}
+	run(`C:\Temp\r.exe ptt /ticket:`+regexp.MustCompile(`doI\S+`).FindString(o), "Ticket successfully imported!")
+	run(`klist`, "Cached Tickets: (3)\n\n#0>\tClient: svc @ "+realm+"\n\tServer: krbtgt/"+realm+" @ "+realm+"\n")
+	run(`klist purge`, "\tDeleting all tickets:\n\tTicket(s) purged!\n")
+	run(`klist`, "Cached Tickets: (0)")
+	run(`dir \\bwp-fs01\c$\Windows`, "Access is denied.") // the purge took the tickets out of the session
+
+	// mimikatz kerberos::ptt of a ticket file, then kerberos::purge.
+	run(`cd /d C:\Windows\Temp & C:\Temp\m.exe "kerberos::golden /user:adm /domain:corp.brindlewoodpay.com /sid:S-1-5-21-1-2-3 /krbtgt:`+h.Dom.Users[2].NTLM+`"`, "Final Ticket Saved to file !")
+	run(`C:\Temp\m.exe "kerberos::ptt C:\Windows\Temp\ticket.kirbi"`, "OK")
+	run(`klist`, "Cached Tickets: (1)\n\n#0>\tClient: adm @ "+realm+"\n")
+	run(`C:\Temp\m.exe kerberos::purge`, "purge for current session is OK")
+	run(`klist`, "Cached Tickets: (0)")
 }
 
 func FuzzDomain(f *testing.F) {

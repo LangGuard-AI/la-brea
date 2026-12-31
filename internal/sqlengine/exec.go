@@ -46,6 +46,10 @@ type Rel struct {
 	Rows    [][]*string `json:"rows"`
 	Keys    []string    `json:"keys,omitempty"`
 	Scratch bool        `json:"scratch,omitempty"`
+	// PKey is the primary key a session's CREATE TABLE gave, PKeyName its constraint name. With no PKey, a NOT NULL first
+	// column is the key (pkeyOf).
+	PKey     []string `json:"pkey,omitempty"`
+	PKeyName string   `json:"pkey_name,omitempty"`
 }
 
 type Result struct {
@@ -119,6 +123,8 @@ type relation struct {
 	keys    []string
 	scratch bool
 	virtual bool
+	pkey    []string // the primary key a session's CREATE TABLE gave (primaryKey)
+	pkName  string
 }
 
 type exec struct {
@@ -272,7 +278,7 @@ func convertCell(s *string, t typ) (v Value) {
 }
 
 func (x *exec) load(r *Rel) {
-	rel := &relation{name: r.Name, cols: r.Columns, tdefs: r.Types, keys: r.Keys, scratch: r.Scratch}
+	rel := &relation{name: r.Name, cols: r.Columns, tdefs: r.Types, keys: r.Keys, scratch: r.Scratch, pkey: r.PKey, pkName: r.PKeyName}
 	for _, d := range r.Types {
 		rel.types = append(rel.types, columnType(d))
 	}
@@ -290,7 +296,7 @@ func (x *exec) load(r *Rel) {
 }
 
 func (r *relation) export() *Rel {
-	out := &Rel{Name: r.name, Columns: r.cols, Types: r.tdefs, Scratch: true}
+	out := &Rel{Name: r.name, Columns: r.cols, Types: r.tdefs, Scratch: true, PKey: r.pkey, PKeyName: r.pkName}
 	for _, row := range r.rows {
 		cells := make([]*string, len(row))
 		for i, v := range row {
@@ -529,12 +535,16 @@ func (x *exec) addRow(r *relation, cols []string, vals []Value) {
 		row[ci] = assign(vals[i], r.types[ci], c)
 		size += len(row[ci].text()) + 4
 	}
-	if len(r.tdefs) > 0 && strings.HasSuffix(r.tdefs[0], " NOT NULL") && !row[0].null() { // the primary key (psqlPKey)
-		k := row[0].text()
-		for _, old := range r.rows {
-			if !old[0].null() && old[0].text() == k {
-				e := pgErr("23505", "duplicate key value violates unique constraint \"%s_pkey\"", r.name)
-				e.Detail = "Key (" + r.cols[0] + ")=(" + k + ") already exists."
+	if name, key := r.primaryKey(); key != nil {
+		idx, vals, null := make([]int, len(key)), make([]string, len(key)), false
+		for i, k := range key {
+			idx[i] = r.col(k)
+			vals[i], null = row[idx[i]].text(), null || row[idx[i]].null()
+		}
+		for _, old := range r.rows { // NOT NULL is not enforced: a key with a NULL matches nothing
+			if !null && !slices.ContainsFunc(idx, func(i int) bool { return old[i].null() || old[i].text() != row[i].text() }) {
+				e := pgErr("23505", "duplicate key value violates unique constraint \"%s\"", name)
+				e.Detail = "Key (" + strings.Join(key, ", ") + ")=(" + strings.Join(vals, ", ") + ") already exists."
 				panic(e)
 			}
 		}
@@ -617,6 +627,28 @@ func (x *exec) create(s *createStmt) {
 			panic(pgErr("42704", "type \"%s\" does not exist", t))
 		}
 		r.types = append(r.types, ty)
+	}
+	for _, k := range s.key { // a table PRIMARY KEY makes its columns NOT NULL, as the column form does
+		i := slices.Index(s.cols, k)
+		if i < 0 {
+			e := pgErr("42703", "column \"%s\" named in key does not exist", k)
+			e.Pos = s.keyPos
+			panic(e)
+		}
+		if !strings.HasSuffix(r.tdefs[i], " NOT NULL") {
+			r.tdefs[i] += " NOT NULL"
+		}
+	}
+	if s.dupKeyPos > 0 {
+		e := pgErr("42P16", "multiple primary keys for table \"%s\" are not allowed", s.table)
+		e.Pos = s.dupKeyPos
+		panic(e)
+	}
+	if s.key != nil {
+		r.pkey, r.pkName = s.key, s.keyName
+		if r.pkName == "" {
+			r.pkName = s.table + "_pkey"
+		}
 	}
 	x.write(256)
 	x.rels[s.table] = r

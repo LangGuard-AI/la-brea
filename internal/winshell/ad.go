@@ -29,6 +29,12 @@ type Domain struct {
 	// Computers are the member servers this session can know of: the persona's and the maze's it has
 	// been led to, since the maze has no end to list. DCs are not in it.
 	Computers []string `yaml:"-" json:"computers,omitempty"`
+	// RIDs are the RIDs of the computer accounts, by lower-case host name. The world gives them
+	// (world.HostRID); LDAP, LSA and the shell read them, so a host has one SID on every path.
+	RIDs map[string]int `yaml:"-" json:"rids,omitempty"`
+	// GroupRIDs are the RIDs of the groups with no well-known RID, by lower-case name. The world
+	// gives them too, past the RIDs of the users and the computers.
+	GroupRIDs map[string]int `yaml:"-" json:"group_rids,omitempty"`
 }
 
 type DomainUser struct {
@@ -76,6 +82,7 @@ type Session struct {
 	Mapped  map[string]string `json:"mapped,omitempty"`  // \\host\share as typed -> drive letter ("T:") or ""
 	Tickets []string          `json:"tickets,omitempty"` // users with a TGT in the logon session
 	Service map[string]string `json:"service,omitempty"` // lower-case host -> user of a cifs/host service ticket in the session
+	Since   map[string]int64  `json:"since,omitempty"`   // lower-case Tickets user or Service "user@host" -> the ticket's start time (Unix seconds)
 	Kirbi   map[string]string `json:"kirbi,omitempty"`   // base64 ticket -> "user" (a TGT) or "user@host" (a service ticket)
 	Certs   []string          `json:"certs,omitempty"`   // users a certificate was issued for
 }
@@ -84,7 +91,7 @@ type Session struct {
 // NT hash left empty is derived from the password, so a hash from one session fails in any other.
 func (d *Domain) View(sub func(string) string) *Domain {
 	c := *d
-	c.Users = slices.Clone(d.Users)
+	c.Users, c.RIDs = slices.Clone(d.Users), maps.Clone(d.RIDs)
 	for i := range c.Users {
 		u := &c.Users[i]
 		u.Password, u.NTLM = sub(u.Password), sub(u.NTLM)
@@ -109,7 +116,7 @@ func (s *Session) clone() *Session {
 	for k, v := range s.Mapped {
 		c.Mapped[k] = v
 	}
-	c.Kirbi, c.Service = maps.Clone(s.Kirbi), maps.Clone(s.Service)
+	c.Kirbi, c.Service, c.Since = maps.Clone(s.Kirbi), maps.Clone(s.Service), maps.Clone(s.Since)
 	c.Tickets, c.Certs = slices.Clone(s.Tickets), slices.Clone(s.Certs)
 	return &c
 }
@@ -473,6 +480,11 @@ func (h *Host) CanWrite(p string) bool { return h.canWrite(p) }
 
 func (r *run) isDC(h *Host) bool {
 	return slices.ContainsFunc(r.h.Dom.DCs, func(x string) bool { return strings.EqualFold(x, h.Hostname) })
+}
+
+// isDC reports whether the host of that name is one of the domain's DCs.
+func (d *Domain) isDC(name string) bool {
+	return slices.ContainsFunc(d.DCs, func(x string) bool { return strings.EqualFold(x, name) })
 }
 
 // DomainDN is a DNS domain's naming context: DC=corp,DC=example.
@@ -1128,8 +1140,7 @@ func (r *run) mimikatz(arg string, c *call, all []string) (int, bool) {
 		c.printf("\n* File: '%s': OK\n", file)
 		return 0, true
 	case strings.HasPrefix(l, "kerberos::purge"):
-		s := r.sess()
-		s.Tickets, s.Service = nil, nil
+		r.sess().purge()
 		c.printf("mimikatz(commandline) # kerberos::purge\nTicket(s) purge for current session is OK\n")
 		return 0, true
 	case strings.HasPrefix(l, "kerberos::list"):
@@ -1225,8 +1236,7 @@ func (r *run) rubeus(c *call, args []string) (int, bool) {
 	case "golden", "silver":
 		return r.forge(c, args, strings.EqualFold(args[0], "silver"), false), true
 	case "purge":
-		s := r.sess()
-		s.Tickets, s.Service = nil, nil
+		r.sess().purge()
 		c.printf("Action: Purge Tickets\nLuid: 0x0\n[+] Tickets successfully purged!\n")
 		return 0, true
 	case "klist", "triage":

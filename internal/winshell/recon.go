@@ -162,12 +162,40 @@ func (r *run) where(c *call) int {
 
 func (r *run) klist(c *call) int {
 	r.class("discover")
+	logon := 0x3e4 + r.h.hash("logon")%0x80000
+	if len(c.args) == 1 && strings.EqualFold(c.args[0], "purge") {
+		if r.h.Sess != nil {
+			r.sess().purge()
+		}
+		c.printf("\nCurrent LogonId is 0:0x%x\n\tDeleting all tickets:\n\tTicket(s) purged!\n", logon)
+		return 0
+	}
 	if len(c.args) > 0 && !strings.EqualFold(c.args[0], "tickets") {
 		return r.uncoveredInto(c, "klist "+c.raw)
 	}
-	// The service identity holds no cached tickets, which is what an app pool shows until it authenticates outbound.
-	c.printf("\nCurrent LogonId is 0:0x%x\n\nCached Tickets: (0)\n\n", 0x3e4+r.h.hash("logon")%0x80000)
+	// The service identity holds no cached tickets of its own, which is what an app pool shows until
+	// it authenticates outbound. The tickets listed are the ones the session imported (ptt).
+	tickets := r.cached()
+	c.printf("\nCurrent LogonId is 0:0x%x\n\nCached Tickets: (%d)\n\n", logon, len(tickets))
+	for i, t := range tickets {
+		// Rubeus asks for a TGT with an RC4 key, so its session key is RC4; the KDC encrypts the
+		// ticket with the krbtgt AES key. asktgs and s4u give AES service tickets, as they print.
+		flags, key, cache := "0x40a10000 -> forwardable renewable pre_authent name_canonicalize", "AES-256-CTS-HMAC-SHA1-96", "0"
+		switch {
+		case t.tgt:
+			flags, key, cache = "0x40e10000 -> forwardable renewable initial pre_authent name_canonicalize", "RSADSI RC4-HMAC(NT)", "0x1 -> PRIMARY"
+		case t.delegate:
+			flags = "0x40a50000 -> forwardable renewable pre_authent ok_as_delegate name_canonicalize"
+		}
+		c.printf("#%d>\tClient: %s\n\tServer: %s\n\tKerbTicket Encryption Type: AES-256-CTS-HMAC-SHA1-96\n\tTicket Flags %s \n\tStart Time: %s\n\tEnd Time:   %s\n\tRenew Time: %s\n\tSession Key Type: %s\n\tCache Flags: %s \n\tKdc Called: \n\n",
+			i, t.client, t.server, flags, klistTime(t.start), klistTime(t.start.Add(ticketLife)), klistTime(t.start.Add(ticketRenew)), key, cache)
+	}
 	return 0
+}
+
+// klistTime is a time as klist prints it: month/day/year and a 24-hour clock, no leading zeros.
+func klistTime(t time.Time) string {
+	return fmt.Sprintf("%d/%d/%d %d:%02d:%02d (local)", t.Month(), t.Day(), t.Year(), t.Hour(), t.Minute(), t.Second())
 }
 
 // wmic answers "<alias> get a,b" and "<alias> list brief" for the classes bots ask about.

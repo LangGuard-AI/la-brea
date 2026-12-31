@@ -25,7 +25,8 @@ import (
 // whose current version it has not sent there yet, in envelopes under the server's
 // max_content_length. What it sent is kept in the store (iocs.json), so a restart sends only what
 // changed. It runs on a goroutine of its own and never holds the store's lock while it talks to the
-// server, so the listeners never wait on it.
+// server, so the listeners never wait on it. When it has sent nothing for pushAlive, it reads the
+// collection (a GET, no objects), so the server can tell a quiet feed from a push that stopped.
 type FeedPush struct {
 	c                 *IOCs
 	coll, root        string // the collection's URL and its API root's, each ending in /
@@ -37,6 +38,7 @@ type FeedPush struct {
 	ready             bool              // discovery passed since the last failure
 	limit             int               // bytes per request
 	notBefore         time.Time         // a Retry-After longer than the push had left
+	talked            time.Time         // the last request the server answered with 2xx
 
 	mu      sync.Mutex // the health below, read by the status page
 	lastOK  time.Time
@@ -55,6 +57,7 @@ const (
 	pushBackoffMax = 30 * time.Minute // between failed pushes
 	pushLimit      = 4 << 20          // bytes per request, whatever the server allows
 	pushPolls      = 8                // status polls per request
+	pushAlive      = 15 * time.Minute // with no request for this long, read the collection
 )
 
 // NewFeedPush checks the push's settings: collURL is https://host/<api-root>/collections/<id>/
@@ -187,6 +190,13 @@ func (p *FeedPush) send(ctx context.Context) error {
 		sent += n
 		todo = todo[n:]
 	}
+	// A quiet feed sends nothing, which a server cannot tell from a push that stopped: read the
+	// collection, a standard request without objects that a receiver can count to raise an alarm.
+	if time.Since(p.talked) >= pushAlive {
+		if err := p.collection(ctx); err != nil {
+			return err
+		}
+	}
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	p.lastOK, p.lastErr = time.Now().UTC(), ""
@@ -205,9 +215,6 @@ func (p *FeedPush) discover(ctx context.Context) error {
 		Versions []string `json:"versions"`
 		Max      int      `json:"max_content_length"`
 	}
-	var coll struct {
-		CanWrite bool `json:"can_write"`
-	}
 	if err := p.get(ctx, p.root, &root); err != nil {
 		return fmt.Errorf("API root %s: %w", p.root, err)
 	}
@@ -218,11 +225,8 @@ func (p *FeedPush) discover(ctx context.Context) error {
 	if !v21 {
 		return fmt.Errorf("API root %s: it does not offer TAXII 2.1", p.root)
 	}
-	if err := p.get(ctx, p.coll, &coll); err != nil {
-		return fmt.Errorf("collection %s: %w", p.coll, err)
-	}
-	if !coll.CanWrite {
-		return fmt.Errorf("collection %s: can_write is false: these credentials may not add objects to it", p.coll)
+	if err := p.collection(ctx); err != nil {
+		return err
 	}
 	p.limit = pushLimit
 	if root.Max > 0 {
@@ -230,6 +234,20 @@ func (p *FeedPush) discover(ctx context.Context) error {
 	}
 	p.ready = true
 	log.Printf("feed push: collection %s is writable; requests up to %d bytes", p.coll, p.limit)
+	return nil
+}
+
+// collection reads the collection and checks that it says can_write.
+func (p *FeedPush) collection(ctx context.Context) error {
+	var coll struct {
+		CanWrite bool `json:"can_write"`
+	}
+	if err := p.get(ctx, p.coll, &coll); err != nil {
+		return fmt.Errorf("collection %s: %w", p.coll, err)
+	}
+	if !coll.CanWrite {
+		return fmt.Errorf("collection %s: can_write is false: these credentials may not add objects to it", p.coll)
+	}
 	return nil
 }
 
@@ -396,6 +414,7 @@ func (p *FeedPush) do(ctx context.Context, method, u string, body []byte) ([]byt
 		b, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
 		resp.Body.Close()
 		if resp.StatusCode < 300 {
+			p.talked = time.Now()
 			return b, err
 		}
 		var msg struct{ Title string }

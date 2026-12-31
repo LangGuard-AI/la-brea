@@ -32,7 +32,7 @@ A planted SSH key is also a cluster rule. When a session writes an SSH public ke
 
 ### Seeded world
 
-A persona is one fake company: a YAML world (hosts, files, users, processes, the database, the domain, the cluster, the cloud tenant, DNS), seeded choices, and site templates. The deployment seed is 32 random bytes, written on the first start. It renames everything the persona names and decides which hosts and services exist, so every deployment is a different company, and the same seed always gives the same one back. Delete the seed and the next start generates a new one, and a new company with it.
+A persona is the template for a fake company: a YAML world (hosts, files, users, processes, the database, the domain, the cluster, the cloud tenant, DNS), seeded choices, and site templates. The deployment seed is 32 random bytes, written on the first start. It renames everything the persona names and decides which hosts and services exist, so every deployment is a different company, and the same seed always gives the same one back. Delete the seed and the next start generates a new one, and a new company with it.
 
 The maze is the part attackers never finish. It adds hosts as an attacker reaches them, one or two more behind each, and the DNS registry remembers every name it has handed out.
 
@@ -88,6 +88,6 @@ At start, the process makes its default dialer and resolver refuse everything. T
 | `internal/k8s`, `internal/azure` | Kubernetes and cloud APIs |
 | `internal/model` | Model fallback client |
 | `internal/outbound` | HTTP clients pinned to one host |
-| `personas/` | Fake companies: world, choices, layouts, pages |
+| `personas/` | Company templates: world, choices, layouts, pages |
 | `plugins/` | Plug-ins, data only |
 | `deploy/` | Firewall, Docker egress rule, cloud script, package, installer, systemd unit |

@@ -547,7 +547,6 @@ func (s *Server) ldapDir(st *ldapState) []*ldapEntry {
 	d, base := w.AD, s.ldapBase()
 	view := s.winRunView(a, w.Web.Host) // the domain with this session's generated admins and computers
 	dom := view.Dom
-	dcView := s.winHostView(a, d.DCs[0]) // group RIDs are the DC's
 	cat := func(c string) string { return "CN=" + c + ",CN=Schema,CN=Configuration," + base }
 	sid := func(rid int) []byte { return rawSID(fmt.Sprintf("%s-%d", d.SID, rid)) }
 	ft := func(key string, days int) string { // a FILETIME a stable number of days ago
@@ -655,7 +654,8 @@ func (s *Server) ldapDir(st *ldapState) []*ldapEntry {
 		if slices.ContainsFunc(privileged, func(x string) bool { return strings.EqualFold(x, g) }) {
 			adminCount = "1"
 		}
-		add(groupDN(g), "objectClass", []string{"top", "group"}, "cn", g, "name", g, "sAMAccountName", g, "objectSid", sid(dcView.GroupRID(g)),
+		// The group's RID is the world's (Domain.GroupRIDs), as LSA and the shell give it.
+		add(groupDN(g), "objectClass", []string{"top", "group"}, "cn", g, "name", g, "sAMAccountName", g, "objectSid", sid(view.GroupRID(g)),
 			"member", members[strings.ToLower(g)], "groupType", -2147483646, "sAMAccountType", 268435456, "adminCount", adminCount, "objectCategory", cat("Group"))
 	}
 	computers := slices.Clone(d.DCs)
@@ -669,16 +669,10 @@ func (s *Server) ldapDir(st *ldapState) []*ldapEntry {
 			computers = append(computers, c)
 		}
 	}
-	for i, c := range computers {
+	for _, c := range computers {
 		name := strings.ToUpper(c)
 		fqdn := strings.ToLower(c) + "." + d.DNS
-		rid := 1000 + i
-		if w.MazeHost(c) != nil { // generated: a stable RID clear of the persona's and the maze admins' (20000-69999)
-			h := fnv.New32a()
-			s.salt().Mix(h)
-			h.Write([]byte(name))
-			rid = 70000 + int(h.Sum32()%20000)
-		}
+		rid := w.HostRID(c)
 		dn, uac, pg := "CN="+name+",CN=Computers,"+base, 4096, 515
 		spn := []string{"HOST/" + name, "HOST/" + fqdn, "TERMSRV/" + name, "TERMSRV/" + fqdn, "WSMAN/" + name, "WSMAN/" + fqdn}
 		if isDC(d, c) {

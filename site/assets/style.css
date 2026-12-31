@@ -126,6 +126,10 @@ figcaption { color: var(--muted); font-size: 0.95rem; margin-top: 0.5rem; }
 @media (max-width: 40rem) {
   body { font-size: 1rem; }
   .hero { grid-template-columns: minmax(0, 1fr); gap: 1.25rem; padding-top: 1.75rem; }
+  /* the hero heading and its logo stay inside a phone screen: the size follows the screen width
+     below 432px, and a word that is still too wide breaks */
+  .hero h1 { font-size: min(calc(2.6rem - 2pt), 9vw); }
+  .hero h1 > span { overflow-wrap: anywhere; }
   .top { position: static; }
 }
 @media (max-width: 22rem) {

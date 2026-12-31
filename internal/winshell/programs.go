@@ -140,9 +140,16 @@ func (r *run) whoami(c *call) int {
 	return 0
 }
 
-// Well-known RIDs of domain groups; any other group gets a stable RID above 1100.
+// Well-known RIDs of domain groups; any other group gets the RID the world gives it (Domain.GroupRIDs).
 var domainRID = map[string]int{"domain admins": 512, "domain users": 513, "domain guests": 514, "domain computers": 515,
-	"domain controllers": 516, "cert publishers": 517, "schema admins": 518, "enterprise admins": 519, "group policy creator owners": 520}
+	"domain controllers": 516, "cert publishers": 517, "schema admins": 518, "enterprise admins": 519, "group policy creator owners": 520,
+	"protected users": 525}
+
+// WellKnownGroup reports whether a domain group has a well-known RID (Domain Admins 512, ...).
+func WellKnownGroup(name string) bool {
+	_, ok := domainRID[strings.ToLower(name)]
+	return ok
+}
 
 // groupSID is the domain's SID plus the group's RID.
 func (r *run) groupSID(g string) string {
@@ -158,7 +165,18 @@ func (h *Host) GroupRID(name string) int {
 	if rid, ok := domainRID[name]; ok {
 		return rid
 	}
-	return 1100 + int(h.hash(name)%900)
+	if rid, ok := h.Dom.groupRID(name); ok {
+		return rid
+	}
+	return 1100 + int(h.hash(name)%900) // a group the world gave no RID: stable on this host only
+}
+
+func (d *Domain) groupRID(name string) (int, bool) {
+	if d == nil {
+		return 0, false
+	}
+	rid, ok := d.GroupRIDs[name]
+	return rid, ok
 }
 
 // MachineSID is the host's local account domain SID, stable per host name.
@@ -191,13 +209,13 @@ func (h *Host) LookupSID(sid string) (domain, name string, use uint16, ok bool) 
 				return d.NetBIOS, u.Name, 1, true
 			}
 		}
-		// Computer accounts take RIDs 1000 up in DC-then-this-host order: stable across runs, and nothing a client sees orders them otherwise.
-		computers := append(slices.Clone(d.DCs), h.Hostname)
-		if i := rid - 1000; i >= 0 && i < len(computers) && !slices.ContainsFunc(computers[:i], func(c string) bool { return strings.EqualFold(c, computers[i]) }) {
-			return d.NetBIOS, strings.ToUpper(computers[i]) + "$", 1, true
+		for c, r := range d.RIDs { // the computer accounts: the world gives their RIDs, as LDAP shows them
+			if r == rid {
+				return d.NetBIOS, strings.ToUpper(c) + "$", 1, true
+			}
 		}
 		groups := []string{"Domain Admins", "Domain Users", "Domain Guests", "Domain Computers", "Domain Controllers", "Cert Publishers",
-			"Schema Admins", "Enterprise Admins", "Group Policy Creator Owners"}
+			"Schema Admins", "Enterprise Admins", "Group Policy Creator Owners", "Protected Users"}
 		for _, u := range d.Users {
 			groups = append(groups, u.Groups...)
 		}

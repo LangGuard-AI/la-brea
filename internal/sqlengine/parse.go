@@ -1,6 +1,7 @@
 package sqlengine
 
 import (
+	"slices"
 	"strings"
 )
 
@@ -134,6 +135,10 @@ type (
 		table       string
 		cols        []string
 		types       []string
+		key         []string // the primary key's columns, from the column or the table form
+		keyName     string   // the primary key's CONSTRAINT name; "" for <table>_pkey
+		keyPos      int      // where the primary key's constraint starts
+		dupKeyPos   int      // where a second primary key starts; 0 for none
 		ifNotExists bool
 	}
 	extStmt struct {
@@ -572,7 +577,14 @@ func (ps *parser) create() any {
 	c.table = ps.tableName()
 	ps.expect("(")
 	for {
-		c.cols = append(c.cols, ps.ident())
+		if ps.tableConstraint(c) {
+			if !ps.accept(",") {
+				break
+			}
+			continue
+		}
+		col := ps.ident()
+		c.cols = append(c.cols, col)
 		ty, depth, notNull := ps.typeName(), 0, false
 		for (depth > 0 || !ps.punct(",") && !ps.punct(")")) && ps.peek().k != tEOF { // column constraints
 			switch {
@@ -580,6 +592,13 @@ func (ps *parser) create() any {
 				depth++
 			case ps.punct(")"):
 				depth--
+			case ps.kw("primary") && depth == 0:
+				notNull = true
+				name, pos := "", ps.peek().pos
+				if t := ps.toks[ps.p-2]; t.k == tIdent && t.s == "constraint" { // CONSTRAINT name PRIMARY KEY
+					name, pos = ps.toks[ps.p-1].s, t.pos
+				}
+				c.primaryKey([]string{col}, name, pos)
 			case ps.kw("primary"), ps.kw("not") && ps.peekAt(1).k == tIdent && ps.peekAt(1).s == "null":
 				notNull = true
 			}
@@ -595,6 +614,76 @@ func (ps *parser) create() any {
 	}
 	ps.expect(")")
 	return c
+}
+
+// tableConstraint reads a table constraint, [CONSTRAINT name] PRIMARY KEY (columns), UNIQUE (columns), CHECK (...),
+// FOREIGN KEY (...) ... or, after a name, EXCLUDE ..., and is false at a column. It keeps a primary key with its name;
+// the other constraints and the options after the columns change nothing, as in the column form.
+func (ps *parser) tableConstraint(c *createStmt) bool {
+	t := ps.peek()
+	if t.k != tIdent || !slices.Contains([]string{"constraint", "primary", "unique", "check", "foreign"}, t.s) { // reserved words in PostgreSQL, so never a column
+		return false
+	}
+	name := ""
+	if ps.acceptKw("constraint") {
+		name = ps.ident()
+	}
+	switch {
+	case ps.acceptKw("check"):
+		if !ps.punct("(") {
+			ps.fail()
+		}
+	case ps.acceptKw("foreign"):
+		ps.expectKw("key")
+		if !ps.punct("(") {
+			ps.fail()
+		}
+	case name != "" && ps.acceptKw("exclude"): // not reserved, so without a name it is a column
+	case ps.acceptKw("primary"):
+		ps.expectKw("key")
+		c.primaryKey(ps.columnList(), name, t.pos)
+	default:
+		ps.expectKw("unique")
+		if ps.acceptKw("nulls") {
+			ps.acceptKw("not")
+			ps.expectKw("distinct")
+		}
+		ps.columnList()
+	}
+	for depth := 0; (depth > 0 || !ps.punct(",") && !ps.punct(")")) && ps.peek().k != tEOF; ps.next() { // INCLUDE, WITH, DEFERRABLE
+		if ps.punct("(") {
+			depth++
+		} else if ps.punct(")") {
+			depth--
+		}
+	}
+	return true
+}
+
+// columnList reads (column, ...).
+func (ps *parser) columnList() []string {
+	var cols []string
+	ps.expect("(")
+	for {
+		cols = append(cols, ps.ident())
+		if !ps.accept(",") {
+			break
+		}
+	}
+	ps.expect(")")
+	return cols
+}
+
+// primaryKey keeps the table's primary key. A second one is an error at its start (42P16), which exec raises after it
+// checked the first one's columns, as PostgreSQL does.
+func (c *createStmt) primaryKey(cols []string, name string, pos int) {
+	if c.key != nil {
+		if c.dupKeyPos == 0 {
+			c.dupKeyPos = pos
+		}
+		return
+	}
+	c.key, c.keyName, c.keyPos = cols, name, pos
 }
 
 func (ps *parser) copy() any {
