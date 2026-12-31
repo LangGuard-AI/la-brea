@@ -26,12 +26,13 @@ import (
 //
 // It holds issued fake secrets (canary secrets too), lure passwords used, canary uses already
 // logged, pinned attacker passwords and auth tokens in clear, as the journal does, and the pins of
-// the SSH keys attackers planted (fingerprints and comments, no key material). It is written
-// 0600; it never goes into the feed.
+// the SSH keys attackers planted (fingerprints and comments, no key material). It also holds the
+// telemetry's event counts, the operator's apart, and when counting began. It is written 0600; it
+// never goes into the feed.
 //
 // Not kept: each adversary's overlay (its changes to the world: files, shell state, pods, Azure
 // changes, Windows sessions), which has no serializer and spans five packages; open connections and
-// held requests; telemetry counts and recent events; server caches; adversaries merged into another
+// held requests; the telemetry's recent events; server caches; adversaries merged into another
 // (their state is the root's); configuration, which comes from the flags at each start. The
 // plug-ins' canaries are registered again at each start (RegisterCanaries, before Load); the file
 // keeps the name of each canary a saved session holds a secret of, never a sealing key, so a use of
@@ -141,6 +142,15 @@ type ipmRec struct {
 	Tokens int    `json:"tokens"`
 }
 
+// cntRec is the telemetry's event counts (Telemetry.ExportCounts): Counts and Op, the operator's
+// apart, counted from Since on.
+type cntRec struct {
+	T      string         `json:"t"` // "cnt"
+	Since  time.Time      `json:"since"`
+	Counts map[string]int `json:"counts,omitempty"`
+	Op     map[string]int `json:"op,omitempty"`
+}
+
 type endRec struct {
 	T string `json:"t"` // "end"
 	N int    `json:"n"` // record lines written
@@ -152,6 +162,7 @@ type TrackerStore struct {
 	t    *Tracker
 	mu   sync.Mutex // one save at a time
 	gen  uint64     // t.gen at the last save or load
+	cgen uint64     // the telemetry's count generation at the last save
 
 	stMu sync.Mutex
 	st   TrackerStoreStats
@@ -220,22 +231,25 @@ type trackerSnap struct {
 	pins  []*pinRec // shell lane: cluster pins (pins.go), newest first
 	// planted SSH keys' pins (pins.go), newest first
 	kpins []*keyPinRec
+	cnt   *cntRec // the telemetry's event counts
 }
 
-// Save writes the tracker to the file (a new file renamed over the old), unless nothing changed
-// since the last save. On an error the old file stays.
+// Save writes the tracker and the event counts to the file (a new file renamed over the old),
+// unless neither changed since the last save. On an error the old file stays.
 func (s *TrackerStore) Save() error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	t := s.t
+	cnt, cgen := t.tel.ExportCounts() // takes only Telemetry.mu
 	t.mu.Lock()
-	if t.gen == s.gen {
+	if t.gen == s.gen && cgen == s.cgen {
 		t.mu.Unlock()
 		return nil
 	}
 	gen, now := t.gen, t.now()
 	snap := t.saveSnapLocked(now)
 	t.mu.Unlock()
+	snap.cnt = cnt
 	ids := make([]string, len(snap.advs))
 	for i, r := range snap.advs {
 		ids[i] = r.ID
@@ -252,7 +266,7 @@ func (s *TrackerStore) Save() error {
 		log.Printf("tracker state: save: %v", err) // the OS's text, never an attacker's
 		return err
 	}
-	s.gen = gen
+	s.gen, s.cgen = gen, cgen
 	s.st.Saved, s.st.Adversaries, s.st.Bytes, s.st.Skipped, s.st.PinsDropped, s.st.Truncated, s.st.Error = now, n, size, skipped, dropped, truncated, ""
 	return nil
 }
@@ -364,11 +378,11 @@ func (t *Tracker) saveSnapLocked(now time.Time) *trackerSnap {
 }
 
 // write writes snap to a temporary file in the folder and renames it over the file: the header,
-// then the clusters and signals (the sshkey signals of live key pins first, then newest first, up
-// to trackerSigBytes or a quarter of trackerFileMax), the canaries, the model spend, the cluster
-// pins (newest first, up to trackerPinBytes or a sixteenth of trackerFileMax), the key pins (newest
-// first, up to trackerKeyPinBytes or an eighth of trackerFileMax) and the adversaries (those past
-// recon first, newest first in each), then the trailer. The file never passes trackerFileMax: a
+// the event counts, then the clusters and signals (the sshkey signals of live key pins first, then
+// newest first, up to trackerSigBytes or a quarter of trackerFileMax), the canaries, the model
+// spend, the cluster pins (newest first, up to trackerPinBytes or a sixteenth of trackerFileMax),
+// the key pins (newest first, up to trackerKeyPinBytes or an eighth of trackerFileMax) and the
+// adversaries (those past recon first, newest first in each), then the trailer. The file never passes trackerFileMax: a
 // line that does not fit is left out, and the next one tried. dropped counts the pins left out.
 // Load reads every line before it uses any, so the order is free.
 func (s *TrackerStore) write(snap *trackerSnap) (advs int, size int64, skipped, dropped int, truncated bool, err error) {
@@ -405,6 +419,12 @@ func (s *TrackerStore) write(snap *trackerSnap) (advs int, size int64, skipped, 
 		return true
 	}
 	put(mustJSON(snap.hdr))
+	if snap.cnt != nil {
+		if b := mustJSON(snap.cnt); fits(b) {
+			put(b)
+			n++
+		}
+	}
 	slices.SortFunc(snap.sigs, func(x, y *sigRec) int {
 		if x.pinned != y.pinned { // a live key pin's signal has first claim on the budget
 			if x.pinned {
@@ -531,6 +551,7 @@ type trackerRead struct {
 	advs  []advRec
 	pins  []pinRec // shell lane
 	kpins []keyPinRec
+	cnt   *cntRec // the first good "cnt" line; nil in a file an older La Brea wrote
 	ended bool
 }
 
@@ -589,6 +610,11 @@ func readTracker(r io.Reader) (out trackerRead, skipped int, truncated, ok bool)
 			if err = json.Unmarshal(line, &x); err == nil && len(out.kpins) < keyPinMax {
 				out.kpins = append(out.kpins, x)
 			}
+		case "cnt": // the telemetry's event counts
+			var x cntRec
+			if err = json.Unmarshal(line, &x); err == nil && out.cnt == nil {
+				out.cnt = &x
+			}
 		case "end":
 			out.ended = true
 		default: // a record type a later 1.x writer added
@@ -606,9 +632,10 @@ func readTracker(r io.Reader) (out trackerRead, skipped int, truncated, ok bool)
 	return out, skipped, truncated || !out.ended, true
 }
 
-// Load reads the file into the tracker, before any listener starts. It never fails the start: a
-// missing file leaves the tracker empty; one it cannot read is moved aside. It refuses a tracker
-// that already holds adversaries. It first removes the temporary files of a save that was killed.
+// Load reads the file into the tracker and the telemetry's event counts, before any listener
+// starts. It never fails the start: a missing file leaves the tracker empty; one it cannot read is
+// moved aside. It refuses a tracker that already holds adversaries. It first removes the temporary
+// files of a save that was killed.
 func (s *TrackerStore) Load() (st TrackerLoadStats) {
 	t := s.t
 	now := t.now()
@@ -646,6 +673,7 @@ func (s *TrackerStore) Load() (st TrackerLoadStats) {
 	for id, r := range acts {
 		t.tel.ImportActivity(id, r)
 	}
+	t.tel.ImportCounts(rd.cnt) // added to what this run counted before the load
 	s.loaded(st)
 	return st
 }

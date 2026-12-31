@@ -33,6 +33,8 @@ The screenshots below are from a test run with sample traffic. The script that t
 
 The first view has the counts, the map, how far the adversaries got by stage, the adversary table, event counts and the last 200 events.
 
+The adversary table keeps the adversaries seen in the last 6 hours. The tiles marked "last 6 h", the stage bars, the map and Networks count only these. Events logged and the event counts show the time counting began. With a seed file, the event counts continue after a restart.
+
 The map is the company as an attacker meets it, from the internet inward: its public services, its own servers by subnet, the maze's generated hosts by role and tier, and the other companies inside the maze. A coloured service is open to the internet. A plain one is reached only from inside. The number on a place is how many adversaries are there now. Click it to list them.
 
 Each row of the adversary table has the adversary's addresses, its stage, where it is, the last command it ran and how long La Brea slowed it down. With an AS table loaded with `-asn-db`, the first address also shows its AS number, network name and country. The row shows only the first 48 characters of this text, and the adversary's page shows all of it. Without the AS table, or for an address that is not in it, the row does not show this data. One address can be several adversaries, because each client it uses starts as its own until something links them, and related adversaries share a cluster. Group by cluster, Hide whitelisted, Hide scanners and Hide operator are on by default. Only 0-Day shows the [0-Day adversaries](#0-day-adversaries) alone. Click any column header to sort.

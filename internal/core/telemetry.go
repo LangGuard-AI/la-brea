@@ -43,12 +43,14 @@ type Telemetry struct {
 	hookOn map[string]bool
 
 	recent [][]byte             // the last recentN lines, oldest first, for the admin page
-	counts map[string]int       // events logged since start, by name
+	counts map[string]int       // events logged from since on, by name
+	since  time.Time            // when counting began: this start, or an earlier one tracker.jsonl kept (ImportCounts)
+	cntGen uint64               // changes with each count: the tracker's save sees new counts
 	act    map[string]*Activity // each adversary's latest moves, by ID, for the admin page
 
 	// track lane
 	annotate atomic.Pointer[func(map[string]any)] // root only; sets cluster_id and operator (Tracker.annotate)
-	opCounts map[string]int                       // operator events logged since start, by name
+	opCounts map[string]int                       // operator events logged from since on, by name
 
 	up   *Telemetry     // With's: the telemetry it logs through
 	with map[string]any // and the fields it adds
@@ -73,7 +75,7 @@ func (t *Telemetry) With(k string, v any) *Telemetry {
 
 const recentN = 200
 
-func NewTelemetry(w io.Writer) *Telemetry { return &Telemetry{w: w} }
+func NewTelemetry(w io.Writer) *Telemetry { return &Telemetry{w: w, since: time.Now().UTC()} }
 
 func (t *Telemetry) Log(event string, f map[string]any) {
 	if t == nil {
@@ -125,6 +127,7 @@ func (t *Telemetry) Log(event string, f map[string]any) {
 	} else {
 		t.counts[event]++
 	}
+	t.cntGen++
 	if id, _ := f["adversary"].(string); id != "" {
 		t.note(id, event, f, reply)
 	}
@@ -148,7 +151,7 @@ func (t *Telemetry) SetAnnotate(f func(map[string]any)) {
 	t.annotate.Store(&f)
 }
 
-// OperatorCounts is the count of each operator event logged since start, copied.
+// OperatorCounts is the count of each operator event logged since CountsSince, copied.
 func (t *Telemetry) OperatorCounts() map[string]int {
 	if t == nil {
 		return nil
@@ -666,6 +669,64 @@ func (t *Telemetry) ImportActivity(id string, r *actRec) {
 	t.act[id] = a
 }
 
+// ExportCounts copies the event counts, the operator's apart, and when counting began, as
+// tracker.jsonl keeps them; gen changes with each count. It takes only t.mu.
+func (t *Telemetry) ExportCounts() (r *cntRec, gen uint64) {
+	if t == nil {
+		return nil, 0
+	}
+	for t.up != nil {
+		t = t.up
+	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return &cntRec{T: "cnt", Since: t.since, Counts: maps.Clone(t.counts), Op: maps.Clone(t.opCounts)}, t.cntGen
+}
+
+// ImportCounts adds r's counts, as ExportCounts made them, to the counts of this run, and moves the
+// start of counting back to r's. Each map takes at most trackerMapMax names of at most actStrMax
+// bytes; a count that is not positive is skipped.
+func (t *Telemetry) ImportCounts(r *cntRec) {
+	if t == nil || r == nil {
+		return
+	}
+	for t.up != nil {
+		t = t.up
+	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	add := func(to, from map[string]int) map[string]int {
+		for k, n := range from {
+			if _, ok := to[k]; n <= 0 || k == "" || len(k) > actStrMax || (!ok && len(to) >= trackerMapMax) {
+				continue
+			}
+			if to == nil {
+				to = map[string]int{}
+			}
+			to[k] = max(to[k], to[k]+n) // an overflow keeps the count
+		}
+		return to
+	}
+	t.counts, t.opCounts = add(t.counts, r.Counts), add(t.opCounts, r.Op)
+	if !r.Since.IsZero() && r.Since.Before(t.since) {
+		t.since = r.Since.UTC()
+	}
+}
+
+// CountsSince is when counting began: this start, or an earlier start whose counts tracker.jsonl
+// kept.
+func (t *Telemetry) CountsSince() time.Time {
+	if t == nil {
+		return time.Time{}
+	}
+	for t.up != nil {
+		t = t.up
+	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return t.since
+}
+
 // Export sends every event to url as batched NDJSON (application/x-ndjson), with token as a Bearer
 // token when set.
 func (t *Telemetry) Export(url, token string) error {
@@ -981,7 +1042,7 @@ func Hash(s string) string {
 	return hex.EncodeToString(h[:])
 }
 
-// Recent returns the last logged lines, oldest first, and the count of each event since start.
+// Recent returns the last logged lines, oldest first, and the count of each event since CountsSince.
 func (t *Telemetry) Recent() ([]json.RawMessage, map[string]int) {
 	t.mu.Lock()
 	defer t.mu.Unlock()

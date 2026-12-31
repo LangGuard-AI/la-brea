@@ -9,6 +9,7 @@ import (
 	"net/url"
 	"strings"
 	"testing"
+	"time"
 
 	"labrea/internal/model"
 )
@@ -508,6 +509,49 @@ func TestAdminClustersAndOperator(t *testing.T) {
 	}
 	page := get("/")
 	for _, id := range []string{`id="f-cluster"`, `id="f-op"`, `id="t-clusters"`, `id="store"`} {
+		if !strings.Contains(page, id) {
+			t.Errorf("page lacks %s", id)
+		}
+	}
+}
+
+func TestAdminCountsSince(t *testing.T) {
+	p, err := LoadPersona("../../personas/brindlewood/persona.yaml", "../../plugins")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var log bytes.Buffer
+	s := NewServer(p, NewTelemetry(&log))
+	s.NoDelay = true
+	since := time.Date(2026, 12, 1, 8, 0, 0, 0, time.UTC)
+	s.Tel.ImportCounts(&cntRec{Since: since, Counts: map[string]int{"ssh_cmd": 7}}) // as a load from tracker.jsonl does
+	const tok = "admin-token-0123456789"
+	up := []Listening{{"web", ":8080"}}
+	h := s.Admin(tok, "", &up)
+	get := func(path string) string {
+		req := httptest.NewRequest("GET", path, nil)
+		req.Header.Set("Authorization", "Bearer "+tok)
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		if rec.Code != 200 {
+			t.Fatalf("%s: %d", path, rec.Code)
+		}
+		return rec.Body.String()
+	}
+	body := get("/api/status")
+	var st struct {
+		Counts      map[string]int
+		CountsSince time.Time `json:"counts_since"`
+		Window      int       `json:"adversary_window_s"`
+	}
+	if err := json.Unmarshal([]byte(body), &st); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(body, `"counts_since":"2026-12-01T08:00:00Z"`) || !st.CountsSince.Equal(since) || st.Counts["ssh_cmd"] != 7 || st.Window != 6*3600 {
+		t.Fatalf("counts %v since %v window %d", st.Counts, st.CountsSince, st.Window)
+	}
+	page := get("/")
+	for _, id := range []string{`id="t-events-since"`, `id="counts-since"`, `id="adv-window"`, `class="win small muted"`} {
 		if !strings.Contains(page, id) {
 			t.Errorf("page lacks %s", id)
 		}

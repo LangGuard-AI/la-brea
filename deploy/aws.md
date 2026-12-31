@@ -144,8 +144,9 @@ newer `install.sh` no longer writes stays on until you remove it there and its r
 the listener flags with the seed's public plan; every other flag stays. Before an upgrade, copy
 `/var/lib/labrea/iocs.json` (the feed store). To go back to an older build, stop the service and
 restore that copy first: an older build misreads the feed records a newer one wrote and sends
-invalid withdrawals. `/var/lib/labrea/tracker.jsonl` keeps the tracked adversaries across a restart
-(0600; it holds issued fake secrets and attacker passwords in clear). An older build ignores it.
+invalid withdrawals. `/var/lib/labrea/tracker.jsonl` keeps the tracked adversaries and the event
+counts across a restart (0600; it holds issued fake secrets and attacker passwords in clear). An
+older build ignores it.
 `iocs.json` gains `cluster` and `cluster_joins`; an older build ignores them, but restore the
 pre-upgrade copy as described above. Telemetry goes to the journal: `journalctl -u labrea -o cat -f`.
 
