@@ -7,11 +7,13 @@ class LaBreaTest < Minitest::Test
 
   def test_rules
     ["listens on 10.0.2.10", "a floor of 750ms", "port 9090", "see BWP-WEB01",
-     "the brindlewoodpay.co.uk site", "CVE-2026-123456", "Server: Microsoft-IIS/10.0", "FIN-FS03"].each do |bad|
+     "the brindlewoodpay.co.uk site", "CVE-2026-123456", "Server: Microsoft-IIS/10.0", "FIN-FS03",
+     "the LangGuard gateway", "https://langguard.ai/pricing/"].each do |bad|
       refute_empty RULES.check(bad), bad
     end
     ["curl http://127.0.0.1:8080/", "from 203.0.113.10 and 198.51.100.7", "a corporate network",
-     "30,000 relationships", "SHA-256 and P-256", "Go 1.24.7"].each do |ok|
+     "30,000 relationships", "SHA-256 and P-256", "Go 1.24.7", "La Brea by LangGuard",
+     "github.com/LangGuard-AI/la-brea", '<a href="https://langguard.ai/demo/">Protect Me Now</a>'].each do |ok|
       assert_empty RULES.check(ok), ok
     end
   end

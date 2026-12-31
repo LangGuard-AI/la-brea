@@ -1,0 +1,250 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Transform: AWS::Serverless-2016-10-31
+Description: >-
+  La Brea feed to AWS WAF: one blocking target. Two IP sets and a rule group in one WAF scope and
+  region, and optionally a rule in a web ACL. The receiver of the main stack (template.yaml) keeps
+  the IP sets up to date. https://labrea.langguard.ai/auto-blocking/aws-waf/
+
+Parameters:
+  NamePrefix:
+    Type: String
+    Default: labrea
+    AllowedPattern: "^[a-z][a-z0-9-]{0,19}$"
+    ConstraintDescription: 1 to 20 characters, lower-case letters, digits and hyphens, starting with a letter.
+    Description: Prefix of the names of the IP sets, the rule group, the web ACL rule and the metrics.
+  Scope:
+    Type: String
+    Default: REGIONAL
+    AllowedValues: [REGIONAL, CLOUDFRONT]
+    Description: REGIONAL for ALB, API Gateway, AppSync, Cognito, App Runner and Verified Access, in this stack's region. CLOUDFRONT for CloudFront (the stack must be in us-east-1).
+  RuleAction:
+    Type: String
+    Default: COUNT
+    AllowedValues: [COUNT, BLOCK]
+    Description: What the rule group does with a request from a listed address. Start with COUNT, then change to BLOCK.
+  WebAclArn:
+    Type: String
+    Default: ""
+    AllowedPattern: "^$|^arn:aws[a-zA-Z-]*:wafv2:[a-z0-9-]+:[0-9]{12}:(regional|global)/webacl/[^/]+/[^/]+$"
+    ConstraintDescription: Empty, or the ARN of a WAF web ACL.
+    Description: Optional. The ARN of a web ACL that exists, in the same scope, region and account as this stack. The stack adds one rule to it (the rule group) and removes that rule when the stack is deleted or WebAclArn changes.
+  CreateWebAcl:
+    Type: String
+    Default: "false"
+    AllowedValues: ["false", "true"]
+    Description: true makes a web ACL that holds only the rule group, with the default action Allow. It is associated with no resource. Do not use it together with WebAclArn.
+  RulePriority:
+    Type: Number
+    Default: 0
+    MinValue: 0
+    Description: The priority of the rule in the web ACL of WebAclArn (a lower number runs first). It must be free in that web ACL.
+
+Conditions:
+  IsBlock: !Equals [!Ref RuleAction, BLOCK]
+  IsCloudFront: !Equals [!Ref Scope, CLOUDFRONT]
+  AttachToWebAcl: !Not [!Equals [!Ref WebAclArn, ""]]
+  MakeWebAcl: !Equals [!Ref CreateWebAcl, "true"]
+  HasWebAcl: !Or [!Condition AttachToWebAcl, !Condition MakeWebAcl]
+
+Rules:
+  # CloudFormation makes a stack's resources in the stack's region, and AWS WAF keeps every
+  # resource of the CLOUDFRONT scope (web ACLs, IP sets, rule groups) in us-east-1.
+  CloudFrontInUsEast1:
+    RuleCondition: !Equals [!Ref Scope, CLOUDFRONT]
+    Assertions:
+      - Assert: !Equals [!Ref "AWS::Region", us-east-1]
+        AssertDescription: Scope CLOUDFRONT needs this stack in us-east-1. AWS WAF keeps the web ACLs, IP sets and rule groups of CloudFront in us-east-1.
+  OneWebAcl:
+    RuleCondition: !Equals [!Ref CreateWebAcl, "true"]
+    Assertions:
+      - Assert: !Equals [!Ref WebAclArn, ""]
+        AssertDescription: Give WebAclArn (a web ACL that exists) or CreateWebAcl=true (a new web ACL), not both.
+
+Resources:
+  IPv4Set:
+    Type: AWS::WAFv2::IPSet
+    Properties:
+      Name: !Sub "${NamePrefix}-ipv4"
+      Scope: !Ref Scope
+      IPAddressVersion: IPV4
+      Addresses: []
+      Description: La Brea feed addresses. The receiver function keeps this list. Do not edit it.
+
+  IPv6Set:
+    Type: AWS::WAFv2::IPSet
+    Properties:
+      Name: !Sub "${NamePrefix}-ipv6"
+      Scope: !Ref Scope
+      IPAddressVersion: IPV6
+      Addresses: []
+      Description: La Brea feed addresses. The receiver function keeps this list. Do not edit it.
+
+  RuleGroup:
+    Type: AWS::WAFv2::RuleGroup
+    Properties:
+      Name: !Sub "${NamePrefix}-feed"
+      Scope: !Ref Scope
+      Capacity: 2
+      Description: Requests from addresses in the La Brea feed.
+      VisibilityConfig:
+        SampledRequestsEnabled: true
+        CloudWatchMetricsEnabled: true
+        MetricName: !Sub "${NamePrefix}-feed"
+      Rules:
+        - Name: !Sub "${NamePrefix}-ipv4"
+          Priority: 0
+          Action: !If [IsBlock, {Block: {}}, {Count: {}}]
+          Statement:
+            IPSetReferenceStatement:
+              Arn: !GetAtt IPv4Set.Arn
+          VisibilityConfig:
+            SampledRequestsEnabled: true
+            CloudWatchMetricsEnabled: true
+            MetricName: !Sub "${NamePrefix}-ipv4"
+        - Name: !Sub "${NamePrefix}-ipv6"
+          Priority: 1
+          Action: !If [IsBlock, {Block: {}}, {Count: {}}]
+          Statement:
+            IPSetReferenceStatement:
+              Arn: !GetAtt IPv6Set.Arn
+          VisibilityConfig:
+            SampledRequestsEnabled: true
+            CloudWatchMetricsEnabled: true
+            MetricName: !Sub "${NamePrefix}-ipv6"
+
+  # CreateWebAcl=true: a new web ACL with only the rule group. Associate your resources with it.
+  WebACL:
+    Type: AWS::WAFv2::WebACL
+    Condition: MakeWebAcl
+    Properties:
+      Name: !Sub "${NamePrefix}-web-acl"
+      Scope: !Ref Scope
+      Description: Blocks the addresses in the La Brea feed. Allows all other requests.
+      DefaultAction:
+        Allow: {}
+      VisibilityConfig:
+        SampledRequestsEnabled: true
+        CloudWatchMetricsEnabled: true
+        MetricName: !Sub "${NamePrefix}-web-acl"
+      Rules:
+        - Name: !Sub "${NamePrefix}-feed"
+          Priority: 0
+          OverrideAction:
+            None: {}
+          Statement:
+            RuleGroupReferenceStatement:
+              Arn: !GetAtt RuleGroup.Arn
+          VisibilityConfig:
+            SampledRequestsEnabled: true
+            CloudWatchMetricsEnabled: true
+            MetricName: !Sub "${NamePrefix}-feed"
+
+  # WebAclArn set: a custom resource (src/webacl_rule.py) adds one rule to that web ACL and removes it
+  # again on delete. Delete order: the rule goes first, then the rule group it references.
+  AttachLogs:
+    Type: AWS::Logs::LogGroup
+    Condition: AttachToWebAcl
+    DeletionPolicy: Delete
+    UpdateReplacePolicy: Delete
+    Properties:
+      RetentionInDays: 30
+
+  # UpdateWebACL replaces the whole web ACL. The Service Authorization Reference for AWS WAF V2
+  # (https://docs.aws.amazon.com/service-authorization/latest/reference/list_awswafv2.html) lists
+  # for UpdateWebACL the resource types webacl (required) and ipset, managedruleset,
+  # regexpatternset and rulegroup: IAM checks each resource that the web ACL references.
+  # The web ACLs: every web ACL of this account, region and scope, not only the one of WebAclArn.
+  # When WebAclArn changes, CloudFormation updates this role first, and then sends the Delete for
+  # the rule in the old web ACL: a policy of only the new ARN would refuse that Delete and leave the
+  # rule behind. The function changes only the rule with our name that references our rule group.
+  # The referenced resources: only in this region and scope (AWS WAF lets a web ACL reference only
+  # resources of its own scope and region). Their account is "*": a web ACL can reference rule
+  # groups that other accounts share and managed rule groups that their sellers own.
+  AttachRole:
+    Type: AWS::IAM::Role
+    Condition: AttachToWebAcl
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: lambda.amazonaws.com
+            Action: sts:AssumeRole
+      Policies:
+        - PolicyName: webacl-rule
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Sid: Logs
+                Effect: Allow
+                Action:
+                  - logs:CreateLogStream
+                  - logs:PutLogEvents
+                Resource: !GetAtt AttachLogs.Arn
+              - Sid: ReadWebAcl
+                Effect: Allow
+                Action: wafv2:GetWebACL
+                Resource: !Sub
+                  - "arn:${AWS::Partition}:wafv2:${AWS::Region}:${AWS::AccountId}:${ScopeName}/webacl/*"
+                  - ScopeName: !If [IsCloudFront, global, regional]
+              - Sid: UpdateWebAcl
+                Effect: Allow
+                Action: wafv2:UpdateWebACL
+                Resource:
+                  - !Sub
+                    - "arn:${AWS::Partition}:wafv2:${AWS::Region}:${AWS::AccountId}:${ScopeName}/webacl/*"
+                    - ScopeName: !If [IsCloudFront, global, regional]
+                  - !Sub
+                    - "arn:${AWS::Partition}:wafv2:${AWS::Region}:*:${ScopeName}/rulegroup/*"
+                    - ScopeName: !If [IsCloudFront, global, regional]
+                  - !Sub
+                    - "arn:${AWS::Partition}:wafv2:${AWS::Region}:*:${ScopeName}/managedruleset/*"
+                    - ScopeName: !If [IsCloudFront, global, regional]
+                  - !Sub
+                    - "arn:${AWS::Partition}:wafv2:${AWS::Region}:*:${ScopeName}/ipset/*"
+                    - ScopeName: !If [IsCloudFront, global, regional]
+                  - !Sub
+                    - "arn:${AWS::Partition}:wafv2:${AWS::Region}:*:${ScopeName}/regexpatternset/*"
+                    - ScopeName: !If [IsCloudFront, global, regional]
+
+  AttachFunction:
+    Type: AWS::Serverless::Function
+    Condition: AttachToWebAcl
+    Properties:
+      Description: Adds the La Brea feed rule group to a web ACL that exists, and removes it again.
+      CodeUri: src/
+      Handler: webacl_rule.handler
+      Runtime: python3.13
+      Architectures: [arm64]
+      MemorySize: 128
+      Timeout: 300
+      Role: !GetAtt AttachRole.Arn
+      LoggingConfig:
+        LogGroup: !Ref AttachLogs
+
+  WebAclRule:
+    Type: Custom::WebAclRule
+    Condition: AttachToWebAcl
+    Properties:
+      ServiceToken: !GetAtt AttachFunction.Arn
+      ServiceTimeout: 360  # seconds: fail fast if the function cannot answer (it answers itself before its timeout)
+      WebAclArn: !Ref WebAclArn
+      RuleGroupArn: !GetAtt RuleGroup.Arn
+      RuleName: !Sub "${NamePrefix}-feed"
+      Priority: !Ref RulePriority
+
+Outputs:
+  IPv4SetArn:
+    Description: The IPv4 set. Give it to the receiver (main stack, ExtraIPSetArns) if this stack is not nested in it.
+    Value: !GetAtt IPv4Set.Arn
+  IPv6SetArn:
+    Description: The IPv6 set. Give it to the receiver (main stack, ExtraIPSetArns) if this stack is not nested in it.
+    Value: !GetAtt IPv6Set.Arn
+  RuleGroupArn:
+    Description: The rule group. Add it to your web ACL if the stack did not (no WebAclArn, no CreateWebAcl).
+    Value: !GetAtt RuleGroup.Arn
+  WebAclArn:
+    Condition: HasWebAcl
+    Description: The web ACL that holds the rule group (the one the stack made, or the one of WebAclArn).
+    Value: !If [MakeWebAcl, !GetAtt WebACL.Arn, !Ref WebAclArn]

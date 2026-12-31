@@ -3,11 +3,11 @@
 import math
 import unittest
 
-from helpers import DAY, NOW, Rig, app, indicator, ts
+from helpers import CF4, CF6, DAY, NOW, V4, V6, Rig, app, indicator, ts
 
 
 def cfg(**kw):
-    base = dict(table="t", secret="s", scope="REGIONAL", ipv4_set=("a", "1"), ipv6_set=("b", "2"))
+    base = dict(table="t", secret="s", ip_sets=app.parse_ip_sets(V4 + "," + V6))
     base.update(kw)
     return app.Config(**base)
 
@@ -170,18 +170,46 @@ class Ranking(unittest.TestCase):
 
 
 class Settings(unittest.TestCase):
-    ENV = {"TABLE_NAME": "t", "TOKEN_SECRET_ARN": "s", "IPV4_SET_NAME": "a", "IPV4_SET_ID": "1",
-           "IPV6_SET_NAME": "b", "IPV6_SET_ID": "2"}
+    ENV = {"TABLE_NAME": "t", "TOKEN_SECRET_ARN": "s", "IP_SET_ARNS": f"{V4},{V6}"}
 
     def test_defaults(self):
         c = app.Config.from_env(self.ENV)
-        self.assertEqual((c.block, c.min_confidence, c.max_addresses, c.allow, c.scope), ("lured", 60, 10000, (), "REGIONAL"))
+        self.assertEqual((c.block, c.min_confidence, c.max_addresses, c.allow), ("lured", 60, 10000, ()))
+        self.assertEqual([r.arn for r in c.ip_sets], [V4, V6])
 
     def test_bad_values(self):
         for k, v in (("BLOCK_WHICH", "some"), ("MIN_CONFIDENCE", "101"), ("MAX_ADDRESSES", "0"),
-                     ("MAX_ADDRESSES", "10001"), ("ALLOW_LIST", "192.0.2.0/24,nope")):
-            with self.assertRaises(ValueError, msg=k):
+                     ("MAX_ADDRESSES", "10001"), ("ALLOW_LIST", "192.0.2.0/24,nope"), ("IP_SET_ARNS", ""),
+                     ("IP_SET_ARNS", " , "), ("IP_SET_ARNS", f"{V4},nope"),
+                     ("IP_SET_ARNS", V4.replace("/ipset/", "/rulegroup/"))):
+            with self.assertRaises(ValueError, msg=f"{k}={v}"):
                 app.Config.from_env(dict(self.ENV, **{k: v}))
+
+
+class SetArns(unittest.TestCase):
+    def test_regional(self):
+        ref = app.parse_ip_set(V4)
+        self.assertEqual((ref.arn, ref.scope, ref.region, ref.name, ref.id),
+                         (V4, "REGIONAL", "eu-west-1", "labrea-ipv4", "v4-id"))
+
+    def test_global_is_cloudfront_in_us_east_1(self):
+        ref = app.parse_ip_set(CF6)
+        self.assertEqual((ref.scope, ref.region, ref.name, ref.id), ("CLOUDFRONT", "us-east-1", "labrea-ipv6", "cf6-id"))
+
+    def test_other_partitions(self):
+        arn = "arn:aws-us-gov:wafv2:us-gov-west-1:111122223333:regional/ipset/x/1"
+        self.assertEqual(app.parse_ip_set(arn).region, "us-gov-west-1")
+
+    def test_list_keeps_order_and_drops_duplicates(self):
+        refs = app.parse_ip_sets(f" {V4} ,{CF4},{V4},,{CF6} ")
+        self.assertEqual([r.arn for r in refs], [V4, CF4, CF6])
+
+    def test_not_ip_sets(self):
+        for arn in ("", "arn:aws:wafv2:eu-west-1:111122223333:regional/webacl/x/1",
+                    "arn:aws:wafv2:eu-west-1:1111:regional/ipset/x/1", "arn:aws:s3:::bucket",
+                    "arn:aws:wafv2:eu-west-1:111122223333:regional/ipset/x", None):
+            with self.assertRaises(ValueError, msg=arn):
+                app.parse_ip_set(arn)
 
 
 if __name__ == "__main__":

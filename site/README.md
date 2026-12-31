@@ -14,9 +14,12 @@ bundle exec jekyll build      # into _site/
 bundle exec jekyll serve      # then open http://127.0.0.1:4000/
 ```
 
-- `index.md`, `quickstart.md`, `architecture.md`, `deploy.md`, `lures.md`, `plugins.md`,
-  `network.md`: the hand-written pages. The home page's picture, the architecture diagram and the
-  lure and 404 seep diagrams are inline SVG in `_includes/`.
+- `index.md`, `quickstart.md`, `architecture.md`, `deploy.md`, `status-page.md`, `lures.md`,
+  `auto-blocking/index.md`, `auto-blocking/aws-waf.md`, `plugins.md`, `network.md`: the
+  hand-written pages. The home page's picture, the architecture diagram, the lure and 404 seep
+  diagrams, and the auto blocking and AWS WAF diagrams are inline SVG in `_includes/`.
+- `netlify.toml` also holds the redirects for pages that moved: `/aws-waf/` goes to
+  `/auto-blocking/aws-waf/`.
 - `/docs/` has no source file here. The plugin renders it at build time from the repository's own
   markdown: the sections that `repo_docs` in `_config.yml` lists, by heading. A heading that is
   gone fails the build.
@@ -45,4 +48,5 @@ banners, the default company, emulation limits) stays in the source. If a common
 themed host names drops a block it should not, add it to `denylist.txt` as `!word`.
 
 The site's own domain is in `_config.yml` (`url`) but no page prints it: `denylist.txt` refuses
-internal names, the company's included. Keep links relative (`relative_url`).
+internal names, the company's included. The only exceptions are the brand, the source repository's
+URL and the demo page that the Protect Me Now button opens. Keep links relative (`relative_url`).

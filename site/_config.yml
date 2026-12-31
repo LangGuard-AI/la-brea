@@ -23,7 +23,7 @@ nav:
   - {url: /deploy/, title: Deploy}
   - {url: /status-page/, title: Status page}
   - {url: /lures/, title: Lures}
-  - {url: /aws-waf/, title: AWS WAF}
+  - {url: /auto-blocking/, title: Auto Blocking}
   - {url: /plugins/, title: Plug-ins}
   - {url: /network/, title: LaBrea Network}
 
