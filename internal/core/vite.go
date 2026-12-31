@@ -864,5 +864,9 @@ func (s *Server) viteLog(a *Adversary, ip, service string, r *vite.HTTPRequest, 
 	if res := rep.Res; res != nil && res.Status == 404 && res.Site == "" && res.Class == "probe" {
 		s.unmatchedRaw(a, service, r, ev)
 	}
+	ev[replyKey] = rawReply(rep.Out)
+	if rep.Crash {
+		ev[replyKey] = "connection reset"
+	}
 	s.Tel.Log("vite", ev)
 }

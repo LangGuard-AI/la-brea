@@ -251,7 +251,8 @@ type pgPortal struct {
 // pgExec runs one query on host's database and logs it.
 func (s *Server) pgExec(a *Adversary, host string, pg pgTarget, sql string) sqlengine.Result {
 	res := pg.run(sql)
-	s.Tel.Log("pg_query", map[string]any{"adversary": a.ID, "host": host, "sql": truncate(sql, 4096), "rows": len(res.Rows), "error": res.Error})
+	s.Tel.Log("pg_query", map[string]any{"adversary": a.ID, "host": host, "sql": truncate(sql, 4096), "rows": len(res.Rows), "error": res.Error,
+		replyKey: sqlReply(pgTag(sql, &res), &res)})
 	return res
 }
 
@@ -282,15 +283,20 @@ func pgSend(send func(byte, []byte), sql string, res *sqlengine.Result, desc boo
 			}
 			send('D', d)
 		}
-		tag := "SELECT " + strconv.Itoa(len(res.Rows))
-		if t := sqlengine.Tag(sql, res); strings.HasPrefix(t, "INSERT") || strings.HasPrefix(t, "UPDATE") || strings.HasPrefix(t, "DELETE") {
-			tag = t // ... RETURNING
-		}
-		send('C', []byte(tag+"\x00"))
+		send('C', []byte(pgTag(sql, res)+"\x00"))
 	default:
-		send('C', []byte(sqlengine.Tag(sql, res)+"\x00"))
+		send('C', []byte(pgTag(sql, res)+"\x00"))
 	}
 	return false
+}
+
+// pgTag is the command tag pgSend sends for a result that is no error.
+func pgTag(sql string, res *sqlengine.Result) string {
+	t := sqlengine.Tag(sql, res)
+	if res.Columns != nil && !strings.HasPrefix(t, "INSERT") && !strings.HasPrefix(t, "UPDATE") && !strings.HasPrefix(t, "DELETE") {
+		return "SELECT " + strconv.Itoa(len(res.Rows)) // INSERT, UPDATE and DELETE keep theirs: ... RETURNING
+	}
+	return t
 }
 
 // pgShown is the text of a result's cells, for Reveal.

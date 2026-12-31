@@ -491,6 +491,10 @@ func (s *Server) vbinject(m *Module, a *Adversary, r *http.Request, out outFn) *
 	if inv := invokes(res.Invokes); len(inv) > 0 {
 		ev["invokes"] = inv
 	}
+	ev[replyKey] = outReply(res.Body, "", 0) // the page the code wrote
+	if res.Error != "" {                     // the server's error page, as below
+		ev[replyKey] = "500 · " + truncate(res.Error, replyRead)
+	}
 	s.Tel.Log("nemesiis", ev)
 	for _, e := range res.Events {
 		s.Tel.Log("edr", map[string]any{"adversary": a.ID, "host": w.Web.Host, "kind": e.Kind, "image": e.Image, "parent": e.Parent,
