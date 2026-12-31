@@ -10,7 +10,7 @@
 # labrea:receiver=REGION/NAME): the script stops when it belongs to another one.
 #
 # Main stack: NamePrefix RuleAction BlockWhich MinConfidence AllowList MaxAddresses AlarmTopicArn
-# Regional WebAclArn CreateWebAcl RulePriority ExtraIPSetArns. CloudFront target:
+# NoRequestMinutes Regional WebAclArn CreateWebAcl RulePriority ExtraIPSetArns. CloudFront target:
 # CloudFrontWebAclArn CloudFrontCreateWebAcl CloudFrontRulePriority. NamePrefix and RuleAction go
 # to both stacks. A value you do not give stays as it is (a new CloudFront target gets the
 # NamePrefix of the main stack). Run the script again to change one.
@@ -446,13 +446,29 @@ connection() {
   fi
 }
 
+# rule_action NAME REGION: the RuleAction of a target stack (COUNT, its default, when it shows none).
+rule_action() {
+  local v
+  v=$(stack_param "$1" "$2" RuleAction)
+  echo "${v:-COUNT}"
+}
+
 main_conn=""
+main_action=""
 if [ -n "$(stack_output "$stack" "$region" RuleGroupArn)" ]; then
   main_conn="       Regional ($region): $(connection "$stack" "$region")"
+  main_action=$(rule_action "$stack" "$region")
 fi
 cf_conn=""
+cf_action=""
 if [ "$cf_mode" = deploy ]; then
   cf_conn="       CloudFront ($CF_REGION, stack $cf_stack): $(connection "$cf_stack" "$CF_REGION")"
+  cf_action=$(rule_action "$cf_stack" "$CF_REGION")
+fi
+# The RuleAction of the rule groups that this run deployed: COUNT, BLOCK, mixed, or empty (none).
+action=${main_action:-$cf_action}
+if [ -n "$main_action" ] && [ -n "$cf_action" ] && [ "$main_action" != "$cf_action" ]; then
+  action=mixed
 fi
 
 cat <<EOF
@@ -467,12 +483,39 @@ Next steps:
 EOF
 [ -z "$main_conn" ] || echo "$main_conn"
 [ -z "$cf_conn" ] || echo "$cf_conn"
-cat <<EOF
-  4. The rule groups start with RuleAction=COUNT. To block when the counts look right, or to
+case "$action" in
+  COUNT)
+    cat <<EOF
+  4. The rule groups count (RuleAction=COUNT). To block when the counts look right, or to
      change another value, run this script again with the same region and stack. It updates the
      CloudFront target too, when there is one:
        $again RuleAction=BLOCK
 EOF
+    ;;
+  BLOCK)
+    cat <<EOF
+  4. The rule groups block (RuleAction=BLOCK). To count again, or to change another value, run
+     this script again with the same region and stack. It updates the CloudFront target too, when
+     there is one:
+       $again RuleAction=COUNT
+EOF
+    ;;
+  mixed)
+    cat <<EOF
+  4. The regional rule group has RuleAction=$main_action, and the CloudFront rule group has
+     RuleAction=$cf_action. To give both the same action, or to change another value, run this
+     script again with the same region and stack. It updates the CloudFront target too:
+       $again RuleAction=COUNT
+       $again RuleAction=BLOCK
+EOF
+    ;;
+  *)
+    cat <<EOF
+  4. To change a value, run this script again with the same region and stack:
+       $again
+EOF
+    ;;
+esac
 if [ "$cf_mode" = deploy ]; then
   echo "     To remove the CloudFront target:"
   echo "       $again --no-cloudfront"

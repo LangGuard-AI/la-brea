@@ -13,6 +13,10 @@ in us-east-1. Each set gets the list of its IP version (GetIPSet tells it).
 By default only adversaries La Brea saw come in through a lure are blocked: their address
 indicators carry x_labrea_lure. BLOCK_WHICH=all blocks every address indicator.
 
+Each authenticated request counts in the AuthenticatedRequests metric: the pushes, and the read of
+the collection that La Brea makes at least every 15 minutes when it has nothing to push. An alarm
+fires when the metric has no data for a time (La Brea stopped, or cannot reach this function).
+
 Standard library and boto3 only. boto3 is imported when the first event arrives (from_env), so
 the tests and the local shim run without it.
 """
@@ -173,7 +177,11 @@ class Record:
     confidence: int | None = None
     valid_until: int | None = None  # epoch seconds
     lure: tuple = ()  # x_labrea_lure
-    eligible: bool = True  # False: this version deletes the record
+    reason: str = ""  # why this version deletes the record ("revoked", "expired", ...); empty: it is stored
+
+    @property
+    def eligible(self):
+        return not self.reason
 
 
 _PATTERN = re.compile(r"^\[\s*(ipv4-addr|ipv6-addr):value\s*=\s*'([^'\\]+)'\s*\]$")
@@ -218,14 +226,22 @@ def stamp(when):
 def blocks(rec, cfg, now):
     """Whether a record blocks its address under cfg at time now. Checked again at each sync,
     as the stack's settings may have changed since the record was stored."""
+    return not refusal(rec, cfg, now)
+
+
+def refusal(rec, cfg, now):
+    """Why a record does not block its address under cfg at time now: "expired", "no confidence",
+    "low confidence" or "no lure". Empty when it blocks."""
     if rec.valid_until is not None and rec.valid_until <= now:
-        return False
+        return "expired"
     if rec.confidence is None:
         if cfg.min_confidence > 0:
-            return False
+            return "no confidence"
     elif rec.confidence < cfg.min_confidence:
-        return False
-    return cfg.block == "all" or bool(rec.lure)
+        return "low confidence"
+    if cfg.block != "all" and not rec.lure:
+        return "no lure"
+    return ""
 
 
 def read_indicator(obj, cfg, now):
@@ -251,7 +267,7 @@ def read_indicator(obj, cfg, now):
     lure = obj.get("x_labrea_lure")
     lure = tuple(sorted({x for x in lure if isinstance(x, str) and x})) if isinstance(lure, list) else ()
     rec = Record(address, obj["id"], stamp(modified), conf, until, lure)
-    return replace(rec, eligible=obj.get("revoked") is not True and blocks(rec, cfg, now))
+    return replace(rec, reason="revoked" if obj.get("revoked") is True else refusal(rec, cfg, now))
 
 
 def read_envelope(objects, cfg, now):
@@ -410,8 +426,10 @@ class Store:
         self.ddb, self.table, self.sleep = ddb, table, sleep
 
     def apply(self, rec):
-        """Store or delete one version unless the table holds a newer one. Returns "stored",
-        "deleted" or "kept" (a newer version is stored, or there was nothing to delete)."""
+        """Store or delete one version unless the table holds a newer one. Returns "added" (no
+        version was stored), "updated" (an older version was stored), "removed" (this version
+        deleted a stored one), "filtered" (this version deletes the record, but none was stored)
+        or "unchanged" (the table holds this version or a newer one)."""
         args = {
             "TableName": self.table,
             "ConditionExpression": self.NEWER,
@@ -421,14 +439,16 @@ class Store:
         }
         try:
             if rec.eligible:
-                retry(self.ddb.put_item, self.sleep, Item=to_item(rec), **args)
-                return "stored"
+                old = retry(self.ddb.put_item, self.sleep, Item=to_item(rec), **args).get("Attributes")
+                if not old:
+                    return "added"
+                return "unchanged" if old.get("modified", {}).get("S") == rec.modified else "updated"
             key = {"pk": {"S": rec.address}, "sk": {"S": rec.id}}
             old = retry(self.ddb.delete_item, self.sleep, Key=key, **args).get("Attributes")
-            return "deleted" if old else "kept"
+            return "removed" if old else "filtered"
         except Exception as e:
             if error_code(e) == "ConditionalCheckFailedException":
-                return "kept"  # a newer version is stored
+                return "unchanged"  # a newer version is stored
             raise
 
     def scan(self):
@@ -579,6 +599,7 @@ class Receiver:
         if not self.authorized(headers.get("authorization")):
             return error(401, "Unauthorized", "Send the token as a Bearer token, or as the HTTP Basic password.",
                          {"WWW-Authenticate": CHALLENGE})
+        self.emf(AuthenticatedRequests=1)  # La Brea is there: the NoRequests alarm watches this metric
         if not acceptable(headers.get("accept")):
             return error(406, "Not Acceptable", f"This server answers in {TAXII}.")
 
@@ -634,8 +655,11 @@ class Receiver:
             with ThreadPoolExecutor(min(WRITERS, len(records))) as pool:
                 results = list(pool.map(self.store.apply, records))
         did = Counter(results)
-        log.info("POST: %d objects, %d address indicators: %d stored, %d deleted, %d older or nothing to delete; %d failed",
-                 len(objects), len(records), did["stored"], did["deleted"], did["kept"], len(failures))
+        why = Counter(rec.reason for rec, res in zip(records, results) if res == "filtered")
+        reasons = " (" + ", ".join(f"{n} {r}" for r, n in sorted(why.items())) + ")" if why else ""
+        log.info("POST: %d objects, %d address indicators: %d added, %d updated, %d removed, %d unchanged, "
+                 "%d filtered%s; %d failed", len(objects), len(records), did["added"], did["updated"],
+                 did["removed"], did["unchanged"], did["filtered"], reasons, len(failures))
         if records:
             # Every time, not only when this POST changed the table: when the sync after an
             # earlier POST failed (its records stored, the answer a 5xx), La Brea sends the same
@@ -733,22 +757,21 @@ class Receiver:
             log.info("%s set %s %s: %s", family, ref, what, " ".join(addresses[i:i + LOG_CHUNK]))
 
     def metrics(self, blocked4, blocked6, dropped, set_failures=0):
-        """CloudWatch embedded metric format: one log line, no API call."""
-        names = ("DroppedByCap", "Blocked4", "Blocked6", "SetFailures")
+        self.emf(DroppedByCap=dropped, Blocked4=blocked4, Blocked6=blocked6, SetFailures=set_failures)
+
+    def emf(self, **values):
+        """CloudWatch embedded metric format: one log line, no API call. Each value is a Count."""
         self.emit(json.dumps({
             "_aws": {
                 "Timestamp": int(self.now() * 1000),
                 "CloudWatchMetrics": [{
                     "Namespace": NAMESPACE,
                     "Dimensions": [["NamePrefix"]],
-                    "Metrics": [{"Name": n, "Unit": "Count"} for n in names],
+                    "Metrics": [{"Name": n, "Unit": "Count"} for n in values],
                 }],
             },
             "NamePrefix": self.cfg.prefix,
-            "DroppedByCap": dropped,
-            "Blocked4": blocked4,
-            "Blocked6": blocked6,
-            "SetFailures": set_failures,
+            **values,
         }))
 
 
