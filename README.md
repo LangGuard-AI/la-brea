@@ -256,7 +256,8 @@ beside it every 2 minutes and at shutdown, and loads them at start. The file hol
 - the guessed passwords pinned for each cluster in the last 72 hours;
 - the SSH keys planted in the last 72 hours (see Credentials);
 - the name of each canary that a saved session holds a secret of. It holds no sealing key: the
-  canaries are registered again at each start.
+  canaries are registered again at each start;
+- the event counts (the operator's apart) and the time counting began.
 
 So a client keeps its adversary ID, stage, issued secrets, path and cluster. A canary secret issued
 before the restart still logs `lure_used` at its first use, and a use logged before the restart is
@@ -1260,7 +1261,10 @@ package has Go fuzz targets (`go test -fuzz`).
   IPv6), stage by stage order and text without regard to case; empty cells go last. The sort stays
   across the 5 s refresh, and the browser keeps each table's sort in its local storage. With a
   grouping on, the rows sort inside each group and the groups follow their first row.
-  A Clusters tile counts the clusters. An adversary in a cluster of more than one shows
+  A Clusters tile counts the clusters. The tiles marked "last 6 h" (Tracked adversaries, 0-Day
+  adversaries, Clusters, Model calls and Time slowed), the stage bars, the map and Networks count
+  only the adversaries in the table: those seen in the last 6 hours. Events logged and the event
+  counts show the time counting began. An adversary in a cluster of more than one shows
   a Cluster chip, and an operator adversary an Operator chip; the operator's events show as one line
   under the event counts, and its adversaries and events show only when Hide operator is off. Saved
   state says when the tracker was last saved to `tracker.jsonl`, how many adversaries it holds and
@@ -1297,9 +1301,9 @@ package has Go fuzz targets (`go test -fuzz`).
   from other web pages, so their tabs only link to their own page for the address. The IPinfo, OTX
   and VirusTotal keys you enter stay in the browser and go only to their own service. With
   `-asn-db`, Networks counts the adversaries by the AS of each address, with its name and country.
-  Paths, last actions, credentials tried, the time totals and clusters are saved with the tracker
-  (`tracker.jsonl`); the counts
-  and the recent events restart from zero. The page and the API stop showing an adversary's when the
+  Paths, last actions, credentials tried, the time totals, clusters and the event counts are saved
+  with the tracker (`tracker.jsonl`); the recent events restart from zero. The page and the API
+  stop showing an adversary's when the
   idle sweep drops it (the memory its path and last actions use is freed later, once La Brea keeps
   32768 adversaries' paths). The **whitelist** (a button on each adversary, or any address or
   CIDR) takes addresses out of the threat intelligence feed, which withdraws what it reported from
@@ -1311,7 +1315,9 @@ package has Go fuzz targets (`go test -fuzz`).
   address, `SITE/ADDR`, by the address its site attests, a shared prefix by its first address);
   `operator_counts`, `operator_nets` and `tracker_store` give the operator's event counts, the
   operator addresses and the saved state, whose `pins_dropped` counts the live cluster and key
-  pins the last save left out; `otx` gives the state of the 0-Day check; each adversary has
+  pins the last save left out; `counts` and `operator_counts` count from `counts_since` (RFC 3339);
+  `adversary_window_s` is how long the tracker keeps an idle adversary, in seconds; `otx` gives the
+  state of the 0-Day check; each adversary has
   `cluster_id`, `cluster_size`, `cluster_rules` and `operator`, with the 0-Day check `zero_day`
   and `otx` (The 0-Day check), and with `-asn-db` the `asn`, `as_name` and `country` of its
   first address (Telemetry)),

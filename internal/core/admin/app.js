@@ -669,10 +669,21 @@ function render(s) {
   $("t-clusters").textContent = compact(new Set(real.map((a) => a.cluster_id || a.id)).size);
   $("t-inflight").textContent = compact(s.inflight);
   $("t-events").textContent = compact(Object.values(s.counts || {}).reduce((a, b) => a + b, 0));
+  // the event counts run from counts_since, which a restart with -seed-file keeps (tracker.jsonl)
+  const since = s.counts_since ? "since " + when(s.counts_since) : "";
+  $("t-events-since").textContent = since;
+  $("t-events-since").title = s.counts_since ? new Date(s.counts_since).toLocaleString() : "";
+  $("counts-since").textContent = since ? "All counts in this table are " + since + "." : "";
+  $("counts-since").hidden = !since;
   $("t-model").textContent = s.model ? compact(advs.reduce((a, x) => a + x.model_calls, 0)) : "Off";
   const zd = real.filter((a) => a.zero_day).length; // the 0-Day check: Off with no OTX API key and none found
   $("t-zd").textContent = zd || (s.otx && s.otx.on) ? compact(zd) : "Off";
   $("t-zd").parentNode.classList.toggle("hot", zd > 0);
+  // the tracker keeps an adversary until it is idle for adversary_window_s: the table, and the tiles
+  // marked with the window, count only those
+  const win = s.adversary_window_s ? "last " + span(s.adversary_window_s * 1000).replace(/ 0 (min|h)$/, "") : "";
+  $("adv-window").textContent = win ? "This table keeps the adversaries seen in the " + win + ". The tiles marked " + win +
+    ", the stage bars, the map and Networks count only these." : "";
   $("t-uptime").textContent = span(now - new Date(s.started));
   $("t-floor").textContent = s.floor_ms ? s.floor_ms + " ms" : "Off"; // no reply on a tarpit listener comes sooner
   const act = active.filter((a) => !a.operator);
@@ -694,6 +705,7 @@ function render(s) {
   } else if (group) shown = shown.slice().sort((x, y) => x.ips[0].localeCompare(y.ips[0], undefined, { numeric: true }) || new Date(y.last_seen) - new Date(x.last_seen));
   else if (byCluster) shown = shown.slice().sort((x, y) => cid(x).localeCompare(cid(y)) || new Date(y.last_seen) - new Date(x.last_seen));
   $("t-slowed").textContent = dur(shown.reduce((n, a) => n + (Number(a.slowed_ms) || 0), 0));
+  for (const w of document.querySelectorAll(".tile .win")) w.textContent = w.previousElementSibling.textContent === "Off" ? "" : win; // after t-slowed
   const per = STAGES.map((_, i) => shown.filter((a) => a.stage === i).length);
   const most = Math.max(1, ...per);
   $("stages").replaceChildren(...STAGES.map((name, i) => {

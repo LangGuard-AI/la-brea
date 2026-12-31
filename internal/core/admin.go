@@ -142,6 +142,9 @@ func (s *Server) Admin(token, feedToken string, listeners *[]Listening) http.Han
 			"persona": s.P.Name, "started": started.UTC(), "now": time.Now().UTC(),
 			"plugins": s.Enabled(), "shipped": s.shippedState(shipped), "listeners": *listeners, "inflight": s.inflight.Load(),
 			"adversaries": advs, "events": events, "counts": counts,
+			// the counts run from counts_since, kept across a restart in tracker.jsonl; the tracker
+			// keeps an adversary until it is idle for adversary_window_s
+			"counts_since": s.Tel.CountsSince(), "adversary_window_s": int(IdleTTL / time.Second),
 			"export": sinkStats(s.Tel, false), "webhook": sinkStats(s.Tel, true),
 			"floor_ms": s.floorMS(),
 		}

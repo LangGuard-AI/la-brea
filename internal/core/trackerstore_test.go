@@ -410,3 +410,100 @@ func TestTrackerStoreSaveWhileServing(t *testing.T) {
 		t.Fatalf("load %+v, want %d", st, len(tr.Snapshot()))
 	}
 }
+
+func TestTrackerStoreCounts(t *testing.T) {
+	tr, _, clk := trackTracker(t)
+	tr.SetOperatorNets(netsOf(t, "192.0.2.0/24"))
+	a, _ := tr.Resolve(nil, "fp|198.51.100.7")
+	tr.Resolve(nil, "ua:check|192.0.2.10") // the operator's adversary_new, counted apart
+	tr.tel.Log("ssh_cmd", map[string]any{"adversary": a.ID, "host": "db01", "cmd": "id"})
+	_, want := tr.tel.Recent()
+	op, since := tr.tel.OperatorCounts(), tr.tel.CountsSince()
+	if want["adversary_new"] != 1 || op["adversary_new"] != 1 {
+		t.Fatalf("before the save: counts %v, operator %v", want, op)
+	}
+	path := trackPath(t)
+	if err := NewTrackerStore(path, tr).Save(); err != nil {
+		t.Fatal(err)
+	}
+	tr2, _ := trackTrackerOn(clk)
+	tr2.tel.Log("ssh_cmd", map[string]any{}) // counted before the load: added to
+	if st := NewTrackerStore(path, tr2).Load(); st.Adversaries != 2 || st.Skipped != 0 {
+		t.Fatalf("load %+v", st)
+	}
+	want["ssh_cmd"], want["tracker_load"] = 2, 1
+	if _, c := tr2.tel.Recent(); jsonOf(t, c) != jsonOf(t, want) {
+		t.Fatalf("counts %v, want %v", c, want)
+	}
+	if oc := tr2.tel.OperatorCounts(); jsonOf(t, oc) != jsonOf(t, op) {
+		t.Fatalf("operator counts %v, want %v", oc, op)
+	}
+	if !tr2.tel.CountsSince().Equal(since) {
+		t.Fatalf("since %v, want %v", tr2.tel.CountsSince(), since)
+	}
+}
+
+func TestTrackerStoreNoCounts(t *testing.T) {
+	tr, _, clk := trackTracker(t)
+	path := trackPath(t)
+	now := clk.now()
+	trackFile(t, path, trackHeader(now), trackAdvLine("aaaaaaaaaaaaaaaa", "198.51.100.9", now), `{"t":"end","n":1}`) // as an older La Brea wrote it
+	since := tr.tel.CountsSince()
+	if st := NewTrackerStore(path, tr).Load(); st.Adversaries != 1 || st.Skipped != 0 || st.Truncated {
+		t.Fatalf("load %+v", st)
+	}
+	if _, c := tr.tel.Recent(); len(c) != 1 || c["tracker_load"] != 1 || len(tr.tel.OperatorCounts()) != 0 || !tr.tel.CountsSince().Equal(since) {
+		t.Fatalf("counts %v since %v, want only tracker_load since %v", c, tr.tel.CountsSince(), since)
+	}
+}
+
+func TestTrackerStoreBadCountsSkipped(t *testing.T) {
+	tr, _, clk := trackTracker(t)
+	path := trackPath(t)
+	now := clk.now()
+	since := time.Date(2026, 10, 1, 0, 0, 0, 0, time.UTC)
+	trackFile(t, path, trackHeader(now), `{"t":"cnt","counts":{"ssh_cmd":"many"}}`,
+		map[string]any{"t": "cnt", "since": since, "counts": map[string]int{"ssh_cmd": 5}, "op": map[string]int{"probe": 2}},
+		trackAdvLine("aaaaaaaaaaaaaaaa", "198.51.100.9", now), `{"t":"end","n":3}`)
+	if st := NewTrackerStore(path, tr).Load(); st.Adversaries != 1 || st.Skipped != 1 || st.Truncated {
+		t.Fatalf("load %+v", st)
+	}
+	if _, c := tr.tel.Recent(); c["ssh_cmd"] != 5 || tr.tel.OperatorCounts()["probe"] != 2 || !tr.tel.CountsSince().Equal(since) {
+		t.Fatalf("counts %v, operator %v, since %v", c, tr.tel.OperatorCounts(), tr.tel.CountsSince())
+	}
+}
+
+func TestTrackerStoreSavesNewCounts(t *testing.T) {
+	tr, _, clk := trackTracker(t)
+	tr.Resolve(nil, "fp|198.51.100.7")
+	path := trackPath(t)
+	s := NewTrackerStore(path, tr)
+	if err := s.Save(); err != nil {
+		t.Fatal(err)
+	}
+	old := time.Unix(1_700_000_000, 0)
+	os.Chtimes(path, old, old)
+	if err := s.Save(); err != nil {
+		t.Fatal(err)
+	}
+	if fi, _ := os.Stat(path); !fi.ModTime().Equal(old) {
+		t.Fatal("an unchanged tracker was written again")
+	}
+	gen := func() uint64 { tr.mu.Lock(); defer tr.mu.Unlock(); return tr.gen }
+	g := gen()
+	tr.tel.Log("probe", map[string]any{}) // a count alone
+	if gen() != g {
+		t.Fatal("the event changed the tracker")
+	}
+	if err := s.Save(); err != nil {
+		t.Fatal(err)
+	}
+	if fi, _ := os.Stat(path); fi.ModTime().Equal(old) {
+		t.Fatal("a new count was not saved")
+	}
+	tr2, _ := trackTrackerOn(clk)
+	NewTrackerStore(path, tr2).Load()
+	if _, c := tr2.tel.Recent(); c["probe"] != 1 {
+		t.Fatalf("counts %v", c)
+	}
+}

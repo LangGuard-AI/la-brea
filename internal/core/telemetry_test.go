@@ -559,3 +559,46 @@ func TestAnnotateNoLockOnTracker(t *testing.T) {
 		t.Fatal("deadlock between the tracker and the telemetry hook")
 	}
 }
+
+func TestCountsExportImport(t *testing.T) {
+	tel := NewTelemetry(io.Discard)
+	tel.Log("ssh_cmd", map[string]any{})
+	tel.Log("ssh_cmd", map[string]any{})
+	tel.Log("probe", map[string]any{"operator": true})
+	r, gen := tel.ExportCounts()
+	if r.T != "cnt" || r.Counts["ssh_cmd"] != 2 || r.Counts["probe"] != 0 || r.Op["probe"] != 1 || gen != 3 || r.Since.IsZero() || !r.Since.Equal(tel.CountsSince()) {
+		t.Fatalf("exported %+v, gen %d", r, gen)
+	}
+	b, _ := json.Marshal(r) // as the file holds it
+	var back cntRec
+	if err := json.Unmarshal(b, &back); err != nil {
+		t.Fatal(err)
+	}
+	back.Since = back.Since.Add(-48 * time.Hour)
+	back.Counts["neg"], back.Counts[strings.Repeat("x", actStrMax+1)] = -4, 1
+	tel2 := NewTelemetry(io.Discard)
+	tel2.Log("ssh_cmd", map[string]any{}) // counted before the import: added to
+	tel2.ImportCounts(&back)
+	if _, c := tel2.Recent(); len(c) != 1 || c["ssh_cmd"] != 3 {
+		t.Fatalf("counts %v", c)
+	}
+	if oc := tel2.OperatorCounts(); len(oc) != 1 || oc["probe"] != 1 { // the operator's apart
+		t.Fatalf("operator counts %v", oc)
+	}
+	if !tel2.CountsSince().Equal(back.Since) {
+		t.Fatalf("since %v, want %v", tel2.CountsSince(), back.Since)
+	}
+	tel2.ImportCounts(&cntRec{Since: time.Now().Add(time.Hour)}) // a later start does not move it
+	if !tel2.CountsSince().Equal(back.Since) {
+		t.Fatalf("since moved to %v", tel2.CountsSince())
+	}
+	big := &cntRec{Counts: map[string]int{}}
+	for i := range trackerMapMax + 10 {
+		big.Counts[fmt.Sprint("e", i)] = 1
+	}
+	tel3 := NewTelemetry(io.Discard)
+	tel3.ImportCounts(big)
+	if _, c := tel3.Recent(); len(c) != trackerMapMax {
+		t.Fatalf("imported %d names", len(c))
+	}
+}
