@@ -131,6 +131,7 @@ ul.acts pre.cmd { margin-top:2px; }
 #panel > p { margin:0 0 8px; }
 form.inline { display:flex; flex-wrap:wrap; gap:8px; align-items:center; margin-bottom:8px; }
 .keys { display:grid; grid-template-columns:max-content minmax(0, 320px); gap:8px 12px; align-items:center; }
+.keys .note { margin:0; }
 #login { display:flex; flex-wrap:wrap; gap:8px; align-items:center; max-width:520px; margin:max(48px, 18vh) auto 48px; } /* in the upper middle of the window */
 #login h2 { flex-basis:100%; }
 #login input { flex:1; }
