@@ -198,6 +198,10 @@ func (s *Server) nodeRequest(a *Adversary, ip string, m *Module, r *vite.HTTPReq
 	d := time.Since(t0)
 	ev := s.nodeLog(a, ip, m.Match.Listener, r, rt, res, trigger, tech, tpl)
 	cveField(ev, s.cveShown(a, m, tech))
+	ev[replyKey] = httpReply(res.Status, nil, res.Body, len(res.Body)) // the type sniffed: the app labels every reply JSON
+	if res.Crash {
+		ev[replyKey] = "connection closed" // the kernel closes the socket: nothing is written
+	}
 	s.Tel.Log("node", nodeHeld(ev, r, d, held))
 	sink.done(d)
 	if !held {

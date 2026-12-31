@@ -366,6 +366,11 @@ func (s *Server) handle(w http.ResponseWriter, r *http.Request) *Adversary {
 	if lis == "" {
 		s.postedState(came, r, body, cut, ev)
 	}
+	out := resp.Body
+	if r.Method == http.MethodHead { // net/http sends no body
+		out = nil
+	}
+	ev[replyKey] = httpReply(resp.Status, resp.Header, replyHead(out), len(out))
 	s.Tel.Log("request", ev)
 	s.T.See("ip", ip, svc, a.ID, ip, "", "")
 	s.T.See("ua", r.UserAgent(), svc, a.ID, ip, "", "")

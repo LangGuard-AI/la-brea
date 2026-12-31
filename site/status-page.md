@@ -44,7 +44,7 @@ Each row of the adversary table has the adversary's addresses, its stage, where 
 <figcaption>A sample adversary's page. It made attack attempts at the web site and got no further.</figcaption>
 </figure>
 
-Open an adversary to see its facts, its last five actions, the credentials it tried and its path drawn on the map. With `-asn-db`, the facts include Network: the AS number, network name and country of the address picked in the Address list. Without the AS table, or for an address that is not in it, there is no Network row. The credentials show in clear on purpose, since a tried password is an IOC. The page keeps the latest 64, each once per service, user and password, with how often it was tried and whether it worked.
+Open an adversary to see its facts, its last five actions, the credentials it tried and its path drawn on the map. Each action shows the start of what La Brea sent back, such as an HTTP status and page or a command's output. With `-asn-db`, the facts include Network: the AS number, network name and country of the address picked in the Address list. Without the AS table, or for an address that is not in it, there is no Network row. The credentials show in clear on purpose, since a tried password is an IOC. The page keeps the latest 64, each once per service, user and password, with how often it was tried and whether it worked.
 
 Below that, lookup tabs check each address in WHOIS, IPinfo, Shodan InternetDB, SANS ISC, AlienVault OTX and VirusTotal, each only when you pick its tab. Your browser makes those requests, straight to each service; La Brea never does. Keys you enter for IPinfo, OTX or VirusTotal stay in your browser.
 

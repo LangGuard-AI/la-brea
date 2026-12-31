@@ -2,6 +2,7 @@ package core
 
 import (
 	"bytes"
+	"cmp"
 	"crypto/hmac"
 	"crypto/sha256"
 	"encoding/hex"
@@ -90,6 +91,8 @@ func (t *Telemetry) Log(event string, f map[string]any) {
 		t.up.Log(event, f)
 		return
 	}
+	reply, _ := f[replyKey].(string) // the admin page's alone: out before anything else sees f
+	delete(f, replyKey)
 	f["ts"] = time.Now().UTC().Format(time.RFC3339Nano)
 	f["event"] = event
 	if fn := t.annotate.Load(); fn != nil { // track lane; before t.mu: the hook takes only its own lock
@@ -123,7 +126,7 @@ func (t *Telemetry) Log(event string, f map[string]any) {
 		t.counts[event]++
 	}
 	if id, _ := f["adversary"].(string); id != "" {
-		t.note(id, event, f)
+		t.note(id, event, f, reply)
 	}
 	t.mu.Unlock()
 	t.export.put(line)
@@ -225,6 +228,7 @@ type Action struct {
 	At    time.Time `json:"at"`
 	Event string    `json:"event"`
 	What  string    `json:"what,omitempty"`  // the command, "GET /uri", path or query; cut at whatMax bytes
+	Reply string    `json:"reply,omitempty"` // what La Brea sent back, in replyMax bytes at most (reply.go)
 	Where string    `json:"where,omitempty"` // as Activity.Where
 	World string    `json:"world,omitempty"`
 
@@ -385,9 +389,10 @@ func mergePath(a, b []Hop) ([]Hop, int) {
 const actMax = 1 << 15
 
 // note records event's place and command in adversary id's Activity, the place in its path and
-// the event in its last actions. Caller holds t.mu. It must never call into other locks: Log runs
-// under some of them (the worlds' while one is evicted), so places are classified when read (admin.go).
-func (t *Telemetry) note(id, event string, f map[string]any) {
+// the event in its last actions, with reply or else a logon's result. Caller holds t.mu. It must
+// never call into other locks: Log runs under some of them (the worlds' while one is evicted), so
+// places are classified when read (admin.go).
+func (t *Telemetry) note(id, event string, f map[string]any, reply string) {
 	str := func(keys ...string) string {
 		for _, k := range keys {
 			if v, _ := f[k].(string); v != "" {
@@ -491,7 +496,9 @@ func (t *Telemetry) note(id, event string, f map[string]any) {
 		x := Action{At: now, Event: event, What: actionWhat(event, f, str), Where: where, World: world}
 		if event == "listener" {
 			x.svc = strings.Clone(str("service"))
+			reply = cmp.Or(reply, str("result"))
 		}
+		x.Reply = replyText(reply, replyMax)
 		a.push(x)
 	}
 }
@@ -618,8 +625,8 @@ func (t *Telemetry) ExportActivity(ids []string) map[string]*actRec {
 const actStrMax = 512
 
 // ImportActivity sets adversary id's Activity from r, as ExportActivity made it, with the caps of
-// note: actionsN actions, whatMax bytes each, pathMax places. Nothing is imported for a new
-// adversary past actMax of them.
+// note: actionsN actions, whatMax bytes each (replyMax a reply), pathMax places. Nothing is
+// imported for a new adversary past actMax of them.
 func (t *Telemetry) ImportActivity(id string, r *actRec) {
 	if t == nil || r == nil || id == "" {
 		return
@@ -640,7 +647,8 @@ func (t *Telemetry) ImportActivity(id string, r *actRec) {
 	a := &Activity{Cmd: cut(r.Cmd, 1024), CmdVia: s(r.CmdVia), CmdOn: s(r.CmdOn), CmdAt: r.CmdAt, Where: s(r.Where), World: s(r.World), At: r.At,
 		kind: s(r.Kind), cut: max(r.Cut, 0)}
 	for _, x := range r.Recent[max(0, len(r.Recent)-actionsN):] {
-		a.Recent = append(a.Recent, Action{At: x.At, Event: s(x.Event), What: cut(x.What, whatMax), Where: s(x.Where), World: s(x.World)})
+		a.Recent = append(a.Recent, Action{At: x.At, Event: s(x.Event), What: cut(x.What, whatMax), Reply: replyText(x.Reply, replyMax),
+			Where: s(x.Where), World: s(x.World)})
 	}
 	p := r.Path
 	if len(p) > pathMax { // keep the way in and the latest, as addHop does

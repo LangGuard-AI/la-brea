@@ -243,7 +243,7 @@ func (s *Server) sql(m *Module, a *Adversary, r *http.Request, out outFn) *Respo
 		}
 		s.Tel.Log("sql", map[string]any{"adversary": a.ID, "kinds": res.Kinds, "code": res.Code, "programs": res.Programs,
 			"connects": res.Connects, "files_read": res.FilesRead, "files_written": slices.Sorted(maps.Keys(res.Files)),
-			"uncovered": logUnits(res.Uncovered), "updates": len(res.Updates), "sleep": res.Sleep})
+			"uncovered": logUnits(res.Uncovered), "updates": len(res.Updates), "sleep": res.Sleep, replyKey: sqlReply(count(len(res.Rows), "row"), &res)})
 	}
 	data := map[string]any{"Searched": true, "Input": input, "Columns": res.Columns, "Rows": res.Rows}
 	if res.Error != "" {
@@ -580,7 +580,8 @@ func (s *Server) fetch(ctx context.Context, a *Adversary, host, addr string, uni
 		s.T.Reveal(a, resp.Body)
 		page := resp.Body[:min(len(resp.Body), 256<<10)]
 		s.ov(a).PutAnswer(host, unit, shell.Answer{Stdout: resp.Header.Get("Content-Type") + "\n" + string(page), Exit: resp.Status})
-		s.Tel.Log("internal_fetch", map[string]any{"adversary": a.ID, "from": host, "method": f[0], "url": truncate(f[1], 4096), "status": resp.Status, "trigger": resp.trigger})
+		s.Tel.Log("internal_fetch", map[string]any{"adversary": a.ID, "from": host, "method": f[0], "url": truncate(f[1], 4096), "status": resp.Status, "trigger": resp.trigger,
+			replyKey: httpReply(resp.Status, resp.Header, replyHead(resp.Body), len(resp.Body))})
 		added = true
 	}
 	return added

@@ -132,6 +132,7 @@ function actions(recent) {
     const w = whereText({ where: r.where, world: r.world });
     if (w) li.append(el("span", " at " + w, "muted"));
     if (r.what) li.append(el("pre", String(r.what), "cmd"));
+    if (r.reply) li.append(el("div", "↳ " + String(r.reply), "reply")); // what La Brea sent back
     ul.append(li);
   }
   return ul;
