@@ -1,4 +1,7 @@
-# Base world shared by every session. All names and data are invented.
+# Template world of the brindlewood persona; all names and data are invented. Each deployment runs its
+# own world made from it: -seed-file (set by deploy/install.sh) writes a random deploy_seed, and the
+# seed renames the company, people, domain, networks and host names, moves PIDs and uptimes, and varies
+# the optional hosts, services and public ports. Dates move to the run day. A restart keeps the world.
 seed: 4815162342
 domain: brindlewoodpay.example   # with a deployment seed this follows the generated brand (labrea -identity)
 hostname: BWP-WEB01
