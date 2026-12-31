@@ -1,0 +1,308 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Transform: AWS::Serverless-2016-10-31
+Description: >-
+  La Brea feed to AWS WAF. A TAXII 2.1 receiver (Lambda function URL) takes the feed La Brea
+  pushes and keeps two WAF IP sets up to date. Add the rule group to your web ACL.
+  https://labrea.langguard.ai/aws-waf/
+
+Parameters:
+  NamePrefix:
+    Type: String
+    Default: labrea
+    AllowedPattern: "^[a-z][a-z0-9-]{0,19}$"
+    ConstraintDescription: 1 to 20 characters, lower-case letters, digits and hyphens, starting with a letter.
+    Description: Prefix of the names of the IP sets, the rule group and the metrics.
+  WafScope:
+    Type: String
+    Default: REGIONAL
+    AllowedValues: [REGIONAL, CLOUDFRONT]
+    Description: REGIONAL for ALB, API Gateway, AppSync, Cognito, App Runner and Verified Access. CLOUDFRONT for CloudFront (deploy in us-east-1).
+  RuleAction:
+    Type: String
+    Default: COUNT
+    AllowedValues: [COUNT, BLOCK]
+    Description: What the rule group does with a request from a listed address. Start with COUNT, then change to BLOCK.
+  BlockWhich:
+    Type: String
+    Default: lured
+    AllowedValues: [lured, all]
+    Description: lured lists only adversaries that came in through a lure (x_labrea_lure). all lists every address in the feed.
+  MinConfidence:
+    Type: Number
+    Default: 60
+    MinValue: 0
+    MaxValue: 100
+    Description: Lowest indicator confidence that is listed. An indicator without a confidence is listed only when this is 0.
+  AllowList:
+    Type: String
+    Default: ""
+    AllowedPattern: "^[0-9A-Fa-f:.,/ ]*$"
+    Description: Comma-separated CIDRs that are never listed, for example your own egress addresses. Empty for none.
+  MaxAddresses:
+    Type: Number
+    Default: 10000
+    MinValue: 1
+    MaxValue: 10000
+    Description: Most addresses per IP set (AWS WAF allows 10,000). Past it, the highest confidence and the latest valid_until are kept.
+  AlarmTopicArn:
+    Type: String
+    Default: ""
+    AllowedPattern: "^$|^arn:aws[a-zA-Z-]*:sns:[a-z0-9-]+:[0-9]{12}:[A-Za-z0-9_.-]+$"
+    Description: Optional SNS topic for the alarms. Empty for no notifications (the alarms still show in CloudWatch).
+
+Conditions:
+  IsBlock: !Equals [!Ref RuleAction, BLOCK]
+  HasTopic: !Not [!Equals [!Ref AlarmTopicArn, ""]]
+
+Rules:
+  CloudFrontInUsEast1:
+    RuleCondition: !Equals [!Ref WafScope, CLOUDFRONT]
+    Assertions:
+      - Assert: !Equals [!Ref "AWS::Region", us-east-1]
+        AssertDescription: WafScope CLOUDFRONT must be deployed in us-east-1 (us-east-1 holds the WAF resources of CloudFront).
+
+Resources:
+  IPv4Set:
+    Type: AWS::WAFv2::IPSet
+    Properties:
+      Name: !Sub "${NamePrefix}-ipv4"
+      Scope: !Ref WafScope
+      IPAddressVersion: IPV4
+      Addresses: []
+      Description: La Brea feed addresses. The receiver function keeps this list. Do not edit it.
+
+  IPv6Set:
+    Type: AWS::WAFv2::IPSet
+    Properties:
+      Name: !Sub "${NamePrefix}-ipv6"
+      Scope: !Ref WafScope
+      IPAddressVersion: IPV6
+      Addresses: []
+      Description: La Brea feed addresses. The receiver function keeps this list. Do not edit it.
+
+  RuleGroup:
+    Type: AWS::WAFv2::RuleGroup
+    Properties:
+      Name: !Sub "${NamePrefix}-feed"
+      Scope: !Ref WafScope
+      Capacity: 2
+      Description: Requests from addresses in the La Brea feed.
+      VisibilityConfig:
+        SampledRequestsEnabled: true
+        CloudWatchMetricsEnabled: true
+        MetricName: !Sub "${NamePrefix}-feed"
+      Rules:
+        - Name: !Sub "${NamePrefix}-ipv4"
+          Priority: 0
+          Action: !If [IsBlock, {Block: {}}, {Count: {}}]
+          Statement:
+            IPSetReferenceStatement:
+              Arn: !GetAtt IPv4Set.Arn
+          VisibilityConfig:
+            SampledRequestsEnabled: true
+            CloudWatchMetricsEnabled: true
+            MetricName: !Sub "${NamePrefix}-ipv4"
+        - Name: !Sub "${NamePrefix}-ipv6"
+          Priority: 1
+          Action: !If [IsBlock, {Block: {}}, {Count: {}}]
+          Statement:
+            IPSetReferenceStatement:
+              Arn: !GetAtt IPv6Set.Arn
+          VisibilityConfig:
+            SampledRequestsEnabled: true
+            CloudWatchMetricsEnabled: true
+            MetricName: !Sub "${NamePrefix}-ipv6"
+
+  Table:
+    Type: AWS::DynamoDB::Table
+    DeletionPolicy: Delete
+    UpdateReplacePolicy: Delete
+    Properties:
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions:
+        - AttributeName: pk
+          AttributeType: S
+        - AttributeName: sk
+          AttributeType: S
+      KeySchema:
+        - AttributeName: pk
+          KeyType: HASH
+        - AttributeName: sk
+          KeyType: RANGE
+      TimeToLiveSpecification:
+        AttributeName: expires
+        Enabled: true
+
+  TokenSecret:
+    Type: AWS::SecretsManager::Secret
+    Properties:
+      Description: !Sub "Token La Brea sends to the ${NamePrefix} WAF receiver (LABREA_FEED_PUSH_TOKEN)."
+      GenerateSecretString:
+        PasswordLength: 48
+        ExcludePunctuation: true
+
+  ReceiverLogs:
+    Type: AWS::Logs::LogGroup
+    DeletionPolicy: Delete
+    UpdateReplacePolicy: Delete
+    Properties:
+      RetentionInDays: 30
+
+  ReceiverRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: lambda.amazonaws.com
+            Action: sts:AssumeRole
+      Policies:
+        - PolicyName: receiver
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Sid: Logs
+                Effect: Allow
+                Action:
+                  - logs:CreateLogStream
+                  - logs:PutLogEvents
+                Resource: !GetAtt ReceiverLogs.Arn
+              - Sid: IPSets
+                Effect: Allow
+                Action:
+                  - wafv2:GetIPSet
+                  - wafv2:UpdateIPSet
+                Resource:
+                  - !GetAtt IPv4Set.Arn
+                  - !GetAtt IPv6Set.Arn
+              - Sid: Table
+                Effect: Allow
+                Action:
+                  - dynamodb:PutItem
+                  - dynamodb:DeleteItem
+                  - dynamodb:Scan
+                Resource: !GetAtt Table.Arn
+              - Sid: Token
+                Effect: Allow
+                Action: secretsmanager:GetSecretValue
+                Resource: !Ref TokenSecret
+
+  ReceiverFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      Description: La Brea feed receiver (TAXII 2.1) for AWS WAF
+      CodeUri: src/
+      Handler: app.handler
+      Runtime: python3.13
+      Architectures: [arm64]
+      MemorySize: 256
+      Timeout: 60
+      Role: !GetAtt ReceiverRole.Arn
+      LoggingConfig:
+        LogGroup: !Ref ReceiverLogs
+      Environment:
+        Variables:
+          TABLE_NAME: !Ref Table
+          TOKEN_SECRET_ARN: !Ref TokenSecret
+          WAF_SCOPE: !Ref WafScope
+          IPV4_SET_NAME: !Sub "${NamePrefix}-ipv4"
+          IPV4_SET_ID: !GetAtt IPv4Set.Id
+          IPV6_SET_NAME: !Sub "${NamePrefix}-ipv6"
+          IPV6_SET_ID: !GetAtt IPv6Set.Id
+          BLOCK_WHICH: !Ref BlockWhich
+          MIN_CONFIDENCE: !Ref MinConfidence
+          ALLOW_LIST: !Ref AllowList
+          MAX_ADDRESSES: !Ref MaxAddresses
+          NAME_PREFIX: !Ref NamePrefix
+      Events:
+        Sweep:
+          Type: Schedule
+          Properties:
+            Description: Rebuild the IP sets and remove expired addresses.
+            Schedule: rate(15 minutes)
+            Input: '{"sweep": true}'
+
+  # A public function URL. The handler checks the token on every request. Since October 2025 a
+  # new function URL needs both statements below: lambda:InvokeFunctionUrl, and
+  # lambda:InvokeFunction limited to calls through the function URL (lambda:InvokedViaFunctionUrl),
+  # so that nobody can call the function directly through the Lambda Invoke API.
+  # https://docs.aws.amazon.com/lambda/latest/dg/urls-auth.html
+  ReceiverUrl:
+    Type: AWS::Lambda::Url
+    Properties:
+      TargetFunctionArn: !GetAtt ReceiverFunction.Arn
+      AuthType: NONE
+      InvokeMode: BUFFERED
+
+  ReceiverUrlPermission:
+    Type: AWS::Lambda::Permission
+    Properties:
+      FunctionName: !Ref ReceiverFunction
+      Action: lambda:InvokeFunctionUrl
+      Principal: "*"
+      FunctionUrlAuthType: NONE
+
+  ReceiverUrlInvokePermission:
+    Type: AWS::Lambda::Permission
+    Properties:
+      FunctionName: !Ref ReceiverFunction
+      Action: lambda:InvokeFunction
+      Principal: "*"
+      InvokedViaFunctionUrl: true
+
+  ErrorsAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmDescription: !Sub "The ${NamePrefix} La Brea WAF receiver failed in 2 of the last 3 five-minute periods. Look in its log group."
+      Namespace: AWS/Lambda
+      MetricName: Errors
+      Dimensions:
+        - Name: FunctionName
+          Value: !Ref ReceiverFunction
+      Statistic: Sum
+      Period: 300
+      EvaluationPeriods: 3
+      DatapointsToAlarm: 2
+      Threshold: 1
+      ComparisonOperator: GreaterThanOrEqualToThreshold
+      TreatMissingData: notBreaching
+      ActionsEnabled: !If [HasTopic, true, false]
+      AlarmActions: !If [HasTopic, [!Ref AlarmTopicArn], !Ref "AWS::NoValue"]
+
+  DroppedAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmDescription: !Sub "The ${NamePrefix} IP sets are full (MaxAddresses): some feed addresses are not listed."
+      Namespace: LaBrea/WAF
+      MetricName: DroppedByCap
+      Dimensions:
+        - Name: NamePrefix
+          Value: !Ref NamePrefix
+      Statistic: Maximum
+      Period: 900
+      EvaluationPeriods: 1
+      Threshold: 1
+      ComparisonOperator: GreaterThanOrEqualToThreshold
+      TreatMissingData: notBreaching
+      ActionsEnabled: !If [HasTopic, true, false]
+      AlarmActions: !If [HasTopic, [!Ref AlarmTopicArn], !Ref "AWS::NoValue"]
+
+Outputs:
+  CollectionUrl:
+    Description: The value of La Brea's -feed-push-url.
+    Value: !Sub "${ReceiverUrl.FunctionUrl}taxii2/labrea/collections/4b0e6c2a-9d3f-4e7a-8c1b-5f2d7a9e3c60/"
+  TokenSecretArn:
+    Description: The secret that holds the token (LABREA_FEED_PUSH_TOKEN on La Brea).
+    Value: !Ref TokenSecret
+  TokenCommand:
+    Description: Prints the token.
+    Value: !Sub "aws secretsmanager get-secret-value --region ${AWS::Region} --secret-id ${TokenSecret} --query SecretString --output text"
+  RuleGroupArn:
+    Description: Add this rule group to your web ACL.
+    Value: !GetAtt RuleGroup.Arn
+  IPv4SetArn:
+    Value: !GetAtt IPv4Set.Arn
+  IPv6SetArn:
+    Value: !GetAtt IPv6Set.Arn
