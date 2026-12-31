@@ -1,5 +1,5 @@
 ---
-title: Lures
+title: Lure kits and the 404 seep
 description: "Lure kits plant fake leaked credentials on your web site. The 404 seep relays scans of your web app to La Brea."
 permalink: /lures/
 ---

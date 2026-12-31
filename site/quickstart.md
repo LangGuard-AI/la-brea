@@ -1,6 +1,6 @@
 ---
-title: Quickstart
-description: "From a clone to La Brea running on your own machine."
+title: "Quickstart: run the honeypot locally"
+description: "Build La Brea from source on Linux, see the fake company it makes, run it on loopback, open the status page and replay a recorded attack."
 permalink: /quickstart/
 ---
 # Quickstart

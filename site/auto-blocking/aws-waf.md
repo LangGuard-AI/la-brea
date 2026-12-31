@@ -1,6 +1,6 @@
 ---
-title: AWS WAF
-description: "Block the adversaries that came in through a lure in your own AWS WAF, about a minute after La Brea sees them. For regional resources and, if you want, CloudFront."
+title: Auto Blocking with AWS WAF
+description: "Block the adversaries that came in through a lure in your own AWS WAF, about a minute after La Brea sees them. For regional resources and CloudFront."
 permalink: /auto-blocking/aws-waf/
 ---
 # AWS WAF

@@ -62,6 +62,9 @@ ball_b64
 
 # other projects. "La Brea by LangGuard" is the site's brand, github.com/LangGuard-AI/la-brea its
 # source, and https://langguard.ai/demo/ the page that the Protect Me Now button opens (the owner's
-# call); any other LangGuard mention, such as a product, still fails.
-re:(?<!La Brea by )LangGuard(?!-AI/la-brea\b)(?!\.ai/demo/)
+# call); any other LangGuard mention, such as a product, still fails. Also allowed: the site's own
+# absolute URLs (https://labrea.langguard.ai/...), which the canonical links, the share card tags, the
+# sitemap and robots.txt need, and the publisher in the home page's structured data: the exact
+# "name": "LangGuard", and https://langguard.ai with no path.
+re:(?<!La Brea by )(?<!//labrea\.)(?:(?<!"name": ")LangGuard|LangGuard(?!"))(?!-AI/la-brea\b)(?!\.ai/demo/)(?!\.ai/?")
 ~crown

@@ -15,9 +15,10 @@ bundle exec jekyll serve      # then open http://127.0.0.1:4000/
 ```
 
 - `index.md`, `quickstart.md`, `architecture.md`, `deploy.md`, `status-page.md`, `lures.md`,
-  `auto-blocking/index.md`, `auto-blocking/aws-waf.md`, `plugins.md`, `network.md`: the
-  hand-written pages. The home page's picture, the architecture diagram, the lure and 404 seep
-  diagrams, and the auto blocking and AWS WAF diagrams are inline SVG in `_includes/`.
+  `auto-blocking/index.md`, `auto-blocking/aws-waf.md`, `plugins.md`, `network.md`, `404.html`: the
+  hand-written pages. The home page's picture and its comparison graphics (`diff-*.html`), the
+  architecture diagram, the lure and 404 seep diagrams, and the auto blocking and AWS WAF diagrams
+  are inline SVG in `_includes/`.
 - `netlify.toml` also holds the redirects for pages that moved: `/aws-waf/` goes to
   `/auto-blocking/aws-waf/`.
 - `/docs/` has no source file here. The plugin renders it at build time from the repository's own
@@ -25,6 +26,21 @@ bundle exec jekyll serve      # then open http://127.0.0.1:4000/
   gone fails the build.
 - `_layouts/default.html` and `assets/`: the page frame, the stylesheet, the logo and the favicon.
   A page loads more scripts with `scripts:` in its front matter.
+- Search and share tags: each page sets `title` and `description` in its front matter, and the
+  layout makes the title, the description, the canonical link, the Open Graph and X card tags and,
+  on the home page only, the JSON-LD from them. Each description must be different; the tests check
+  it. `sitemap.xml` lists every HTML page, `robots.txt` names the sitemap, and `404.html` is the page
+  Netlify shows for an address that does not exist. A page with `robots: noindex` (the 404 page) has
+  no canonical link and is not in the sitemap.
+- `assets/social-card.png` (1200x630, the picture that a shared link shows) and
+  `assets/apple-touch-icon.png` (180x180) come from `tools/social-card.html` and
+  `tools/apple-touch-icon.html`. To make them again, in `tools/` (the card uses the Ubuntu Sans font
+  if it is installed):
+
+  ```
+  chromium --headless --hide-scrollbars --force-device-scale-factor=1 --window-size=1200,630 --screenshot=../assets/social-card.png social-card.html
+  chromium --headless --hide-scrollbars --force-device-scale-factor=0.5 --window-size=360,360 --screenshot=../assets/apple-touch-icon.png apple-touch-icon.html
+  ```
 - `_data/stats.yml`: the two figures of the counter at the top of the home page (adversaries found,
   hours wasted). To change a figure, change it there only. The page shows the final values, and
   `assets/counter.js` counts up to them. With reduced motion, the values do not move.
@@ -51,6 +67,9 @@ Add a section only if it describes the operator's side. What attackers see (port
 banners, the default company, emulation limits) stays in the source. If a common word among the
 themed host names drops a block it should not, add it to `denylist.txt` as `!word`.
 
-The site's own domain is in `_config.yml` (`url`) but no page prints it: `denylist.txt` refuses
-internal names, the company's included. The only exceptions are the brand, the source repository's
-URL and the demo page that the Protect Me Now button opens. Keep links relative (`relative_url`).
+The site's own domain is in `_config.yml` (`url`). Only the head tags, `sitemap.xml` and `robots.txt`
+print it, because the canonical link, the share card and the sitemap need absolute URLs
+(`absolute_url`). `denylist.txt` refuses other internal names, the company's included. The only
+exceptions are the brand, the site's own URLs, the source repository's URL, the demo page that the
+Protect Me Now button opens, and the publisher (LangGuard, https://langguard.ai) in the home page's
+JSON-LD. Keep links in the pages relative (`relative_url`).

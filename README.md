@@ -2151,9 +2151,11 @@ to different hosts.
    LABREA_LURE_KEY=... labrea -seed-file deploy_seed -ssh-listen :22 -lure shop -lure-host backoffice.example.com
    ```
 
-   This writes `./lure-shop/` (or `-lure-out DIR`): `env` (the leak, in Laravel, Node or Django
-   style), `robots.txt`, snippets for nginx, Apache, Caddy, Express, ASP.NET Core and Flask that serve
-   it on `/.env` and its backup names, and `README.txt` with the steps.
+   This writes `./lure-shop/` (or `-lure-out DIR`): `env` (the leak, written as the settings file of
+   one of ten web frameworks), `robots.txt`, snippets for nginx, Apache, Caddy, Express, ASP.NET Core
+   and Flask that serve it on `/.env` and some of its backup names, and `README.txt` with the steps.
+   The layout of `env`, its setting names and the paths are different for each kit, so the kits of
+   different deployments have no common form.
 
    A kit made with any other seed file is for a different company. Its passwords are not issued
    here, so they log on only where a guess would (see [credentials](#credentials)). That command works from a source
@@ -2584,8 +2586,9 @@ and their config names the hosts they lead to.
    personas/brindlewood/world.yaml: plugins/rsnapshot/plugin.yaml: maze role rsnapshot: name "bkp-" used twice
    ```
 
-4. Log in and follow the crumbs. The SSH user and password are the last lines of `lure-demo/env`
-   (`..._SSH_USER` or `..._SSH_USERNAME`, and `..._SSH_PASSWORD`). The user is the renamed admin,
+4. Log in and follow the crumbs. The SSH user and password are in `lure-demo/env`, in the settings
+   with `SSH` in their names (for example `..._SSH_USER` and `..._SSH_PASSWORD`);
+   `lure-demo/README.txt` gives the user too. The user is the renamed admin,
    for example `mwpadmin`. The crumbs that name the next hosts also carry their logins. Where they
    are differs by deployment and by session: a notes file in a tool folder under `/opt`, `/srv` or
    `/usr/local` (`NOTES.md`, `README.txt`, `hosts.txt`, `docs/hosts.md`, `ACCESS`), scripts in

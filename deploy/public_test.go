@@ -417,7 +417,7 @@ func TestPublicBinary(t *testing.T) {
 	kit := filepath.Join(dir, "kit")
 	run([]string{"LABREA_LURE_KEY=0123456789abcdef-lure-key-for-tests"}, append(e2e, "-lure", "shop", "-lure-host", "backoffice.example.net", "-lure-out", kit)...)
 	env, _ := os.ReadFile(filepath.Join(kit, "env"))
-	if !regexp.MustCompile(`_RULES_API_URL="?http://backoffice\.example\.net:8080"?\n`).Match(env) {
+	if !regexp.MustCompile(`(?m)^[A-Z_]*RULES[A-Z_]*=["']?http://backoffice\.example\.net:8080["']?$`).Match(env) {
 		t.Errorf("lure .env:\n%s", env)
 	}
 }

@@ -1,5 +1,5 @@
 ---
-title: Deploy
+title: "Deploy: local, Docker or AWS EC2"
 description: "Run La Brea locally, in Docker, or on AWS EC2, then give it DNS and a threat intelligence feed."
 permalink: /deploy/
 ---

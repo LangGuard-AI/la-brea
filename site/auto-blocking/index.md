@@ -1,5 +1,5 @@
 ---
-title: Auto Blocking
+title: Auto Blocking of lured adversaries
 description: "Block the adversaries that came in through a lure, from La Brea's threat intelligence feed, in front of your own site."
 permalink: /auto-blocking/
 ---
