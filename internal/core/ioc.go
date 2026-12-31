@@ -100,8 +100,13 @@ type advIOC struct {
 	// one (noteUA). ioc lane.
 	ResearchUA bool `json:"research_ua,omitempty"`
 	OtherUA    bool `json:"other_ua,omitempty"`
-	// Seep is the site of a seep adversary (Tracker.See), for DropSeep.
+	// Seep is the site of a seep adversary (Tracker.See), or of one merged into it, for DropSeep.
+	// The feed says seep (x_labrea_lure) on the addresses it showed, never the site.
 	Seep string `json:"seep,omitempty"`
+	// Lured says it used a credential it got through a lure: a lure kit's, or a lure canary's
+	// (Canary.Lure). Why says lure then too, as it does for any canary; the feed says credential
+	// (x_labrea_lure) on the addresses it showed only for Lured.
+	Lured bool `json:"lured,omitempty"`
 }
 
 // iocCaps bounds each kind of observable: how many the store keeps, and how many new ones one source
@@ -479,6 +484,40 @@ func (c *IOCs) flagLocked(adv, why string) {
 	}
 }
 
+// flagLured is flag(adv, "lure") for a credential that came in through a lure (advIOC.Lured): a
+// lure kit's. A lure canary's is flagLureCanary, a canary inside the world flag alone.
+func (c *IOCs) flagLured(adv string) {
+	if c == nil {
+		return
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.flagLocked(adv, "lure")
+	if a := c.advOf(adv); !a.Lured {
+		a.Lured, a.Last = true, c.now().UTC()
+	}
+	c.dirty()
+}
+
+// flagLureCanary records the use of a lure canary's value (Canary.Lure) by or for adv, the adversary
+// it was handed to. It is lured only when adv is a client of a 404 seep site: only the bait files
+// hand the value out through a lure. The same account shows inside the world too (a SQL dump, the
+// Users page), and an adversary that read it there came in by scanning La Brea. A value no live
+// session holds (canaryOrphan) is credited to the adversary that used it, so it counts only when
+// that one is a seep client.
+func (c *IOCs) flagLureCanary(adv string) {
+	if c == nil {
+		return
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.flagLocked(adv, "lure")
+	if a := c.advOf(adv); a.Seep != "" && !a.Lured {
+		a.Lured, a.Last = true, c.now().UTC()
+	}
+	c.dirty()
+}
+
 // advOf is adv's record, made if missing. Caller holds c.mu.
 func (c *IOCs) advOf(adv string) *advIOC {
 	a := c.adv[adv]
@@ -636,6 +675,10 @@ func (c *IOCs) merge(from, to string) {
 			addCVE(t, id, f.CVE[id])
 		}
 		t.ResearchUA, t.OtherUA = t.ResearchUA || f.ResearchUA, t.OtherUA || f.OtherUA
+		if t.Seep == "" { // what a seep adversary showed still came in through its site
+			t.Seep = f.Seep
+		}
+		t.Lured = t.Lured || f.Lured
 		delete(c.adv, from)
 	}
 	for _, o := range c.obs {

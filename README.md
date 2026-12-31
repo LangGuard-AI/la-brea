@@ -411,6 +411,14 @@ A use logs `lure_used` with `canary: true` once per owner and secret:
 - The uses already logged are saved in `tracker.jsonl`, so a restart does not log them again.
 - A use by an operator session logs `lure_used` with `operator: true`. It is not reported in the
   feed and not sent to the webhook.
+- A canary with `lure: true` is given away outside La Brea's world, on your own site: the seep-bait
+  plug-in's back-office account, in the 404 seep's bait files. An attacker's use of it marks the
+  adversary as lured in the feed (`x_labrea_lure` `credential`), as a lure kit's credential does,
+  but only when La Brea gave the password to a client of a 404 seep site. The same account also
+  shows inside the world (SQL dumps, the Users page): an adversary that got the password there, or
+  that uses a password no live session holds (after a restart), is not marked as lured.
+  The other canaries are inside the world (the vCenter backup script below): an adversary that
+  finds one came in by scanning La Brea, so the feed does not mark it as lured.
 
 Add `lure_used` to `-webhook-events` to be alerted.
 
@@ -1472,6 +1480,17 @@ producer is an `identity` named `La Brea sensor`, or `La Brea sensor NAME` with 
 ID does not change with the name. Changing `-feed-tlp`, `-asn-db` or `-sensor` sends every object
 again as a new version.
 
+An address indicator has the custom property `x_labrea_lure` when an adversary that came in through
+a lure showed the address. Its value is a sorted list: `credential` (the adversary used a credential
+that it got through a lure: from a lure kit, or the back-office account in a 404 seep bait file) and
+`seep` (the adversary is a client of a 404 seep site; see The lure kit and The 404 seep). A
+credential that an adversary finds inside La Brea's own fake hosts does not count, also when it is
+the account from a bait file: that adversary came in by scanning La Brea, not through a lure. The feed never names the seep site. Other
+indicators and other objects do not have the property, and operator traffic never sets it. When the
+value changes, the indicator goes out again as a new version. The AWS WAF integration
+(`integrations/aws-waf/`) uses it: by default it blocks only the addresses that have it. A lure
+login made before the upgrade to a release with this property does not count.
+
 One client network (a /24, or an IPv6 /48) can add only so many entries of each kind, so a client
 flooding the tarpit with made-up user agents or programs does not push out the rest.
 
@@ -2231,9 +2250,9 @@ again after its removal.
 
 To remove a site, press Remove on each of its rows (or delete its lines and reload), then close its
 security group rule. The feed revokes the
-indicators that came only from that site's visitors: it sends those objects again, marked as
-revoked. If La Brea starts without `-seep-listen`, the feed revokes the indicators from every
-earlier site.
+indicators that came only from that site's visitors (an adversary linked to one counts as one): it
+sends those objects again, marked as revoked. If La Brea starts without `-seep-listen`, the feed
+revokes the indicators from every earlier site.
 
 Each site has its own limits: 64 connections (16 from one address) and 64 requests at the same
 time (more wait for a slot). New adversaries are counted per hour. Past 16 new addresses in one /24

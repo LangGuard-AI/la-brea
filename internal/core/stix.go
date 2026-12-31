@@ -647,8 +647,28 @@ type pubRec struct {
 	Target  string    `json:"dst,omitempty"` // and target_ref
 	Rel     string    `json:"rel,omitempty"` // and relationship_type when not indicates
 	Created time.Time `json:"c"`
-	Changed time.Time `json:"m,omitzero"` // a grouping's last change of members; when the feed first sent a relationship or an attack-pattern
+	Changed time.Time `json:"m,omitzero"` // a grouping's last change of members, an indicator's of x_labrea_lure; when the feed first sent a relationship or an attack-pattern
 	Revoked time.Time `json:"r,omitzero"`
+	Lure    string    `json:"l,omitempty"` // an indicator's x_labrea_lure, comma-joined: a change makes a new version
+}
+
+// lureKinds is an address indicator's x_labrea_lure: how the adversaries that showed the address
+// came in. "credential": one used a credential it got through a lure (advIOC.Lured: a lure kit's, or
+// a lure canary's, as in a seep bait file), not one planted inside the world, which why also counts
+// as lure; "seep": one is a client of a 404 seep site (its site's name never goes into the feed).
+// Sorted, nil for neither and for every other pattern. The operator's adversaries are never flagged
+// and record no seep (Tracker.See), so they add nothing.
+func lureKinds(pattern string, lured, seep bool) (out []string) {
+	if !strings.HasPrefix(pattern, "[ipv4-addr:value = ") && !strings.HasPrefix(pattern, "[ipv6-addr:value = ") {
+		return nil
+	}
+	if lured {
+		out = append(out, "credential")
+	}
+	if seep {
+		out = append(out, "seep")
+	}
+	return out
 }
 
 // feedFormat changes with what the feed says of an observable, so that each object is sent again as a
@@ -814,7 +834,7 @@ func (c *IOCs) build(s iocFile, now time.Time) (out []feedObj, changed bool) {
 	}
 	var clients []clientUA // hostile clients' scripting-library user agents
 	for _, o := range s.Observables {
-		stage, mod, why := o.Stage, o.Last, []string(nil)
+		stage, mod, why, seep, lured := o.Stage, o.Last, []string(nil), false, false
 		some, all, allIgn := false, len(o.Advs) > 0 && !o.More, len(o.Advs) > 0
 		for _, x := range o.Advs {
 			if a := s.Adversaries[x]; a != nil {
@@ -824,6 +844,7 @@ func (c *IOCs) build(s iocFile, now time.Time) (out []feedObj, changed bool) {
 						why = append(why, w)
 					}
 				}
+				seep, lured = seep || a.Seep != "", lured || a.Lured
 			}
 			h := hostile(x)
 			some, all, allIgn = some || h, all && h, allIgn && ignored(x)
@@ -842,13 +863,23 @@ func (c *IOCs) build(s iocFile, now time.Time) (out []feedObj, changed bool) {
 		mod = at(mod)
 		iid, name := live("indicator", o.Kind+"\x00"+o.Value)
 		sent[iid] = true
-		if r := pub[iid]; r == nil || r.Pattern != ind.pattern {
-			pub[iid], changed = &pubRec{Type: "indicator", Name: name, Pattern: ind.pattern, Created: o.First}, true
+		lure := lureKinds(ind.pattern, lured, seep)
+		r := pub[iid]
+		if r == nil || r.Pattern != ind.pattern {
+			r, changed = &pubRec{Type: "indicator", Name: name, Pattern: ind.pattern, Created: o.First, Lure: strings.Join(lure, ",")}, true
+			pub[iid] = r
+		} else if l := strings.Join(lure, ","); r.Lure != l { // a lured adversary came or left: a new version, which the push sends
+			r.Lure, r.Changed, changed = l, now, true
 		}
-		add(map[string]any{"type": "indicator", "spec_version": "2.1", "id": iid, "created": stixTime(o.First), "modified": stixTime(mod),
+		imod := maxTime(mod, at(r.Changed))
+		im := map[string]any{"type": "indicator", "spec_version": "2.1", "id": iid, "created": stixTime(o.First), "modified": stixTime(imod),
 			"created_by_ref": ident, "name": ind.name, "description": ind.desc, "indicator_types": ind.types, "pattern": ind.pattern,
 			"pattern_type": "stix", "pattern_version": "2.1", "valid_from": stixTime(o.First), "valid_until": stixTime(o.Last.Add(ind.ttl)),
-			"confidence": ind.conf, "object_marking_refs": marks}, mod)
+			"confidence": ind.conf, "object_marking_refs": marks}
+		if len(lure) > 0 {
+			im["x_labrea_lure"] = lure
+		}
+		add(im, imod)
 		add(map[string]any{"type": "sighting", "spec_version": "2.1", "id": id("sighting", name), "created": stixTime(o.First), "modified": stixTime(mod),
 			"created_by_ref": ident, "first_seen": stixTime(o.First), "last_seen": stixTime(o.Last), "count": min(o.Count, 999999999),
 			"sighting_of_ref": iid, "where_sighted_refs": []string{ident}, "object_marking_refs": marks}, mod)
