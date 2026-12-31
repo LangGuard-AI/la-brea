@@ -22,7 +22,7 @@ import sys
 import tempfile
 import threading
 import traceback
-from http.server import BaseHTTPRequestHandler, HTTPServer
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlsplit
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -112,7 +112,8 @@ def main():
         def log_message(self, fmt, *a):
             sys.stderr.write("shim: " + fmt % a + "\n")
 
-    srv = HTTPServer(("127.0.0.1", args.port), Handler)
+    # a thread per connection: La Brea keeps its connection open, and lock serializes the handler
+    srv = ThreadingHTTPServer(("127.0.0.1", args.port), Handler)
     port = srv.server_address[1]
     print(f"ready http://127.0.0.1:{port}{app.COLLECTION}", flush=True)
     try:
