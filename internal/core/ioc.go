@@ -100,7 +100,8 @@ type advIOC struct {
 	// one (noteUA). ioc lane.
 	ResearchUA bool `json:"research_ua,omitempty"`
 	OtherUA    bool `json:"other_ua,omitempty"`
-	// Seep is the site of a seep adversary (Tracker.See), for DropSeep.
+	// Seep is the site of a seep adversary (Tracker.See), or of one merged into it, for DropSeep.
+	// The feed says seep (x_labrea_lure) on the addresses it showed, never the site.
 	Seep string `json:"seep,omitempty"`
 }
 
@@ -636,6 +637,9 @@ func (c *IOCs) merge(from, to string) {
 			addCVE(t, id, f.CVE[id])
 		}
 		t.ResearchUA, t.OtherUA = t.ResearchUA || f.ResearchUA, t.OtherUA || f.OtherUA
+		if t.Seep == "" { // what a seep adversary showed still came in through its site
+			t.Seep = f.Seep
+		}
 		delete(c.adv, from)
 	}
 	for _, o := range c.obs {

@@ -649,9 +649,10 @@ func TestSeepFloor(t *testing.T) {
 	}
 }
 
-// A hostile seep client's address is an indicator at a direct client's confidence. The peer, the
-// site, its domains, the rid and the word seep never reach the feed, the client's own direct
-// connections are other adversaries, and the indicator goes out revoked once the site is removed.
+// A hostile seep client's address is an indicator at a direct client's confidence, with
+// x_labrea_lure seep. The peer, the site, its domains, the rid and the word seep (that value aside)
+// never reach the feed, the client's own direct connections are other adversaries, and the
+// indicator goes out revoked once the site is removed.
 func TestSeepFeed(t *testing.T) {
 	s, _ := seepServer(t, seepTestSites)
 	c := s.T.IOC
@@ -687,8 +688,12 @@ func TestSeepFeed(t *testing.T) {
 
 	objs := feedObjects(t, c)
 	b := string(must(c.Bundle()))
+	const lure = `"x_labrea_lure":["seep"]`
+	if n := strings.Count(b, lure); n != 1 {
+		t.Errorf("%d objects say x_labrea_lure seep, want the client's address indicator alone", n)
+	}
 	for _, bad := range []string{"seep", "acme", seepTestRID, "198.51.100.7"} {
-		if strings.Contains(b, bad) {
+		if strings.Contains(strings.ReplaceAll(b, lure, ""), bad) {
 			t.Errorf("the feed holds %q", bad)
 		}
 	}
@@ -699,8 +704,8 @@ func TestSeepFeed(t *testing.T) {
 			ind = o
 		}
 	}
-	if ind == nil || ind["confidence"] != float64(want.conf) {
-		t.Fatalf("indicator %v, want confidence %d", ind, want.conf)
+	if ind == nil || ind["confidence"] != float64(want.conf) || !slices.Equal(lureOf(ind), []string{"seep"}) {
+		t.Fatalf("indicator %v, want confidence %d and x_labrea_lure seep", ind, want.conf)
 	}
 	if indicatorFor(objs, "c2.bad-domain.net") == "" {
 		t.Error("the query's other domain is not reported: the check above proves nothing")

@@ -1472,6 +1472,15 @@ producer is an `identity` named `La Brea sensor`, or `La Brea sensor NAME` with 
 ID does not change with the name. Changing `-feed-tlp`, `-asn-db` or `-sensor` sends every object
 again as a new version.
 
+An address indicator has the custom property `x_labrea_lure` when an adversary that came in through
+a lure showed the address. Its value is a sorted list: `credential` (the adversary used a lure
+credential: from a lure kit, a 404 seep bait file or a canary) and `seep` (the adversary is a client
+of a 404 seep site; see The lure kit and The 404 seep). The feed never names the seep site. Other
+indicators and other objects do not have the property, and operator traffic never sets it. When the
+value changes, the indicator goes out again as a new version. The AWS WAF integration
+(`integrations/aws-waf/`, https://labrea.langguard.ai/aws-waf/) uses it: by default it blocks only
+the addresses that have it.
+
 One client network (a /24, or an IPv6 /48) can add only so many entries of each kind, so a client
 flooding the tarpit with made-up user agents or programs does not push out the rest.
 
@@ -2231,9 +2240,9 @@ again after its removal.
 
 To remove a site, press Remove on each of its rows (or delete its lines and reload), then close its
 security group rule. The feed revokes the
-indicators that came only from that site's visitors: it sends those objects again, marked as
-revoked. If La Brea starts without `-seep-listen`, the feed revokes the indicators from every
-earlier site.
+indicators that came only from that site's visitors (an adversary linked to one counts as one): it
+sends those objects again, marked as revoked. If La Brea starts without `-seep-listen`, the feed
+revokes the indicators from every earlier site.
 
 Each site has its own limits: 64 connections (16 from one address) and 64 requests at the same
 time (more wait for a slot). New adversaries are counted per hour. Past 16 new addresses in one /24
