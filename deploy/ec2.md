@@ -53,9 +53,11 @@ it adds or replaces `-floor` and keeps the other flags. Check the floor in use i
 
 The script sets no API keys or tokens. `install.sh` writes a new `LABREA_ADMIN_TOKEN` and
 `LABREA_LURE_KEY` to `/etc/labrea/secrets.env` on the instance (root only). Add other keys there
-(`LABREA_MODEL_KEY`, `LABREA_EXPORT_TOKEN`, `LABREA_FEED_TOKEN`), then run
+(`LABREA_MODEL_KEY`, `LABREA_OTX_KEY`, `LABREA_EXPORT_TOKEN`, `LABREA_FEED_TOKEN`), then run
 `sudo systemctl restart labrea`. A model gateway, collector or webhook also needs an outbound rule in
-the security group and in `nftables.conf` (README, Deploy). For a model on Amazon Bedrock, follow
+the security group and in `nftables.conf` (README, Deploy). The 0-Day check (`LABREA_OTX_KEY`)
+needs `otx.alienvault.com` pinned in `/etc/hosts`, and TCP 443 to its addresses allowed in both
+(README, The 0-Day check). For a model on Amazon Bedrock, follow
 Model fallback on Bedrock, below.
 
 ## The ASN table (optional)

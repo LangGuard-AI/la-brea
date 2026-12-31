@@ -133,6 +133,7 @@ A change that blocks fewer addresses (`BlockWhich=lured`, a higher `MinConfidenc
 ## Limits and notes
 
 - An IP set holds at most 10,000 addresses (`MaxAddresses`, for each set). Past that, the receiver keeps the addresses with the highest confidence, then the latest expiry, and counts the rest in the `DroppedByCap` metric. One alarm watches that metric and one watches the receiver's errors. Set `AlarmTopicArn` to get their notifications.
+- The feed also gives `x_labrea_zero_day` to the address indicators of a [0-Day adversary]({{ '/status-page/' | relative_url }}#0-day-adversaries). The receiver does not use it: `BlockWhich` is `lured` or `all`.
 - The lure mark needs a La Brea release that sends `x_labrea_lure`. An older release sends no mark, so with `BlockWhich=lured` nothing is blocked. After the upgrade, a lure login from before the upgrade does not give the `credential` mark.
 - An address can be shared: cloud egress, carrier-grade NAT, VPN and Tor exits. A lured adversary can have the same address as some of your real users. Count first, and put your own networks and those of your partners in `AllowList`.
 - `CLOUDFRONT` scope needs the stack in `us-east-1`. The template refuses all other regions.
