@@ -169,19 +169,22 @@ func seepField(fields map[string]string, k string, v any) {
 	}
 }
 
-// seepConfigPaths are the config JSON names a bait site may serve, beside one of lurePaths.
+// seepEnvPaths are the dotenv names a bait site may serve: the seep-bait plug-in has a module for each.
+var seepEnvPaths = []string{"/.env", "/.env.bak", "/.env.backup", "/.env.local", "/.env.old", "/.env.prod", "/.env.production", "/.env.save"}
+
+// seepConfigPaths are the config JSON names a bait site may serve, beside one of seepEnvPaths.
 var seepConfigPaths = []string{"/config.json", "/config/default.json", "/config/production.json"}
 
 // seepBaitPath says whether path is one a seep-env module may serve.
 func seepBaitPath(path string) bool {
-	return slices.Contains(lurePaths, path) || slices.Contains(seepConfigPaths, path)
+	return slices.Contains(seepEnvPaths, path) || slices.Contains(seepConfigPaths, path)
 }
 
-// seepPicks is a site's bait subset, fixed per site by the seed: one of lurePaths, and one of
+// seepPicks is a site's bait subset, fixed per site by the seed: one of seepEnvPaths, and one of
 // seepConfigPaths or "".
 func (s *Server) seepPicks(site *seepSite) (env, config string) {
 	k := s.salt().Key("seep bait " + site.name)
-	env = lurePaths[int(k[0])%len(lurePaths)]
+	env = seepEnvPaths[int(k[0])%len(seepEnvPaths)]
 	if i := int(k[1]) % (len(seepConfigPaths) + 1); i < len(seepConfigPaths) {
 		config = seepConfigPaths[i]
 	}

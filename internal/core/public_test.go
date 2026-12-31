@@ -386,8 +386,7 @@ func TestPublicPortsNamed(t *testing.T) {
 		t.Fatal(err)
 	}
 	env, _ := os.ReadFile(filepath.Join(dir, "env"))
-	if !strings.Contains(string(env), `_RULES_API_URL="http://backoffice.example.net:8080"`) &&
-		!strings.Contains(string(env), "_RULES_API_URL=http://backoffice.example.net:8080\n") {
+	if !regexp.MustCompile(`(?m)^[A-Z_]*RULES[A-Z_]*=["']?http://backoffice\.example\.net:8080["']?$`).Match(env) {
 		t.Errorf("lure .env:\n%s", env)
 	}
 

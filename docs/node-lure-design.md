@@ -247,7 +247,7 @@ Rebase after these merge.
 | Profile | Content | Phase |
 |---|---|---|
 | quiet (default) | the core miss (404, no marker) for every path; the credential sink fallback (change 10, trigger `seep.sink.fail`, stage 1) | P1 core miss, P2 sinks |
-| bait (opt-in per site, D3) | quiet, plus `seep-env` on the site's subset: one dotenv name from lurePaths (lure.go:309) and at most one of `/config.json`, `/config/default.json`, `/config/production.json`, picked from the seed per site | P2 own site (D16), P3 customers |
+| bait (opt-in per site, D3) | quiet, plus `seep-env` on the site's subset: one dotenv name from seepEnvPaths (seepenv.go) and at most one of `/config.json`, `/config/default.json`, `/config/production.json`, picked from the seed per site | P2 own site (D16), P3 customers |
 
 All modules use the one listener `seep`. A plug-in module on that listener must be `seep-env`: `Module.prepare` refuses any other respond kind, so the app never serves other content (a dump, a page, a shell) from the customer's site. The package also serves a 200 hit only for a (method, path) pair of the manifest; any other gets the local hold and the native 404. The profile is in the request context. For a path that the site does not serve, `seep-env` returns the core miss (server.go:400-401), and the manifest leaves it out. One file per site avoids a set of byte-identical dotenv files.
 

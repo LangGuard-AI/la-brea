@@ -703,7 +703,7 @@ func (m *Module) prepare(p *Persona) error {
 	case "seep-env":
 		need(m.Match.Listener == "seep" && seepBaitPath(m.Match.Path) &&
 			!slices.ContainsFunc(m.Match.Methods, func(x string) bool { return !strings.EqualFold(x, "GET") && !strings.EqualFold(x, "HEAD") }),
-			"seep-env answers on listener seep, for GET and HEAD only, at a dotenv path of the lure kit's (/.env, /.env.bak, ...) or /config.json, /config/default.json or /config/production.json")
+			"seep-env answers on listener seep, for GET and HEAD only, at one of the bait dotenv paths (/.env, /.env.bak, ...) or /config.json, /config/default.json or /config/production.json")
 		need(slices.ContainsFunc(m.plugin.Canaries, func(c Canary) bool { return c.Sealed }), "seep-env needs a sealed canary in its plug-in: the back-office account its files give away")
 	case "dump":
 		need(len(r.Tables) > 0, "dump needs tables")

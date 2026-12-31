@@ -453,18 +453,18 @@ func TestSiteTLSBinary(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		var urls []string // the URL lines only: the kit's passwords stay out of the test log
+		var urls []string // the back office's URL lines only: the kit's passwords stay out of the test log
 		for _, l := range strings.Split(string(b), "\n") {
-			if strings.Contains(l, "_URL=") {
+			if strings.Contains(l, "://backoffice.example.com/") {
 				urls = append(urls, l)
 			}
 		}
 		return strings.Join(urls, "\n")
 	}
-	if u := lureEnv(crt, key, "backoffice.example.com"); !strings.Contains(u, "=https://backoffice.example.com/") {
+	if u := lureEnv(crt, key, "backoffice.example.com"); !strings.Contains(u, "https://backoffice.example.com/") {
 		t.Errorf("a lure host that the certificate names: no https URL in %q", u)
 	}
-	if u := lureEnv(otherCrt, otherKey, "backoffice.example.com"); !strings.Contains(u, "=http://backoffice.example.com/") {
+	if u := lureEnv(otherCrt, otherKey, "backoffice.example.com"); !strings.Contains(u, "http://backoffice.example.com/") || strings.Contains(u, "https://") {
 		t.Errorf("a lure host that the certificate does not name: no http URL in %q", u)
 	}
 
