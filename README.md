@@ -1573,7 +1573,9 @@ are kept before `-feed-ignore`'s single addresses, of which the first 64 in all 
 - **Push to your own collection.** `-feed-push-url https://<host>/<api-root>/collections/<id>/`
   sends the feed to a TAXII 2.1 collection you can write to. It checks the API root and that the
   collection says `can_write`, then posts new and changed objects every minute, in envelopes under
-  the server's `max_content_length`. The credentials come from `LABREA_FEED_PUSH_TOKEN` (Bearer) or
+  the server's `max_content_length`. When it has sent nothing for 15 minutes, it reads the
+  collection (a GET, no objects), so the server can tell a quiet feed from a push that stopped.
+  The credentials come from `LABREA_FEED_PUSH_TOKEN` (Bearer) or
   `LABREA_FEED_PUSH_USER` and `LABREA_FEED_PUSH_PASSWORD` (Basic), never the URL. What it sent is
   kept in `iocs.json`, so a restart sends only what changed. A failed push is tried again with a
   backoff up to 30 minutes, and the status page shows the push's health. Objects the server refuses

@@ -244,6 +244,36 @@ class Deploy(unittest.TestCase):
         self.assertIn("--stack labrea-waf --region eu-west-1 --cloudfront", p.stdout)
         self.assertNotIn("us-east-1", " ".join(" ".join(a) for a in self.calls if a[0] == "s3api"))
 
+    def test_next_steps_follow_the_rule_action(self):
+        def step4(p):
+            return p.stdout.split("Next steps")[1].split("  4. ")[1]
+
+        again = "--stack labrea-waf --region eu-west-1"
+        p = self.run_deploy("--region", "eu-west-1")
+        self.assertIn("The rule groups count (RuleAction=COUNT)", step4(p))
+        self.assertIn(f"{again} RuleAction=BLOCK\n", step4(p))
+        self.assertNotIn("RuleAction=COUNT\n", step4(p))
+        for args in (("RuleAction=BLOCK",), ()):  # a value not given stays as it is
+            p = self.run_deploy("--region", "eu-west-1", *args)
+            self.assertIn("The rule groups block (RuleAction=BLOCK)", step4(p), args)
+            self.assertIn(f"{again} RuleAction=COUNT\n", step4(p), args)
+            self.assertNotIn("RuleAction=BLOCK\n", step4(p), args)
+        # a new CloudFront target starts with COUNT: the targets differ
+        p = self.run_deploy("--region", "eu-west-1", "--cloudfront")
+        self.assertIn("The regional rule group has RuleAction=BLOCK, and the CloudFront rule group has\n"
+                      "     RuleAction=COUNT.", step4(p))
+        self.assertIn(f"{again} RuleAction=COUNT\n", step4(p))
+        self.assertIn(f"{again} RuleAction=BLOCK\n", step4(p))
+        p = self.run_deploy("--region", "eu-west-1", "RuleAction=BLOCK")
+        self.assertIn("The rule groups block (RuleAction=BLOCK)", step4(p))
+        self.assertIn(f"{again} --no-cloudfront", step4(p))
+
+    def test_next_steps_without_a_rule_group(self):
+        p = self.run_deploy("--region", "eu-west-1", "Regional=false", f"ExtraIPSetArns={self.cf_arns()}")
+        step = p.stdout.split("Next steps")[1].split("  4. ")[1]
+        self.assertNotIn("RuleAction", step)
+        self.assertIn("To change a value, run this script again", step)
+
     def test_cloudfront_first_then_main(self):
         p = self.run_deploy("--region", "eu-west-1", "--cloudfront", "CloudFrontCreateWebAcl=true",
                             "CloudFrontRulePriority=3", "RuleAction=BLOCK", "BlockWhich=all")

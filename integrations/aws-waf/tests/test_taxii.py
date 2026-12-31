@@ -137,6 +137,31 @@ class Auth(unittest.TestCase):
         self.assertNotIn(base64.b64encode(b"labrea:" + TOKEN.encode()).decode(), text)
 
 
+class RequestMetric(unittest.TestCase):
+    def test_each_authenticated_request_counts(self):
+        """AuthenticatedRequests: a push, a status poll and La Brea's read of the collection when it
+        has nothing to push. The NoRequests alarm fires when it has no data. A request without the
+        token does not count."""
+        rig = Rig()
+
+        def counted():
+            return [m for m in map(json.loads, rig.emitted) if "AuthenticatedRequests" in m]
+
+        rig.request("GET", app.COLLECTION)
+        m = counted()[-1]
+        self.assertEqual((m["AuthenticatedRequests"], m["NamePrefix"], m["_aws"]["Timestamp"]), (1, "labrea", NOW * 1000))
+        spec = m["_aws"]["CloudWatchMetrics"][0]
+        self.assertEqual((spec["Namespace"], spec["Dimensions"], spec["Metrics"]),
+                         (app.NAMESPACE, [["NamePrefix"]], [{"Name": "AuthenticatedRequests", "Unit": "Count"}]))
+        _, st = rig.push(indicator("192.0.2.1"), auth="basic")
+        rig.request("GET", app.API_ROOT + "status/" + st["id"] + "/")
+        rig.request("GET", app.COLLECTION, auth="Bearer wrong")
+        rig.request("GET", app.COLLECTION, auth=None)
+        self.assertEqual(len(counted()), 3)
+        rig.r.handle({"sweep": True})  # the schedule, not La Brea
+        self.assertEqual(len(counted()), 3)
+
+
 class Bodies(unittest.TestCase):
     def setUp(self):
         self.rig = Rig()

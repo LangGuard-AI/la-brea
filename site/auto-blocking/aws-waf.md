@@ -13,7 +13,7 @@ By default, the package blocks only lured adversaries. [Auto Blocking]({{ '/auto
 
 The package has two parts: one receiver, and one or more blocking targets.
 
-- **The receiver** is in the region that you choose. It is a Lambda function with a function URL, which serves a write-only TAXII 2.1 collection. La Brea pushes its feed to it. A DynamoDB table holds the addresses and Secrets Manager holds the token. An EventBridge schedule starts a sweep every 15 minutes, and three CloudWatch alarms watch the receiver.
+- **The receiver** is in the region that you choose. It is a Lambda function with a function URL, which serves a write-only TAXII 2.1 collection. La Brea pushes its feed to it. A DynamoDB table holds the addresses and Secrets Manager holds the token. An EventBridge schedule starts a sweep every 15 minutes, and four CloudWatch alarms watch the receiver.
 - **A blocking target** is two IP sets (IPv4 and IPv6) and a rule group, in one AWS WAF scope and one region. The rule group has one rule for each IP set. The receiver writes to every target. A target can also put its rule group into a web ACL: a web ACL that you have, or one that the target makes.
 
 The main stack makes the receiver and, by default, a regional target in its own region. The regional target is for an Application Load Balancer, API Gateway and the other regional resources. CloudFront is optional. It needs a second, small stack in `us-east-1` with the CloudFront target ([CloudFront (optional)](#cloudfront-optional)).
@@ -23,7 +23,7 @@ The main stack makes the receiver and, by default, a regional target in its own 
 {% include waf-diagram.html %}
 
 1. La Brea gives each address indicator that a lured adversary showed the property `x_labrea_lure` ([How the feed marks them]({{ '/auto-blocking/' | relative_url }}#how-the-feed-marks-them)).
-2. Every minute, La Brea pushes new and changed objects to the receiver over TAXII 2.1, on HTTPS, with a token (`-feed-push-url`). The function URL takes requests from the internet, but the receiver refuses each request that does not have the token, which it reads from Secrets Manager.
+2. Every minute, La Brea pushes new and changed objects to the receiver over TAXII 2.1, on HTTPS, with a token (`-feed-push-url`). When La Brea has sent nothing for 15 minutes, it reads the collection (a request without objects), so that the receiver knows that La Brea is still there. The function URL takes requests from the internet, but the receiver refuses each request that does not have the token, which it reads from Secrets Manager.
 3. The receiver keeps only the indicators of one IPv4 or IPv6 address, never a network, and only the newest version of each. It stores the address in a DynamoDB table when the indicator is not revoked, has not expired, has a confidence of `MinConfidence` or more, and has the lure mark (when `BlockWhich` is `lured`). If not, it deletes that record.
 4. After each push that has address indicators, and at each sweep, the receiver reads the whole table. It writes the IPv4 list (/32 entries) to the IPv4 set of each target, and the IPv6 list (/128 entries) to the IPv6 set of each target, but only when a set changes. If the receiver cannot write one set, it still writes the others. The `SetFailures` metric counts the sets that failed, and an alarm watches it. AWS WAF usually applies a change to an IP set within a minute.
 5. In each target, the rule group has one rule for each set. In the web ACL, it counts or blocks the requests from those addresses (`RuleAction`). Addresses inside `AllowList` are never blocked.
@@ -68,6 +68,7 @@ Give parameters after the options, as `NAME=VALUE`:
 | `AllowList` | empty | CIDRs that are never blocked, with commas between them |
 | `MaxAddresses` | `10000` | The most addresses in each IP set, 1 to 10,000 |
 | `AlarmTopicArn` | empty | An SNS topic for the alarms |
+| `NoRequestMinutes` | `60` | The minutes without a request from La Brea before an alarm, 20 to 1440 |
 | `Regional` | `true` | `true` makes the regional target in the main stack's region. `false` makes none |
 | `WebAclArn` | empty | The ARN of a regional web ACL that you have, in the main stack's region. The stack adds its rule group to it |
 | `CreateWebAcl` | `false` | `true` makes a regional web ACL with the rule group in it |
@@ -273,7 +274,8 @@ A change that blocks fewer addresses (`BlockWhich=lured`, a higher `MinConfidenc
 
 ## Limits and notes
 
-- An IP set holds at most 10,000 addresses (`MaxAddresses`, for each set). Past that, the receiver keeps the addresses with the highest confidence, then the latest expiry, and counts the rest in the `DroppedByCap` metric. One alarm watches that metric, one watches the `SetFailures` metric, and one watches the receiver's errors. Set `AlarmTopicArn` to get their notifications.
+- An IP set holds at most 10,000 addresses (`MaxAddresses`, for each set). Past that, the receiver keeps the addresses with the highest confidence, then the latest expiry, and counts the rest in the `DroppedByCap` metric. One alarm watches that metric, one watches the `SetFailures` metric, one watches the receiver's errors, and one fires when the receiver gets no request from La Brea for `NoRequestMinutes`. Set `AlarmTopicArn` to get their notifications.
+- The receiver counts each request with the token in the `AuthenticatedRequests` metric: the pushes, and the read of the collection that La Brea makes when it has sent nothing for 15 minutes. When the metric has no data for `NoRequestMinutes` (default 60), the alarm fires: La Brea stopped, cannot reach the function URL, or sends a wrong token. The alarm is in the ALARM state from the deploy until La Brea connects. With a La Brea release that does not make this read, the alarm also fires when the feed is quiet for that long.
 - La Brea pushes to one collection URL. One receiver writes to every target, so one push serves your regional resources and CloudFront.
 - If the receiver cannot write one IP set, it still writes the others. The `SetFailures` metric counts the IP sets that failed, and an alarm watches it. A push from La Brea fails only when the receiver can write no IP set. Each push and each sweep tries the failed IP sets again.
 - The script makes the regional target in the main stack's region, and the CloudFront target. For a regional target in another region, deploy `target.yaml` in that region yourself. Package it with an S3 bucket in that region, then deploy it with the parameter `Scope=REGIONAL` (the default; the other value is `CLOUDFRONT`):
@@ -304,10 +306,10 @@ A change that blocks fewer addresses (`BlockWhich=lured`, a higher `MinConfidenc
 
 The receiver's cost depends on how many addresses it keeps. It is lowest with `BlockWhich=lured`, where the table holds only the lured adversaries. AWS charges for these parts:
 
-- Lambda: one call for each push (at most one a minute) and for each sweep (every 15 minutes). The function that adds the rule to a web ACL runs only when CloudFormation creates, changes or deletes the stack.
+- Lambda: one call for each push (at most one a minute), for each read of the collection when La Brea has nothing to push (every 15 minutes), and for each sweep (every 15 minutes). The function that adds the rule to a web ACL runs only when CloudFormation creates, changes or deletes the stack.
 - DynamoDB on-demand: a write for each address indicator in a push, and a read of the whole table after each push that has address indicators and at each sweep. This part grows with the table. With `BlockWhich=all` and full IP sets, each read of the table is thousands of records.
 - Secrets Manager: one secret, charged each month, and its reads.
-- CloudWatch: three alarms, four custom metrics (`DroppedByCap`, `Blocked4`, `Blocked6` and `SetFailures`), and the logs of the receiver and of the function that adds the rule.
+- CloudWatch: four alarms, five custom metrics (`DroppedByCap`, `Blocked4`, `Blocked6`, `SetFailures` and `AuthenticatedRequests`), and the logs of the receiver and of the function that adds the rule.
 - AWS WAF: each web ACL, the rules and rule groups in it, and the requests that it inspects. The CloudFront target adds a rule group to a second web ACL. A web ACL that the stack makes is charged like any other web ACL.
 
 See the pricing of [Lambda](https://aws.amazon.com/lambda/pricing/), [DynamoDB](https://aws.amazon.com/dynamodb/pricing/on-demand/), [Secrets Manager](https://aws.amazon.com/secrets-manager/pricing/), [CloudWatch](https://aws.amazon.com/cloudwatch/pricing/) and [AWS WAF](https://aws.amazon.com/waf/pricing/). Prices change, so check the AWS pricing pages before you budget.

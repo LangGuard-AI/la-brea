@@ -4,9 +4,11 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -182,6 +184,93 @@ func TestFeedPush(t *testing.T) {
 	}
 	if rels < 3 || aps != 1 {
 		t.Errorf("%d relationships, %d attack-patterns", rels, aps)
+	}
+}
+
+// With no request for pushAlive, the push reads the collection: one GET without a body, never
+// objects, so a receiver can tell a quiet feed from a push that stopped. A POST resets the time.
+func TestFeedPushLiveness(t *testing.T) {
+	c, _ := LoadIOCs(filepath.Join(t.TempDir(), "iocs.json"), nil)
+	tr := NewTracker(DefaultBudget, nil)
+	tr.IOC = c
+	var mu sync.Mutex
+	var reqs []string // "METHOD path", with " +body" when the request had one
+	writable := true
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		defer mu.Unlock()
+		req := r.Method + " " + r.URL.Path
+		if b, _ := io.ReadAll(r.Body); len(b) > 0 {
+			req += " +body"
+		}
+		reqs = append(reqs, req)
+		w.Header().Set("Content-Type", taxiiType)
+		switch {
+		case r.Method == "GET" && r.URL.Path == "/api1/":
+			fmt.Fprint(w, `{"title":"Intel","versions":["application/taxii+json;version=2.1"]}`)
+		case r.Method == "GET" && r.URL.Path == "/api1/collections/c1/":
+			fmt.Fprintf(w, `{"id":"c1","title":"Sensors","can_read":false,"can_write":%v}`, writable)
+		case r.Method == "POST" && r.URL.Path == "/api1/collections/c1/objects/":
+			w.WriteHeader(http.StatusAccepted)
+			fmt.Fprint(w, `{"id":"s1","status":"complete","failure_count":0}`)
+		default:
+			http.Error(w, `{"title":"not found"}`, http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+	p, err := c.NewFeedPush(srv.URL+"/api1/collections/c1/", "", "", "push-token-0123")
+	if err != nil {
+		t.Fatal(err)
+	}
+	p.waits = []time.Duration{0}
+	ctx := context.Background()
+	push := func() []string {
+		t.Helper()
+		mu.Lock()
+		reqs = nil
+		mu.Unlock()
+		if err := p.push(ctx); err != nil {
+			t.Fatal(err)
+		}
+		mu.Lock()
+		defer mu.Unlock()
+		return reqs
+	}
+
+	push() // discovery, and the feed if it holds anything
+	if got := push(); len(got) != 0 {
+		t.Fatalf("nothing to send, yet %v", got)
+	}
+	p.talked = time.Now().Add(-pushAlive + time.Minute)
+	if got := push(); len(got) != 0 {
+		t.Fatalf("a minute before pushAlive: %v", got)
+	}
+	p.talked = time.Now().Add(-pushAlive)
+	if got := push(); !slices.Equal(got, []string{"GET /api1/collections/c1/"}) {
+		t.Fatalf("after pushAlive: %v, want one GET of the collection", got)
+	}
+	if got := push(); len(got) != 0 {
+		t.Fatalf("right after the read: %v", got)
+	}
+
+	// objects to send: the POST is the sign of life, no read with it
+	ip := "11.9.8.1"
+	a, _ := tr.Resolve(nil, "fp|"+ip)
+	c.See("ip", ip, "http", a.ID, ip, "login", "")
+	tr.Advance(a, 1)
+	tr.Attack(a, []string{"T1190"})
+	p.talked = time.Now().Add(-pushAlive)
+	if got := push(); !slices.Equal(got, []string{"POST /api1/collections/c1/objects/ +body"}) {
+		t.Fatalf("with objects to send: %v", got)
+	}
+
+	// a read that fails fails the push, and the next push discovers the collection again
+	mu.Lock()
+	writable = false
+	mu.Unlock()
+	p.talked = time.Now().Add(-pushAlive)
+	if err := p.push(ctx); err == nil || !strings.Contains(err.Error(), "can_write is false") || p.ready {
+		t.Fatalf("can_write false: %v, ready %v", err, p.ready)
 	}
 }
 
