@@ -10,7 +10,7 @@ From a clone to La Brea running on your own machine. You need Linux and Go 1.24.
 ## 1. Build
 
 ```
-git clone <repository URL> la-brea
+git clone https://github.com/LangGuard-AI/la-brea.git la-brea
 cd la-brea
 go build -o labrea ./cmd/labrea
 ./labrea -h
