@@ -49,6 +49,8 @@ h3 { font-size:14px; font-weight:650; }
 .tile { background:var(--panel); border:1px solid var(--line); border-radius:10px; padding:10px 14px; }
 .tile .label { color:var(--muted); font-size:12.5px; }
 .tile .value { font-size:24px; font-weight:650; font-variant-numeric:tabular-nums; white-space:nowrap; }
+.tile.hot { border-color:var(--hot); }
+.tile.hot .value { color:var(--hot); }
 .scroll { overflow:auto; }
 .tall { max-height:480px; }
 .short { max-height:300px; }
@@ -89,6 +91,8 @@ td.pw { color:var(--hot); white-space:pre-wrap; word-break:break-all; }
 .chip.wl, .chip.op { background:var(--raise); color:var(--muted); }
 .chip.anon { border-color:var(--bad); font-weight:600; }
 .chip.ok { border-color:var(--hot); color:var(--hot); font-weight:600; }
+.chip.zd { border-color:var(--hot); background:var(--hot); color:var(--panel); font-weight:700; } /* 0-Day (otx.go): made to stand out */
+.headline .chip.zd { font-size:13px; vertical-align:middle; }
 
 /* overview */
 .filters { display:flex; flex-wrap:wrap; gap:8px 16px; margin:0 0 8px; }
@@ -150,12 +154,15 @@ form.inline { display:flex; flex-wrap:wrap; gap:8px; align-items:center; margin-
 .map .seen > .box { stroke:var(--acc); stroke-width:2; }
 .map .dim > .box { stroke-dasharray:4 3; }
 .map .dim > .lbl { fill:var(--muted); }
+.map .zd > .box { stroke:var(--hot); stroke-width:2; } /* a 0-Day adversary is here; before .picked, whose outline wins */
 .map .hit { cursor:pointer; }
 .map .hit:hover > .box, .map .picked > .box { stroke:var(--acc); stroke-width:2; }
 .map .now { fill:none; stroke:var(--ink); stroke-width:2.5; }
 .map .nowt { font-weight:700; }
 .map .count rect, .map .badge rect { fill:var(--panel); stroke:var(--acc); }
 .map .count text, .map .badge text { font-size:11px; font-weight:600; font-variant-numeric:tabular-nums; }
+.map .count.zd rect { fill:var(--hot); stroke:var(--hot); }
+.map .count.zd text { fill:var(--panel); }
 .map .edge { fill:none; stroke:var(--acc); stroke-width:1.5; }
 .map .edge.seq { stroke:var(--muted); stroke-dasharray:5 4; }
 .map .arr { fill:var(--acc); }
@@ -171,7 +178,8 @@ ol.hops li { margin:2px 0; }
 .rowbtn button, .rowbtn a.btn { padding:1px 8px; font-size:12.5px; }
 #seep-allow, #seep-form { margin-top:12px; }
 .mbtn { display:flex; flex-wrap:wrap; gap:8px; margin-top:12px; }
-#m-now .status, #m-msg .status, #store .status { white-space:normal; word-break:break-word; }
+#otx-stats { margin:8px 0 12px; }
+#m-now .status, #m-msg .status, #otx-now .status, #otx-msg .status, #store .status { white-space:normal; word-break:break-word; }
 #m-msg .detail { display:block; margin-top:4px; word-break:break-word; }
 
 /* narrow screens: the menu becomes a row, and the adversary table a list of cards */

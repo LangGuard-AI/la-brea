@@ -2,7 +2,9 @@
 // Renders /api/status every 5 s. Everything an attacker could have influenced (events, fingerprints,
 // commands) and everything a lookup service returns goes in through textContent, never innerHTML.
 // The lookups (reverse DNS, RDAP, the threat intelligence tabs) run here, in the operator's browser:
-// La Brea itself never contacts those services. admin.go's CSP lists their hosts.
+// La Brea does not make them. admin.go's CSP lists their hosts. The one exception is the 0-Day check
+// (otx.go): with an OTX API key set, La Brea itself looks up the first address of each new adversary
+// in OTX. The page shows its result (zeroChip, otxText) and its settings (the 0-Day check card).
 // map.js (loaded first) draws the map and an adversary's path from /api/world and /api/status?adv=.
 // sort.js (loaded before map.js) orders each table's rows by the column picked in its header.
 // The page has five views, picked by the address's hash: #overview (the default), #map, #networks,
@@ -263,6 +265,45 @@ function scannerChip(sc) {
   return c;
 }
 
+// ---- the 0-Day check (otx.go) ----
+// With an OTX API key set (Settings), La Brea looks up the first public address of each new adversary
+// in OTX once. zero_day: OTX had that address in no pulse when La Brea first saw the adversary. The
+// flag stays: it records what OTX knew then. otx is the check's state: pending, seen, unseen or error.
+function zeroChip() {
+  const c = el("span", "", "chip zd");
+  const i = el("span", "◆ "); // a mark and a word: colour is never the only sign
+  i.setAttribute("aria-hidden", "true");
+  c.append(i, "0-Day");
+  c.title = "0-Day: OTX had its first address in no pulse when La Brea first saw it";
+  return c;
+}
+function pulseText(n) { return n + (n === 1 ? " pulse" : " pulses"); }
+// otxText is the check's result in words, or "" when the adversary has none.
+function otxText(a) {
+  const o = a.otx || {};
+  const ip = o.addr || "its first address";
+  const at = o.checked ? ", checked " + when(o.checked) : "";
+  if (a.zero_day) return "OTX had " + ip + " in no pulse when La Brea first saw it" + (o.state === "unseen" ? at : "");
+  if (o.state === "seen") return "Seen before: OTX had " + ip + " in " + pulseText(o.pulses || 0) + " when La Brea first saw it" + at;
+  if (o.state === "unseen") return "OTX had " + ip + " in no pulse" + at;
+  if (o.state === "pending") {
+    const next = o.next ? when(o.next) : "";
+    return o.tries ? "Check of " + ip + " pending: " + o.tries + (o.tries === 1 ? " try" : " tries") + " failed" + (next ? ", the next not before " + next : "")
+      : "Check of " + ip + " pending" + (next ? ", not before " + next : "");
+  }
+  if (o.state === "error") return "Check of " + ip + " failed: OTX gave no answer for 24 hours (" + (o.tries || 0) + " tries). The 0-Day check card under Settings shows the last error";
+  return "";
+}
+// otxFact is the Facts row: the 0-Day badge, then the result in words.
+function otxFact(a) {
+  const t = otxText(a);
+  if (!t) return "";
+  const s = el("span");
+  if (a.zero_day) s.append(zeroChip(), " ");
+  s.append(t);
+  return s;
+}
+
 // isc asks SANS ISC about an address, once more after a pause: it turns some requests away at random.
 const isc = (ip) => {
   const url = "https://isc.sans.edu/api/ip/" + encodeURIComponent(ip) + "?json";
@@ -325,7 +366,7 @@ const state = { s: null, view: "overview", sel: null, ip: null, tab: null, path:
 // KNOWN are the adversary fields the page shows in its own words; facts lists any other as it came, so
 // a field a newer server sends shows without a change here.
 const KNOWN = new Set(["id", "stage", "steps", "first", "created", "last_seen", "held", "issued", "model_calls", "model_tokens", "lures", "depth",
-  "ips", "n_ips", "slowed_ms", "held_ms", "holds", "last", "at", "whitelisted", "scanner", "cluster_id", "cluster_size", "cluster_rules", "operator",
+  "ips", "n_ips", "slowed_ms", "held_ms", "holds", "last", "at", "whitelisted", "scanner", "cluster_id", "cluster_size", "cluster_rules", "operator", "zero_day", "otx",
   "asn", "as_name", "country"]); // the AS of its first address: the Network row shows it from s.asn
 // asText is an address's network from the AS table (-asn-db), or "" without one.
 function asText(ip) {
@@ -348,6 +389,7 @@ function facts(a, ip) {
     ["Reverse DNS", names],
     ["Network", asText(ip)],
     ["Scanner", sc && scannerChip(sc)],
+    ["0-Day check", otxFact(a)],
     ["Whitelisted", a.whitelisted ? "Yes" : ""],
     ["Addresses", a.n_ips > a.ips.length ? a.ips.join(", ") + " and " + (a.n_ips - a.ips.length) + " more" : a.ips.join(", ")],
     ["First contact", a.lures ? a.first + " via lure " + a.lures.join(", ") : a.first],
@@ -439,7 +481,9 @@ const TABS = {
   otx: (a, ip) => {
     const key = localStorage.getItem("labrea.key.otx");
     const kind = ip.includes(":") ? "IPv6" : "IPv4";
-    return show(lookup("otx", ip, (x) => getJSON("https://otx.alienvault.com/api/v1/indicators/" + kind + "/" + encodeURIComponent(x) + "/general", key ? { "X-OTX-API-KEY": key } : {})), (j) => {
+    // La Brea's own check (otx.go) first: OTX can have more pulses now than when La Brea first saw it
+    const own = otxText(a) ? el("p", "La Brea's 0-Day check" + (a.zero_day ? " marked it 0-Day: " : ": ") + otxText(a) + ". This tab asks OTX now, from this browser.", "muted") : null;
+    return [own, show(lookup("otx", ip, (x) => getJSON("https://otx.alienvault.com/api/v1/indicators/" + kind + "/" + encodeURIComponent(x) + "/general", key ? { "X-OTX-API-KEY": key } : {})), (j) => {
       const pulses = ((j && j.pulse_info && j.pulse_info.pulses) || []).slice(0, 10);
       const list = el("ul");
       for (const p of pulses) {
@@ -455,7 +499,7 @@ const TABS = {
         ["Country", j && j.country_name],
         ["Recent pulses", pulses.length ? list : ""],
       ]), link("https://otx.alienvault.com/indicator/ip/" + encodeURIComponent(ip), "Open in OTX")];
-    });
+    })].flat();
   },
   isc: (a, ip) => show(lookup("isc", ip, isc), (j) => {
     const d = (j && j.ip) || {};
@@ -534,7 +578,7 @@ function credRows() {
 }
 function renderDetail(advs, now) {
   const a = advs.find((x) => x.id === state.sel);
-  $("d-title").textContent = "Adversary " + state.sel;
+  $("d-title").replaceChildren("Adversary " + state.sel, ...(a && a.zero_day ? [" ", zeroChip()] : []));
   $("d-gone").hidden = !!a;
   $("d-body").hidden = !a;
   $("d-pick").hidden = !a;
@@ -565,7 +609,7 @@ function renderDetail(advs, now) {
     b.setAttribute("aria-selected", String(on));
     b.tabIndex = on || (!state.tab && i === 0) ? 0 : -1;
   });
-  fill($("panel"), [state.tab, state.ip, a.id, st(["rdap", "ipinfo", "shodan", "otx", "vt", "isc"]), ["vt", "ipinfo"].map((k) => !!localStorage.getItem("labrea.key." + k))],
+  fill($("panel"), [state.tab, state.ip, a.id, a.zero_day, a.otx, st(["rdap", "ipinfo", "shodan", "otx", "vt", "isc"]), ["vt", "ipinfo"].map((k) => !!localStorage.getItem("labrea.key." + k))],
     () => !isIP(state.ip) ? el("p", "No address", "muted") : state.tab ? TABS[state.tab](a, state.ip) : el("p", "Pick a service to look up " + state.ip + ".", "muted"));
 }
 
@@ -627,6 +671,9 @@ function render(s) {
   $("t-inflight").textContent = compact(s.inflight);
   $("t-events").textContent = compact(Object.values(s.counts || {}).reduce((a, b) => a + b, 0));
   $("t-model").textContent = s.model ? compact(advs.reduce((a, x) => a + x.model_calls, 0)) : "Off";
+  const zd = real.filter((a) => a.zero_day).length; // the 0-Day check: Off with no OTX API key and none found
+  $("t-zd").textContent = zd || (s.otx && s.otx.on) ? compact(zd) : "Off";
+  $("t-zd").parentNode.classList.toggle("hot", zd > 0);
   $("t-uptime").textContent = span(now - new Date(s.started));
   $("t-floor").textContent = s.floor_ms ? s.floor_ms + " ms" : "Off"; // no reply on a tarpit listener comes sooner
   const act = active.filter((a) => !a.operator);
@@ -637,6 +684,7 @@ function render(s) {
   let shown = (hideOp ? real : advs).filter((a) => a.operator || !($("f-wl").checked && a.whitelisted)); // the operator's nets are whitelisted
   for (const a of shown) for (const ip of a.ips.slice(0, 4)) if (isIP(ip)) lookup("rdns", ip, rdns);
   shown = shown.filter((a) => !($("f-scan").checked && (scannerOf(a) || {}).confirmed));
+  if ($("f-zd").checked) shown = shown.filter((a) => a.zero_day);
   const group = $("f-group").checked;
   const byCluster = !group && $("f-cluster").checked;
   const cid = (a) => a.cluster_id || a.id;
@@ -679,6 +727,7 @@ function render(s) {
     id.setAttribute("aria-label", "Show adversary " + a.id);
     const idc = td("");
     idc.append(id);
+    if (a.zero_day) idc.append(" ", zeroChip());
     if (!byCluster && a.cluster_size > 1) idc.append(el("span", "Cluster " + cid(a).slice(0, 8), "chip cl"));
     const addr = td("", "mono");
     addr.append(el("div", a.ips[0] + (a.n_ips > 1 ? " +" + (a.n_ips - 1) : "")));
@@ -777,6 +826,8 @@ function render(s) {
   for (const e of sorted("events", (s.events || []).filter((x) => !(hideOp && x.operator)), (r) => r.reverse())) { // newest first by default
     row(ev, [td(new Date(e.ts).toLocaleTimeString(), "time"), td(e.event, "mono"), td(e.adversary ?? "", "mono"), td(details(e), "details mono")]);
   }
+
+  showOTX(s.otx); // the 0-Day check card (Settings) follows each poll
 
   if (worst === 2) setHealth("critical", "✕", "Serving, telemetry is being dropped");
   else if (worst === 1) setHealth("warning", "!", "Serving, an outbound sink needs attention (System)");
@@ -952,6 +1003,63 @@ $("m-form").onsubmit = (e) => { e.preventDefault(); modelAction(modelForm("save"
 $("m-test").onclick = () => { if ($("m-form").reportValidity()) modelAction(modelForm("test"), "Testing: one call to the model", ""); };
 $("m-off").onclick = () => modelAction({ action: "off" }, "Turning off", "Turned off");
 $("m-flags").onclick = () => modelAction({ action: "flags" }, "Forgetting these settings", state.model && state.model.flags ? "Forgotten: the start flags apply" : "Forgotten: the fallback is off");
+
+// ---- the 0-Day check's settings (/api/otx, otx.go) ----
+// The key goes to La Brea once, when saved, and never comes back: the card only says whether one is
+// set and where it comes from. /api/status sends the same view as "otx", so the card follows each poll;
+// the key field is emptied only after a save. busy: a POST is in flight, so a poll does not enable the
+// buttons.
+const otxCard = { v: null, busy: false };
+function otxMsg(level, icon, label) {
+  if (level) $("otx-msg").replaceChildren(status(level, icon, label)); else $("otx-msg").replaceChildren();
+}
+function showOTX(v) {
+  $("otx-sec").hidden = !v;
+  if (!v || otxCard.busy) return;
+  otxCard.v = v;
+  fill($("otx-now"), [v], () => {
+    const src = v.source === "admin" ? "key set on this page" + (v.saved ? " " + when(v.saved) : "") : "key from $LABREA_OTX_KEY";
+    const out = [v.on ? status("good", "✓", "On: " + src + " · lookups go to " + v.host)
+      : status("muted", "○", v.off ? "Off: turned off on this page" : "Off: no OTX API key")];
+    if (v.saved && !v.file) out.push(" ", status("warning", "!", "Kept in memory only (no -seed-file): a restart goes back to " + (v.env ? "$LABREA_OTX_KEY" : "no key")));
+    if (v.paused_until) out.push(" ", status("warning", "!", "OTX asked La Brea to wait: lookups start again at " + when(v.paused_until)));
+    return out;
+  });
+  fill($("otx-stats"), [v], () => kv([
+    ["0-Day adversaries", String(v.zero_day || 0)],
+    ["Lookups done", (v.done || 0) + " since the start" + (v.last_ok ? ", the last " + when(v.last_ok) : "")],
+    ["Pending", (v.pending || 0) + (v.queue_full ? " · the full queue left " + v.queue_full + " for a later scan since the start" : "")],
+    ["Errors", (v.errors || 0) + " since the start" + (v.failed ? " · " + v.failed + (v.failed === 1 ? " adversary" : " adversaries") + " failed for 24 hours" : "")],
+    ["Last error", v.last_error ? cut(String(v.last_error), 300) : ""],
+  ]));
+  $("otx-off").disabled = !v.on;
+  $("otx-clear").hidden = !v.saved;
+  $("otx-clear").textContent = v.env ? "Forget the saved setting (use $LABREA_OTX_KEY)" : "Forget the saved key (the check turns off)";
+  $("otx-key").placeholder = v.key_set ? "Set: leave empty to keep it" : v.env ? "Empty: use $LABREA_OTX_KEY" : "";
+}
+async function otxAction(body, busy, done) {
+  const buttons = [...$("otx-sec").querySelectorAll("button")];
+  buttons.forEach((b) => { b.disabled = true; });
+  otxCard.busy = true;
+  otxMsg("muted", "…", busy);
+  try {
+    const v = await (await postJSON("/api/otx", body)).json();
+    $("otx-key").value = "";
+    otxCard.busy = false;
+    showOTX(v);
+    otxMsg("good", "✓", done);
+    refresh().catch(() => {});
+  } catch (err) {
+    otxMsg("critical", "✕", err.message);
+  } finally {
+    otxCard.busy = false;
+    buttons.forEach((b) => { b.disabled = false; });
+    if (otxCard.v) $("otx-off").disabled = !otxCard.v.on;
+  }
+}
+$("otx-form").onsubmit = (e) => { e.preventDefault(); otxAction({ action: "save", key: $("otx-key").value.trim() }, "Saving", "Saved: new adversaries are looked up in OTX"); };
+$("otx-off").onclick = () => otxAction({ action: "off" }, "Turning off", "Turned off: new adversaries are not looked up");
+$("otx-clear").onclick = () => otxAction({ action: "clear" }, "Forgetting the saved setting", otxCard.v && otxCard.v.env ? "Forgotten: $LABREA_OTX_KEY applies" : "Forgotten: the check is off");
 async function poll() {
   try {
     await refresh();
@@ -1273,7 +1381,7 @@ $("lure-form").onsubmit = async (e) => {
   } catch (err) { msg(err.message, "critical"); }
 };
 
-for (const f of ["f-group", "f-cluster", "f-wl", "f-scan", "f-op"]) $(f).onchange = () => {
+for (const f of ["f-group", "f-cluster", "f-wl", "f-scan", "f-op", "f-zd"]) $(f).onchange = () => {
   if (f === "f-group" && $(f).checked) $("f-cluster").checked = false; // two groupings exclude each other
   if (f === "f-cluster" && $(f).checked) $("f-group").checked = false;
   if (state.s) render(state.s);
