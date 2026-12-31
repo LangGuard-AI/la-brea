@@ -17,9 +17,10 @@ type Canary struct {
 	User   string `yaml:"user"`   // lower case, as the logon code looks it up
 	Sealed bool   `yaml:"sealed"` // the secret carries a check value under the deployment seed
 	// Lure says the canary is given away outside the world, on the operator's own site (the 404
-	// seep's bait files): an adversary that uses it came in through a lure, as with a lure kit's
-	// credential, and the feed says so (x_labrea_lure credential). A canary inside the world, such
-	// as a backup script's account on a fake file server, is found by scanning La Brea: not a lure.
+	// seep's bait files). Its use marks the adversary as lured (x_labrea_lure credential) when the
+	// value went to a seep client (IOCs.flagLureCanary): the account may show inside the world too.
+	// A canary inside the world, such as a backup script's account on a fake file server, is found
+	// by scanning La Brea: not a lure.
 	Lure bool `yaml:"lure"`
 }
 
@@ -179,7 +180,7 @@ func (t *Tracker) canaryLog(owner *Adversary, ev map[string]any, lure bool) {
 	switch {
 	case owner.operator:
 	case lure:
-		t.IOC.flagLured(owner.ID)
+		t.IOC.flagLureCanary(owner.ID)
 	default:
 		t.IOC.flag(owner.ID, "lure")
 	}

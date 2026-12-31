@@ -413,7 +413,10 @@ A use logs `lure_used` with `canary: true` once per owner and secret:
   feed and not sent to the webhook.
 - A canary with `lure: true` is given away outside La Brea's world, on your own site: the seep-bait
   plug-in's back-office account, in the 404 seep's bait files. An attacker's use of it marks the
-  adversary as lured in the feed (`x_labrea_lure` `credential`), as a lure kit's credential does.
+  adversary as lured in the feed (`x_labrea_lure` `credential`), as a lure kit's credential does,
+  but only when La Brea gave the password to a client of a 404 seep site. The same account also
+  shows inside the world (SQL dumps, the Users page): an adversary that got the password there, or
+  that uses a password no live session holds (after a restart), is not marked as lured.
   The other canaries are inside the world (the vCenter backup script below): an adversary that
   finds one came in by scanning La Brea, so the feed does not mark it as lured.
 
@@ -1481,8 +1484,8 @@ An address indicator has the custom property `x_labrea_lure` when an adversary t
 a lure showed the address. Its value is a sorted list: `credential` (the adversary used a credential
 that it got through a lure: from a lure kit, or the back-office account in a 404 seep bait file) and
 `seep` (the adversary is a client of a 404 seep site; see The lure kit and The 404 seep). A
-credential that La Brea plants inside its own fake hosts does not count: an adversary that finds one
-came in by scanning La Brea, not through a lure. The feed never names the seep site. Other
+credential that an adversary finds inside La Brea's own fake hosts does not count, also when it is
+the account from a bait file: that adversary came in by scanning La Brea, not through a lure. The feed never names the seep site. Other
 indicators and other objects do not have the property, and operator traffic never sets it. When the
 value changes, the indicator goes out again as a new version. The AWS WAF integration
 (`integrations/aws-waf/`) uses it: by default it blocks only the addresses that have it. A lure

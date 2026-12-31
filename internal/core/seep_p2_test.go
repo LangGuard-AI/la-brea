@@ -541,8 +541,9 @@ func TestSeepBait(t *testing.T) {
 	}
 	if ev := seepLast(buf2, "lure_used"); ev == nil || ev["lure"] != "seep-backoffice" || ev["orphan"] != true {
 		t.Errorf("lure_used after a restart %v", ev)
-	} else if a := s2.T.IOC.adv[ev["adversary"].(string)]; a == nil || !a.Lured {
-		t.Errorf("the bait account's use after a restart did not mark the adversary as lured: %+v", a)
+	} else if a := s2.T.IOC.adv[ev["adversary"].(string)]; a == nil || a.Lured || !slices.Contains(a.Why, "lure") {
+		// no live session says the value went to a seep client: it may have come from inside the world
+		t.Errorf("the bait account's use after a restart: %+v, want why lure and not lured", a)
 	}
 }
 
@@ -595,5 +596,59 @@ func TestSeepBaitFloor(t *testing.T) {
 		if took := time.Since(start); resp.StatusCode != c.want || took < floor {
 			t.Errorf("%s %s: %d after %v, want %d no sooner than %v", c.method, c.target, resp.StatusCode, took, c.want, floor)
 		}
+	}
+}
+
+// The bait account also shows inside the world, in the exposed backup's admin_users table. An
+// adversary that reads it there and logs on to the back office came in by scanning La Brea: the use
+// is hostile (why lure) but not lured, so the feed gives its address no x_labrea_lure.
+func TestSeepBaitAccountInWorld(t *testing.T) {
+	docReportable(t)
+	old := EnablePlugins
+	EnablePlugins = []string{"seep-bait", "exposed-backups"}
+	s, buf := trackServer(t)
+	EnablePlugins = old
+	s.T.IOC = must(LoadIOCs("", s.P))
+	s.RegisterCanaries()
+	const ip = "203.0.113.99"
+	r := httptest.NewRequest("GET", backupPath(t, s), nil)
+	r.Header.Set("User-Agent", "curl/8.5.0")
+	r.RemoteAddr = net.JoinHostPort(ip, "50000")
+	w := httptest.NewRecorder()
+	s.handle(w, r)
+	ck := s.salt().Key("canary seep-backoffice")
+	var user, pass string
+	for line := range strings.Lines(w.Body.String()) {
+		f := strings.Split(strings.TrimRight(line, "\n"), "\t")
+		for _, v := range f {
+			if canaryValid(ck[:], "seep-backoffice", v) {
+				user, pass = f[1], v
+			}
+		}
+	}
+	if pass == "" {
+		t.Fatalf("no bait account in the dump (%d):\n%.2000s", w.Code, w.Body)
+	}
+	if w := seepBackOffice(t, s, user, pass, ip); w.Code != 302 {
+		t.Fatalf("back-office logon with the dump's password: %d", w.Code)
+	}
+	ev := seepLast(buf, "lure_used")
+	if ev == nil || ev["lure"] != "seep-backoffice" {
+		t.Fatalf("lure_used %v", ev)
+	}
+	if a := s.T.IOC.adv[ev["adversary"].(string)]; a == nil || a.Lured || !slices.Contains(a.Why, "lure") {
+		t.Fatalf("the in-world use: %+v, want why lure and not lured", a)
+	}
+	found := false
+	for _, o := range feedObjects(t, s.T.IOC) {
+		if o["type"] == "indicator" && o["pattern"] == "[ipv4-addr:value = '"+ip+"']" {
+			found = true
+			if _, has := o["x_labrea_lure"]; has {
+				t.Errorf("the in-world reader's address carries x_labrea_lure: %v", o["x_labrea_lure"])
+			}
+		}
+	}
+	if !found {
+		t.Error("the in-world reader's address is not reported: the check proves nothing")
 	}
 }

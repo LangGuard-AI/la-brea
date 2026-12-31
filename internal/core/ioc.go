@@ -485,7 +485,7 @@ func (c *IOCs) flagLocked(adv, why string) {
 }
 
 // flagLured is flag(adv, "lure") for a credential that came in through a lure (advIOC.Lured): a
-// lure kit's, or a lure canary's. A canary inside the world is flag alone.
+// lure kit's. A lure canary's is flagLureCanary, a canary inside the world flag alone.
 func (c *IOCs) flagLured(adv string) {
 	if c == nil {
 		return
@@ -494,6 +494,25 @@ func (c *IOCs) flagLured(adv string) {
 	defer c.mu.Unlock()
 	c.flagLocked(adv, "lure")
 	if a := c.advOf(adv); !a.Lured {
+		a.Lured, a.Last = true, c.now().UTC()
+	}
+	c.dirty()
+}
+
+// flagLureCanary records the use of a lure canary's value (Canary.Lure) by or for adv, the adversary
+// it was handed to. It is lured only when adv is a client of a 404 seep site: only the bait files
+// hand the value out through a lure. The same account shows inside the world too (a SQL dump, the
+// Users page), and an adversary that read it there came in by scanning La Brea. A value no live
+// session holds (canaryOrphan) is credited to the adversary that used it, so it counts only when
+// that one is a seep client.
+func (c *IOCs) flagLureCanary(adv string) {
+	if c == nil {
+		return
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.flagLocked(adv, "lure")
+	if a := c.advOf(adv); a.Seep != "" && !a.Lured {
 		a.Lured, a.Last = true, c.now().UTC()
 	}
 	c.dirty()

@@ -29,9 +29,10 @@ func isAddrPattern(p string) bool {
 }
 
 // An address indicator says how the adversaries that showed it came in (x_labrea_lure): credential
-// for a lure credential used (a lure kit's or a lure canary's), seep for a client of a 404 seep site,
-// both, or nothing for an ordinary adversary, also one that used a canary planted inside the world
-// (it found it by scanning La Brea). A merge keeps it, the operator's lure use adds nothing, no
+// for a lure credential used (a lure kit's, or a lure canary's value handed to a seep client), seep
+// for a client of a 404 seep site, both, or nothing for an ordinary adversary, also one that used a
+// canary planted inside the world or read the lure canary's account there (it found it by scanning
+// La Brea), or used a lure canary's value no live session holds. A merge keeps it, the operator's lure use adds nothing, no
 // other object carries it, and the seep site's name is not in the feed.
 func TestFeedLure(t *testing.T) {
 	docReportable(t)
@@ -72,9 +73,17 @@ func TestFeedLure(t *testing.T) {
 	if a := c.adv[inWorld.ID]; a == nil || !slices.Contains(a.Why, "lure") || a.Lured {
 		t.Fatalf("the in-world canary's use: %+v, want why lure and not lured", a)
 	}
-	bait := seen("203.0.113.17", "EvilBait/1.0")
+	bait := seen("203.0.113.17", "EvilBait/1.0") // a seep client handed the bait file's value
+	c.setSeep(bait.ID, "acme-www")
 	if !tr.CheckIssued(bait, "web:admin", "au_support", tr.Issue(bait, "web:admin", "au_support")) {
 		t.Fatal("the lure canary refused")
+	}
+	dump := seen("203.0.113.19", "EvilDump/1.0") // the same account, read inside the world (a SQL dump)
+	if !tr.CheckIssued(dump, "web:admin", "au_support", tr.Issue(dump, "web:admin", "au_support")) {
+		t.Fatal("the lure canary's in-world value refused")
+	}
+	if a := c.adv[dump.ID]; a == nil || !slices.Contains(a.Why, "lure") || a.Lured {
+		t.Fatalf("the lure canary's in-world use: %+v, want why lure and not lured", a)
 	}
 	orphan := seen("203.0.113.18", "EvilOrphan/1.0") // a lure canary's secret no live session holds
 	if !tr.CheckIssued(orphan, "web:admin", "au_support", canarySecret(testCanaryKey, "seep-backoffice")) {
@@ -110,8 +119,9 @@ func TestFeedLure(t *testing.T) {
 		"[ipv4-addr:value = '203.0.113.14']":   {"seep"}, // the linked adversary is one: all it showed came in through the seep
 		"[ipv4-addr:value = '203.0.113.15']":   {"seep"},
 		"[ipv4-addr:value = '203.0.113.16']":   nil, // reported (a canary's use is hostile), not lured
-		"[ipv4-addr:value = '203.0.113.17']":   {"credential"},
-		"[ipv4-addr:value = '203.0.113.18']":   {"credential"},
+		"[ipv4-addr:value = '203.0.113.17']":   {"credential", "seep"},
+		"[ipv4-addr:value = '203.0.113.18']":   nil, // an orphan value says nothing of where it was handed out
+		"[ipv4-addr:value = '203.0.113.19']":   nil, // read inside the world: not lured
 	}
 	got := map[string][]string{}
 	for _, o := range objs {
