@@ -618,6 +618,17 @@ func (x *exec) create(s *createStmt) {
 		}
 		r.types = append(r.types, ty)
 	}
+	for _, k := range s.key { // a table PRIMARY KEY makes its columns NOT NULL, as the column form does
+		i := slices.Index(s.cols, k)
+		if i < 0 {
+			e := pgErr("42703", "column \"%s\" named in key does not exist", k)
+			e.Pos = s.keyPos
+			panic(e)
+		}
+		if !strings.HasSuffix(r.tdefs[i], " NOT NULL") {
+			r.tdefs[i] += " NOT NULL"
+		}
+	}
 	x.write(256)
 	x.rels[s.table] = r
 	x.order = append(x.order, s.table)

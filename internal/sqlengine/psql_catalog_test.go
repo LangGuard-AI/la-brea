@@ -178,6 +178,54 @@ func TestCreateTableKeepsKey(t *testing.T) {
 	}
 }
 
+// TestCreateTableTableKey: a table PRIMARY KEY (columns), with or without CONSTRAINT name, makes its columns NOT NULL as the
+// column form does, and \d shows the key; UNIQUE (columns) parses and changes nothing; bad key clauses still fail.
+func TestCreateTableTableKey(t *testing.T) {
+	db := DB{User: "u", Database: "d", Quota: 1 << 20}
+	check := "; SELECT string_agg(column_name||':'||is_nullable, ' ') FROM information_schema.columns WHERE table_name='t'" +
+		" UNION ALL SELECT constraint_name FROM information_schema.table_constraints WHERE table_name='t'"
+	for q, want := range map[string]string{
+		"CREATE TABLE t (id int, name text, PRIMARY KEY (id))":                  "id:NO name:YES|t_pkey",
+		"CREATE TABLE t (id int, name text, CONSTRAINT t_pk PRIMARY KEY (id))":  "id:NO name:YES|t_pkey",
+		"CREATE TABLE t (id int, name text, UNIQUE (name))":                     "id:YES name:YES",
+		"CREATE TABLE t (PRIMARY KEY (a, b), a int, b int, c text)":             "a:NO b:NO c:YES|t_pkey",
+		"CREATE TABLE t (a int, b int NOT NULL, PRIMARY KEY (a, b) DEFERRABLE)": "a:NO b:NO|t_pkey",
+	} {
+		r := Exec(Request{Template: "{input}", DB: db, Last: true, Input: q + check})
+		var got []string
+		for _, row := range r.Rows {
+			got = append(got, *row[0])
+		}
+		if r.Error != "" || strings.Join(got, "|") != want {
+			t.Errorf("%s: %q %q", q, r.Error, got)
+		}
+	}
+	v := &shell.Host{Hostname: "h", Quota: 1 << 20, PG: &shell.PGServer{User: "u", Database: "d"}}
+	for q, want := range map[string][]string{
+		"CREATE TABLE t (id int, name text, PRIMARY KEY (id))":      {" id     | integer |           | not null |\n", " name   | text    |           |          |\n", "\"t_pkey\" PRIMARY KEY, btree (id)\n"},
+		"CREATE TABLE t (a int, b int, c text, PRIMARY KEY (a, b))": {" a      | integer |           | not null |\n", " b      | integer |           | not null |\n", " c      | text    |           |          |\n"},
+	} {
+		o, _ := psql(v, q+"\n\\d t", false)
+		for _, w := range want {
+			if !strings.Contains(o.Stdout, w) {
+				t.Errorf("%s: \\d t:\n%s%s\nwant %q", q, o.Stdout, o.Stderr, w)
+			}
+		}
+	}
+	for q, want := range map[string]string{
+		"CREATE TABLE t (id int, PRIMARY KEY id)":     "42601 syntax error at or near \"id\" @37",
+		"CREATE TABLE t (id int, PRIMARY (id))":       "42601 syntax error at or near \"(\" @33",
+		"CREATE TABLE t (id int, UNIQUE ())":          "42601 syntax error at or near \")\" @33",
+		"CREATE TABLE t (primary int)":                "42601 syntax error at or near \"int\" @25",
+		"CREATE TABLE t (id int, PRIMARY KEY (nope))": "42703 column \"nope\" named in key does not exist @25",
+	} {
+		r := Exec(Request{Template: "{input}", DB: db, Last: true, Input: q})
+		if got := fmt.Sprintf("%s %s @%d", r.Code, r.Error, r.Position); got != want {
+			t.Errorf("%s: %s, want %s", q, got, want)
+		}
+	}
+}
+
 func TestPgProc(t *testing.T) {
 	db := DB{User: "u", Database: "d", Quota: 1 << 20}
 	q := func(s string) Result { return Exec(Request{Template: "{input}", DB: db, Last: true, Input: s}) }
