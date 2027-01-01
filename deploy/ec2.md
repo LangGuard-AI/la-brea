@@ -20,7 +20,7 @@ On your machine, in a checkout of this repository:
 
 - AWS CLI v2, signed in to the deployment account. The `ssh` command needs v2 for
   `aws ec2-instance-connect open-tunnel`.
-- Go 1.24.7 or later (`go.mod`) and git. `package.sh` builds the binary from the last commit.
+- Go 1.26 or later (`go.mod`) and git. `package.sh` builds the binary from the last commit.
 - Permissions for EC2 (VPC, subnets, route tables, gateways, endpoints, security groups, network
   interfaces, Elastic IPs, instances, `ec2-instance-connect:OpenTunnel`), `ssm:GetParameter`, and
   read, write and delete on the S3 bucket.

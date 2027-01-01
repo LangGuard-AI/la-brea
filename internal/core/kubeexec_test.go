@@ -138,14 +138,14 @@ func TestKubeletExecSPDY(t *testing.T) {
 	for len(got) < 2 || !strings.Contains(got[1], "Success") {
 		control, _, id, _, pl, err := spdyFrame(br)
 		if err != nil {
-			t.Fatalf("%v %q", err, got)
+			t.Fatalf("%v %v", err, got)
 		}
 		if !control {
 			got[id] += string(pl)
 		}
 	}
 	if got[5] != "over spdy\n" {
-		t.Fatalf("%q", got)
+		t.Fatalf("%v", got)
 	}
 	if a := lastAct(t, s, log.String(), "k8s"); a.Event != "k8s" || a.Reply != "over spdy" { // the command's output is its reply
 		t.Fatalf("action %+v", a)

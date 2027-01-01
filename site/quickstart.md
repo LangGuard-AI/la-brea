@@ -5,7 +5,7 @@ permalink: /quickstart/
 ---
 # Quickstart
 
-From a clone to La Brea running on your own machine. You need Linux and Go 1.24.7 or later. It's Linux only because the parser sandbox uses seccomp.
+From a clone to La Brea running on your own machine. You need Linux and Go 1.26 or later. It's Linux only because the parser sandbox uses seccomp.
 
 ## 1. Build
 

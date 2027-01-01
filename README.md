@@ -65,7 +65,7 @@ Safety guarantees:
 
 ## Quick start
 
-You need Go 1.24.7 or later and Linux (the parser sandbox needs seccomp).
+You need Go 1.26 or later and Linux (the parser sandbox needs seccomp).
 
 ```
 go build -o labrea ./cmd/labrea
