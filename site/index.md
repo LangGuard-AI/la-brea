@@ -12,7 +12,7 @@ scripts: [/assets/counter.js]
 <p class="stat"><span class="stat-n">{{ site.data.stats.adversaries | delimit }}+</span> <span class="stat-l">adversaries found</span></p>
 <p class="stat"><span class="stat-n">{{ site.data.stats.hours_wasted | delimit }}</span> <span class="stat-l">hours wasted</span></p>
 </div>
-<p class="sub">It poses as a whole company and lets bots break in. The deeper they get, the slower it answers, and what they do becomes threat intelligence.</p>
+<p class="sub">La Brea lures attackers into a different, simulated company. The deeper they get, the slower it answers, and what they do becomes threat intelligence.</p>
 <div class="cta"><a class="btn primary" href="{{ '/quickstart/' | relative_url }}">Quickstart</a><a class="btn" href="{{ '/architecture/' | relative_url }}">How it works</a></div>
 </div>
 {% include hero-art.html %}
