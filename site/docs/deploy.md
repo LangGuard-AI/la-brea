@@ -1,7 +1,7 @@
 ---
 title: "Deploy: local, Docker or AWS EC2"
 description: "Run La Brea locally, in Docker, or on AWS EC2, then give it DNS and a threat intelligence feed."
-permalink: /deploy/
+permalink: /docs/deploy/
 ---
 # Deploy
 
@@ -36,7 +36,7 @@ The compose file publishes the web site and a few common services, and leaves th
 
 A volume holds the seed, the tracked adversaries, the feed's store and the telemetry spool, so keep it. The container runs with a read-only root filesystem, all capabilities dropped, no new privileges, and limits on processes and memory. Telemetry goes to the container's stdout.
 
-Docker forwards container traffic past the host firewall, which is why `deploy/docker-egress.sh` exists: it drops new outbound connections from the compose network. Run it after every boot. More in [Docs: Docker]({{ '/docs/' | relative_url }}#docker).
+Docker forwards container traffic past the host firewall, which is why `deploy/docker-egress.sh` exists: it drops new outbound connections from the compose network. Run it after every boot. More in [Docs: Docker]({{ '/docs/reference/' | relative_url }}#docker).
 
 ## AWS EC2
 
@@ -85,7 +85,7 @@ deploy/ec2.sh down
 
 ### After the install
 
-Telemetry goes to the system journal. To upgrade, build a new package and run its `install.sh` on the instance; it keeps the configuration, the seed and the firewall. More in [Docs: Isolation]({{ '/docs/' | relative_url }}#isolation), [Prerequisites]({{ '/docs/' | relative_url }}#prerequisites), [Inputs]({{ '/docs/' | relative_url }}#inputs) and [Delete]({{ '/docs/' | relative_url }}#delete).
+Telemetry goes to the system journal. To upgrade, build a new package and run its `install.sh` on the instance; it keeps the configuration, the seed and the firewall. More in [Docs: Isolation]({{ '/docs/reference/' | relative_url }}#isolation), [Prerequisites]({{ '/docs/reference/' | relative_url }}#prerequisites), [Inputs]({{ '/docs/reference/' | relative_url }}#inputs) and [Delete]({{ '/docs/reference/' | relative_url }}#delete).
 
 ## Sensor name
 
@@ -161,7 +161,7 @@ The other feed flags:
 - `-asn-db` reads iptoasn.com's IP-to-ASN table, which adds each address's autonomous system and hosting provider to the feed. It also adds the fields `asn` (the AS number), `as_name` and `country`, each when the table has it. These events get them: `adversary_new`, `request`, a new RDP, SMB or LDAP connection, and the result of an SSH connection. The status page shows the AS number, name and country in the adversary table (first address), on the adversary's page and on the Networks view. The cluster rules that link adversaries by a shared payload template (`tpl`) or a shared rare RDP client (`rdp`) then link within the address's AS. For an address that the table does not have, they link within its IPv4 /16 or IPv6 /32, as without the table. An SSH command of 1024 bytes or more links in any network.
 - `-feed-export FILE` writes the feed as one bundle from the store and exits.
 
-The feed is plain HTTP, like the status page. Keep it on the management network, and put a TLS proxy in front if your platform is somewhere else. More in [Docs: the feed]({{ '/docs/' | relative_url }}#threat-intelligence-feed-stix-21--taxii-21).
+The feed is plain HTTP, like the status page. Keep it on the management network, and put a TLS proxy in front if your platform is somewhere else. More in [Docs: the feed]({{ '/docs/reference/' | relative_url }}#threat-intelligence-feed-stix-21--taxii-21).
 
 ## Lures
 

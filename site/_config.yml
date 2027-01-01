@@ -15,27 +15,42 @@ defaults:
     values: {layout: default}
 exclude: [README.md, Gemfile, Gemfile.lock, vendor, test, tools, denylist.txt]
 
-# The nav, in order. Each is a page's url.
+# The nav, in order. Each is a page's url. Deploy and Status page are under Docs (docs_nav).
 nav:
   - {url: /, title: Home}
+  - {url: /why/, title: Why}
   - {url: /quickstart/, title: Quickstart}
   - {url: /docs/, title: Docs}
   - {url: /architecture/, title: Architecture}
-  - {url: /deploy/, title: Deploy}
-  - {url: /status-page/, title: Status page}
   - {url: /lures/, title: Lures}
   - {url: /auto-blocking/, title: Auto Blocking}
   - {url: /plugins/, title: Plug-ins}
   - {url: /network/, title: LaBrea Network}
 
-# The docs page, rendered at build time from the repository's own markdown (_plugins/labrea.rb):
-# these sections, by heading. A heading that is gone fails the build.
+# The docs sidebar, in order: on every page whose url starts with /docs/ (_layouts/default.html).
+# An item is a link (url, title) or a group (group, links).
+docs_nav:
+  - {url: /docs/, title: Overview}
+  - group: Deployment
+    links:
+      - {url: /docs/deploy/, title: Deploy guide}
+  - group: UI
+    links:
+      - {url: /docs/status-page/, title: Status page}
+  - group: Reference
+    links:
+      - {url: /docs/reference/, title: Operator reference}
+
+# The operator reference (/docs/reference/), rendered at build time from the repository's own
+# markdown (_plugins/labrea.rb): these sections, by heading. A heading that is gone fails the build.
+# README.md's "Status page settings" is not here: /docs/status-page/ shows it, through the
+# repo_section tag, which renders and filters it in the same way.
 # Left out on purpose: the persona, the maze, credentials, the delay scheduler, the emulators,
 # telemetry event fields, ports and limits (README.md, deploy/*.md, IMPROVEMENTS.md). They
 # describe what attackers see in such detail that they would fingerprint a running La Brea.
 repo_root: ..
 repo_docs:
   - file: README.md
-    sections: [Docker, Telemetry export and webhook, Status page settings, "Threat intelligence feed (STIX 2.1 / TAXII 2.1)", Configuration reference]
+    sections: [Docker, Telemetry export and webhook, "Threat intelligence feed (STIX 2.1 / TAXII 2.1)", Configuration reference]
   - file: deploy/ec2.md
     sections: [Isolation, Prerequisites, Inputs, Delete]

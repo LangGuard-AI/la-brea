@@ -1,7 +1,7 @@
 ---
 title: "Status page: watch the adversaries"
 description: "The operator's page: the adversaries, a map of the company, each one's path, the plug-ins and settings."
-permalink: /status-page/
+permalink: /docs/status-page/
 ---
 # Status page
 
@@ -18,7 +18,7 @@ export LABREA_ADMIN_TOKEN=$(openssl rand -hex 16); echo "$LABREA_ADMIN_TOKEN"
 
 Open `http://127.0.0.1:8081/` and sign in with the token. The sign-in lasts 12 hours. La Brea refuses to start if the status page's address is also a tarpit address.
 
-The page is plain HTTP. On a server, keep it on loopback or the management interface and reach it through an SSH tunnel, as [Deploy]({{ '/deploy/' | relative_url }}#aws-ec2) sets up. It loads nothing from anywhere else (no fonts, scripts or map tiles), and it follows your system's light or dark theme unless you pick one.
+The page is plain HTTP. On a server, keep it on loopback or the management interface and reach it through an SSH tunnel, as [Deploy]({{ '/docs/deploy/' | relative_url }}#aws-ec2) sets up. It loads nothing from anywhere else (no fonts, scripts or map tiles), and it follows your system's light or dark theme unless you pick one.
 
 Trying it on your own machine? Requests from loopback count as yours, not an attacker's, and the feed never reports them. To see your own `curl` in the adversary table, untick Hide operator and Hide whitelisted.
 
@@ -84,3 +84,9 @@ Five cards sit beside the flags:
 ## As JSON
 
 Everything on the page is also available as JSON with the token in an `Authorization: Bearer` header, including changing the settings, the model, the 0-Day check and the whitelist. The endpoints are listed under Telemetry in the README.
+
+## Settings reference
+
+The README in the source describes the Settings view in full. The text below comes from it and is rebuilt with the site, so it matches the code.
+
+{% repo_section README.md "Status page settings" 3 %}

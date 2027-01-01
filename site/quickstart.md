@@ -51,7 +51,7 @@ export LABREA_ADMIN_TOKEN=$(openssl rand -hex 16); echo "$LABREA_ADMIN_TOKEN"
 ./labrea -seed-file deploy_seed -listen 127.0.0.1:8080 -admin-listen 127.0.0.1:8081
 ```
 
-Open `http://127.0.0.1:8081/` and sign in with the token. Your own requests come from loopback, so they are hidden until you untick Hide operator and Hide whitelisted in the adversary table. [Status page]({{ '/status-page/' | relative_url }}) has the rest.
+Open `http://127.0.0.1:8081/` and sign in with the token. Your own requests come from loopback, so they are hidden until you untick Hide operator and Hide whitelisted in the adversary table. [Status page]({{ '/docs/status-page/' | relative_url }}) has the rest.
 
 ## 5. Replay a recorded attack
 
@@ -71,6 +71,6 @@ This takes several minutes.
 
 ## Next
 
-- Read [Deploy]({{ '/deploy/' | relative_url }}) before La Brea goes anywhere near the internet. It needs a host of its own and a firewall that drops outbound traffic.
+- Read [Deploy]({{ '/docs/deploy/' | relative_url }}) before La Brea goes anywhere near the internet. It needs a host of its own and a firewall that drops outbound traffic.
 - To add a weakness, a product or a kind of host, start with [Plug-ins]({{ '/plugins/' | relative_url }}).
-- Every flag and environment variable is in the [Docs]({{ '/docs/' | relative_url }}#configuration-reference).
+- Every flag and environment variable is in the [Docs]({{ '/docs/reference/' | relative_url }}#configuration-reference).

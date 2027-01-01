@@ -14,16 +14,27 @@ bundle exec jekyll build      # into _site/
 bundle exec jekyll serve      # then open http://127.0.0.1:4000/
 ```
 
-- `index.md`, `quickstart.md`, `architecture.md`, `deploy.md`, `status-page.md`, `lures.md`,
-  `auto-blocking/index.md`, `auto-blocking/aws-waf.md`, `plugins.md`, `network.md`, `404.html`: the
-  hand-written pages. The home page's picture and its comparison graphics (`diff-*.html`), the
-  architecture diagram, the lure and 404 seep diagrams, and the auto blocking and AWS WAF diagrams
-  are inline SVG in `_includes/`.
+- `index.md`, `why.md`, `quickstart.md`, `architecture.md`, `docs/index.md` (the docs overview),
+  `docs/deploy.md`, `docs/status-page.md`, `lures.md`, `auto-blocking/index.md`,
+  `auto-blocking/aws-waf.md`, `plugins.md`, `network.md`, `404.html`: the hand-written pages. The
+  home page's picture and its comparison graphics (`diff-*.html`), the architecture diagram, the
+  lure and 404 seep diagrams, and the auto blocking and AWS WAF diagrams are inline SVG in
+  `_includes/`.
 - `netlify.toml` also holds the redirects for pages that moved: `/aws-waf/` goes to
-  `/auto-blocking/aws-waf/`.
-- `/docs/` has no source file here. The plugin renders it at build time from the repository's own
-  markdown: the sections that `repo_docs` in `_config.yml` lists, by heading. A heading that is
-  gone fails the build.
+  `/auto-blocking/aws-waf/`, `/deploy/` to `/docs/deploy/` and `/status-page/` to
+  `/docs/status-page/`. The operator reference was at `/docs/` and is now at `/docs/reference/`. A
+  server redirect cannot see the part of a link after `#`, so `assets/docs-anchors.js`, which only
+  the docs overview loads, sends an old `/docs/#section` link on to the page that holds the section.
+- Docs: every page whose URL starts with `/docs/` has the docs sidebar, from `docs_nav` in
+  `_config.yml`: Overview, Deployment (`/docs/deploy/`), UI (`/docs/status-page/`) and Reference
+  (`/docs/reference/`).
+- `/docs/reference/` has no source file here. The plugin renders it at build time from the
+  repository's own markdown: the sections that `repo_docs` in `_config.yml` lists, by heading. A
+  heading that is gone fails the build.
+- `{% repo_section FILE "Heading" LEVEL %}` puts one section of the repository's markdown in a
+  page, rendered and filtered in the same way, with its heading at LEVEL (2 if left out). FILE is
+  relative to the repository's root. `/docs/status-page/` ends with README.md's "Status page
+  settings" this way. A heading that is gone fails the build.
 - `_layouts/default.html` and `assets/`: the page frame, the stylesheet, the logo and the favicon.
   A page loads more scripts with `scripts:` in its front matter.
 - Search and share tags: each page sets `title` and `description` in its front matter, and the
@@ -57,12 +68,13 @@ would help someone spot a running La Brea:
   and host names, and the plug-ins' names. A new host name is covered with no edit.
 - Any IPv4 address outside 192.0.2.0/24, 198.51.100.0/24, 203.0.113.0/24 and loopback is a hit.
 
-In `/docs/`, a block (a paragraph, list item, table row or code block) that holds a hit is left
-out, and the build log lists each one. After the build, every file written is checked again, the
-hand-written pages too. One hit fails the build and deletes `_site/`, so nothing is left to publish
-by mistake.
+In `/docs/reference/` and in each `repo_section`, a block (a paragraph, list item, table row or
+code block) that holds a hit is left out, and the build log lists each one. After the build, every
+file written is checked again, the hand-written pages too. One hit fails the build and deletes
+`_site/`, so nothing is left to publish by mistake.
 
-To publish another section, add its heading to `repo_docs`, build, and read the page and the log.
+To publish another section, add its heading to `repo_docs` (or a `repo_section` tag to a page),
+build, and read the page and the log.
 Add a section only if it describes the operator's side. What attackers see (ports, timings,
 banners, the default company, emulation limits) stays in the source. If a common word among the
 themed host names drops a block it should not, add it to `denylist.txt` as `!word`.

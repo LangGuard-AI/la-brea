@@ -86,8 +86,33 @@ does not show its final values for a moment before it counts up. Browsers withou
     </ul>
   </nav>
 </header>
+{%- comment %} The main class names the page: page- and its url without slashes (/docs/reference/ is
+page-docsreference). A page whose url starts with /docs/ has the docs sidebar (docs_nav in _config.yml)
+beside its content, or above it on a narrow screen. {% endcomment %}
+{%- assign docs_head = page.url | slice: 0, 6 %}
 <main id="main" class="wrap page-{{ page.url | replace: '/', '' | default: 'index' }}" tabindex="-1">
+{%- if docs_head == "/docs/" %}
+<div class="docs">
+<nav class="docs-nav" aria-label="Docs">
+<ul>
+{%- for d in site.docs_nav %}
+{%- if d.group %}
+<li><span class="docs-nav-group">{{ d.group }}</span><ul>
+{%- for l in d.links %}<li><a href="{{ l.url | relative_url }}"{% if l.url == page.url %} aria-current="page"{% endif %}>{{ l.title }}</a></li>{% endfor -%}
+</ul></li>
+{%- else %}
+<li><a href="{{ d.url | relative_url }}"{% if d.url == page.url %} aria-current="page"{% endif %}>{{ d.title }}</a></li>
+{%- endif %}
+{%- endfor %}
+</ul>
+</nav>
+<div class="docs-body">
 {{ content }}
+</div>
+</div>
+{%- else %}
+{{ content }}
+{%- endif %}
 </main>
 <footer class="wrap foot">
   <p>The source code is on GitHub: <a href="{{ site.repo_url }}">{{ site.repo_url | remove: "https://" }}</a></p>
