@@ -11,8 +11,8 @@ release package (and so in `/opt/labrea` once installed).
 | Component | Licence | Text |
 | --- | --- | --- |
 | Go standard library and runtime | BSD-3-Clause | `LICENSES/BSD-3-Clause-Go.txt` |
-| golang.org/x/crypto v0.40.0 | BSD-3-Clause | `LICENSES/BSD-3-Clause-golang.org-x-crypto.txt` |
-| golang.org/x/sys v0.34.0 | BSD-3-Clause | `LICENSES/BSD-3-Clause-golang.org-x-sys.txt` |
+| golang.org/x/crypto v0.62.0 | BSD-3-Clause | `LICENSES/BSD-3-Clause-golang.org-x-crypto.txt` |
+| golang.org/x/sys v0.51.0 | BSD-3-Clause | `LICENSES/BSD-3-Clause-golang.org-x-sys.txt` |
 | gopkg.in/yaml.v3 v3.0.1 | MIT and Apache-2.0 | `LICENSES/yaml.v3-LICENSE.txt`, `LICENSES/yaml.v3-NOTICE.txt`, `LICENSES/Apache-2.0.txt` |
 
 ## Files copied from upstream software

@@ -58,7 +58,8 @@ var sshLibClient = regexp.MustCompile(`(?i)^SSH-2\.0-(Go\b|paramiko|libssh|JSCH|
 // built on the library has one, whatever identification line it sends, so it is never an IOC.
 var sshGenericHASSH = map[string]bool{
 	"98ddc5604ef6a1006a2b49a58759fbe6": true, // Go x/crypto: the IOC-25 SSH-2.0-Go sprayer
-	"16443846184eafde36765c9bab2f4397": true, // Go x/crypto v0.40.0 (go.mod) client defaults; TestSSHGenericHASSH checks it
+	"16443846184eafde36765c9bab2f4397": true, // Go x/crypto v0.40.0 client defaults
+	"c80a4c0a662b6fb9aeafb8dd7dff7ee8": true, // Go x/crypto v0.62.0 (go.mod) client defaults; TestSSHGenericHASSH checks it
 }
 
 // hasshRare reports whether a client's HASSH is an IOC: a tool's own, not a library's default

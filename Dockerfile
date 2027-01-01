@@ -1,5 +1,5 @@
 # La Brea: one static binary on distroless, running as a non-root user with no shell in the image.
-FROM golang:1.24-bookworm AS build
+FROM golang:1.26-bookworm AS build
 WORKDIR /src
 COPY go.mod go.sum ./
 RUN go mod download
