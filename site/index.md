@@ -13,7 +13,7 @@ scripts: [/assets/counter.js]
 <p class="stat"><span class="stat-n">{{ site.data.stats.hours_wasted | delimit }}</span> <span class="stat-l">hours wasted</span></p>
 </div>
 <p class="sub">It poses as a whole company and lets bots break in. The deeper they get, the slower it answers, and what they do becomes threat intelligence.</p>
-<div class="cta"><a class="btn primary" href="{{ '/quickstart/' | relative_url }}">Quickstart</a><a class="btn" href="{{ '/architecture/' | relative_url }}">How it works</a></div>
+<div class="cta"><a class="btn" href="{{ '/why/' | relative_url }}">Why</a><a class="btn primary" href="{{ '/quickstart/' | relative_url }}">Quickstart</a><a class="btn" href="{{ '/architecture/' | relative_url }}">How it works</a></div>
 </div>
 {% include hero-art.html %}
 </section>
@@ -109,5 +109,5 @@ scripts: [/assets/counter.js]
 
 ## Who it's for
 
-Security teams and researchers who want indicators from bots that are attacking right now, and who don't mind wasting those bots' time. Give it a host of its own, away from your real networks. [Deploy]({{ '/deploy/' | relative_url }}) has the setup.
+Security teams and researchers who want indicators from bots that are attacking right now, and who don't mind wasting those bots' time. Give it a host of its own, away from your real networks. [Deploy]({{ '/docs/deploy/' | relative_url }}) has the setup.
 

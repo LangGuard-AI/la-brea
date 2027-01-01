@@ -48,7 +48,7 @@ A blocker can get the feed in two ways. Both use STIX 2.1 over TAXII 2.1.
 
 La Brea pushes to one collection URL. If a blocker gets the push and you have more than one place to block, its one receiver must serve all of them. The AWS WAF package uses the push, and its one receiver writes to all of its blocking targets.
 
-[Docs]({{ '/docs/' | relative_url }}#threat-intelligence-feed-stix-21--taxii-21) describes the feed, the TAXII server and the push in full.
+[Docs]({{ '/docs/reference/' | relative_url }}#threat-intelligence-feed-stix-21--taxii-21) describes the feed, the TAXII server and the push in full.
 
 ## Rules for every blocker
 
@@ -77,4 +77,4 @@ Every implementation follows these rules:
 
 ## Build your own
 
-To connect another blocker, get the feed by push or pull, and follow the rules above. [Docs]({{ '/docs/' | relative_url }}#threat-intelligence-feed-stix-21--taxii-21) describes the objects in the feed, the TAXII server and the push. Use the AWS WAF package as a reference. Its receiver serves a write-only TAXII 2.1 collection for the push and applies the rules on this page. It is Python code, in `integrations/aws-waf/` in the source, under the Apache License 2.0.
+To connect another blocker, get the feed by push or pull, and follow the rules above. [Docs]({{ '/docs/reference/' | relative_url }}#threat-intelligence-feed-stix-21--taxii-21) describes the objects in the feed, the TAXII server and the push. Use the AWS WAF package as a reference. Its receiver serves a write-only TAXII 2.1 collection for the push and applies the rules on this page. It is Python code, in `integrations/aws-waf/` in the source, under the Apache License 2.0.

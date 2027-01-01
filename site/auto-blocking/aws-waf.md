@@ -288,7 +288,7 @@ A change that blocks fewer addresses (`BlockWhich=lured`, a higher `MinConfidenc
 
   Add `WebAclArn=<web ACL ARN>` or `CreateWebAcl=true` to the parameters to connect it to a web ACL. Then give its `IPv4SetArn` and `IPv6SetArn` outputs to the main stack: `./deploy.sh --region <region of the main stack> ExtraIPSetArns=<IPv4SetArn>,<IPv6SetArn>`.
 - The lure mark needs a La Brea release that sends `x_labrea_lure`. An older release sends no mark, so with `BlockWhich=lured` nothing is blocked. After the upgrade, a lure login from before the upgrade does not give the `credential` mark.
-- The feed also gives `x_labrea_zero_day` to the address indicators of a [0-Day adversary]({{ '/status-page/' | relative_url }}#0-day-adversaries). The receiver does not use it: `BlockWhich` is `lured` or `all`.
+- The feed also gives `x_labrea_zero_day` to the address indicators of a [0-Day adversary]({{ '/docs/status-page/' | relative_url }}#0-day-adversaries). The receiver does not use it: `BlockWhich` is `lured` or `all`.
 - An address can be shared: cloud egress, carrier-grade NAT, VPN and Tor exits. A lured adversary can have the same address as some of your real users. Count first, and put your own networks and those of your partners in `AllowList`.
 - The feed reports only hostile adversaries, and the receiver uses only their single addresses. It ignores networks and all other indicators.
 

@@ -114,12 +114,36 @@ figcaption { color: var(--muted); font-size: 0.95rem; margin-top: 0.5rem; }
 .badge { display: inline-block; font-size: 0.85rem; font-weight: 700; letter-spacing: 0.04em; text-transform: uppercase; color: var(--accent-fg); background: var(--accent); border-radius: 999px; padding: 0.15rem 0.7rem; vertical-align: middle; }
 .note { border-left: 4px solid var(--accent); background: var(--card); padding: 0.8rem 1rem; border-radius: 0 8px 8px 0; }
 
-/* docs */
+/* docs: every page under /docs/ has the sidebar (docs_nav in _config.yml) beside its content. The
+   operator reference (main.page-docsreference) and the repo_section tag (.repo-doc) come from the
+   repository's markdown: a line under each section's heading names its source (.source). */
+main > .docs { max-width: none; display: grid; grid-template-columns: 13rem minmax(0, 1fr); gap: 2.5rem; align-items: start; }
+.docs-body > * { max-width: 48rem; }
+.docs-body > .wide, .docs-body > .grid, .docs-body > figure, .docs-body > table { max-width: none; }
+.docs-nav { background: var(--card); border: 1px solid var(--line); border-radius: 10px; padding: 0.75rem 0.9rem; margin-top: 0.5rem; font-size: 0.95rem; }
+.docs-nav ul { list-style: none; margin: 0; padding: 0; }
+.docs-nav li { margin: 0; }
+.docs-nav > ul > li + li { margin-top: 0.6rem; }
+.docs-nav-group { display: block; padding-left: calc(0.6rem + 2px); color: var(--muted); font-size: 0.8125rem; font-weight: 600; letter-spacing: 0.06em; text-transform: uppercase; }
+.docs-nav a { display: block; padding: 0.15rem 0 0.15rem 0.6rem; border-left: 2px solid transparent; color: var(--fg); text-decoration: none; }
+.docs-nav a:hover { color: var(--accent); }
+.docs-nav a[aria-current="page"] { border-left-color: var(--accent); color: var(--accent); font-weight: 600; }
+@media (min-width: 64rem) { .docs-nav { position: sticky; top: 7.5rem; } }
+@media (max-width: 48rem) {
+  main > .docs { display: block; }
+  .docs-nav { margin: 0 0 1.5rem; padding: 0.5rem 0.75rem; font-size: 0.9rem; }
+  .docs-nav > ul { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 0.4rem 1.25rem; }
+  .docs-nav > ul > li + li { margin-top: 0; }
+  .docs-nav-group { padding-left: 0; font-size: 0.75rem; }
+  .docs-nav a { padding: 0.1rem 0; border-left: 0; border-bottom: 2px solid transparent; }
+  .docs-nav a[aria-current="page"] { border-bottom-color: var(--accent); }
+}
 .toc { background: var(--card); border: 1px solid var(--line); border-radius: 10px; padding: 0.5rem 1.1rem 0.25rem; margin: 1.5rem 0 1rem; }
 .toc-title { font-size: 1rem; margin: 0.5rem 0; padding: 0; }
-.page-docs h2 { border-top: 1px solid var(--line); padding-top: 1.5rem; margin-top: 2.5rem; }
-.page-docs h2 + p em { color: var(--muted); font-style: normal; font-size: 0.9rem; }
-.page-docs main > table, .page-docs table { max-width: 100%; }
+.page-docsreference h2 { border-top: 1px solid var(--line); padding-top: 1.5rem; margin-top: 2.5rem; }
+.source { color: var(--muted); font-size: 0.9rem; }
+.source em { font-style: normal; }
+.page-docsreference table, .repo-doc table { max-width: 100%; }
 
 .foot { border-top: 1px solid var(--line); padding-top: 1rem; padding-bottom: 2rem; color: var(--muted); font-size: 0.92rem; }
 
@@ -138,7 +162,7 @@ figcaption { color: var(--muted); font-size: 0.95rem; margin-top: 0.5rem; }
   .stat-l { font-size: 0.875rem; }
 }
 @media (prefers-reduced-motion: reduce) { * { scroll-behavior: auto !important; } .h-path { animation: none; } }
-.page-docs .toc .toc-title { border-top: 0; padding-top: 0; margin: 0.5rem 0; }
+.page-docsreference .toc .toc-title { border-top: 0; padding-top: 0; margin: 0.5rem 0; }
 .note p:last-child, .card p:last-child { margin-bottom: 0; }
 
 /* the Plug-ins page's tables: keep a plug-in's or key's name on one line */

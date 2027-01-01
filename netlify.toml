@@ -9,8 +9,11 @@
 [build.environment]
   JEKYLL_ENV = "production"
 
-# Pages that moved. The AWS WAF page is under Auto Blocking now. A redirect applies only where no
-# file exists, and Netlify matches a path with or without its trailing slash.
+# Pages that moved. The AWS WAF page is under Auto Blocking now, and Deploy and Status page are under
+# Docs. A redirect applies only where no file exists, and Netlify matches a path with or without its
+# trailing slash. The browser keeps the part of a link after #. Old links to /docs/#section are not
+# redirected here: /docs/ is the docs overview now, and its assets/docs-anchors.js sends them on to
+# the page that holds the section now.
 [[redirects]]
   from = "/aws-waf"
   to = "/auto-blocking/aws-waf/"
@@ -19,4 +22,24 @@
 [[redirects]]
   from = "/aws-waf/*"
   to = "/auto-blocking/aws-waf/"
+  status = 301
+
+[[redirects]]
+  from = "/deploy"
+  to = "/docs/deploy/"
+  status = 301
+
+[[redirects]]
+  from = "/deploy/*"
+  to = "/docs/deploy/"
+  status = 301
+
+[[redirects]]
+  from = "/status-page"
+  to = "/docs/status-page/"
+  status = 301
+
+[[redirects]]
+  from = "/status-page/*"
+  to = "/docs/status-page/"
   status = 301

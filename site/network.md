@@ -39,7 +39,7 @@ Sharing would be off by default. You would turn it on yourself, and you could tu
 
 ## How it could work
 
-La Brea can already push its feed to a TAXII 2.1 collection of yours (see [Deploy]({{ '/deploy/' | relative_url }}#threat-intelligence-feed)). A shared network could build on that, with anything that identifies the sensor taken out before it leaves the host. That's one option. Nothing is decided.
+La Brea can already push its feed to a TAXII 2.1 collection of yours (see [Deploy]({{ '/docs/deploy/' | relative_url }}#threat-intelligence-feed)). A shared network could build on that, with anything that identifies the sensor taken out before it leaves the host. That's one option. Nothing is decided.
 
 ## Status
 

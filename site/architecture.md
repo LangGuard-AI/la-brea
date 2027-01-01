@@ -60,13 +60,13 @@ All the listeners feed one store. For each observable it keeps the first and las
 
 ### STIX 2.1 and TAXII 2.1
 
-The store becomes STIX 2.1: an indicator and a sighting per observable, a grouping per cluster of adversaries, an attack pattern per technique, and the relationships between them, each with a TLP marking. A read-only TAXII 2.1 server serves it, with its own token. The whole feed is also available as one bundle, can be pushed to a TAXII collection of yours, and can be written offline. [Deploy]({{ '/deploy/' | relative_url }}#threat-intelligence-feed) has the setup.
+The store becomes STIX 2.1: an indicator and a sighting per observable, a grouping per cluster of adversaries, an attack pattern per technique, and the relationships between them, each with a TLP marking. A read-only TAXII 2.1 server serves it, with its own token. The whole feed is also available as one bundle, can be pushed to a TAXII collection of yours, and can be written offline. [Deploy]({{ '/docs/deploy/' | relative_url }}#threat-intelligence-feed) has the setup.
 
 A plug-in module can name the CVE IDs of the product flaw it emulates. When a hostile adversary exploits that module (it sets off a trigger that maps to ATT&amp;CK technique T1190), the feed also gets a vulnerability object for each of those CVE IDs, at most 16 for each adversary, with the CVE ID as its name and external reference. Each indicator of that adversary is `related-to` the vulnerability, and the grouping of its cluster lists it. Once sent, a vulnerability stays in the feed.
 
 ### Status page
 
-The operator's page shows the adversaries, a map of the company as an attacker meets it, each adversary's path, the listeners and plug-ins, the outbound queues and recent events, and changes settings. Flags changed there, `-seep-listen` among them, apply at the next start. A change on the Model fallback card applies at once. On the 404 seep card, when you add, change or remove a seep site or make a new generation of its key, the change applies with no restart. The status page and the TAXII server listen only on the management address, and La Brea refuses an address that a tarpit listener uses. [Status page]({{ '/status-page/' | relative_url }}) has screenshots.
+The operator's page shows the adversaries, a map of the company as an attacker meets it, each adversary's path, the listeners and plug-ins, the outbound queues and recent events, and changes settings. Flags changed there, `-seep-listen` among them, apply at the next start. A change on the Model fallback card applies at once. On the 404 seep card, when you add, change or remove a seep site or make a new generation of its key, the change applies with no restart. The status page and the TAXII server listen only on the management address, and La Brea refuses an address that a tarpit listener uses. [Status page]({{ '/docs/status-page/' | relative_url }}) has screenshots.
 
 ### Egress guard
 
