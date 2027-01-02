@@ -29,6 +29,7 @@ type Spec struct {
 	Columns []Col  `yaml:"columns" json:"columns"`
 	Seed    int64  `yaml:"-" json:"seed,omitempty"`  // the persona's seed: what varies the bytes when no deployment seed is set
 	World   string `yaml:"-" json:"world,omitempty"` // the world's label (world.Opts.ID): another company's export is its own
+	Raw     []byte `yaml:"-" json:"raw,omitempty"`   // the bytes themselves, for a small file made elsewhere: nothing is generated
 	Size    int64  `yaml:"-" json:"size,omitempty"`  // len(Get), set at world load: listings never generate
 }
 
@@ -41,6 +42,9 @@ const (
 
 // Get is the file's bytes: from the cache, or made, kept and returned. An invalid spec gives "".
 func Get(s Spec) string {
+	if s.Raw != nil {
+		return string(s.Raw)
+	}
 	k := s.key()
 	cache.Lock()
 	if e, ok := cache.m[k]; ok {

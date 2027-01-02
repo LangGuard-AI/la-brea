@@ -14,6 +14,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -836,6 +837,9 @@ func (s *Server) baseView(a *Adversary, name string) *shell.Host {
 		}
 		h.SSHLogin = logins
 	}
+	if name == s.P.world.DB.Host {
+		s.addBackups(a, h)
+	}
 	h.Apply(s.ov(a).Files(name))
 	h.Egress, h.Quota, h.Answers, h.Tools = s.P.Egress, s.ov(a).QuotaLeft(), s.answers(a, name), s.tools()
 	if name == s.P.world.DB.Host {
@@ -860,13 +864,50 @@ func (s *Server) baseView(a *Adversary, name string) *shell.Host {
 	return h
 }
 
+// backupSets are the nightly dumps made for recent sessions, by session and last night's date: each
+// command builds a view, and the dumps change once a day.
+// shortcut: emptied whole when full; keep the recent ones if that costs time.
+var backupSets = struct {
+	sync.Mutex
+	m map[string]*shell.Host
+}{m: map[string]*shell.Host{}}
+
+// addBackups puts the files the database host's backup cron has left on h: the tables as the persona
+// has them, without what the session changed since.
+func (s *Server) addBackups(a *Adversary, h *shell.Host) {
+	now := time.Now().UTC()
+	pg := s.personaPGOn(a, new(world.Overlay))
+	key := s.wkey(h.Hostname) + "|" + s.T.Root(a).ID + "|" + pg.Password + now.Format("|2006-01-02 15:04")
+	backupSets.Lock()
+	set := backupSets.m[key]
+	backupSets.Unlock()
+	if set == nil {
+		set = h.Clone()
+		set.Bulk = nil
+		if err := set.AddPGBackups(pg, now); err != nil {
+			return
+		}
+		backupSets.Lock()
+		if len(backupSets.m) >= 32 {
+			clear(backupSets.m)
+		}
+		backupSets.m[key] = set
+		backupSets.Unlock()
+	}
+	for p, b := range set.Bulk {
+		h.AddBulk(p, b, set.Meta[p], time.Unix(set.Mtimes[p], 0))
+	}
+}
+
 // personaPG is the persona database as psql on its own host reaches it (local socket or localhost).
-func (s *Server) personaPG(a *Adversary) *shell.PGServer {
+func (s *Server) personaPG(a *Adversary) *shell.PGServer { return s.personaPGOn(a, s.ov(a)) }
+
+func (s *Server) personaPGOn(a *Adversary, ov *world.Overlay) *shell.PGServer {
 	w := s.P.world
 	pg := &shell.PGServer{Banner: w.DB.Banner, Version: w.DBVersion, User: w.DB.User, Password: s.T.Peek(a, "postgres", w.DB.User),
 		Database: w.DBName, OSUser: w.DB.OSUser, DataDir: w.DB.DataDir}
 	for _, t := range w.Tables {
-		rows, _ := t.View(s.ov(a), func(realm, user string) string { return s.T.Peek(a, realm, user) })
+		rows, _ := t.View(ov, func(realm, user string) string { return s.T.Peek(a, realm, user) })
 		pt := shell.PGTable{Name: t.Name, Columns: t.Columns, Types: t.Types}
 		for _, row := range rows {
 			cells := make([]*string, len(row))
@@ -879,7 +920,7 @@ func (s *Server) personaPG(a *Adversary) *shell.PGServer {
 		}
 		pg.Tables = append(pg.Tables, pt)
 	}
-	for _, sc := range s.ov(a).ScratchTables() {
+	for _, sc := range ov.ScratchTables() {
 		pg.Tables = append(pg.Tables, shell.PGTable{Name: sc.Name, Columns: sc.Columns, Types: sc.Types, Rows: sc.Rows, PKey: sc.PKey, PKeyName: sc.PKeyName})
 	}
 	return pg

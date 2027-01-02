@@ -10,7 +10,7 @@ import (
 	"labrea/internal/shell"
 )
 
-func init() { shell.PGQuery = psql }
+func init() { shell.PGQuery, shell.PGVerifier = psql, scram }
 
 // psql runs sql on v's server for the shell's psql and formats the reply as psql's aligned output.
 func psql(v *shell.Host, sql string, tuplesOnly bool) (shell.Out, []shell.PGTable) {
