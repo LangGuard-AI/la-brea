@@ -123,6 +123,31 @@ func TestPsqlMeta(t *testing.T) {
 	}
 }
 
+// TestPsqlList: psql -l and --list print what \l does, sorted by name, and a cell with a line break
+// takes several lines, each but the last marked with a +.
+func TestPsqlList(t *testing.T) {
+	h := &shell.Host{Hostname: "ledger-db1", Addr: "10.0.0.5", User: "postgres", PG: &shell.PGServer{User: "postgres", OSUser: "postgres", Password: "x", Database: "etl"},
+		Sizes: map[string]int64{}, Links: map[string]string{}}
+	if err := h.Fill(); err != nil {
+		t.Fatal(err)
+	}
+	h.InstallPG("16", true)
+	want := " etl       | postgres | UTF8     | libc            | C.UTF-8 | C.UTF-8 |            |           |\n" +
+		" postgres  | postgres | UTF8     | libc            | C.UTF-8 | C.UTF-8 |            |           |\n" +
+		" template0 | postgres | UTF8     | libc            | C.UTF-8 | C.UTF-8 |            |           | =c/postgres          +\n" +
+		"           |          |          |                 |         |         |            |           | postgres=CTc/postgres\n" +
+		" template1 |"
+	for _, line := range []string{"psql -l", "psql --list", `psql -c '\l'`} {
+		if r := shell.Exec(shell.ExecRequest{Host: h.Clone(), Line: line, Command: true}); r.Exit != 0 || !strings.Contains(r.Stdout, want) {
+			t.Errorf("%s: %d %q\n%s", line, r.Exit, r.Stderr, r.Stdout)
+		}
+	}
+	h.User = "app"
+	if r := shell.Exec(shell.ExecRequest{Host: h.Clone(), Line: "psql -l", Command: true}); r.Exit != 2 || !strings.Contains(r.Stderr, `role "app" does not exist`) {
+		t.Errorf("no such role: %d %q", r.Exit, r.Stderr)
+	}
+}
+
 // TestReturningUsing: INSERT/UPDATE/DELETE ... RETURNING, and DELETE ... USING.
 func TestReturningUsing(t *testing.T) {
 	db := DB{User: "u", Database: "d", Quota: 1 << 20}

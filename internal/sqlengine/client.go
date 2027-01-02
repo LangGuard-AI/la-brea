@@ -146,7 +146,9 @@ func table(cols []string, rows [][]*string, tuplesOnly bool) string {
 	}
 	for _, r := range rows {
 		for i, s := range r {
-			w[i] = max(w[i], utf8.RuneCountInString(cell(s)))
+			for _, l := range strings.Split(cell(s), "\n") {
+				w[i] = max(w[i], utf8.RuneCountInString(l))
+			}
 		}
 	}
 	var b strings.Builder
@@ -180,14 +182,28 @@ func table(cols []string, rows [][]*string, tuplesOnly bool) string {
 		}
 	}
 	for _, r := range rows {
-		line(func(i int) string {
-			s := cell(r[i])
-			pad := strings.Repeat(" ", w[i]-utf8.RuneCountInString(s))
-			if num[i] {
-				return " " + pad + s + " "
-			}
-			return " " + s + pad + " "
-		})
+		// A cell with line breaks takes several lines, each but the last marked with a +.
+		cells, n := make([][]string, len(r)), 1
+		for i := range r {
+			cells[i] = strings.Split(cell(r[i]), "\n")
+			n = max(n, len(cells[i]))
+		}
+		for k := range n {
+			line(func(i int) string {
+				s, end := "", " "
+				if k < len(cells[i]) {
+					s = cells[i][k]
+				}
+				if k < len(cells[i])-1 {
+					end = "+"
+				}
+				pad := strings.Repeat(" ", w[i]-utf8.RuneCountInString(s))
+				if num[i] {
+					return " " + pad + s + end
+				}
+				return " " + s + pad + end
+			})
+		}
 	}
 	if !tuplesOnly {
 		fmt.Fprintf(&b, "(%d row%s)\n", len(rows), map[bool]string{true: "", false: "s"}[len(rows) == 1])
@@ -228,7 +244,9 @@ func psqlMeta(v *shell.Host, cmd string, tuplesOnly bool) shell.Out {
 		return titled("List of relations", []string{"Schema", "Name", "Type", "Owner"}, rows)
 	case "\\l", "\\l+", "\\list":
 		var rows [][]*string
-		for _, d := range []string{"postgres", pg.Database, "template0", "template1"} {
+		dbs := []string{"postgres", pg.Database, "template0", "template1"}
+		slices.Sort(dbs) // as \l orders them
+		for _, d := range dbs {
 			acl := ""
 			if strings.HasPrefix(d, "template") {
 				acl = "=c/" + pg.User + "\n" + pg.User + "=CTc/" + pg.User
