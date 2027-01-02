@@ -146,9 +146,9 @@ func cmdWho(c *call) int {
 		return uncov
 	}
 	if l := c.h.live; l != nil && c.args[0] == "users" {
-		c.out.WriteString(c.h.User + "\n")
+		c.out.WriteString(c.h.loginUser() + "\n")
 	} else if l != nil {
-		fmt.Fprintf(&c.out, "%-8s %-12s %s (%s)\n", c.h.User, "pts/0", time.Unix(l.Since, 0).UTC().Format("2006-01-02 15:04"), l.From)
+		fmt.Fprintf(&c.out, "%-8s %-12s %s (%s)\n", c.h.loginUser(), "pts/0", time.Unix(l.Since, 0).UTC().Format("2006-01-02 15:04"), l.From)
 	}
 	return 0
 }
@@ -223,7 +223,17 @@ func cmdLast(c *call) int {
 		add(user, ip, in, "- down   "+span(out.Sub(in)))
 	}
 	if l := c.h.live; l != nil && len(rest) == 0 {
-		add(c.h.User, l.From, time.Unix(l.Since, 0).UTC(), "  still logged in")
+		add(c.h.loginUser(), l.From, time.Unix(l.Since, 0).UTC(), "  still logged in")
+	}
+	for _, l := range c.h.Past {
+		in, out := time.Unix(l.In, 0).UTC(), time.Unix(l.Out, 0).UTC()
+		switch {
+		case len(rest) > 0 || in.Before(rot) || c.h.isLive(l):
+		case l.Out == 0:
+			add(l.User, l.From, in, "  still logged in")
+		default:
+			add(l.User, l.From, in, "- "+out.Format("15:04")+"  "+span(out.Sub(in)))
+		}
 	}
 	slices.SortFunc(recs, func(a, b rec) int { return a.t.Compare(b.t) })
 	begins := rot // an empty wtmp begins when logrotate made it

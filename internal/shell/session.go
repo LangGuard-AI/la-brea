@@ -8,6 +8,24 @@ import (
 
 // An ssh login on a terminal: what utmp, wtmp, auth.log and the process table show of it.
 
+// Login is an ssh login the session itself made on a host's terminal before the live one. Out is 0
+// while it is open.
+type Login struct {
+	User string `json:"user"`
+	From string `json:"from"`
+	Port int    `json:"port"`
+	In   int64  `json:"in"`
+	Out  int64  `json:"out,omitempty"`
+}
+
+// loginUser is the account the terminal logged in as; User is who the line runs as (root in sudo).
+func (h *Host) loginUser() string {
+	if h.live != nil && h.live.User != "" {
+		return h.live.User
+	}
+	return h.User
+}
+
 // login is the live session's sshd pid and logind session number, and its shell's pid.
 func (h *Host) login() (sshd, sess, bash int) {
 	t := time.Unix(h.live.Since, 0).UTC()
@@ -27,7 +45,7 @@ func (h *Host) sessProcs() []Proc {
 		return nil
 	}
 	sshd, _, bash := h.login()
-	u, listener := h.User, 1
+	u, listener := h.loginUser(), 1
 	for _, p := range h.Procs {
 		if strings.HasPrefix(p.Cmd, "sshd: /usr/sbin/sshd") {
 			listener = p.PID
@@ -51,7 +69,7 @@ func (h *Host) utmpRow(what string) string {
 		return ""
 	}
 	in := time.Unix(h.live.Since, 0).UTC()
-	return fmt.Sprintf("%-9.8s%-9.8s%-16.16s %s    0.00s  0.%02ds  0.00s %s\n", h.User, "pts/0", h.live.From, in.Format("15:04"),
+	return fmt.Sprintf("%-9.8s%-9.8s%-16.16s %s    0.00s  0.%02ds  0.00s %s\n", h.loginUser(), "pts/0", h.live.From, in.Format("15:04"),
 		2+h.mixed(fmt.Sprint("jcpu", h.live.Since))%6, what)
 }
 
@@ -64,17 +82,17 @@ func (h *Host) liveLog(auth bool, logind int, add func(time.Time, string, int, s
 	t := time.Unix(h.live.Since, 0).UTC()
 	sshd, sess, _ := h.login()
 	uid := 0
-	if u := h.user(h.User); u != nil {
+	if u := h.user(h.loginUser()); u != nil {
 		uid = u.UID
 	}
 	if auth {
-		add(t, "sshd", sshd, fmt.Sprintf("Accepted password for %s from %s port %d ssh2", h.User, h.live.From, h.live.Port))
-		add(t, "sshd", sshd, fmt.Sprintf("pam_unix(sshd:session): session opened for user %s(uid=%d) by (uid=0)", h.User, uid))
-		add(t, "systemd-logind", logind, fmt.Sprintf("New session %d of user %s.", sess, h.User))
-		add(t, "systemd", sshd+3, fmt.Sprintf("pam_unix(systemd-user:session): session opened for user %s(uid=%d) by (uid=0)", h.User, uid))
+		add(t, "sshd", sshd, fmt.Sprintf("Accepted password for %s from %s port %d ssh2", h.loginUser(), h.live.From, h.live.Port))
+		add(t, "sshd", sshd, fmt.Sprintf("pam_unix(sshd:session): session opened for user %s(uid=%d) by (uid=0)", h.loginUser(), uid))
+		add(t, "systemd-logind", logind, fmt.Sprintf("New session %d of user %s.", sess, h.loginUser()))
+		add(t, "systemd", sshd+3, fmt.Sprintf("pam_unix(systemd-user:session): session opened for user %s(uid=%d) by (uid=0)", h.loginUser(), uid))
 		return
 	}
-	userManager(add, t, sshd+3, uid, sess, h.User, true)
+	userManager(add, t, sshd+3, uid, sess, h.loginUser(), true)
 }
 
 // userManager is systemd 249's syslog for a user's first session starting (start) or last ending.
