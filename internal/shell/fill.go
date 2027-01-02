@@ -95,7 +95,7 @@ var baseTools = map[string]int64{
 	"sh": 0, "sha256sum": 51624, "sleep": 35336, "sort": 101176, "ss": 128072, "ssh": 850984, "ssh-agent": 293304, "sshpass": 18672, "stat": 80400,
 	"su": 55680, "sudo": 232416, "systemctl": 1119856, "tail": 68112, "tar": 526128, "tee": 35336, "telnet": 0, "touch": 92680,
 	"tr": 47624, "true": 26936, "umount": 35200, "uname": 35336, "uniq": 43528, "uptime": 14568, "vi": 0, "w": 22760, "wc": 43440,
-	"wget": 470032, "which": 0, "whoami": 31240, "xargs": 63912, "zcat": 1984, "rsync": 515688, "flock": 22912, "ionice": 18848,
+	"wget": 470032, "which": 0, "whoami": 31240, "xargs": 63912, "zcat": 1984, "gunzip": 2346, "zless": 2206, "zmore": 1842, "more": 39080, "rsync": 515688, "flock": 22912, "ionice": 18848,
 	"git": 3998744, "zstd": 1047616, "xz": 80256, "bzip2": 39144, "logger": 35336, "run-parts": 27008,
 	"hostnamectl": 31232, "timedatectl": 47616, "loginctl": 63896, "journalctl": 84536, "dmesg": 80272, "ssh-keygen": 481552,
 	"lsattr": 14832, "kmod": 170760,

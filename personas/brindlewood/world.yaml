@@ -391,7 +391,7 @@ hosts:
         - /etc/cron.d/bwpay-backup: 02:15, pg_dump | gzip, kept {% num "db01_ret" 7 21 %} days{% if $glob %}. globals on sundays{% end %}
         - offsite: stbwpbackups ({% $blob %}) - k.haddad's, not run from here
         - restore test into bwpay_restoretest works, ~{% num "db01_rt_min" 6 14 %} min
-        - pre-migrate dumps are never cleaned up
+        - pre-migrate dumps are never cleaned up by cron. I cleared the old ones out by hand before the freeze
         {%- else if eq $kv "b" %}
 
         {% $hh %}{% pick "db01_ho_bkh" "Backups" "Backups / restore" %}{% $he %}
@@ -405,7 +405,7 @@ hosts:
             sudo zcat /var/backups/bwpay/bwpay_$(date +%F).sql.gz | sudo -u postgres psql -q -d bwpay_restoretest
             sudo -u postgres dropdb bwpay_restoretest
 
-        pre-migrate_*.dump files are never cleaned up {% pick "db01_ty_au" "automatically" "automaticaly" "automatically" %}.
+        pre-migrate_*.dump files are never cleaned up {% pick "db01_ty_au" "automatically" "automaticaly" "automatically" %}. I cleared the old ones out by hand before the freeze.
         {%- else %}
 
         {% $hh %}Backups{% $he %}
@@ -422,7 +422,7 @@ hosts:
               sudo zcat /var/backups/bwpay/bwpay_$(date +%F).sql.gz | sudo -u postgres psql -q -d bwpay_restoretest
               sudo -u postgres dropdb bwpay_restoretest
 
-        {% $hb %} pre-migrate dumps are NOT cleaned up by the cron. Delete old ones by hand when / gets tight.
+        {% $hb %} pre-migrate dumps are NOT cleaned up by the cron. I cleared the old ones out by hand before the freeze.
         {%- end %}
         {%- else if eq . "k8s" %}
 
@@ -478,7 +478,7 @@ hosts:
         {%- else if eq . "utc" %}
         {% $ip %}The box is on UTC, so in summer the 02:15 dump really runs at 03:15 UK time. Nobody has minded so far.
         {%- else if eq . "bak" %}
-        {% $ip %}/var/backups/bwpay is on the OS disk and the pre-migrate dumps are most of it. Delete old ones before / fills up.
+        {% $ip %}/var/backups/bwpay is on the OS disk and pre-migrate dumps pile up there. I cleared the old ones out by hand, keep an eye on /.
         {%- else if and (eq . "glob") $glob %}
         {% $ip %}globals_*.sql (the Sunday roles dump) never get deleted, the cron's find only matches bwpay_*.
         {%- else if and (eq . "oldpw") $oldpw %}
