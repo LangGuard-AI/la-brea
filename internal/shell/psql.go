@@ -1,6 +1,7 @@
 package shell
 
 import (
+	"cmp"
 	"fmt"
 	"net/url"
 	"slices"
@@ -57,7 +58,7 @@ var PGQuery func(v *Host, sql string, tuplesOnly bool) (Out, []PGTable)
 func cmdPsql(c *call) int {
 	host, port, user, db, pw := c.s.env["PGHOST"], "5432", c.s.env["PGUSER"], c.s.env["PGDATABASE"], ""
 	var scripts []string
-	tuples, pos := false, 0
+	tuples, pos, list := false, 0, false
 	args := c.args[1:]
 	for i := 0; i < len(args); i++ {
 		a := args[i]
@@ -94,6 +95,8 @@ func cmdPsql(c *call) int {
 				return 1
 			}
 			scripts = append(scripts, d)
+		} else if a == "-l" || a == "--list" {
+			list = true
 		} else if a == "-t" || a == "--tuples-only" || a == "-tA" || a == "-At" {
 			tuples = true
 		} else if a == "-A" || a == "-q" || a == "-X" || a == "-w" || a == "-W" || a == "-wq" || a == "-qX" || a == "--no-psqlrc" || a == "--no-password" {
@@ -118,6 +121,10 @@ func cmdPsql(c *call) int {
 	}
 	if user == "" {
 		user = c.h.User
+	}
+	if list { // psql -l connects to postgres, lists the databases and exits
+		scripts = []string{"\\l"}
+		db = cmp.Or(db, "postgres")
 	}
 	if db == "" {
 		db = user
