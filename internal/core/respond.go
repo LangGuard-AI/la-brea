@@ -837,6 +837,7 @@ func (s *Server) baseView(a *Adversary, name string) *shell.Host {
 		h.SSHLogin = logins
 	}
 	h.Apply(s.ov(a).Files(name))
+	h.Past = s.ov(a).Logins(strings.ToLower(name))
 	h.Egress, h.Quota, h.Answers, h.Tools = s.P.Egress, s.ov(a).QuotaLeft(), s.answers(a, name), s.tools()
 	if name == s.P.world.DB.Host {
 		h.User, h.Cwd = s.P.world.DB.OSUser, s.P.world.DB.DataDir

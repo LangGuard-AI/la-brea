@@ -589,8 +589,9 @@ type Overlay struct {
 	winSess *winshell.Session                  // the logon session on the web host: mapped drives, tickets
 	reached []string                           // generated hosts the session has connected to, in order
 	bytes   int
-	worlds  map[string]*Overlay // the session's changes in each world inside the maze
-	up      *Overlay            // the session's own overlay, whose quota a world's overlay spends
+	logins  map[string][]shell.Login // host -> the session's own terminal logins, in order
+	worlds  map[string]*Overlay      // the session's changes in each world inside the maze
+	up      *Overlay                 // the session's own overlay, whose quota a world's overlay spends
 }
 
 // Scratch is a table the attacker created or changed: on the persona database, or with Host on a
@@ -940,6 +941,33 @@ func (o *Overlay) Reached() []string {
 	return slices.Clone(o.reached[max(0, len(o.reached)-32):])
 }
 
+// maxLogins bounds the logins a session keeps per host; the oldest go first.
+const maxLogins = 100
+
+// PutLogin keeps a terminal login on host, or its end: the same account, port and time.
+func (o *Overlay) PutLogin(host string, l shell.Login) {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	if o.logins == nil {
+		o.logins = map[string][]shell.Login{}
+	}
+	ls := slices.Clone(o.logins[host])
+	if i := slices.IndexFunc(ls, func(x shell.Login) bool { return x.User == l.User && x.Port == l.Port && x.In == l.In }); i >= 0 {
+		ls[i].Out = max(ls[i].Out, l.Out)
+	} else {
+		ls = append(ls, l)
+		slices.SortStableFunc(ls, func(a, b shell.Login) int { return int(a.In - b.In) })
+	}
+	o.logins[host] = ls[max(0, len(ls)-maxLogins):]
+}
+
+// Logins are the session's terminal logins on host, in order.
+func (o *Overlay) Logins(host string) []shell.Login {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	return slices.Clone(o.logins[host])
+}
+
 // MergeFrom copies what this overlay doesn't already have from other.
 func (o *Overlay) MergeFrom(other *Overlay) {
 	other.mu.Lock()
@@ -951,6 +979,7 @@ func (o *Overlay) MergeFrom(other *Overlay) {
 	scratch := append([]*Scratch(nil), other.scratch...)
 	files, answers, pods, az, ws := other.files, other.answers, maps.Clone(other.pods), slices.Clone(other.azure), other.winSess
 	reached := slices.Clone(other.reached)
+	logins := maps.Clone(other.logins)
 	worlds := maps.Clone(other.worlds)
 	other.mu.Unlock()
 	for id, c := range worlds {
@@ -958,6 +987,11 @@ func (o *Overlay) MergeFrom(other *Overlay) {
 	}
 	for _, r := range reached {
 		o.Reach(r)
+	}
+	for host, ls := range logins {
+		for _, l := range ls {
+			o.PutLogin(host, l)
+		}
 	}
 	if o.WinSession() == nil && ws != nil {
 		o.PutWinSession(ws)

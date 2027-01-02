@@ -914,6 +914,19 @@ func cmdIP(c *call) int {
 	if len(a) > 1 && a[1] != "show" && a[1] != "s" && a[1] != "list" {
 		return uncov
 	}
+	only := "" // ip addr show [dev] eth0
+	if sel := a[min(2, len(a)):]; strings.HasPrefix(obj, "a") && len(sel) > 0 {
+		if sel[0] == "dev" {
+			sel = sel[1:]
+		}
+		if len(sel) != 1 {
+			return uncov
+		}
+		if only = sel[0]; only != "lo" && only != c.h.Iface {
+			fmt.Fprintf(&c.err, "Device \"%s\" does not exist.\n", only)
+			return 1
+		}
+	}
 	switch obj {
 	case "a", "ad", "addr", "address":
 		mac := c.h.mac()
@@ -921,18 +934,29 @@ func cmdIP(c *call) int {
 		first, _ := strconv.ParseUint(m[0], 16, 8)
 		ll := fmt.Sprintf("fe80::%x:%sff:fe%s:%s%s/64", (first^2)<<8|mustHex(m[1]), m[2], m[3], m[4], m[5])
 		bcast := broadcast(pfx)
-		c.out.WriteString("1: lo: <LOOPBACK,UP,LOWER_UP> mtu 65536 qdisc noqueue state UNKNOWN group default qlen 1000\n    link/loopback 00:00:00:00:00:00 brd 00:00:00:00:00:00\n    inet 127.0.0.1/8 scope host lo\n       valid_lft forever preferred_lft forever\n")
+		var lo, eth strings.Builder
+		lo.WriteString("1: lo: <LOOPBACK,UP,LOWER_UP> mtu 65536 qdisc noqueue state UNKNOWN group default qlen 1000\n    link/loopback 00:00:00:00:00:00 brd 00:00:00:00:00:00\n    inet 127.0.0.1/8 scope host lo\n       valid_lft forever preferred_lft forever\n")
 		if !v4 {
-			c.out.WriteString("    inet6 ::1/128 scope host \n       valid_lft forever preferred_lft forever\n")
+			lo.WriteString("    inet6 ::1/128 scope host \n       valid_lft forever preferred_lft forever\n")
 		}
 		metric := "" // hv_netvsc has no altname; on Azure, networkd's DHCP lease carries metric 100
 		if c.h.azure() {
 			metric = "metric 100 "
 		}
-		fmt.Fprintf(&c.out, "2: %s: <BROADCAST,MULTICAST,UP,LOWER_UP> mtu 1500 qdisc mq state UP group default qlen 1000\n    link/ether %s brd ff:ff:ff:ff:ff:ff\n    inet %s/%d %sbrd %s scope global %s\n       valid_lft forever preferred_lft forever\n", c.h.Iface, mac, c.h.Addr, c.h.Prefix, metric, bcast, c.h.Iface)
+		fmt.Fprintf(&eth, "2: %s: <BROADCAST,MULTICAST,UP,LOWER_UP> mtu 1500 qdisc mq state UP group default qlen 1000\n    link/ether %s brd ff:ff:ff:ff:ff:ff\n    inet %s/%d %sbrd %s scope global %s\n       valid_lft forever preferred_lft forever\n", c.h.Iface, mac, c.h.Addr, c.h.Prefix, metric, bcast, c.h.Iface)
 
 		if !v4 {
-			fmt.Fprintf(&c.out, "    inet6 %s scope link \n       valid_lft forever preferred_lft forever\n", ll)
+			fmt.Fprintf(&eth, "    inet6 %s scope link \n       valid_lft forever preferred_lft forever\n", ll)
+		}
+		for _, d := range []struct{ name, s string }{{"lo", lo.String()}, {c.h.Iface, eth.String()}} {
+			if only != "" && only != d.name {
+				continue
+			}
+			for _, l := range strings.SplitAfter(d.s, "\n") {
+				if !v4 || !strings.HasPrefix(l, "    link/") { // -4 leaves the link layer out
+					c.out.WriteString(l)
+				}
+			}
 		}
 	case "r", "ro", "route":
 		gw := pfx.Masked().Addr().Next()

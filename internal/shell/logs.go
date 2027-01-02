@@ -322,15 +322,27 @@ func (h *Host) sysLog(p string, now time.Time) (string, time.Time) {
 func (h *Host) logins(day, now time.Time, f func(t time.Time, user, ip string, port, pid, sess int, in bool)) {
 	sess := 0
 	for d := h.bootTime().Truncate(24 * time.Hour); !d.After(day); d = d.Add(24 * time.Hour) {
-		in, out, user, ip, port, ok := h.loginOn(d)
-		if !ok || in.Before(h.bootTime()) || out.After(now) {
-			continue
+		var ls []Login
+		if in, out, user, ip, port, ok := h.loginOn(d); ok {
+			ls = append(ls, Login{user, ip, port, in.Unix(), out.Unix()})
 		}
-		sess++
-		if d.Equal(day) {
-			pid := h.pidAt(in)
-			f(in, user, ip, port, pid, sess, true)
-			f(out, user, ip, port, pid, sess, false)
+		for _, l := range h.Past {
+			if l.Out != 0 && time.Unix(l.In, 0).UTC().Truncate(24*time.Hour).Equal(d) && h.user(l.User) != nil {
+				ls = append(ls, l)
+			}
+		}
+		slices.SortStableFunc(ls, func(a, b Login) int { return int(a.In - b.In) })
+		for _, l := range ls {
+			in, out := time.Unix(l.In, 0).UTC(), time.Unix(l.Out, 0).UTC()
+			if in.Before(h.bootTime()) || out.After(now) {
+				continue
+			}
+			sess++
+			if d.Equal(day) {
+				pid := h.pidAt(in)
+				f(in, l.User, l.From, l.Port, pid, sess, true)
+				f(out, l.User, l.From, l.Port, pid, sess, false)
+			}
 		}
 	}
 }
@@ -510,7 +522,6 @@ func (h *Host) sinceBoot(sess [][2]time.Time) int {
 }
 
 // LastLogin is user's latest ssh login since boot, as last and auth.log show it.
-// shortcut: the reader's own earlier sessions are not counted; add them with session tracking.
 func (h *Host) LastLogin(user string, now time.Time) (t time.Time, from string, ok bool) {
 	for d := h.bootTime().Truncate(24 * time.Hour); !d.After(now); d = d.Add(24 * time.Hour) {
 		h.logins(d, now, func(at time.Time, u, ip string, _, _, _ int, in bool) {
@@ -519,7 +530,17 @@ func (h *Host) LastLogin(user string, now time.Time) (t time.Time, from string, 
 			}
 		})
 	}
+	for _, l := range h.Past { // one still open, or that closed meanwhile, counts too
+		if at := time.Unix(l.In, 0).UTC(); l.User == user && !at.Before(t) && !at.After(now) {
+			t, from, ok = at, l.From, true
+		}
+	}
 	return
+}
+
+// isLive reports whether l is the terminal the line was typed on.
+func (h *Host) isLive(l Login) bool {
+	return h.live != nil && l.In == h.live.Since && l.Port == h.live.Port
 }
 
 // triesBefore counts the failed logins before t's second (Tries are in time order).

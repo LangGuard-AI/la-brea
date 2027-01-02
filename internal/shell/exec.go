@@ -27,6 +27,7 @@ type Session struct {
 	From  string `json:"from,omitempty"`
 	Port  int    `json:"port,omitempty"`
 	Since int64  `json:"since,omitempty"`
+	User  string `json:"user,omitempty"` // the account that logged in, where a line runs as another (sudo)
 	// Hist is the lines typed at the login, for history; HistClear: history -c dropped the ones
 	// bash read from ~/.bash_history at login too.
 	Hist      []string `json:"hist,omitempty"`
@@ -189,7 +190,7 @@ func Exec(r ExecRequest) ExecResult {
 	}
 	switch {
 	case h.live != nil:
-		sess.From, sess.Port, sess.Since = h.live.From, h.live.Port, h.live.Since
+		sess.From, sess.Port, sess.Since, sess.User = h.live.From, h.live.Port, h.live.Since, h.live.User
 		used = 62 + h.loginGap() + sess.Forks
 	case r.Command:
 		used += 1 + s.forks // bash -c and what it started

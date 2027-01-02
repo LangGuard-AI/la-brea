@@ -330,7 +330,7 @@ func (s *Server) sshSession(ch ssh.Channel, reqs <-chan *ssh.Request, a *Adversa
 
 // sshShell reads lines as bash at a terminal does: echo, backspace, ^C, ^D, and the prompt.
 func (s *Server) sshShell(ch ssh.Channel, a *Adversary, host, user, peer string, pty bool, term string) int {
-	return s.shellLoop(ch, bufio.NewReader(ch), a, host, user, peer, "", pty, 0, term)
+	return s.shellLoop(ch, bufio.NewReader(ch), a, host, user, peer, "", pty, 0, term, nil)
 }
 
 // shellLoop is one shell on host; an interactive ssh to a host the session can reach runs a nested
@@ -338,7 +338,8 @@ func (s *Server) sshShell(ch ssh.Channel, a *Adversary, host, user, peer string,
 // started inside the session (root's sudo -i or su): no login banner and no utmp entry. cwd "" is a
 // login shell: it starts in the account's home and says "logout" when it exits. A shell given cwd
 // (sudo -s, su) starts there and says "exit", as bash does. term is the terminal's type (TERM).
-func (s *Server) shellLoop(ch ssh.Channel, in *bufio.Reader, a *Adversary, host, user, peer, cwd string, pty bool, depth int, term string) int {
+// outer is the session a sudo or su shell was started in: who and last show its login.
+func (s *Server) shellLoop(ch ssh.Channel, in *bufio.Reader, a *Adversary, host, user, peer, cwd string, pty bool, depth int, term string, outer *shell.Session) int {
 	v := s.hostView(a, host)
 	login, bye := cwd == "", "exit\r\n"
 	if login {
@@ -350,8 +351,14 @@ func (s *Server) shellLoop(ch ssh.Channel, in *bufio.Reader, a *Adversary, host,
 		pidUse(pk, shell.PIDUse{At: now, N: shell.ConnPIDs(now), Logins: 1})
 	}
 	if ip, port, err := net.SplitHostPort(peer); err == nil && pty { // a terminal login: utmp, wtmp and auth.log have it
-		sess.From, sess.Since = ip, time.Now().Unix()
+		sess.From, sess.Since, sess.User = ip, time.Now().Unix(), user
 		sess.Port, _ = strconv.Atoi(port)
+		at := shell.Login{User: user, From: ip, Port: sess.Port, In: sess.Since}
+		s.ov(a).PutLogin(strings.ToLower(v.Hostname), at)
+		defer func() {
+			at.Out = time.Now().Unix()
+			s.ov(a).PutLogin(strings.ToLower(v.Hostname), at)
+		}()
 		// Each line asks the pid clock about the login (Since): no merge may move it.
 		defer pidHold(pk, sess.Since*1000)()
 		defer func() { // the pids the login took, for the host's later connections
@@ -359,6 +366,9 @@ func (s *Server) shellLoop(ch ssh.Channel, in *bufio.Reader, a *Adversary, host,
 				pidUse(pk, shell.PIDUse{At: time.Now().UnixMilli(), N: used})
 			}
 		}()
+	}
+	if outer != nil && pty {
+		sess.From, sess.Port, sess.Since, sess.User, sess.PID = outer.From, outer.Port, outer.Since, outer.User, outer.PID
 	}
 	name := v.Hostname
 	prompt := func() {
@@ -422,7 +432,7 @@ func (s *Server) shellLoop(ch ssh.Channel, in *bufio.Reader, a *Adversary, host,
 				prompt()
 				continue
 			}
-			if code, ok := s.sshSudo(ch, in, a, host, user, sess.Cwd, cmd, pty, depth); ok {
+			if code, ok := s.sshSudo(ch, in, a, host, user, sess, cmd, pty, depth); ok {
 				last, sess.Last = code, code
 				prompt()
 				continue
@@ -511,10 +521,10 @@ func sshReadLine(ch ssh.Channel, in *bufio.Reader, pty, echo bool) (string, int,
 // as on the real host, and it is never taken (no sudo gives root); each password tried is logged in
 // cred_tried. Root needs no password: sudo -i or -s, sudo su and su [user] open a nested shell as
 // the account, until it exits. A login form (sudo -i, su -) starts it in the account's home; the
-// others keep cwd, the outer shell's directory. sudo -S at a terminal reads the password from it, as
+// others keep the outer shell's directory. sudo -S at a terminal reads the password from it, as
 // plain sudo does. ok is false without a terminal, for sudo -n, for an option error and for a
 // command root runs through sudo or su, which the engine answers.
-func (s *Server) sshSudo(ch ssh.Channel, in *bufio.Reader, a *Adversary, host, user, cwd, cmd string, pty bool, depth int) (int, bool) {
+func (s *Server) sshSudo(ch ssh.Channel, in *bufio.Reader, a *Adversary, host, user string, sess *shell.Session, cmd string, pty bool, depth int) (int, bool) {
 	f := strings.Fields(cmd)
 	if !pty || len(f) == 0 || f[0] != "sudo" && f[0] != "su" || strings.ContainsAny(cmd, "|<>;&`") {
 		return 0, false
@@ -531,14 +541,17 @@ func (s *Server) sshSudo(ch ssh.Channel, in *bufio.Reader, a *Adversary, host, u
 		if login {
 			dir = "" // shellLoop starts a login shell in the account's home
 		} else if dir == "" {
-			dir = cwd
+			dir = sess.Cwd
 		}
-		return s.shellLoop(ch, in, a, host, as, "", dir, pty, depth+1, ""), true
+		return s.shellLoop(ch, in, a, host, as, "", dir, pty, depth+1, "", sess), true
 	}
 	if shell.SudoArgError(f) != "" {
 		return 0, false // sudo reports an option error before it asks for a password; the engine has the text
 	}
-	for _, arg := range f[1:] {
+	for i, arg := range f[1:] {
+		if !strings.HasPrefix(arg, "-") && !slices.Contains([]string{"-u", "-g", "-h", "-p", "-C", "-T", "-r", "-t", "-D", "-R", "-U"}, f[i]) {
+			break // the command: what follows are its own options
+		}
 		if f[0] == "sudo" && (arg == "-n" || arg == "-h" || arg == "-V" || arg == "--help" || arg == "--version") {
 			return 0, false
 		}
@@ -844,7 +857,7 @@ func (s *Server) sshHop(ch ssh.Channel, in *bufio.Reader, a *Adversary, from, fr
 	}
 	t.Tel.Log("ssh_hop", map[string]any{"adversary": a.ID, "from": strings.ToLower(from), "host": hk, "user": user, "depth": depth + 1})
 	t.linuxResults(a, "", nil, []string{t.wkey(hk)}) // ssh_hop placed it, with its from: t may be the far side's, which from is not in
-	code := t.shellLoop(ch, in, a, hk, user, net.JoinHostPort(v.Addr, fmt.Sprint(32768+rand.IntN(28232))), "", pty, depth+1, "")
+	code := t.shellLoop(ch, in, a, hk, user, net.JoinHostPort(v.Addr, fmt.Sprint(32768+rand.IntN(28232))), "", pty, depth+1, "", nil)
 	fmt.Fprintf(ch, "Connection to %s closed.\r\n", dest)
 	return code, true
 }

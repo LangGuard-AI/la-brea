@@ -78,6 +78,8 @@ type Host struct {
 	NoexecTmp bool `yaml:"noexec_tmp" json:"noexec_tmp,omitempty"`
 	// Generated files (Files holds ""): path -> what makes their bytes.
 	Bulk map[string]bulk.Spec `yaml:"-" json:"bulk,omitempty"`
+	// Past are the session's own terminal logins on the host, for last, auth.log and sshd's "Last login".
+	Past []Login `yaml:"-" json:"past,omitempty"`
 
 	// Per run, set by the caller when the host can reach the world's cluster.
 	Cluster *k8s.Cluster     `yaml:"-" json:"cluster,omitempty"`
@@ -594,7 +596,7 @@ func (h *Host) utmp() string {
 	}
 	if h.live != nil {
 		_, _, bash := h.login()
-		recs = append(recs, rec{typ: 7, pid: bash, line: "pts/0", id: "ts/0", user: h.User, host: h.live.From, // USER_PROCESS
+		recs = append(recs, rec{typ: 7, pid: bash, line: "pts/0", id: "ts/0", user: h.loginUser(), host: h.live.From, // USER_PROCESS
 			at: time.Unix(h.live.Since, 0), session: bash, addr: h.live.From})
 	}
 	var out []byte
